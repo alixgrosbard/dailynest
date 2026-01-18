@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: parentos
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py --server-bg
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GOOGLE_TOKEN_JSON
+        sync: false

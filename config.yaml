@@ -1,0 +1,140 @@
+# ParentOS Configuration
+# Edit this file to customize your family command center
+
+# Your email address (used for sending/receiving)
+user_email: "alixgrosbard@gmail.com"
+
+# Your children's information
+children:
+  - name: "Jack"
+    school: "Ethical Culture Fieldston"
+    class_identifier: "1S"  # Used to match emails to this child
+    keywords: ["fieldston", "ethical culture", "ecfs", "1S", "class 1"]
+
+  - name: "Lucie"
+    school: "Brownstone"
+    class_identifier: "Oak Room"
+    keywords: ["brownstone", "oak room", "oak"]
+
+# Email senders to watch (emails FROM these addresses will be captured)
+watched_senders:
+  # Brownstone School
+  - "info@brownstoneschool.org"
+  - "oakroom@brownstoneschool.org"
+  - "brownstoneschool.org"
+  # Ethical Culture Fieldston
+  - "ecfs.org"
+  - "sshugar@ecfs.org"
+  - "elandgren@ecfs.org"
+  # School health portal
+  - "magnushealthportal.com"
+  # Activities
+  - "empirebaseballny"
+  - "empire baseball"
+  - "missrachel"
+  - "miss rachel"
+  - "cocoon"
+  - "iclasspro.com"
+  - "honeybook.com"
+  # Service providers
+  - "simplepractice.com"
+  - "amy.thefamilyconcierge@gmail.com"
+
+# Subject lines that ALWAYS trigger capture (regardless of sender)
+watched_subjects:
+  - "P+T Weekly Announcements"
+
+# Body text that ALWAYS triggers capture (regardless of sender)
+# Emails mentioning these phrases anywhere in the body will be captured
+watched_body_phrases:
+  # Schools
+  - "Brownstone School"
+  - "Brownstone"
+  - "Ethical Culture"
+  - "Fieldston"
+  - "ECFS"
+  # Kids' names (catches anything mentioning them)
+  - "Jack"
+  - "Lucie"
+  # Activities
+  - "Empire Baseball"
+  - "Dance with Miss Rachel"
+  - "Miss Rachel"
+  - "Cocoon"
+  # General kid-related terms
+  - "your child"
+  - "your son"
+  - "your daughter"
+  - "class schedule"
+  - "school calendar"
+  - "days off"
+  - "school closed"
+  - "no school"
+  - "spring break"
+  - "winter break"
+  - "parent"
+  - "families"
+  - "pickup"
+  - "drop off"
+  - "dropoff"
+
+# Additional subject line keywords to look for (in emails from watched senders)
+subject_keywords:
+  - "permission slip"
+  - "field trip"
+  - "half day"
+  - "early dismissal"
+  - "school closed"
+  - "closure"
+  - "reminder"
+  - "action required"
+  - "form"
+  - "volunteer"
+  - "picture day"
+  - "photo day"
+  - "conference"
+  - "report card"
+  - "progress report"
+  - "important"
+  - "urgent"
+  - "deadline"
+  - "payment"
+  - "supply"
+  - "bring"
+  - "costume"
+  - "dress up"
+  - "spirit day"
+  - "no school"
+  - "snow day"
+  - "delay"
+  - "schedule change"
+  - "pickup"
+  - "dismissal"
+  - "afterschool"
+  - "after school"
+
+# Digest settings
+digest:
+  send_time: "19:00"  # 7:00 PM in 24-hour format
+  timezone: "America/New_York"  # Eastern Time
+
+# Web server settings (for calendar confirmation links)
+web_server:
+  host: "0.0.0.0"
+  port: 5050
+  # For local testing, use localhost. For production, set your server's URL
+  # Examples:
+  #   Local: "http://localhost:5050"
+  #   Server: "https://parentos.yourdomain.com"
+  base_url: "http://localhost:5050"
+
+# How many hours back to scan for emails (default 24)
+scan_hours: 24
+
+# Google Calendar settings
+calendar:
+  calendar_id: "primary"  # Use "primary" for your main calendar
+
+# Claude API settings
+claude:
+  model: "claude-sonnet-4-20250514"  # Good balance of speed and quality
