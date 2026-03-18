@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: parentos
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 2
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: OAUTH_REDIRECT_URI
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6

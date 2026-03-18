@@ -1,0 +1,146 @@
+"""
+Token Manager for secure OAuth token storage.
+Encrypts tokens at rest using Fernet symmetric encryption.
+"""
+
+import os
+import json
+from datetime import datetime
+from typing import Optional
+
+from cryptography.fernet import Fernet
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
+
+from database import Database
+
+
+def get_encryption_key() -> bytes:
+    """Get or generate the encryption key."""
+    key = os.environ.get('ENCRYPTION_KEY')
+    if key:
+        return key.encode() if isinstance(key, str) else key
+
+    # For development, use a default key (NOT for production!)
+    # In production, set ENCRYPTION_KEY environment variable
+    default_key = b'development-key-not-for-production-use!!'
+    # Fernet requires a 32-byte base64-encoded key
+    # Generate a proper one if the default isn't valid
+    try:
+        Fernet(default_key)
+        return default_key
+    except:
+        # Generate a new key for development
+        return Fernet.generate_key()
+
+
+def encrypt_token(token: str) -> str:
+    """Encrypt a token string."""
+    if not token:
+        return token
+    key = get_encryption_key()
+    f = Fernet(key)
+    return f.encrypt(token.encode()).decode()
+
+
+def decrypt_token(encrypted: str) -> str:
+    """Decrypt an encrypted token string."""
+    if not encrypted:
+        return encrypted
+    key = get_encryption_key()
+    f = Fernet(key)
+    return f.decrypt(encrypted.encode()).decode()
+
+
+class TokenManager:
+    """Manages per-user OAuth tokens with encryption."""
+
+    # Google OAuth scopes needed for ParentOS
+    SCOPES = [
+        'https://www.googleapis.com/auth/gmail.readonly',
+        'https://www.googleapis.com/auth/gmail.send',
+        'https://www.googleapis.com/auth/calendar',
+        'https://www.googleapis.com/auth/userinfo.email',
+        'https://www.googleapis.com/auth/userinfo.profile',
+        'openid'
+    ]
+
+    def __init__(self, db: Database):
+        self.db = db
+        self._client_id = os.environ.get('GOOGLE_CLIENT_ID')
+        self._client_secret = os.environ.get('GOOGLE_CLIENT_SECRET')
+
+    def store_tokens(self, user_id: str, credentials: Credentials):
+        """Store OAuth tokens for a user (encrypted)."""
+        access_token = encrypt_token(credentials.token) if credentials.token else None
+        refresh_token = encrypt_token(credentials.refresh_token) if credentials.refresh_token else None
+        scopes = json.dumps(list(credentials.scopes)) if credentials.scopes else None
+
+        self.db.upsert_user_tokens(
+            user_id=user_id,
+            access_token=access_token,
+            refresh_token=refresh_token,
+            token_expiry=credentials.expiry,
+            scopes=scopes
+        )
+
+    def get_credentials(self, user_id: str) -> Optional[Credentials]:
+        """Get OAuth credentials for a user, refreshing if needed."""
+        token_data = self.db.get_user_tokens(user_id)
+        if not token_data:
+            return None
+
+        # Decrypt tokens
+        access_token = decrypt_token(token_data['access_token']) if token_data.get('access_token') else None
+        refresh_token = decrypt_token(token_data['refresh_token']) if token_data.get('refresh_token') else None
+
+        if not access_token and not refresh_token:
+            return None
+
+        # Parse scopes
+        scopes = json.loads(token_data['scopes']) if token_data.get('scopes') else self.SCOPES
+
+        # Build credentials object
+        creds = Credentials(
+            token=access_token,
+            refresh_token=refresh_token,
+            token_uri='https://oauth2.googleapis.com/token',
+            client_id=self._client_id,
+            client_secret=self._client_secret,
+            scopes=scopes
+        )
+
+        # Refresh if expired
+        if creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+                self.store_tokens(user_id, creds)  # Save refreshed tokens
+            except Exception as e:
+                print(f"Error refreshing token for user {user_id}: {e}")
+                # Token may be revoked - delete it
+                self.db.delete_user_tokens(user_id)
+                return None
+
+        return creds
+
+    def has_valid_tokens(self, user_id: str) -> bool:
+        """Check if a user has valid tokens stored."""
+        creds = self.get_credentials(user_id)
+        return creds is not None and creds.valid
+
+    def delete_tokens(self, user_id: str):
+        """Delete tokens for a user (e.g., on logout or revocation)."""
+        self.db.delete_user_tokens(user_id)
+
+
+def generate_encryption_key():
+    """Generate a new Fernet encryption key. Run this once for production setup."""
+    key = Fernet.generate_key()
+    print(f"Generated encryption key: {key.decode()}")
+    print("Set this as your ENCRYPTION_KEY environment variable")
+    return key
+
+
+if __name__ == '__main__':
+    # Run this script directly to generate a new encryption key
+    generate_encryption_key()

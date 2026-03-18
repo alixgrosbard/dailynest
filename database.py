@@ -1,0 +1,602 @@
+"""
+Database module for ParentOS multi-user platform.
+Handles users, OAuth tokens, children, watched senders, and email/event tracking.
+Uses SQLite for simplicity - no external database needed.
+"""
+
+import sqlite3
+import json
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import List, Dict, Optional
+
+
+class Database:
+    def __init__(self, db_path: str = None):
+        if db_path is None:
+            db_path = Path(__file__).parent / "data" / "parentos.db"
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _get_connection(self):
+        return sqlite3.connect(self.db_path, detect_types=sqlite3.PARSE_DECLTYPES)
+
+    def _init_db(self):
+        """Initialize database tables."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+
+            # ============ NEW MULTI-USER TABLES ============
+
+            # Users table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    google_id TEXT UNIQUE NOT NULL,
+                    display_name TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_login TIMESTAMP,
+                    digest_time TEXT DEFAULT '19:00',
+                    timezone TEXT DEFAULT 'America/New_York',
+                    onboarding_complete INTEGER DEFAULT 0,
+                    is_active INTEGER DEFAULT 1
+                )
+            """)
+
+            # User OAuth tokens (stored encrypted)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS user_tokens (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id),
+                    access_token TEXT NOT NULL,
+                    refresh_token TEXT NOT NULL,
+                    token_expiry TIMESTAMP,
+                    scopes TEXT,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Children (per user)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS children (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    name TEXT NOT NULL,
+                    school TEXT,
+                    class_identifier TEXT,
+                    keywords TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Watched senders (per user)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS watched_senders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    sender_pattern TEXT NOT NULL,
+                    label TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # ============ EXISTING TABLES (with user_id added) ============
+
+            # Table for tracking processed emails
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS processed_emails (
+                    email_id TEXT,
+                    user_id TEXT REFERENCES users(id),
+                    subject TEXT,
+                    sender TEXT,
+                    processed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (email_id, user_id)
+                )
+            """)
+
+            # Table for pending calendar events (awaiting user confirmation)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pending_events (
+                    event_id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id),
+                    title TEXT NOT NULL,
+                    description TEXT,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT,
+                    all_day INTEGER DEFAULT 0,
+                    child_name TEXT,
+                    source_email_id TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    confirmed INTEGER DEFAULT 0,
+                    confirmed_at TIMESTAMP,
+                    calendar_event_id TEXT
+                )
+            """)
+
+            # Table for digest history
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS digest_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT REFERENCES users(id),
+                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    email_count INTEGER,
+                    items_extracted INTEGER,
+                    digest_content TEXT
+                )
+            """)
+
+            # Digest recipients (per user)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS digest_recipients (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    email TEXT NOT NULL,
+                    name TEXT,
+                    relationship TEXT,
+                    is_active INTEGER DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Content categories (per user)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS content_categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    category TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1
+                )
+            """)
+
+            # Add new columns to users table (safe migration)
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN digest_frequency TEXT DEFAULT 'daily'")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN digest_days TEXT DEFAULT 'weekdays'")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # Create indexes for user_id lookups
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_processed_emails_user ON processed_emails(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_events_user ON pending_events(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_history_user ON digest_history(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_children_user ON children(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_watched_senders_user ON watched_senders(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_recipients_user ON digest_recipients(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_categories_user ON content_categories(user_id)")
+
+            conn.commit()
+
+    # ============ USER MANAGEMENT ============
+
+    def create_user(self, email: str, google_id: str, display_name: str = None) -> str:
+        """Create a new user and return their ID."""
+        user_id = str(uuid.uuid4())
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO users (id, email, google_id, display_name)
+                   VALUES (?, ?, ?, ?)""",
+                (user_id, email, google_id, display_name)
+            )
+            conn.commit()
+        return user_id
+
+    def get_user(self, user_id: str) -> Optional[Dict]:
+        """Get a user by ID."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_email(self, email: str) -> Optional[Dict]:
+        """Get a user by email."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_google_id(self, google_id: str) -> Optional[Dict]:
+        """Get a user by Google ID."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE google_id = ?", (google_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def update_user(self, user_id: str, **kwargs):
+        """Update user fields."""
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days']
+        updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+        values = list(updates.values()) + [user_id]
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+            conn.commit()
+
+    def get_active_users(self) -> List[Dict]:
+        """Get all active users."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE is_active = 1")
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ============ TOKEN MANAGEMENT ============
+
+    def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
+                          token_expiry: datetime = None, scopes: str = None):
+        """Store or update OAuth tokens for a user."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO user_tokens (user_id, access_token, refresh_token, token_expiry, scopes, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                   access_token = excluded.access_token,
+                   refresh_token = excluded.refresh_token,
+                   token_expiry = excluded.token_expiry,
+                   scopes = excluded.scopes,
+                   updated_at = excluded.updated_at""",
+                (user_id, access_token, refresh_token, token_expiry, scopes, datetime.now())
+            )
+            conn.commit()
+
+    def get_user_tokens(self, user_id: str) -> Optional[Dict]:
+        """Get OAuth tokens for a user."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM user_tokens WHERE user_id = ?", (user_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def delete_user_tokens(self, user_id: str):
+        """Delete OAuth tokens for a user."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
+            conn.commit()
+
+    # ============ CHILDREN MANAGEMENT ============
+
+    def add_child(self, user_id: str, name: str, school: str = None,
+                  class_identifier: str = None, keywords: List[str] = None) -> str:
+        """Add a child for a user."""
+        child_id = str(uuid.uuid4())
+        keywords_json = json.dumps(keywords) if keywords else None
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO children (id, user_id, name, school, class_identifier, keywords)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (child_id, user_id, name, school, class_identifier, keywords_json)
+            )
+            conn.commit()
+        return child_id
+
+    def get_user_children(self, user_id: str) -> List[Dict]:
+        """Get all children for a user."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM children WHERE user_id = ? ORDER BY name", (user_id,))
+            children = []
+            for row in cursor.fetchall():
+                child = dict(row)
+                if child.get('keywords'):
+                    child['keywords'] = json.loads(child['keywords'])
+                children.append(child)
+            return children
+
+    def update_child(self, child_id: str, **kwargs):
+        """Update a child's information."""
+        allowed_fields = ['name', 'school', 'class_identifier', 'keywords']
+        updates = {}
+        for k, v in kwargs.items():
+            if k in allowed_fields:
+                if k == 'keywords' and isinstance(v, list):
+                    updates[k] = json.dumps(v)
+                else:
+                    updates[k] = v
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+        values = list(updates.values()) + [child_id]
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE children SET {set_clause} WHERE id = ?", values)
+            conn.commit()
+
+    def delete_child(self, child_id: str):
+        """Delete a child."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM children WHERE id = ?", (child_id,))
+            conn.commit()
+
+    # ============ WATCHED SENDERS MANAGEMENT ============
+
+    def add_watched_sender(self, user_id: str, sender_pattern: str, label: str = None) -> int:
+        """Add a watched sender for a user."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO watched_senders (user_id, sender_pattern, label)
+                   VALUES (?, ?, ?)""",
+                (user_id, sender_pattern, label)
+            )
+            conn.commit()
+            return cursor.lastrowid
+
+    def get_user_watched_senders(self, user_id: str) -> List[Dict]:
+        """Get all watched senders for a user."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM watched_senders WHERE user_id = ? ORDER BY label, sender_pattern",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def delete_watched_sender(self, sender_id: int):
+        """Delete a watched sender."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM watched_senders WHERE id = ?", (sender_id,))
+            conn.commit()
+
+    # ============ EMAIL PROCESSING (now user-aware) ============
+
+    def is_email_processed(self, email_id: str, user_id: str = None) -> bool:
+        """Check if an email has already been processed."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    "SELECT 1 FROM processed_emails WHERE email_id = ? AND user_id = ?",
+                    (email_id, user_id)
+                )
+            else:
+                # Legacy single-user mode
+                cursor.execute(
+                    "SELECT 1 FROM processed_emails WHERE email_id = ?",
+                    (email_id,)
+                )
+            return cursor.fetchone() is not None
+
+    def mark_email_processed(self, email_id: str, subject: str, sender: str, user_id: str = None):
+        """Mark an email as processed."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT OR REPLACE INTO processed_emails
+                   (email_id, user_id, subject, sender, processed_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (email_id, user_id, subject, sender, datetime.now())
+            )
+            conn.commit()
+
+    def add_pending_event(self, event_id: str, title: str, start_time: str,
+                          end_time: str = None, description: str = None,
+                          all_day: bool = False, child_name: str = None,
+                          source_email_id: str = None, user_id: str = None) -> str:
+        """Add a calendar event pending user confirmation."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO pending_events
+                   (event_id, user_id, title, description, start_time, end_time,
+                    all_day, child_name, source_email_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (event_id, user_id, title, description, start_time, end_time,
+                 1 if all_day else 0, child_name, source_email_id)
+            )
+            conn.commit()
+            return event_id
+
+    def get_pending_event(self, event_id: str) -> dict:
+        """Get a pending event by ID."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM pending_events WHERE event_id = ?",
+                (event_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return dict(row)
+            return None
+
+    def confirm_event(self, event_id: str, calendar_event_id: str):
+        """Mark an event as confirmed and store the Google Calendar event ID."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE pending_events
+                   SET confirmed = 1, confirmed_at = ?, calendar_event_id = ?
+                   WHERE event_id = ?""",
+                (datetime.now(), calendar_event_id, event_id)
+            )
+            conn.commit()
+
+    def is_event_confirmed(self, event_id: str) -> bool:
+        """Check if an event has already been confirmed."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT confirmed FROM pending_events WHERE event_id = ?",
+                (event_id,)
+            )
+            row = cursor.fetchone()
+            return row is not None and row[0] == 1
+
+    def log_digest(self, email_count: int, items_extracted: int, content: str, user_id: str = None):
+        """Log a sent digest for history."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO digest_history
+                   (user_id, email_count, items_extracted, digest_content)
+                   VALUES (?, ?, ?, ?)""",
+                (user_id, email_count, items_extracted, content)
+            )
+            conn.commit()
+
+    def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:
+        """Get recent digest history for a user."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM digest_history
+                   WHERE user_id = ?
+                   ORDER BY sent_at DESC
+                   LIMIT ?""",
+                (user_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ============ DIGEST RECIPIENTS MANAGEMENT ============
+
+    def add_recipient(self, user_id: str, email: str, name: str = None, relationship: str = None) -> str:
+        """Add a digest recipient for a user. Returns the recipient ID."""
+        recipient_id = str(uuid.uuid4())
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO digest_recipients (id, user_id, email, name, relationship)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (recipient_id, user_id, email, name, relationship)
+            )
+            conn.commit()
+        return recipient_id
+
+    def get_user_recipients(self, user_id: str) -> List[Dict]:
+        """Get all active digest recipients for a user."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_recipients WHERE user_id = ? AND is_active = 1 ORDER BY name",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_recipient(self, recipient_id: str, **kwargs):
+        """Update a digest recipient's information."""
+        allowed_fields = ['email', 'name', 'relationship', 'is_active']
+        updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+        values = list(updates.values()) + [recipient_id]
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE digest_recipients SET {set_clause} WHERE id = ?", values)
+            conn.commit()
+
+    def delete_recipient(self, recipient_id: str):
+        """Delete a digest recipient."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM digest_recipients WHERE id = ?", (recipient_id,))
+            conn.commit()
+
+    # ============ CONTENT CATEGORIES MANAGEMENT ============
+
+    def set_content_categories(self, user_id: str, categories: List[str]):
+        """Set the content categories for a user (replaces existing)."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM content_categories WHERE user_id = ?", (user_id,))
+            for category in categories:
+                cursor.execute(
+                    "INSERT INTO content_categories (user_id, category) VALUES (?, ?)",
+                    (user_id, category)
+                )
+            conn.commit()
+
+    def get_user_content_categories(self, user_id: str) -> List[str]:
+        """Get active content categories for a user."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT category FROM content_categories WHERE user_id = ? AND is_active = 1",
+                (user_id,)
+            )
+            return [row[0] for row in cursor.fetchall()]
+
+    def get_digest_content(self, digest_id) -> Optional[str]:
+        """Get the full content of a digest by its ID."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT digest_content FROM digest_history WHERE id = ?",
+                (digest_id,)
+            )
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def cleanup_old_records(self, days: int = 30, user_id: str = None):
+        """Remove records older than specified days."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    """DELETE FROM processed_emails
+                       WHERE processed_at < datetime('now', ?) AND user_id = ?""",
+                    (f'-{days} days', user_id)
+                )
+                cursor.execute(
+                    """DELETE FROM pending_events
+                       WHERE created_at < datetime('now', ?) AND confirmed = 0 AND user_id = ?""",
+                    (f'-{days} days', user_id)
+                )
+            else:
+                cursor.execute(
+                    """DELETE FROM processed_emails
+                       WHERE processed_at < datetime('now', ?)""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM pending_events
+                       WHERE created_at < datetime('now', ?) AND confirmed = 0""",
+                    (f'-{days} days',)
+                )
+            conn.commit()
+
+    def get_users_due_for_digest(self, current_time: datetime) -> List[Dict]:
+        """Get users whose digest time matches the current time (within the same hour/minute)."""
+        time_str = current_time.strftime('%H:%M')
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM users
+                   WHERE is_active = 1
+                   AND onboarding_complete = 1
+                   AND digest_time = ?""",
+                (time_str,)
+            )
+            return [dict(row) for row in cursor.fetchall()]

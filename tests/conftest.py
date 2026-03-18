@@ -1,0 +1,228 @@
+"""
+Shared pytest fixtures for ParentOS tests.
+
+This file also patches missing third-party modules (google, cryptography,
+anthropic) so the test suite runs without installing those heavy packages.
+"""
+
+import os
+import sys
+import types
+import tempfile
+import shutil
+
+import pytest
+
+# ============ Module-level mocking for uninstalled packages ============
+# These must happen before any project code is imported.
+
+from unittest.mock import MagicMock
+
+def _ensure_mock_module(name):
+    """Insert a MagicMock into sys.modules if not already present,
+    and wire it as an attribute on its parent mock module."""
+    if name in sys.modules:
+        return sys.modules[name]
+    mock = MagicMock()
+    sys.modules[name] = mock
+    # Wire parent.child so `from parent.child import X` works
+    parts = name.rsplit(".", 1)
+    if len(parts) == 2:
+        parent_name, child_attr = parts
+        parent = _ensure_mock_module(parent_name)
+        setattr(parent, child_attr, mock)
+    return mock
+
+
+_MISSING_MODULES = [
+    # google namespace
+    "google",
+    "google.oauth2",
+    "google.oauth2.credentials",
+    "google.auth",
+    "google.auth.transport",
+    "google.auth.transport.requests",
+    "google_auth_oauthlib",
+    "google_auth_oauthlib.flow",
+    "googleapiclient",
+    "googleapiclient.discovery",
+    "googleapiclient.errors",
+    # cryptography (used by token_manager)
+    "cryptography",
+    "cryptography.fernet",
+    # anthropic (used by smart_scanner)
+    "anthropic",
+]
+
+for mod_name in _MISSING_MODULES:
+    _ensure_mock_module(mod_name)
+
+# Provide a usable Fernet mock that round-trips encrypt/decrypt
+_fernet_mod = sys.modules["cryptography.fernet"]
+
+
+class _FakeFernet:
+    def __init__(self, key=None):
+        pass
+
+    def encrypt(self, data):
+        return b"enc:" + data
+
+    def decrypt(self, data):
+        if isinstance(data, bytes) and data.startswith(b"enc:"):
+            return data[4:]
+        return data
+
+    @staticmethod
+    def generate_key():
+        return b"fake-fernet-key-for-testing-only!"
+
+
+_fernet_mod.Fernet = _FakeFernet
+
+# Provide a usable Credentials mock
+_creds_mod = sys.modules["google.oauth2.credentials"]
+
+
+class _FakeCredentials:
+    def __init__(self, token=None, refresh_token=None, token_uri=None,
+                 client_id=None, client_secret=None, scopes=None, **kw):
+        self.token = token
+        self.refresh_token = refresh_token
+        self.token_uri = token_uri
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.scopes = scopes
+        self.expired = False
+        self.valid = True
+        self.expiry = None
+
+
+_creds_mod.Credentials = _FakeCredentials
+
+# Mock gmail_client module (project-internal but may not be importable
+# if it has heavy dependencies at the top level)
+if "gmail_client" not in sys.modules:
+    _gmail_mod = types.ModuleType("gmail_client")
+    _gmail_mod.GmailClient = MagicMock
+    sys.modules["gmail_client"] = _gmail_mod
+
+# Provide HttpError on the googleapiclient.errors mock
+_errors_mod = sys.modules["googleapiclient.errors"]
+_errors_mod.HttpError = type("HttpError", (Exception,), {})
+
+# Ensure project root is on sys.path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+
+# ============ Fixtures ============
+
+@pytest.fixture
+def temp_dir():
+    """Create a temporary directory that is cleaned up after the test."""
+    d = tempfile.mkdtemp()
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def temp_db(temp_dir):
+    """Database instance backed by a temporary SQLite file."""
+    from database import Database
+    db_path = os.path.join(temp_dir, "test.db")
+    return Database(db_path=db_path)
+
+
+@pytest.fixture
+def app(temp_dir, monkeypatch):
+    """Flask test app with test configuration.
+
+    Patches Database so every route uses the temporary database and patches
+    auth decorators so protected routes can be exercised without real OAuth.
+    """
+    db_path = os.path.join(temp_dir, "test.db")
+
+    # Patch Database to always use the temp path
+    from database import Database
+    _orig_init = Database.__init__
+
+    def _patched_init(self, **kwargs):
+        _orig_init(self, db_path=db_path)
+
+    monkeypatch.setattr(Database, "__init__", _patched_init)
+
+    from web_server import app as flask_app
+    flask_app.config.update({
+        "TESTING": True,
+        "SECRET_KEY": "test-secret-key",
+        "SERVER_NAME": "localhost",
+    })
+    yield flask_app
+
+
+@pytest.fixture
+def client(app):
+    """Flask test client."""
+    return app.test_client()
+
+
+@pytest.fixture
+def mock_user():
+    """Sample user dictionary matching the shape returned by Database.get_user."""
+    return {
+        "id": "user-test-1234",
+        "email": "parent@example.com",
+        "google_id": "google-999",
+        "display_name": "Test Parent",
+        "digest_time": "19:00",
+        "timezone": "America/New_York",
+        "onboarding_complete": 1,
+        "is_active": 1,
+        "created_at": "2025-01-01 00:00:00",
+        "last_login": "2025-01-02 00:00:00",
+    }
+
+
+@pytest.fixture
+def sample_parsed_data():
+    """Sample data structure returned by the Claude parser."""
+    return {
+        "summary": "Two events and one action item this week.",
+        "events": [
+            {
+                "title": "Spring Concert",
+                "date": "2025-04-15",
+                "child": "Jack",
+                "location": "School Auditorium",
+                "description": "Annual spring concert",
+                "all_day": False,
+                "source_subject": "Spring Concert Reminder",
+            },
+        ],
+        "action_items": [
+            {
+                "task": "Sign permission slip",
+                "child": "Lucie",
+                "deadline": "2025-04-10",
+                "urgency": "high",
+                "source_subject": "Field Trip Permission",
+            },
+        ],
+        "schedule_changes": [
+            {
+                "child": "Jack",
+                "change": "Early dismissal at 12:30",
+                "date": "2025-04-12",
+                "new_time": "12:30",
+                "source_subject": "Schedule Change Notice",
+            },
+        ],
+        "items_to_bring": [
+            {
+                "item": "Sunscreen and hat",
+                "child": "Lucie",
+                "date_needed": "2025-04-15",
+                "notes": "Field day",
+            },
+        ],
+    }

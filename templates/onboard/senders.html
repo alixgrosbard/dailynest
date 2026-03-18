@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block title %}Add Watched Senders - ParentOS{% endblock %}
+
+{% block content %}
+<div class="text-center" style="padding: 20px 0;">
+    <h1>Step 3 of 5: Watch Email Senders</h1>
+    <p class="text-muted">Add email addresses or domains to watch for school-related emails.</p>
+</div>
+
+<div class="card">
+    <h2>Watched Senders</h2>
+    {% if senders %}
+        {% for sender in senders %}
+        <div class="list-item">
+            <div>
+                <strong>{{ sender.sender_pattern }}</strong>
+                {% if sender.label %}
+                    <span class="badge badge-success">{{ sender.label }}</span>
+                {% endif %}
+            </div>
+            <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No watched senders added yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Add a Sender</h2>
+    <form action="{{ url_for('onboard_senders') }}" method="POST">
+        <div class="form-group">
+            <label for="sender_pattern">Email Address or Domain *</label>
+            <input type="text" id="sender_pattern" name="sender_pattern" required
+                   placeholder="e.g., teacher@school.edu or @schooldistrict.org">
+            <small class="text-muted">
+                Enter a full email address or use @domain.com to match all emails from that domain.
+            </small>
+        </div>
+
+        <div class="form-group">
+            <label for="label">Label (optional)</label>
+            <input type="text" id="label" name="label" placeholder="e.g., School, Soccer, Piano">
+        </div>
+
+        <button type="submit" class="btn btn-primary">Add Sender</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3>Common School Senders</h3>
+    <p class="text-muted mb-20">Click to quickly add these common patterns:</p>
+    <form action="{{ url_for('onboard_senders') }}" method="POST" style="display: inline;">
+        <input type="hidden" name="sender_pattern" value="@parentsquare.com">
+        <input type="hidden" name="label" value="ParentSquare">
+        <button type="submit" class="btn btn-primary" style="margin: 5px;">@parentsquare.com</button>
+    </form>
+    <form action="{{ url_for('onboard_senders') }}" method="POST" style="display: inline;">
+        <input type="hidden" name="sender_pattern" value="@remind.com">
+        <input type="hidden" name="label" value="Remind">
+        <button type="submit" class="btn btn-primary" style="margin: 5px;">@remind.com</button>
+    </form>
+    <form action="{{ url_for('onboard_senders') }}" method="POST" style="display: inline;">
+        <input type="hidden" name="sender_pattern" value="@classdojo.com">
+        <input type="hidden" name="label" value="ClassDojo">
+        <button type="submit" class="btn btn-primary" style="margin: 5px;">@classdojo.com</button>
+    </form>
+    <form action="{{ url_for('onboard_senders') }}" method="POST" style="display: inline;">
+        <input type="hidden" name="sender_pattern" value="@seesaw.me">
+        <input type="hidden" name="label" value="Seesaw">
+        <button type="submit" class="btn btn-primary" style="margin: 5px;">@seesaw.me</button>
+    </form>
+</div>
+
+<div class="card">
+    <a href="{{ url_for('onboard_categories') }}" class="btn" style="margin-right: 10px;">Back</a>
+    {% if senders %}
+        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-success">Continue to Step 4</a>
+    {% else %}
+        <p class="text-muted mt-20">Add at least one sender to continue, or skip for now.</p>
+        <a href="{{ url_for('onboard_recipients') }}" class="btn">Skip for Now</a>
+    {% endif %}
+</div>
+{% endblock %}

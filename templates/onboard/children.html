@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block title %}Add Children - ParentOS{% endblock %}
+
+{% block content %}
+<div class="text-center" style="padding: 20px 0;">
+    <h1>Step 1 of 5: Add Your Children</h1>
+    <p class="text-muted">Add each child you want to track emails for.</p>
+</div>
+
+<div class="card">
+    <h2>Your Children</h2>
+    {% if children %}
+        {% for child in children %}
+        <div class="list-item">
+            <div>
+                <strong>{{ child.name }}</strong>
+                {% if child.school %}
+                    <span class="text-muted"> - {{ child.school }}</span>
+                {% endif %}
+            </div>
+            <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No children added yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Add a Child</h2>
+    <form action="{{ url_for('onboard_children') }}" method="POST">
+        <div class="form-group">
+            <label for="name">Child's Name *</label>
+            <input type="text" id="name" name="name" required placeholder="e.g., Jack">
+        </div>
+
+        <div class="form-group">
+            <label for="school">School (optional)</label>
+            <input type="text" id="school" name="school" placeholder="e.g., Lincoln Elementary">
+        </div>
+
+        <div class="form-group">
+            <label for="class_identifier">Class/Grade (optional)</label>
+            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 2nd Grade, Room 5">
+        </div>
+
+        <button type="submit" class="btn btn-primary">Add Child</button>
+    </form>
+</div>
+
+<div class="card">
+    {% if children %}
+        <a href="{{ url_for('onboard_categories') }}" class="btn btn-success">Continue to Step 2</a>
+    {% else %}
+        <p class="text-muted">Add at least one child to continue.</p>
+    {% endif %}
+</div>
+{% endblock %}

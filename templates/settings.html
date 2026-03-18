@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block title %}Settings - ParentOS{% endblock %}
+
+{% block content %}
+<h1>Settings</h1>
+
+<div class="card">
+    <h2>Digest Preferences</h2>
+    <form action="{{ url_for('settings_digest') }}" method="POST">
+        <div class="form-group">
+            <label for="digest_time">Digest Time</label>
+            <select id="digest_time" name="digest_time">
+                <option value="06:00" {% if user.digest_time == '06:00' %}selected{% endif %}>6:00 AM</option>
+                <option value="07:00" {% if user.digest_time == '07:00' %}selected{% endif %}>7:00 AM</option>
+                <option value="08:00" {% if user.digest_time == '08:00' %}selected{% endif %}>8:00 AM</option>
+                <option value="12:00" {% if user.digest_time == '12:00' %}selected{% endif %}>12:00 PM</option>
+                <option value="17:00" {% if user.digest_time == '17:00' %}selected{% endif %}>5:00 PM</option>
+                <option value="18:00" {% if user.digest_time == '18:00' %}selected{% endif %}>6:00 PM</option>
+                <option value="19:00" {% if user.digest_time == '19:00' %}selected{% endif %}>7:00 PM</option>
+                <option value="20:00" {% if user.digest_time == '20:00' %}selected{% endif %}>8:00 PM</option>
+                <option value="21:00" {% if user.digest_time == '21:00' %}selected{% endif %}>9:00 PM</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="timezone">Timezone</label>
+            <select id="timezone" name="timezone">
+                <option value="America/New_York" {% if user.timezone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
+                <option value="America/Chicago" {% if user.timezone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
+                <option value="America/Denver" {% if user.timezone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
+                <option value="America/Los_Angeles" {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
+                <option value="America/Anchorage" {% if user.timezone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
+                <option value="Pacific/Honolulu" {% if user.timezone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
+            </select>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Save Preferences</button>
+    </form>
+</div>
+
+<div class="card">
+    <h2>Your Children</h2>
+    {% if children %}
+        {% for child in children %}
+        <div class="list-item">
+            <div>
+                <strong>{{ child.name }}</strong>
+                {% if child.school %}
+                    <span class="text-muted"> - {{ child.school }}</span>
+                {% endif %}
+            </div>
+            <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No children added.</p>
+    {% endif %}
+    <a href="{{ url_for('settings_children') }}" class="btn btn-primary mt-20">Manage Children</a>
+</div>
+
+<div class="card">
+    <h2>Watched Senders</h2>
+    {% if senders %}
+        {% for sender in senders %}
+        <div class="list-item">
+            <div>
+                <strong>{{ sender.sender_pattern }}</strong>
+                {% if sender.label %}
+                    <span class="badge badge-success">{{ sender.label }}</span>
+                {% endif %}
+            </div>
+            <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No watched senders added.</p>
+    {% endif %}
+    <a href="{{ url_for('settings_senders') }}" class="btn btn-primary mt-20">Manage Senders</a>
+</div>
+
+<div class="card">
+    <h2>Account</h2>
+    <p><strong>Email:</strong> {{ user.email }}</p>
+    <p><strong>Member since:</strong> {{ user.created_at }}</p>
+</div>
+{% endblock %}

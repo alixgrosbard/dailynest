@@ -1,0 +1,438 @@
+{% extends "base.html" %}
+
+{% block title %}ParentOS - Never Miss Another School Email{% endblock %}
+
+{% block container_class %}landing-hidden{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: #ffffff; }
+    .landing-hidden { display: none; }
+
+    /* Hero */
+    .hero {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 100px 20px 120px;
+        text-align: center;
+        color: white;
+        position: relative;
+        overflow: hidden;
+    }
+    .hero::after {
+        content: '';
+        position: absolute;
+        bottom: -2px;
+        left: 0;
+        right: 0;
+        height: 80px;
+        background: white;
+        clip-path: ellipse(55% 100% at 50% 100%);
+    }
+    .hero h1 {
+        font-size: 52px;
+        font-weight: 800;
+        color: white;
+        margin-bottom: 20px;
+        letter-spacing: -1px;
+        line-height: 1.1;
+    }
+    .hero p {
+        font-size: 20px;
+        max-width: 560px;
+        margin: 0 auto 40px;
+        opacity: 0.92;
+        line-height: 1.5;
+    }
+    .hero-cta {
+        display: inline-block;
+        background: white;
+        color: #667eea;
+        font-size: 18px;
+        font-weight: 700;
+        padding: 16px 40px;
+        border-radius: 50px;
+        text-decoration: none;
+        transition: transform 0.15s ease, box-shadow 0.15s ease;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.15);
+    }
+    .hero-cta:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 25px rgba(0,0,0,0.2);
+    }
+    .hero-sub {
+        margin-top: 16px;
+        font-size: 14px;
+        opacity: 0.75;
+    }
+
+    /* Sections shared */
+    .landing-section {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 80px 20px;
+    }
+    .section-label {
+        text-transform: uppercase;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        color: #667eea;
+        text-align: center;
+        margin-bottom: 12px;
+    }
+    .section-title {
+        font-size: 36px;
+        font-weight: 800;
+        text-align: center;
+        color: #1a1a2e;
+        margin-bottom: 16px;
+        letter-spacing: -0.5px;
+    }
+    .section-subtitle {
+        text-align: center;
+        color: #666;
+        font-size: 18px;
+        max-width: 600px;
+        margin: 0 auto 60px;
+        line-height: 1.5;
+    }
+
+    /* How it works */
+    .steps {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 40px;
+    }
+    .step {
+        text-align: center;
+        position: relative;
+    }
+    .step-icon {
+        width: 80px;
+        height: 80px;
+        border-radius: 20px;
+        background: linear-gradient(135deg, #667eea20, #764ba220);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 36px;
+        margin: 0 auto 20px;
+    }
+    .step-number {
+        position: absolute;
+        top: -8px;
+        left: 50%;
+        margin-left: -40px;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: #667eea;
+        color: white;
+        font-size: 14px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .step h3 {
+        font-size: 18px;
+        font-weight: 700;
+        color: #1a1a2e;
+        margin-bottom: 8px;
+    }
+    .step p {
+        color: #666;
+        font-size: 15px;
+        line-height: 1.5;
+    }
+
+    /* Features */
+    .features-bg {
+        background: #f8f9ff;
+    }
+    .features-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 32px;
+    }
+    .feature-card {
+        background: white;
+        border-radius: 16px;
+        padding: 32px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        transition: box-shadow 0.15s ease;
+    }
+    .feature-card:hover {
+        box-shadow: 0 4px 20px rgba(102, 126, 234, 0.12);
+    }
+    .feature-emoji {
+        font-size: 32px;
+        margin-bottom: 16px;
+        display: block;
+    }
+    .feature-card h3 {
+        font-size: 18px;
+        font-weight: 700;
+        color: #1a1a2e;
+        margin-bottom: 8px;
+    }
+    .feature-card p {
+        color: #666;
+        font-size: 15px;
+        line-height: 1.5;
+    }
+
+    /* Social proof */
+    .social-proof {
+        text-align: center;
+        padding: 60px 20px;
+        border-top: 1px solid #eee;
+        border-bottom: 1px solid #eee;
+    }
+    .social-proof p {
+        font-size: 18px;
+        color: #999;
+        font-weight: 600;
+    }
+    .logo-placeholder {
+        display: flex;
+        justify-content: center;
+        gap: 40px;
+        margin-top: 24px;
+        flex-wrap: wrap;
+    }
+    .logo-placeholder span {
+        display: inline-block;
+        padding: 10px 24px;
+        background: #f5f5f5;
+        border-radius: 8px;
+        color: #bbb;
+        font-size: 14px;
+        font-weight: 600;
+    }
+
+    /* Pricing */
+    .pricing-card {
+        max-width: 420px;
+        margin: 0 auto;
+        background: white;
+        border-radius: 20px;
+        padding: 48px 40px;
+        text-align: center;
+        box-shadow: 0 4px 24px rgba(102, 126, 234, 0.12);
+        border: 2px solid #667eea;
+        position: relative;
+    }
+    .pricing-badge {
+        position: absolute;
+        top: -14px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: linear-gradient(135deg, #667eea, #764ba2);
+        color: white;
+        padding: 6px 20px;
+        border-radius: 50px;
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+    }
+    .pricing-price {
+        font-size: 56px;
+        font-weight: 800;
+        color: #1a1a2e;
+        margin: 24px 0 8px;
+    }
+    .pricing-note {
+        color: #667eea;
+        font-weight: 600;
+        font-size: 16px;
+        margin-bottom: 24px;
+    }
+    .pricing-features {
+        text-align: left;
+        margin: 24px 0;
+        list-style: none;
+        padding: 0;
+    }
+    .pricing-features li {
+        padding: 8px 0;
+        color: #444;
+        font-size: 15px;
+    }
+    .pricing-features li::before {
+        content: '✓';
+        color: #667eea;
+        font-weight: 700;
+        margin-right: 10px;
+    }
+
+    /* Final CTA */
+    .final-cta {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 80px 20px;
+        text-align: center;
+        color: white;
+    }
+    .final-cta h2 {
+        font-size: 36px;
+        font-weight: 800;
+        color: white;
+        margin-bottom: 16px;
+    }
+    .final-cta p {
+        font-size: 18px;
+        opacity: 0.9;
+        margin-bottom: 32px;
+    }
+
+    /* Footer */
+    .landing-footer {
+        background: #1a1a2e;
+        color: #aaa;
+        text-align: center;
+        padding: 40px 20px;
+        font-size: 14px;
+        line-height: 1.7;
+    }
+    .landing-footer strong {
+        color: white;
+        font-size: 16px;
+    }
+    .landing-footer p {
+        max-width: 500px;
+        margin: 12px auto 0;
+    }
+
+    /* Responsive */
+    @media (max-width: 768px) {
+        .hero { padding: 70px 20px 100px; }
+        .hero h1 { font-size: 36px; }
+        .hero p { font-size: 17px; }
+        .steps { grid-template-columns: 1fr; gap: 32px; }
+        .step-number { left: 50%; margin-left: -14px; }
+        .features-grid { grid-template-columns: 1fr; }
+        .section-title { font-size: 28px; }
+        .pricing-card { padding: 40px 28px; }
+        .final-cta h2 { font-size: 28px; }
+    }
+</style>
+
+<!-- HERO -->
+<div class="hero">
+    <h1>Never miss another<br>school email</h1>
+    <p>ParentOS scans your inbox, finds what matters for your kids, and delivers one clear daily digest.</p>
+    <a href="{{ url_for('auth_login') }}" class="hero-cta">Get Started Free</a>
+    <div class="hero-sub">No credit card required. Free during beta.</div>
+</div>
+
+<!-- HOW IT WORKS -->
+<div class="landing-section">
+    <div class="section-label">How it works</div>
+    <div class="section-title">Three steps. That's it.</div>
+    <div class="section-subtitle">Set up takes under two minutes. No forms to fill out, no schools to configure.</div>
+    <div class="steps">
+        <div class="step">
+            <div class="step-number">1</div>
+            <div class="step-icon">📬</div>
+            <h3>Connect your Gmail</h3>
+            <p>Sign in with Google. We get read access to your inbox. Nothing else.</p>
+        </div>
+        <div class="step">
+            <div class="step-number">2</div>
+            <div class="step-icon">🔍</div>
+            <h3>We find kid emails</h3>
+            <p>Our AI identifies school and activity emails automatically. No setup, no sender lists to maintain.</p>
+        </div>
+        <div class="step">
+            <div class="step-number">3</div>
+            <div class="step-icon">📋</div>
+            <h3>Get your daily digest</h3>
+            <p>One email each morning with everything you need to know, organized by child.</p>
+        </div>
+    </div>
+</div>
+
+<!-- FEATURES -->
+<div class="features-bg">
+    <div class="landing-section">
+        <div class="section-label">Features</div>
+        <div class="section-title">Everything parents actually need</div>
+        <div class="section-subtitle">Built by parents who were drowning in school emails.</div>
+        <div class="features-grid">
+            <div class="feature-card">
+                <span class="feature-emoji">🤖</span>
+                <h3>AI-powered email scanning</h3>
+                <p>No setup needed. ParentOS reads your inbox and automatically identifies school and activity emails. It learns what matters and ignores the noise.</p>
+            </div>
+            <div class="feature-card">
+                <span class="feature-emoji">⏰</span>
+                <h3>Daily digest, your schedule</h3>
+                <p>Get a single, organized summary delivered at the time you choose. Morning coffee, lunch break, whenever works for you.</p>
+            </div>
+            <div class="feature-card">
+                <span class="feature-emoji">📅</span>
+                <h3>One-click calendar integration</h3>
+                <p>See a field trip or picture day? Add it to your Google Calendar in one tap. Dates and times are pre-filled.</p>
+            </div>
+            <div class="feature-card">
+                <span class="feature-emoji">👨‍👩‍👧‍👦</span>
+                <h3>Multiple recipients</h3>
+                <p>Send the digest to both parents, a nanny, grandparents, or anyone else who needs to stay in the loop.</p>
+            </div>
+            <div class="feature-card">
+                <span class="feature-emoji">🏫</span>
+                <h3>Works with any school platform</h3>
+                <p>ParentSquare, ClassDojo, Remind, Seesaw, Konstella, Brightwheel, or just plain email from teachers. We handle all of them.</p>
+            </div>
+            <div class="feature-card">
+                <span class="feature-emoji">🧒</span>
+                <h3>Organized by child</h3>
+                <p>Multiple kids? Each digest section is grouped by child so you always know who needs what.</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- SOCIAL PROOF -->
+<div class="social-proof">
+    <p>Trusted by parents at 50+ schools</p>
+    <div class="logo-placeholder">
+        <span>School logos coming soon</span>
+    </div>
+</div>
+
+<!-- PRICING -->
+<div class="landing-section">
+    <div class="section-label">Pricing</div>
+    <div class="section-title">Simple and free</div>
+    <div class="section-subtitle">One plan. No tiers, no upsells.</div>
+    <div class="pricing-card">
+        <div class="pricing-badge">Beta</div>
+        <div class="pricing-price">$0</div>
+        <div class="pricing-note">Free during beta</div>
+        <ul class="pricing-features">
+            <li>Unlimited email scanning</li>
+            <li>Daily digest delivery</li>
+            <li>Calendar integration</li>
+            <li>Multiple recipients</li>
+            <li>All school platforms supported</li>
+            <li>Per-child organization</li>
+        </ul>
+        <a href="{{ url_for('auth_login') }}" class="hero-cta" style="display: block; text-align: center;">Get Started Free</a>
+    </div>
+</div>
+
+<!-- FINAL CTA -->
+<div class="final-cta">
+    <h2>Start your free account</h2>
+    <p>Two minutes to set up. One less thing to worry about every morning.</p>
+    <a href="{{ url_for('auth_login') }}" class="hero-cta">Get Started Free</a>
+</div>
+
+<!-- FOOTER -->
+<div class="landing-footer">
+    <strong>ParentOS</strong>
+    <p>We only read your email to find kid-related content. We never store or share your data.</p>
+</div>
+{% endblock %}

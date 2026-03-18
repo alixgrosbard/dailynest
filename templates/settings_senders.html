@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Manage Watched Senders - ParentOS{% endblock %}
+
+{% block content %}
+<h1>Manage Watched Senders</h1>
+
+<div class="card">
+    <h2>Watched Senders</h2>
+    {% if senders %}
+        {% for sender in senders %}
+        <div class="list-item">
+            <div>
+                <strong>{{ sender.sender_pattern }}</strong>
+                {% if sender.label %}
+                    <span class="badge badge-success">{{ sender.label }}</span>
+                {% endif %}
+            </div>
+            <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No watched senders added yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Add a Sender</h2>
+    <form action="{{ url_for('settings_senders') }}" method="POST">
+        <div class="form-group">
+            <label for="sender_pattern">Email Address or Domain *</label>
+            <input type="text" id="sender_pattern" name="sender_pattern" required
+                   placeholder="e.g., teacher@school.edu or @schooldistrict.org">
+            <small class="text-muted">
+                Enter a full email address or use @domain.com to match all emails from that domain.
+            </small>
+        </div>
+
+        <div class="form-group">
+            <label for="label">Label (optional)</label>
+            <input type="text" id="label" name="label" placeholder="e.g., School, Soccer, Piano">
+        </div>
+
+        <button type="submit" class="btn btn-primary">Add Sender</button>
+    </form>
+</div>
+
+<a href="{{ url_for('settings') }}" class="btn">Back to Settings</a>
+{% endblock %}

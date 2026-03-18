@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block title %}Welcome to ParentOS{% endblock %}
+
+{% block content %}
+<div class="text-center" style="padding: 40px 0;">
+    <h1>Welcome to ParentOS!</h1>
+    <p class="text-muted mb-20">Let's set up your account in 5 quick steps.</p>
+</div>
+
+<div class="card">
+    <h2>Step 1: Add Your Children</h2>
+    <p class="text-muted mb-20">
+        Tell us about your kids so we can identify which emails and events are relevant to each child.
+    </p>
+    <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Get Started</a>
+</div>
+{% endblock %}

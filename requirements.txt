@@ -1,0 +1,39 @@
+# ParentOS Dependencies
+
+# Google APIs
+google-api-python-client==2.111.0
+google-auth-httplib2==0.2.0
+google-auth-oauthlib==1.2.0
+
+# Claude API
+anthropic==0.39.0
+
+# Web framework
+flask==3.0.0
+
+# Scheduling
+apscheduler==3.10.4
+
+# Configuration
+pyyaml==6.0.1
+
+# Date/time handling
+python-dateutil==2.8.2
+pytz==2024.1
+
+# HTML parsing (for email content)
+beautifulsoup4==4.12.2
+html2text==2024.2.26
+
+# Database (for tracking processed emails)
+# Using SQLite (built-in), no extra package needed
+
+# Environment variables (optional, for production)
+python-dotenv==1.0.0
+
+# Token encryption (for multi-user OAuth tokens)
+cryptography==42.0.0
+
+# Testing
+pytest==8.1.1
+gunicorn==23.0.0

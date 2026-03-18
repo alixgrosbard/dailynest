@@ -1,0 +1,31 @@
+# Credentials (sensitive - these go in env vars on server)
+credentials/
+token.json
+credentials.json
+
+# Database and logs
+data/
+*.db
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test outputs
+digest_preview.html

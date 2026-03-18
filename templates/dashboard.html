@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - ParentOS{% endblock %}
+
+{% block content %}
+<style>
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 16px;
+        margin-bottom: 24px;
+    }
+    .stat-card {
+        background: white;
+        border-radius: 10px;
+        padding: 20px;
+        text-align: center;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        border-top: 3px solid #667eea;
+    }
+    .stat-card .stat-number {
+        font-size: 32px;
+        font-weight: 700;
+        color: #667eea;
+        display: block;
+    }
+    .stat-card .stat-label {
+        font-size: 13px;
+        color: #666;
+        margin-top: 4px;
+    }
+    .card h2 {
+        color: #667eea;
+    }
+    .btn-accent {
+        background: #667eea;
+        color: white;
+    }
+    .btn-accent:hover {
+        background: #5a6fd6;
+    }
+    .btn-pause {
+        background: #f0f0f0;
+        color: #333;
+        border: 1px solid #ddd;
+    }
+    .btn-pause:hover {
+        background: #e0e0e0;
+    }
+    .digest-link {
+        text-decoration: none;
+        color: inherit;
+        display: block;
+        padding: 15px;
+        border-bottom: 1px solid #eee;
+        transition: background 0.15s;
+    }
+    .digest-link:hover {
+        background: #f8f8ff;
+    }
+    .digest-link:last-child {
+        border-bottom: none;
+    }
+    .status-badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 12px;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .status-active {
+        background: #d4edda;
+        color: #155724;
+    }
+    .status-paused {
+        background: #fff3cd;
+        color: #856404;
+    }
+</style>
+
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+    <h1 style="margin-bottom: 0;">Dashboard</h1>
+    <span class="status-badge {{ 'status-active' if user.is_active else 'status-paused' }}">
+        {{ 'Active' if user.is_active else 'Paused' }}
+    </span>
+</div>
+
+<div class="stats-grid">
+    <div class="stat-card">
+        <span class="stat-number">{{ stats.emails_processed }}</span>
+        <span class="stat-label">Emails Processed</span>
+    </div>
+    <div class="stat-card">
+        <span class="stat-number">{{ stats.events_found }}</span>
+        <span class="stat-label">Events Found</span>
+    </div>
+    <div class="stat-card">
+        <span class="stat-number">{{ stats.digests_sent }}</span>
+        <span class="stat-label">Digests Sent</span>
+    </div>
+    <div class="stat-card">
+        <span class="stat-number">{{ stats.recipients_count }}</span>
+        <span class="stat-label">Recipients</span>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Welcome, {{ user.display_name or user.email }}</h2>
+    <p class="text-muted">
+        Your {{ user.digest_frequency or 'daily' }} digest is scheduled for <strong>{{ user.digest_time }}</strong>
+        ({{ user.timezone }})
+    </p>
+</div>
+
+<div class="card">
+    <h2>Your Children</h2>
+    {% if children %}
+        {% for child in children %}
+        <div class="list-item">
+            <div>
+                <strong>{{ child.name }}</strong>
+                {% if child.school %}
+                    <span class="text-muted"> - {{ child.school }}</span>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No children added yet.</p>
+    {% endif %}
+    <a href="{{ url_for('settings_children') }}" class="btn btn-accent mt-20">Manage Children</a>
+</div>
+
+<div class="card">
+    <h2>Watched Senders</h2>
+    {% if senders %}
+        {% for sender in senders %}
+        <div class="list-item">
+            <div>
+                <strong>{{ sender.sender_pattern }}</strong>
+                {% if sender.label %}
+                    <span class="badge badge-success">{{ sender.label }}</span>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No watched senders added yet.</p>
+    {% endif %}
+    <a href="{{ url_for('settings_senders') }}" class="btn btn-accent mt-20">Manage Senders</a>
+</div>
+
+<div class="card">
+    <h2>Recent Digests</h2>
+    {% if digests %}
+        {% for digest in digests %}
+        <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="digest-link">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                    <strong>{{ digest.sent_at }}</strong>
+                    <span class="text-muted">
+                        - {{ digest.email_count }} emails, {{ digest.items_extracted }} items
+                    </span>
+                </div>
+                <span style="color: #667eea; font-size: 14px;">View</span>
+            </div>
+        </a>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No digests sent yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Actions</h2>
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <form action="{{ url_for('trigger_digest') }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-accent">Send Test Digest Now</button>
+        </form>
+        <form action="{{ url_for('settings_pause') }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-pause">
+                {{ 'Resume Digests' if not user.is_active else 'Pause Digests' }}
+            </button>
+        </form>
+    </div>
+</div>
+{% endblock %}
