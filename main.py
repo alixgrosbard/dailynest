@@ -28,8 +28,6 @@ from claude_parser import ClaudeParser
 from calendar_client import CalendarClient
 from digest_sender import DigestSender
 from smart_scanner import SmartScanner
-from token_manager import TokenManager
-from user_config import get_user_config, get_user_children_for_parser
 
 
 def load_config():
@@ -189,131 +187,6 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
     return parsed_data
 
 
-def run_digest_for_user(user_id: str, credentials=None):
-    """
-    Run the digest workflow for a specific user (multi-user mode).
-
-    Args:
-        user_id: The user's ID
-        credentials: Optional pre-fetched OAuth credentials
-    """
-    print(f"\n{'='*50}")
-    print(f"ParentOS Digest for User {user_id}")
-    print(f"{'='*50}\n")
-
-    db = Database()
-    token_manager = TokenManager(db)
-
-    # Get user credentials
-    if credentials is None:
-        credentials = token_manager.get_credentials(user_id)
-        if not credentials:
-            print(f"Error: No valid credentials for user {user_id}")
-            return None
-
-    # Get user configuration from database
-    user_config = get_user_config(db, user_id)
-    user_email = user_config['user_email']
-    children = user_config['children']
-
-    print(f"Running digest for: {user_email}")
-    print(f"Children: {', '.join(c['name'] for c in children)}")
-
-    # Initialize Gmail client with user's credentials
-    gmail_client = GmailClient(credentials=credentials)
-
-    # Smart scan for emails
-    print("🧠 Scanning emails with AI...")
-    scanner = SmartScanner(
-        gmail_client=gmail_client,
-        children=children,
-        model='claude-sonnet-4-20250514'
-    )
-    emails = scanner.scan(hours_back=user_config.get('scan_hours', 24))
-
-    print(f"Found {len(emails)} matching emails")
-
-    # Filter already-processed emails
-    new_emails = []
-    for email in emails:
-        if not db.is_email_processed(email['id'], user_id):
-            new_emails.append(email)
-        else:
-            print(f"  Skipping: {email.get('subject', 'No subject')[:50]}")
-
-    print(f"{len(new_emails)} new emails to process")
-
-    if not new_emails:
-        parsed_data = {
-            'events': [],
-            'action_items': [],
-            'schedule_changes': [],
-            'items_to_bring': [],
-            'summary': 'No new school emails in the past 24 hours. Enjoy the quiet!'
-        }
-    else:
-        # Parse with Claude
-        print("\nParsing with Claude...")
-        parser = ClaudeParser(
-            model='claude-sonnet-4-20250514',
-            children=children
-        )
-        parsed_data = parser.parse_emails(new_emails)
-
-        print(f"\nExtracted:")
-        print(f"  - {len(parsed_data.get('events', []))} events")
-        print(f"  - {len(parsed_data.get('action_items', []))} action items")
-        print(f"  - {len(parsed_data.get('schedule_changes', []))} schedule changes")
-        print(f"  - {len(parsed_data.get('items_to_bring', []))} items to bring")
-
-    # Mark emails as processed (with user_id)
-    for email in new_emails:
-        db.mark_email_processed(
-            email['id'],
-            email.get('subject', ''),
-            email.get('sender', ''),
-            user_id=user_id
-        )
-
-    # Send digest email
-    print("\nPreparing digest email...")
-    base_url = user_config.get('web_server', {}).get('base_url', 'http://localhost:5050')
-
-    sender = DigestSender(
-        gmail_client,
-        base_url,
-        db,
-        user_id=user_id  # Pass user_id for multi-user support
-    )
-
-    sender.generate_and_send(
-        user_email,
-        parsed_data,
-        len(new_emails) if new_emails else len(emails)
-    )
-
-    # Cleanup old records for this user
-    db.cleanup_old_records(days=30, user_id=user_id)
-
-    # Log digest in history
-    db.log_digest(
-        email_count=len(new_emails) if new_emails else len(emails),
-        items_extracted=sum([
-            len(parsed_data.get('events', [])),
-            len(parsed_data.get('action_items', [])),
-            len(parsed_data.get('schedule_changes', [])),
-            len(parsed_data.get('items_to_bring', []))
-        ]),
-        content=parsed_data.get('summary', ''),
-        user_id=user_id
-    )
-
-    print(f"\nDigest sent to {user_email}")
-    print(f"{'='*50}\n")
-
-    return parsed_data
-
-
 def run_scheduler(config: dict):
     """Run the scheduler to send digests at the configured time."""
     digest_config = config.get('digest', {})
@@ -366,30 +239,6 @@ def run_server_with_scheduler(config: dict):
         print("\nShutdown complete.")
 
 
-def run_multi_user_server():
-    """Run multi-user web server and scheduler together."""
-    from scheduler import start_multi_user_scheduler
-    from web_server import run_server as start_flask
-
-    # Start multi-user scheduler
-    scheduler = start_multi_user_scheduler()
-
-    # Load system config for web server settings
-    config = load_config()
-    web_config = config.get('web_server', {})
-
-    # Run web server in main thread
-    try:
-        start_flask(
-            host=web_config.get('host', '0.0.0.0'),
-            port=web_config.get('port', 5050),
-            debug=False
-        )
-    except KeyboardInterrupt:
-        scheduler.stop()
-        print("\nShutdown complete.")
-
-
 def main():
     parser = argparse.ArgumentParser(
         description='ParentOS - Your Family Command Center',
@@ -429,29 +278,8 @@ Examples:
         action='store_true',
         help='Disable smart mode (use whitelist filtering instead of AI detection)'
     )
-    parser.add_argument(
-        '--multi-user',
-        action='store_true',
-        help='Run in multi-user mode with web server and scheduler'
-    )
-    parser.add_argument(
-        '--user',
-        type=str,
-        help='Run digest for a specific user ID'
-    )
 
     args = parser.parse_args()
-
-    # Multi-user mode doesn't require config validation
-    if args.multi_user:
-        run_multi_user_server()
-        return
-
-    # Single user digest for specific user
-    if args.user:
-        run_digest_for_user(args.user)
-        return
-
     config = load_config()
 
     # Validate config

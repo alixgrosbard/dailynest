@@ -30,27 +30,14 @@ SCOPES = [
 
 
 class GmailClient:
-    def __init__(self, credentials: Credentials = None, credentials_dir: str = None):
-        """
-        Initialize Gmail client.
-
-        Args:
-            credentials: Pre-existing OAuth credentials (for multi-user mode)
-            credentials_dir: Directory for credentials files (for single-user mode)
-        """
-        self.creds = credentials
+    def __init__(self, credentials_dir: str = None):
+        if credentials_dir is None:
+            credentials_dir = Path(__file__).parent / "credentials"
+        self.credentials_dir = Path(credentials_dir)
+        self.credentials_dir.mkdir(parents=True, exist_ok=True)
+        self.creds = None
         self.service = None
-
-        if self.creds:
-            # Multi-user mode: use provided credentials directly
-            self.service = build('gmail', 'v1', credentials=self.creds)
-        else:
-            # Legacy single-user mode: load from file
-            if credentials_dir is None:
-                credentials_dir = Path(__file__).parent / "credentials"
-            self.credentials_dir = Path(credentials_dir)
-            self.credentials_dir.mkdir(parents=True, exist_ok=True)
-            self._authenticate()
+        self._authenticate()
 
     def _authenticate(self):
         """Authenticate with Gmail API using OAuth2."""
