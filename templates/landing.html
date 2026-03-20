@@ -26,14 +26,14 @@
     }
     .hero p {
         font-size: 19px;
-        color: #555;
+        color: #374151;
         max-width: 520px;
         margin: 0 auto 40px;
         line-height: 1.6;
     }
     .cta-primary {
         display: inline-block;
-        background: #111;
+        background: #0D7C66;
         color: #fff;
         font-size: 16px;
         font-weight: 600;
@@ -43,18 +43,18 @@
         transition: background 0.15s ease;
     }
     .cta-primary:hover {
-        background: #333;
+        background: #0A6352;
     }
     .hero-note {
         margin-top: 16px;
         font-size: 13px;
-        color: #999;
+        color: #6b7280;
     }
 
     /* Divider */
     .divider {
         border: none;
-        border-top: 1px solid #eee;
+        border-top: 1px solid #e5e5e3;
         max-width: 960px;
         margin: 0 auto;
     }
@@ -70,7 +70,7 @@
         font-size: 12px;
         font-weight: 600;
         letter-spacing: 1.5px;
-        color: #999;
+        color: #0D7C66;
         margin-bottom: 12px;
     }
     .section-label-center { text-align: center; }
@@ -84,7 +84,7 @@
     }
     .section-title-center { text-align: center; }
     .section-subtitle {
-        color: #666;
+        color: #374151;
         font-size: 17px;
         max-width: 540px;
         line-height: 1.5;
@@ -105,7 +105,7 @@
     .step-num {
         font-size: 13px;
         font-weight: 700;
-        color: #999;
+        color: #6b7280;
         letter-spacing: 0.5px;
         margin-bottom: 12px;
     }
@@ -116,16 +116,16 @@
         margin-bottom: 8px;
     }
     .step p {
-        color: #666;
+        color: #374151;
         font-size: 15px;
         line-height: 1.55;
     }
 
     /* Features */
     .features-bg {
-        background: #fafafa;
-        border-top: 1px solid #eee;
-        border-bottom: 1px solid #eee;
+        background: #F7F7F5;
+        border-top: 1px solid #e5e5e3;
+        border-bottom: 1px solid #e5e5e3;
     }
     .features-grid {
         display: grid;
@@ -135,7 +135,7 @@
     .feature-card {
         padding: 28px;
         border-radius: 10px;
-        border: 1px solid #eee;
+        border: 1px solid #e5e5e3;
         background: #fff;
     }
     .feature-card h3 {
@@ -145,7 +145,7 @@
         margin-bottom: 6px;
     }
     .feature-card p {
-        color: #666;
+        color: #374151;
         font-size: 14px;
         line-height: 1.55;
     }
@@ -161,11 +161,11 @@
     .platform-tag {
         font-size: 13px;
         font-weight: 500;
-        color: #666;
+        color: #374151;
         background: #f5f5f5;
         padding: 6px 16px;
         border-radius: 6px;
-        border: 1px solid #eee;
+        border: 1px solid #e5e5e3;
     }
 
     /* Pricing */
@@ -176,7 +176,7 @@
         max-width: 640px;
         margin: 0 auto;
         padding: 40px;
-        border: 1px solid #eee;
+        border: 1px solid #e5e5e3;
         border-radius: 12px;
     }
     .pricing-left {}
@@ -200,33 +200,50 @@
     }
     .pricing-period {
         font-size: 13px;
-        color: #999;
+        color: #6b7280;
     }
 
     /* Bottom CTA */
     .bottom-cta {
         text-align: center;
-        padding: 80px 20px 100px;
-        max-width: 540px;
-        margin: 0 auto;
+        padding: 80px 20px;
+        background: #0D7C66;
     }
     .bottom-cta h2 {
         font-size: 28px;
         font-weight: 700;
-        color: #111;
+        color: #fff;
         margin-bottom: 12px;
         letter-spacing: -0.3px;
     }
     .bottom-cta p {
-        color: #666;
+        color: rgba(255,255,255,0.85);
         font-size: 16px;
         margin-bottom: 32px;
         line-height: 1.5;
+        max-width: 540px;
+        margin-left: auto;
+        margin-right: auto;
+        margin-bottom: 32px;
+    }
+    .cta-inv {
+        display: inline-block;
+        background: #fff;
+        color: #0D7C66;
+        font-size: 16px;
+        font-weight: 600;
+        padding: 14px 32px;
+        border-radius: 8px;
+        text-decoration: none;
+        transition: background 0.15s ease;
+    }
+    .cta-inv:hover {
+        background: #f0fdfa;
     }
 
     /* Footer */
     .landing-footer {
-        border-top: 1px solid #eee;
+        border-top: 1px solid #e5e5e3;
         padding: 40px 20px;
         text-align: center;
         font-size: 13px;
@@ -259,8 +276,8 @@
 
 <!-- HERO -->
 <div class="hero">
-    <h1>Never miss another school email</h1>
-    <p>ParentOS scans your inbox, pulls out what matters for your kids, and sends you one clear digest every day.</p>
+    <h1>One daily email. Every update.</h1>
+    <p>School, sports, doctors, forms. We read them all so you don't have to.</p>
     <a href="{{ url_for('auth_login') }}" class="cta-primary">Get started free</a>
     <div class="hero-note">No credit card required</div>
 </div>
@@ -357,7 +374,7 @@
 <div class="bottom-cta">
     <h2>One less thing to worry about</h2>
     <p>Set up takes two minutes. After that, your inbox handles itself.</p>
-    <a href="{{ url_for('auth_login') }}" class="cta-primary">Get started free</a>
+    <a href="{{ url_for('auth_login') }}" class="cta-inv">Get started free</a>
 </div>
 
 <!-- FOOTER -->

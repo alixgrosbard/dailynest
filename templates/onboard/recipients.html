@@ -3,17 +3,17 @@
 {% block title %}Digest Recipients - ParentOS{% endblock %}
 
 {% block content %}
-<div class="text-center" style="padding: 20px 0;">
-    <h1>Step 4 of 5: Who should receive the digest?</h1>
-    <p class="text-muted">Your digest will be sent to you automatically. Add other people who should get a copy.</p>
+<div class="page-header" style="padding-top: 20px;">
+    <div class="step-indicator">Step 4 of 5</div>
+    <h1>Who should receive the digest?</h1>
+    <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
 </div>
 
 <div class="card">
-    <h2>Recipients</h2>
     <div class="list-item">
         <div>
             <strong>{{ session.email }}</strong>
-            <span class="badge badge-success">You</span>
+            <span class="badge badge-teal">You</span>
         </div>
     </div>
     {% for recipient in recipients %}
@@ -24,21 +24,21 @@
                 <span class="text-muted"> ({{ recipient.name }})</span>
             {% endif %}
             {% if recipient.relationship %}
-                <span class="badge badge-success">{{ recipient.relationship }}</span>
+                <span class="badge badge-teal">{{ recipient.relationship }}</span>
             {% endif %}
         </div>
         <form action="{{ url_for('delete_recipient', recipient_id=recipient.id) }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+            <button type="submit" class="btn btn-danger">Remove</button>
         </form>
     </div>
     {% endfor %}
 </div>
 
 <div class="card">
-    <h2>Add a Recipient</h2>
+    <h3>Add a recipient</h3>
     <form action="{{ url_for('onboard_recipients') }}" method="POST">
         <div class="form-group">
-            <label for="email">Email Address *</label>
+            <label for="email">Email address</label>
             <input type="email" id="email" name="email" required placeholder="e.g., coparent@email.com">
         </div>
 
@@ -58,12 +58,12 @@
             </select>
         </div>
 
-        <button type="submit" class="btn btn-primary">Add Recipient</button>
+        <button type="submit" class="btn btn-secondary">Add recipient</button>
     </form>
 </div>
 
-<div class="card">
-    <a href="{{ url_for('onboard_senders') }}" class="btn" style="margin-right: 10px;">Back</a>
-    <a href="{{ url_for('onboard_schedule') }}" class="btn btn-success">Continue to Step 5</a>
+<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
+    <a href="{{ url_for('onboard_senders') }}" class="btn btn-secondary">Back</a>
+    <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue</a>
 </div>
 {% endblock %}

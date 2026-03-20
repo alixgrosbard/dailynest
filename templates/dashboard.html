@@ -15,72 +15,39 @@
         border-radius: 10px;
         padding: 20px;
         text-align: center;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-        border-top: 3px solid #667eea;
+        border: 1px solid #e5e5e3;
+        border-top: 3px solid #0D7C66;
     }
     .stat-card .stat-number {
         font-size: 32px;
         font-weight: 700;
-        color: #667eea;
+        color: #0D7C66;
         display: block;
     }
     .stat-card .stat-label {
         font-size: 13px;
-        color: #666;
+        color: #6b7280;
         margin-top: 4px;
-    }
-    .card h2 {
-        color: #667eea;
-    }
-    .btn-accent {
-        background: #667eea;
-        color: white;
-    }
-    .btn-accent:hover {
-        background: #5a6fd6;
-    }
-    .btn-pause {
-        background: #f0f0f0;
-        color: #333;
-        border: 1px solid #ddd;
-    }
-    .btn-pause:hover {
-        background: #e0e0e0;
     }
     .digest-link {
         text-decoration: none;
         color: inherit;
         display: block;
-        padding: 15px;
-        border-bottom: 1px solid #eee;
+        padding: 14px 0;
+        border-bottom: 1px solid #f3f4f6;
         transition: background 0.15s;
     }
     .digest-link:hover {
-        background: #f8f8ff;
+        background: #f0fdfa;
     }
     .digest-link:last-child {
         border-bottom: none;
     }
-    .status-badge {
-        display: inline-block;
-        padding: 3px 10px;
-        border-radius: 12px;
-        font-size: 12px;
-        font-weight: 600;
-    }
-    .status-active {
-        background: #d4edda;
-        color: #155724;
-    }
-    .status-paused {
-        background: #fff3cd;
-        color: #856404;
-    }
 </style>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-top: 8px;">
     <h1 style="margin-bottom: 0;">Dashboard</h1>
-    <span class="status-badge {{ 'status-active' if user.is_active else 'status-paused' }}">
+    <span class="badge {{ 'badge-success' if user.is_active else 'badge-warning' }}">
         {{ 'Active' if user.is_active else 'Paused' }}
     </span>
 </div>
@@ -128,7 +95,7 @@
     {% else %}
         <p class="text-muted">No children added yet.</p>
     {% endif %}
-    <a href="{{ url_for('settings_children') }}" class="btn btn-accent mt-20">Manage Children</a>
+    <a href="{{ url_for('settings_children') }}" class="btn btn-primary mt-20">Manage Children</a>
 </div>
 
 <div class="card">
@@ -139,7 +106,7 @@
             <div>
                 <strong>{{ sender.sender_pattern }}</strong>
                 {% if sender.label %}
-                    <span class="badge badge-success">{{ sender.label }}</span>
+                    <span class="badge badge-teal">{{ sender.label }}</span>
                 {% endif %}
             </div>
         </div>
@@ -147,7 +114,7 @@
     {% else %}
         <p class="text-muted">No watched senders added yet.</p>
     {% endif %}
-    <a href="{{ url_for('settings_senders') }}" class="btn btn-accent mt-20">Manage Senders</a>
+    <a href="{{ url_for('settings_senders') }}" class="btn btn-primary mt-20">Manage Senders</a>
 </div>
 
 <div class="card">
@@ -162,7 +129,7 @@
                         - {{ digest.email_count }} emails, {{ digest.items_extracted }} items
                     </span>
                 </div>
-                <span style="color: #667eea; font-size: 14px;">View</span>
+                <span style="color: #0D7C66; font-size: 14px;">View</span>
             </div>
         </a>
         {% endfor %}
@@ -175,10 +142,10 @@
     <h2>Actions</h2>
     <div style="display: flex; gap: 10px; flex-wrap: wrap;">
         <form action="{{ url_for('trigger_digest') }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-accent">Send Test Digest Now</button>
+            <button type="submit" class="btn btn-primary">Send Test Digest Now</button>
         </form>
         <form action="{{ url_for('settings_pause') }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-pause">
+            <button type="submit" class="btn btn-secondary">
                 {{ 'Resume Digests' if not user.is_active else 'Pause Digests' }}
             </button>
         </form>

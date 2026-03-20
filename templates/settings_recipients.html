@@ -3,14 +3,16 @@
 {% block title %}Manage Recipients - ParentOS{% endblock %}
 
 {% block content %}
-<h1>Manage Digest Recipients</h1>
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Manage digest recipients</h1>
+    <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
+</div>
 
 <div class="card">
-    <h2>Current Recipients</h2>
     <div class="list-item">
         <div>
             <strong>{{ session.email }}</strong>
-            <span class="badge badge-success">You</span>
+            <span class="badge badge-teal">You</span>
         </div>
     </div>
     {% if recipients %}
@@ -22,11 +24,11 @@
                     <span class="text-muted"> ({{ recipient.name }})</span>
                 {% endif %}
                 {% if recipient.relationship %}
-                    <span class="badge badge-success">{{ recipient.relationship }}</span>
+                    <span class="badge badge-teal">{{ recipient.relationship }}</span>
                 {% endif %}
             </div>
             <form action="{{ url_for('delete_recipient', recipient_id=recipient.id) }}" method="POST" style="display: inline;">
-                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
+                <button type="submit" class="btn btn-danger">Remove</button>
             </form>
         </div>
         {% endfor %}
@@ -34,10 +36,10 @@
 </div>
 
 <div class="card">
-    <h2>Add a Recipient</h2>
+    <h3>Add a recipient</h3>
     <form action="{{ url_for('settings_recipients') }}" method="POST">
         <div class="form-group">
-            <label for="email">Email Address *</label>
+            <label for="email">Email address</label>
             <input type="email" id="email" name="email" required placeholder="e.g., coparent@email.com">
         </div>
 
@@ -57,9 +59,9 @@
             </select>
         </div>
 
-        <button type="submit" class="btn btn-primary">Add Recipient</button>
+        <button type="submit" class="btn btn-secondary">Add recipient</button>
     </form>
 </div>
 
-<a href="{{ url_for('settings') }}" class="btn">Back to Settings</a>
+<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
 {% endblock %}

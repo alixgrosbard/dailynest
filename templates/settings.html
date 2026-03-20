@@ -3,7 +3,9 @@
 {% block title %}Settings - ParentOS{% endblock %}
 
 {% block content %}
-<h1>Settings</h1>
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Settings</h1>
+</div>
 
 <div class="card">
     <h2>Digest Preferences</h2>
@@ -50,9 +52,6 @@
                     <span class="text-muted"> - {{ child.school }}</span>
                 {% endif %}
             </div>
-            <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
-                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
-            </form>
         </div>
         {% endfor %}
     {% else %}
@@ -69,12 +68,9 @@
             <div>
                 <strong>{{ sender.sender_pattern }}</strong>
                 {% if sender.label %}
-                    <span class="badge badge-success">{{ sender.label }}</span>
+                    <span class="badge badge-teal">{{ sender.label }}</span>
                 {% endif %}
             </div>
-            <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
-                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
-            </form>
         </div>
         {% endfor %}
     {% else %}

@@ -3,37 +3,63 @@
 {% block title %}Manage Watched Senders - ParentOS{% endblock %}
 
 {% block content %}
-<h1>Manage Watched Senders</h1>
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Manage watched senders</h1>
+    <p>Add email addresses or domains to watch for school-related emails.</p>
+</div>
+
+{% if senders %}
+<div class="card">
+    {% for sender in senders %}
+    <div class="list-item">
+        <div>
+            <strong>{{ sender.sender_pattern }}</strong>
+            {% if sender.label %}
+                <span class="badge badge-teal">{{ sender.label }}</span>
+            {% endif %}
+        </div>
+        <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-danger">Remove</button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
 
 <div class="card">
-    <h2>Watched Senders</h2>
-    {% if senders %}
-        {% for sender in senders %}
-        <div class="list-item">
-            <div>
-                <strong>{{ sender.sender_pattern }}</strong>
-                {% if sender.label %}
-                    <span class="badge badge-success">{{ sender.label }}</span>
-                {% endif %}
-            </div>
-            <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
-                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
-            </form>
-        </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No watched senders added yet.</p>
-    {% endif %}
+    <h3>Quick add common senders</h3>
+    <div class="quick-add">
+        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
+            <input type="hidden" name="sender_pattern" value="@parentsquare.com">
+            <input type="hidden" name="label" value="ParentSquare">
+            <button type="submit" class="btn-quick">@parentsquare.com</button>
+        </form>
+        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
+            <input type="hidden" name="sender_pattern" value="@remind.com">
+            <input type="hidden" name="label" value="Remind">
+            <button type="submit" class="btn-quick">@remind.com</button>
+        </form>
+        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
+            <input type="hidden" name="sender_pattern" value="@classdojo.com">
+            <input type="hidden" name="label" value="ClassDojo">
+            <button type="submit" class="btn-quick">@classdojo.com</button>
+        </form>
+        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
+            <input type="hidden" name="sender_pattern" value="@seesaw.me">
+            <input type="hidden" name="label" value="Seesaw">
+            <button type="submit" class="btn-quick">@seesaw.me</button>
+        </form>
+    </div>
 </div>
 
 <div class="card">
-    <h2>Add a Sender</h2>
+    <h3>Add a sender</h3>
     <form action="{{ url_for('settings_senders') }}" method="POST">
         <div class="form-group">
-            <label for="sender_pattern">Email Address or Domain *</label>
+            <label for="sender_pattern">Email address or domain</label>
             <input type="text" id="sender_pattern" name="sender_pattern" required
                    placeholder="e.g., teacher@school.edu or @schooldistrict.org">
-            <small class="text-muted">
+            <small class="text-muted" style="font-size: 13px;">
                 Enter a full email address or use @domain.com to match all emails from that domain.
             </small>
         </div>
@@ -43,9 +69,9 @@
             <input type="text" id="label" name="label" placeholder="e.g., School, Soccer, Piano">
         </div>
 
-        <button type="submit" class="btn btn-primary">Add Sender</button>
+        <button type="submit" class="btn btn-secondary">Add sender</button>
     </form>
 </div>
 
-<a href="{{ url_for('settings') }}" class="btn">Back to Settings</a>
+<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
 {% endblock %}

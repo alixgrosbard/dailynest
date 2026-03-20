@@ -3,66 +3,67 @@
 {% block title %}Content Categories - ParentOS{% endblock %}
 
 {% block content %}
-<div class="text-center" style="padding: 20px 0;">
-    <h1>Step 2 of 5: What types of emails should we watch for?</h1>
-    <p class="text-muted">Select the categories of emails you want ParentOS to scan and include in your digest.</p>
+<div class="page-header" style="padding-top: 20px;">
+    <div class="step-indicator">Step 2 of 5</div>
+    <h1>What types of emails should we watch for?</h1>
+    <p>Select the categories of emails you want ParentOS to scan and include in your digest.</p>
 </div>
 
 <div class="card">
     <form action="{{ url_for('onboard_categories') }}" method="POST">
-        <div style="margin-bottom: 20px;">
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="school" checked style="width: auto; margin-top: 4px;">
+        <div class="checkbox-group">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="school" checked>
                 <div>
-                    <strong>School</strong>
-                    <div class="text-muted" style="font-size: 14px;">Newsletters, report cards, teacher emails, school events</div>
+                    <div class="checkbox-label">School</div>
+                    <div class="checkbox-desc">Newsletters, report cards, teacher emails, school events</div>
                 </div>
             </label>
 
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="sports_activities" checked style="width: auto; margin-top: 4px;">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="sports_activities" checked>
                 <div>
-                    <strong>Sports &amp; Activities</strong>
-                    <div class="text-muted" style="font-size: 14px;">Practice schedules, game notifications, recitals</div>
+                    <div class="checkbox-label">Sports &amp; Activities</div>
+                    <div class="checkbox-desc">Practice schedules, game notifications, recitals</div>
                 </div>
             </label>
 
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="medical" checked style="width: auto; margin-top: 4px;">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="medical" checked>
                 <div>
-                    <strong>Medical</strong>
-                    <div class="text-muted" style="font-size: 14px;">Pediatrician, dentist, therapy appointments</div>
+                    <div class="checkbox-label">Medical</div>
+                    <div class="checkbox-desc">Pediatrician, dentist, therapy appointments</div>
                 </div>
             </label>
 
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="camps_programs" checked style="width: auto; margin-top: 4px;">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="camps_programs" checked>
                 <div>
-                    <strong>Camps &amp; Programs</strong>
-                    <div class="text-muted" style="font-size: 14px;">Summer camps, after-school programs, enrichment</div>
+                    <div class="checkbox-label">Camps &amp; Programs</div>
+                    <div class="checkbox-desc">Summer camps, after-school programs, enrichment</div>
                 </div>
             </label>
 
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="social" checked style="width: auto; margin-top: 4px;">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="social" checked>
                 <div>
-                    <strong>Social</strong>
-                    <div class="text-muted" style="font-size: 14px;">Birthday party invites, playdate requests</div>
+                    <div class="checkbox-label">Social</div>
+                    <div class="checkbox-desc">Birthday party invites, playdate requests</div>
                 </div>
             </label>
 
-            <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; cursor: pointer;">
-                <input type="checkbox" name="categories" value="childcare" checked style="width: auto; margin-top: 4px;">
+            <label class="checkbox-item">
+                <input type="checkbox" name="categories" value="childcare" checked>
                 <div>
-                    <strong>Childcare</strong>
-                    <div class="text-muted" style="font-size: 14px;">Daycare, nanny, babysitter communications</div>
+                    <div class="checkbox-label">Childcare</div>
+                    <div class="checkbox-desc">Daycare, nanny, babysitter communications</div>
                 </div>
             </label>
         </div>
 
-        <div style="margin-top: 30px;">
-            <a href="{{ url_for('onboard_children') }}" class="btn" style="margin-right: 10px;">Back</a>
-            <button type="submit" class="btn btn-success">Continue to Step 3</button>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
+            <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
+            <button type="submit" class="btn btn-primary">Continue</button>
         </div>
     </form>
 </div>

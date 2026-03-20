@@ -3,50 +3,46 @@
 {% block title %}Manage Children - ParentOS{% endblock %}
 
 {% block content %}
-<h1>Manage Children</h1>
-
-<div class="card">
-    <h2>Your Children</h2>
-    {% if children %}
-        {% for child in children %}
-        <div class="list-item">
-            <div>
-                <strong>{{ child.name }}</strong>
-                {% if child.school %}
-                    <span class="text-muted"> - {{ child.school }}</span>
-                {% endif %}
-            </div>
-            <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
-                <button type="submit" class="btn btn-danger" style="padding: 5px 10px; font-size: 14px;">Remove</button>
-            </form>
-        </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No children added yet.</p>
-    {% endif %}
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Manage children</h1>
+    <p>Add or remove children so ParentOS can organize emails by child.</p>
 </div>
 
+{% if children %}
 <div class="card">
-    <h2>Add a Child</h2>
+    {% for child in children %}
+    <div class="list-item">
+        <div>
+            <strong>{{ child.name }}</strong>
+            {% if child.school %}<span class="text-muted"> - {{ child.school }}</span>{% endif %}
+            {% if child.class_identifier %}<span class="text-muted"> ({{ child.class_identifier }})</span>{% endif %}
+        </div>
+        <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-danger">Remove</button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+    <h3>Add a child</h3>
     <form action="{{ url_for('settings_children') }}" method="POST">
         <div class="form-group">
-            <label for="name">Child's Name *</label>
-            <input type="text" id="name" name="name" required placeholder="e.g., Jack">
+            <label for="name">Name</label>
+            <input type="text" id="name" name="name" required placeholder="e.g., Emma">
         </div>
-
         <div class="form-group">
             <label for="school">School (optional)</label>
-            <input type="text" id="school" name="school" placeholder="e.g., Lincoln Elementary">
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234">
         </div>
-
         <div class="form-group">
-            <label for="class_identifier">Class/Grade (optional)</label>
-            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 2nd Grade, Room 5">
+            <label for="class_identifier">Class or grade (optional)</label>
+            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
         </div>
-
-        <button type="submit" class="btn btn-primary">Add Child</button>
+        <button type="submit" class="btn btn-secondary">Add child</button>
     </form>
 </div>
 
-<a href="{{ url_for('settings') }}" class="btn">Back to Settings</a>
+<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
 {% endblock %}
