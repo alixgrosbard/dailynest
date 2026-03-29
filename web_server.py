@@ -132,12 +132,25 @@ def onboard_schedule():
     user_id = session['user_id']
 
     if request.method == 'POST':
-        digest_time = request.form.get('digest_time', '19:00')
         timezone = request.form.get('timezone', 'America/New_York')
         digest_frequency = request.form.get('digest_frequency', 'daily')
 
-        updated = db.update_user(user_id, digest_time=digest_time, timezone=timezone,
-                                 digest_frequency=digest_frequency, onboarding_complete=1)
+        # Handle time fields based on frequency
+        if digest_frequency == 'twice_daily':
+            morning = request.form.get('digest_time_morning', '07:00')
+            evening = request.form.get('digest_time_evening', '19:00')
+            digest_time = f"{morning},{evening}"
+        else:
+            digest_time = request.form.get('digest_time', '19:00')
+
+        digest_day = request.form.get('digest_day')
+
+        update_kwargs = dict(digest_time=digest_time, timezone=timezone,
+                             digest_frequency=digest_frequency, onboarding_complete=1)
+        if digest_day is not None:
+            update_kwargs['digest_day'] = digest_day
+
+        updated = db.update_user(user_id, **update_kwargs)
         if not updated:
             # User row not found (stale session). Force re-login.
             session.clear()
