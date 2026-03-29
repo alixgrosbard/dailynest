@@ -12,21 +12,21 @@
     }
     .stat-card {
         background: white;
-        border-radius: 10px;
+        border-radius: 14px;
         padding: 20px;
         text-align: center;
-        border: 1px solid #e5e5e3;
-        border-top: 3px solid #0D7C66;
+        border: 1px solid var(--border);
+        border-top: 3px solid var(--plum);
     }
     .stat-card .stat-number {
         font-size: 32px;
         font-weight: 700;
-        color: #0D7C66;
+        color: var(--plum);
         display: block;
     }
     .stat-card .stat-label {
         font-size: 13px;
-        color: #6b7280;
+        color: var(--text-secondary);
         margin-top: 4px;
     }
     .digest-link {
@@ -38,7 +38,7 @@
         transition: background 0.15s;
     }
     .digest-link:hover {
-        background: #f0fdfa;
+        background: var(--peach-light);
     }
     .digest-link:last-child {
         border-bottom: none;
@@ -75,46 +75,33 @@
     <h2>Welcome, {{ user.display_name or user.email }}</h2>
     <p class="text-muted">
         Your {{ user.digest_frequency or 'daily' }} digest is scheduled for <strong>{{ user.digest_time }}</strong>
-        ({{ user.timezone }})
+        ({{ user.timezone }}).
+        DailyNest automatically finds your kids' schools, activities, and events from your inbox.
     </p>
 </div>
 
 <div class="card">
-    <h2>Your Children</h2>
-    {% if children %}
-        {% for child in children %}
-        <div class="list-item">
-            <div>
-                <strong>{{ child.name }}</strong>
-                {% if child.school %}
-                    <span class="text-muted"> - {{ child.school }}</span>
-                {% endif %}
-            </div>
+    <h2>Recipients</h2>
+    <div class="list-item">
+        <div>
+            <strong>{{ user.email }}</strong>
+            <span class="badge badge-teal">You</span>
         </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No children added yet.</p>
-    {% endif %}
-    <a href="{{ url_for('settings_children') }}" class="btn btn-primary mt-20">Manage Children</a>
-</div>
-
-<div class="card">
-    <h2>Watched Senders</h2>
-    {% if senders %}
-        {% for sender in senders %}
-        <div class="list-item">
-            <div>
-                <strong>{{ sender.sender_pattern }}</strong>
-                {% if sender.label %}
-                    <span class="badge badge-teal">{{ sender.label }}</span>
-                {% endif %}
-            </div>
+    </div>
+    {% for recipient in recipients if recipients %}
+    <div class="list-item">
+        <div>
+            <strong>{{ recipient.email }}</strong>
+            {% if recipient.name %}
+                <span class="text-muted"> ({{ recipient.name }})</span>
+            {% endif %}
+            {% if recipient.relationship %}
+                <span class="badge badge-teal">{{ recipient.relationship }}</span>
+            {% endif %}
         </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No watched senders added yet.</p>
-    {% endif %}
-    <a href="{{ url_for('settings_senders') }}" class="btn btn-primary mt-20">Manage Senders</a>
+    </div>
+    {% endfor %}
+    <a href="{{ url_for('settings_recipients') }}" class="btn btn-secondary mt-20">Manage Recipients</a>
 </div>
 
 <div class="card">
@@ -129,12 +116,12 @@
                         - {{ digest.email_count }} emails, {{ digest.items_extracted }} items
                     </span>
                 </div>
-                <span style="color: #0D7C66; font-size: 14px;">View</span>
+                <span style="color: var(--plum); font-size: 14px;">View</span>
             </div>
         </a>
         {% endfor %}
     {% else %}
-        <p class="text-muted">No digests sent yet.</p>
+        <p class="text-muted">No digests sent yet. Send a test below!</p>
     {% endif %}
 </div>
 

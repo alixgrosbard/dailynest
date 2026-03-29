@@ -95,7 +95,7 @@ def onboard():
 @app.route('/onboard/recipients', methods=['GET', 'POST'])
 @login_required
 def onboard_recipients():
-    """Onboarding step 4: Add digest recipients."""
+    """Onboarding step 1: Add digest recipients."""
     db = Database()
     user_id = session['user_id']
 
@@ -117,7 +117,7 @@ def onboard_recipients():
 @app.route('/onboard/schedule', methods=['GET', 'POST'])
 @login_required
 def onboard_schedule():
-    """Onboarding step 5: Set digest schedule."""
+    """Onboarding step 2: Set digest schedule."""
     db = Database()
     user_id = session['user_id']
 
@@ -126,8 +126,20 @@ def onboard_schedule():
         timezone = request.form.get('timezone', 'America/New_York')
         digest_frequency = request.form.get('digest_frequency', 'daily')
 
-        db.update_user(user_id, digest_time=digest_time, timezone=timezone,
-                       digest_frequency=digest_frequency, onboarding_complete=1)
+        updated = db.update_user(user_id, digest_time=digest_time, timezone=timezone,
+                                 digest_frequency=digest_frequency, onboarding_complete=1)
+        if not updated:
+            # User row not found (stale session). Force re-login.
+            session.clear()
+            flash('Session expired. Please log in again.', 'error')
+            return redirect(url_for('index'))
+
+        # Verify the write persisted before redirecting to dashboard
+        user = db.get_user(user_id)
+        if not user or not user.get('onboarding_complete'):
+            flash('Something went wrong saving your preferences. Please try again.', 'error')
+            return redirect(url_for('onboard_schedule'))
+
         flash('Setup complete! Your digest is scheduled.', 'success')
         return redirect(url_for('dashboard'))
 
@@ -145,13 +157,11 @@ def dashboard():
     user_id = session['user_id']
 
     user = db.get_user(user_id)
-    children = db.get_user_children(user_id)
-    senders = db.get_user_watched_senders(user_id)
     digests = db.get_user_digest_history(user_id, limit=5)
     recipients = db.get_user_recipients(user_id)
 
     # Build stats
-    with db._get_connection() as conn:
+    with db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?", (user_id,))
         emails_processed = cursor.fetchone()[0]
@@ -164,14 +174,13 @@ def dashboard():
         'emails_processed': emails_processed,
         'events_found': events_found,
         'digests_sent': digests_sent,
-        'recipients_count': len(recipients) + 1,  # +1 for the user themselves
+        'recipients_count': len(recipients) + 1,
     }
 
     return render_template('dashboard.html',
                           user=user,
-                          children=children,
-                          senders=senders,
                           digests=digests,
+                          recipients=recipients,
                           stats=stats)
 
 
@@ -355,10 +364,16 @@ def trigger_digest():
     try:
         run_digest_for_user(user_id)
         flash('Digest sent! Check your email.', 'success')
+    except ValueError as e:
+        # Auth/config errors with user-friendly messages
+        import traceback
+        traceback.print_exc()
+        flash(f'Error sending digest: {str(e)}', 'error')
     except Exception as e:
         import traceback
         traceback.print_exc()
-        flash(f'Error sending digest: {type(e).__name__}: {str(e)}', 'error')
+        error_msg = str(e) if str(e) else type(e).__name__
+        flash(f'Error sending digest: {error_msg}', 'error')
 
     return redirect(url_for('dashboard'))
 

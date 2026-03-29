@@ -114,7 +114,7 @@ class DigestSender:
             len(parsed_data.get('schedule_changes', [])) +
             len(parsed_data.get('items_to_bring', []))
         )
-        self.db.log_digest(email_count, items_count, html_content)
+        self.db.log_digest(email_count, items_count, html_content, user_id=self.user_id)
         return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:

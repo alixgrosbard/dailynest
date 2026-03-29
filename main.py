@@ -217,12 +217,19 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None):
 
     # Get user's Gmail client with their OAuth credentials
     creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
+
     from googleapiclient.discovery import build
     from gmail_client import GmailClient
 
+    # Build a GmailClient without running __init__ (which tries file-based auth).
+    # Set every attribute that __init__ normally sets so downstream code never
+    # hits an AttributeError.
     gmail_client = GmailClient.__new__(GmailClient)
-    gmail_client.service = build('gmail', 'v1', credentials=creds)
+    gmail_client.credentials_dir = None
     gmail_client.creds = creds
+    gmail_client.service = build('gmail', 'v1', credentials=creds)
 
     # Smart scan
     scanner = SmartScanner(

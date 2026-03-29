@@ -88,17 +88,32 @@ class TokenManager:
         """Get OAuth credentials for a user, refreshing if needed."""
         token_data = self.db.get_user_tokens(user_id)
         if not token_data:
-            return None
+            raise ValueError(f"No OAuth tokens found for user {user_id}. Please re-authenticate.")
 
         # Decrypt tokens
-        access_token = decrypt_token(token_data['access_token']) if token_data.get('access_token') else None
-        refresh_token = decrypt_token(token_data['refresh_token']) if token_data.get('refresh_token') else None
+        try:
+            access_token = decrypt_token(token_data['access_token']) if token_data.get('access_token') else None
+            refresh_token = decrypt_token(token_data['refresh_token']) if token_data.get('refresh_token') else None
+        except Exception as e:
+            raise ValueError(f"Failed to decrypt tokens for user {user_id}. The encryption key may have changed. Please re-authenticate.") from e
 
         if not access_token and not refresh_token:
-            return None
+            raise ValueError(f"No valid tokens found for user {user_id}. Please re-authenticate.")
 
         # Parse scopes
         scopes = json.loads(token_data['scopes']) if token_data.get('scopes') else self.SCOPES
+
+        # Parse token expiry from database (may be stored as string)
+        expiry = None
+        if token_data.get('token_expiry'):
+            raw_expiry = token_data['token_expiry']
+            if isinstance(raw_expiry, str):
+                try:
+                    expiry = datetime.fromisoformat(raw_expiry)
+                except (ValueError, TypeError):
+                    pass
+            elif isinstance(raw_expiry, datetime):
+                expiry = raw_expiry
 
         # Build credentials object
         creds = Credentials(
@@ -107,11 +122,13 @@ class TokenManager:
             token_uri='https://oauth2.googleapis.com/token',
             client_id=self._client_id,
             client_secret=self._client_secret,
-            scopes=scopes
+            scopes=scopes,
+            expiry=expiry
         )
 
-        # Refresh if expired
-        if creds.expired and creds.refresh_token:
+        # Refresh if expired or if expiry is unknown and we have a refresh token
+        needs_refresh = creds.expired or (expiry is None and creds.refresh_token)
+        if needs_refresh and creds.refresh_token:
             try:
                 creds.refresh(Request())
                 self.store_tokens(user_id, creds)  # Save refreshed tokens
@@ -119,7 +136,7 @@ class TokenManager:
                 print(f"Error refreshing token for user {user_id}: {e}")
                 # Token may be revoked - delete it
                 self.db.delete_user_tokens(user_id)
-                return None
+                raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
 
         return creds
 
