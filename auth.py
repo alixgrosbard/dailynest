@@ -127,7 +127,7 @@ def get_authorization_url() -> tuple:
     authorization_url, _ = flow.authorization_url(
         access_type='offline',  # Get refresh token
         include_granted_scopes='true',
-        prompt='consent',  # Always show consent screen to get refresh token
+        prompt='consent' if not session.get('user_id') else 'none',
         state=state
     )
 

@@ -100,13 +100,23 @@ def onboard_recipients():
     user_id = session['user_id']
 
     if request.method == 'POST':
-        email = request.form.get('email', '').strip()
+        email = request.form.get('email', '').strip().lower()
         name = request.form.get('name', '').strip()
         relationship = request.form.get('relationship', '').strip()
 
         if email:
-            db.add_recipient(user_id, email, name or None, relationship or None)
-            flash(f'Added {email}!', 'success')
+            # Prevent adding own email
+            if email == session.get('email', '').lower():
+                flash('You already receive the digest automatically.', 'error')
+            else:
+                # Prevent duplicates
+                existing = db.get_user_recipients(user_id)
+                existing_emails = [r['email'].lower() for r in existing]
+                if email in existing_emails:
+                    flash(f'{email} is already a recipient.', 'error')
+                else:
+                    db.add_recipient(user_id, email, name or None, relationship or None)
+                    flash(f'Added {email}!', 'success')
 
         return redirect(url_for('onboard_recipients'))
 
@@ -304,13 +314,21 @@ def settings_recipients():
     user_id = session['user_id']
 
     if request.method == 'POST':
-        email = request.form.get('email', '').strip()
+        email = request.form.get('email', '').strip().lower()
         name = request.form.get('name', '').strip()
         relationship = request.form.get('relationship', '').strip()
 
         if email:
-            db.add_recipient(user_id, email, name or None, relationship or None)
-            flash(f'Added {email}!', 'success')
+            if email == session.get('email', '').lower():
+                flash('You already receive the digest automatically.', 'error')
+            else:
+                existing = db.get_user_recipients(user_id)
+                existing_emails = [r['email'].lower() for r in existing]
+                if email in existing_emails:
+                    flash(f'{email} is already a recipient.', 'error')
+                else:
+                    db.add_recipient(user_id, email, name or None, relationship or None)
+                    flash(f'Added {email}!', 'success')
 
         return redirect(url_for('settings_recipients'))
 
@@ -631,6 +649,53 @@ def add_event(event_id):
 def health():
     """Health check endpoint."""
     return {'status': 'ok'}
+
+
+@app.errorhandler(404)
+def page_not_found(e):
+    """Branded 404 page."""
+    return render_template_string("""
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Page Not Found - DailyNest</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #FFFDF9;
+            color: #2B2B35;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+        .container { text-align: center; padding: 40px; }
+        h1 { font-size: 72px; font-weight: 800; color: #4A2C5E; margin: 0; }
+        p { font-size: 18px; color: #7C7C8A; margin: 16px 0 32px; }
+        a {
+            display: inline-block;
+            background: #4A2C5E;
+            color: #fff;
+            padding: 12px 32px;
+            border-radius: 10px;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 15px;
+        }
+        a:hover { background: #3A1F4E; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>404</h1>
+        <p>This page doesn't exist. Let's get you back on track.</p>
+        <a href="/">Go home</a>
+    </div>
+</body>
+</html>
+"""), 404
 
 
 def run_server(host='0.0.0.0', port=5000, debug=False):
