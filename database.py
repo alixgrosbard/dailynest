@@ -179,6 +179,31 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Scan jobs table (for inbox scan preview)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scan_jobs (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    results TEXT,
+                    error TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    completed_at TIMESTAMP
+                )
+            """)
+
+            # Add override_type and source columns to watched_senders (safe migration)
+            try:
+                cursor.execute("ALTER TABLE watched_senders ADD COLUMN override_type TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE watched_senders ADD COLUMN source TEXT DEFAULT 'manual'")
+            except sqlite3.OperationalError:
+                pass
+
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_jobs_user ON scan_jobs(user_id)")
+
             # Create indexes for user_id lookups
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_processed_emails_user ON processed_emails(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_events_user ON pending_events(user_id)")
@@ -575,6 +600,55 @@ class Database:
             )
             row = cursor.fetchone()
             return row[0] if row else None
+
+    # ============ SCAN JOBS MANAGEMENT ============
+
+    def create_scan_job(self, user_id: str) -> str:
+        """Create a new scan job and return its ID."""
+        job_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO scan_jobs (id, user_id, status) VALUES (?, ?, 'pending')",
+                (job_id, user_id)
+            )
+        return job_id
+
+    def update_scan_job(self, job_id: str, status: str, results: dict = None, error: str = None):
+        """Update a scan job's status and results."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            completed_at = datetime.now() if status in ('complete', 'failed') else None
+            results_json = json.dumps(results) if results else None
+            cursor.execute(
+                """UPDATE scan_jobs
+                   SET status = ?, results = ?, error = ?, completed_at = ?
+                   WHERE id = ?""",
+                (status, results_json, error, completed_at, job_id)
+            )
+
+    def get_scan_job(self, job_id: str) -> Optional[Dict]:
+        """Get a scan job by ID."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,))
+            row = cursor.fetchone()
+            if row:
+                result = dict(row)
+                if result.get('results'):
+                    result['results'] = json.loads(result['results'])
+                return result
+            return None
+
+    def cleanup_scan_jobs(self, hours: int = 24):
+        """Remove scan jobs older than the specified hours."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM scan_jobs WHERE created_at < datetime('now', ?)",
+                (f'-{hours} hours',)
+            )
 
     def cleanup_old_records(self, days: int = 30, user_id: str = None):
         """Remove records older than specified days."""

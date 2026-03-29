@@ -5,11 +5,13 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import os
 import secrets
+import threading
+import uuid
 from pathlib import Path
 from datetime import datetime
 
 import yaml
-from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session
+from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify
 
 from database import Database
 from auth import (
@@ -56,8 +58,11 @@ def auth_callback():
     try:
         result = handle_oauth_callback(request.url)
 
-        if result['is_new_user'] or not result['onboarding_complete']:
-            flash('Welcome! Let\'s set up your account.', 'success')
+        if result['is_new_user']:
+            flash('Welcome! Let\'s see what we find in your inbox.', 'success')
+            return redirect(url_for('scan_preview'))
+        elif not result['onboarding_complete']:
+            flash('Welcome back! Let\'s finish setting up your account.', 'success')
             return redirect(url_for('onboard'))
         else:
             flash('Welcome back!', 'success')
@@ -168,6 +173,111 @@ def onboard_schedule():
 
     user = db.get_user(user_id)
     return render_template('onboard/schedule.html', user=user)
+
+
+# ============ SCAN PREVIEW ROUTES ============
+
+@app.route('/scan-preview')
+@login_required
+def scan_preview():
+    """Show the inbox scan preview page."""
+    return render_template('scan_preview.html')
+
+
+@app.route('/api/scan/start', methods=['POST'])
+@login_required
+def api_scan_start():
+    """Start a background inbox scan and return the job ID."""
+    db = Database()
+    user_id = session['user_id']
+
+    # Clean up old scan jobs first
+    db.cleanup_scan_jobs(hours=24)
+
+    job_id = db.create_scan_job(user_id)
+
+    def run_scan(app_context, job_id, user_id):
+        with app_context:
+            try:
+                db = Database()
+                db.update_scan_job(job_id, status='running')
+
+                from auth import get_user_credentials
+                from gmail_client import GmailClient
+                from smart_scanner import SmartScanner
+
+                creds = get_user_credentials(user_id)
+                if not creds:
+                    db.update_scan_job(job_id, status='failed', error='Could not load Google credentials.')
+                    return
+
+                gmail = GmailClient(credentials=creds)
+                scanner = SmartScanner(gmail_client=gmail)
+                results = scanner.scan_preview(hours_back=168)
+
+                db.update_scan_job(job_id, status='complete', results=results)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                db = Database()
+                db.update_scan_job(job_id, status='failed', error=str(e))
+
+    thread = threading.Thread(
+        target=run_scan,
+        args=(app.app_context(), job_id, user_id),
+        daemon=True
+    )
+    thread.start()
+
+    return jsonify({'job_id': job_id})
+
+
+@app.route('/api/scan/status/<job_id>')
+@login_required
+def api_scan_status(job_id):
+    """Return the status and results of a scan job."""
+    db = Database()
+    user_id = session['user_id']
+
+    job = db.get_scan_job(job_id)
+
+    if not job:
+        return jsonify({'error': 'Job not found'}), 404
+
+    # Scope check: only the owning user can see their scan
+    if job['user_id'] != user_id:
+        return jsonify({'error': 'Not authorized'}), 403
+
+    return jsonify({
+        'status': job['status'],
+        'results': job.get('results'),
+        'error': job.get('error')
+    })
+
+
+@app.route('/api/scan/override', methods=['POST'])
+@login_required
+def api_scan_override():
+    """Store a free-text override for senders the scan may have missed."""
+    db = Database()
+    user_id = session['user_id']
+
+    data = request.get_json()
+    text = (data or {}).get('text', '').strip()
+
+    if not text:
+        return jsonify({'error': 'No text provided'}), 400
+
+    sender_id = db.add_watched_sender(user_id, text, label='User override')
+    # Update the source column directly
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE watched_senders SET source = 'scan_preview', override_type = 'freetext' WHERE id = ?",
+            (sender_id,)
+        )
+
+    return jsonify({'success': True})
 
 
 # ============ DASHBOARD & SETTINGS ROUTES ============

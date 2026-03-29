@@ -30,7 +30,15 @@ SCOPES = [
 
 
 class GmailClient:
-    def __init__(self, credentials_dir: str = None):
+    def __init__(self, credentials_dir: str = None, credentials: Credentials = None):
+        """Initialize GmailClient. If credentials are provided directly, skip the
+        file-based authentication flow and use them as-is."""
+        if credentials is not None:
+            self.credentials_dir = None
+            self.creds = credentials
+            self.service = build('gmail', 'v1', credentials=self.creds)
+            return
+
         if credentials_dir is None:
             credentials_dir = Path(__file__).parent / "credentials"
         self.credentials_dir = Path(credentials_dir)
