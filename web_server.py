@@ -651,6 +651,18 @@ def health():
     return {'status': 'ok'}
 
 
+@app.route('/privacy')
+def privacy():
+    """Privacy policy page."""
+    return render_template('privacy.html')
+
+
+@app.route('/terms')
+def terms():
+    """Terms of service page."""
+    return render_template('terms.html')
+
+
 @app.errorhandler(404)
 def page_not_found(e):
     """Branded 404 page."""

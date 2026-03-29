@@ -640,6 +640,12 @@
 <!-- FOOTER -->
 <div class="landing-footer">
     <div class="foot-logo">DailyNest</div>
-    <div class="foot-note">We never store your emails. We read, extract, and forget.</div>
+    <div class="foot-note">
+        We never store your emails. We read, extract, and forget.
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('privacy') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Privacy</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('terms') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Terms</a>
+    </div>
 </div>
 {% endblock %}

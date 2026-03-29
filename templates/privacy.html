@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Privacy Policy - DailyNest{% endblock %}
+
+{% block content %}
+<div style="padding: 40px 0; max-width: 640px; margin: 0 auto;">
+    <h1 style="margin-bottom: 4px;">Privacy Policy</h1>
+    <p class="text-muted" style="margin-bottom: 32px;">Last updated: March 29, 2026</p>
+
+    <div style="font-size: 15px; line-height: 1.7; color: #2B2B35;">
+
+    <h2>What DailyNest Does</h2>
+    <p>DailyNest is a daily email digest service for parents. It connects to your Gmail account, identifies emails related to your children's schools, activities, and appointments, and sends you an organized daily summary.</p>
+
+    <h2>What Data We Access</h2>
+    <p>When you sign in with Google, DailyNest requests access to:</p>
+    <p><strong>Gmail (read and send):</strong> We read your incoming emails to identify kid-related content (school newsletters, activity schedules, medical appointments, etc.). We use send access solely to deliver your daily digest to your inbox. We do not read, store, or access any emails unrelated to your children.</p>
+    <p><strong>Google Calendar:</strong> When you tap "Add to Calendar" in your digest, we create a calendar event on your behalf. We do not read or modify your existing calendar events.</p>
+    <p><strong>Profile information:</strong> We access your name and email address to personalize your digest and create your account.</p>
+
+    <h2>What We Store</h2>
+    <p>We store the minimum data needed to operate the service:</p>
+    <p><strong>Account information:</strong> Your name, email address, digest preferences (time, frequency, timezone), and recipient list.</p>
+    <p><strong>OAuth tokens:</strong> Encrypted authentication tokens that allow us to access Gmail and Calendar on your behalf. These are encrypted at rest and never shared.</p>
+    <p><strong>Email metadata:</strong> We store the ID, subject line, and sender of emails we have already processed, solely to avoid processing the same email twice. We do not store email body content.</p>
+    <p><strong>Extracted items:</strong> Events, deadlines, and action items extracted from your emails are stored temporarily to generate your digest and enable calendar integration. Digest content is retained for 30 days for your reference, then automatically deleted.</p>
+
+    <h2>What We Do NOT Do</h2>
+    <p>We do not sell, share, or transfer your personal data to third parties for advertising, marketing, or any other purpose unrelated to operating DailyNest.</p>
+    <p>We do not store the full content of your emails. We read them, extract relevant information, and discard the content.</p>
+    <p>We do not use your data to train AI models. Your email content is processed by the Anthropic Claude API to extract structured information, then discarded. Anthropic does not retain API inputs for training.</p>
+    <p>We do not access emails unrelated to your children. Our AI classification step filters out work emails, marketing, social media notifications, and other non-kid content before any processing occurs.</p>
+
+    <h2>Third-Party Services</h2>
+    <p><strong>Google APIs:</strong> We use Google Gmail API and Google Calendar API to read emails and create calendar events. Google's privacy policy applies to their services.</p>
+    <p><strong>Anthropic Claude API:</strong> Email content is sent to the Anthropic Claude API for AI-powered extraction of events, deadlines, and action items. Anthropic does not retain API inputs. See Anthropic's privacy policy for details.</p>
+    <p><strong>Render:</strong> Our application is hosted on Render. See Render's privacy policy for infrastructure-level data handling.</p>
+
+    <h2>Data Security</h2>
+    <p>OAuth tokens are encrypted at rest using Fernet symmetric encryption. All data transmission uses HTTPS/TLS. We follow standard security practices for a web application handling sensitive data.</p>
+
+    <h2>Data Retention and Deletion</h2>
+    <p>Processed email records are automatically deleted after 30 days. Digest history is retained for 30 days. You can delete your account at any time by contacting us, which removes all stored data including OAuth tokens, preferences, and digest history.</p>
+
+    <h2>Your Rights</h2>
+    <p>You can revoke DailyNest's access to your Google account at any time through your Google Account settings (Security > Third-party apps with account access). This immediately stops all email scanning and digest delivery.</p>
+    <p>You can request a copy of your stored data or request deletion by emailing alixgrosbard@gmail.com.</p>
+
+    <h2>Children's Privacy</h2>
+    <p>DailyNest processes emails about children but does not collect information directly from children. The service is intended for use by parents and caregivers.</p>
+
+    <h2>Changes to This Policy</h2>
+    <p>We may update this policy as the service evolves. Significant changes will be communicated via email to registered users.</p>
+
+    <h2>Contact</h2>
+    <p>For privacy questions or data requests: alixgrosbard@gmail.com</p>
+
+    </div>
+</div>
+{% endblock %}
