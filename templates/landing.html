@@ -2,7 +2,7 @@
 
 {% block title %}DailyNest - AI Daily Email Digest for Busy Parents | School Updates, Events & To-Dos{% endblock %}
 
-{% block meta_description %}DailyNest scans your Gmail for school emails, kid activities, and parent to-dos, then delivers one organized daily briefing. Events, deadlines, and calendar sync in a single email. Free for parents.{% endblock %}
+{% block meta_description %}DailyNest scans your Gmail for school emails, kid activities, and parent to-dos, then delivers one organized daily briefing. Events, deadlines, and calendar sync in a single email. Free 14-day trial.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% endblock %}
 
@@ -496,7 +496,10 @@
 <!-- Nav -->
 <div class="landing-nav">
     <a href="/" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 32px;"></a>
-    <a href="{{ url_for('auth_login') }}" class="nav-cta">Get Started</a>
+    <div style="display: flex; align-items: center; gap: 16px;">
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Sign in</a>
+        <a href="{{ url_for('auth_login') }}" class="nav-cta">Get Started</a>
+    </div>
 </div>
 
 <!-- HERO -->
@@ -504,8 +507,8 @@
     <div class="hero-pill">The mental load... lifted</div>
     <h1>Every kid email.<br>One daily <span>briefing.</span></h1>
     <p>DailyNest reads your inbox, finds every kid-related update, and delivers a single organized digest. No setup. No configuration.</p>
-    <a href="{{ url_for('auth_login') }}" class="hero-cta">Start free with Google</a>
-    <div class="hero-sub">Connect Gmail. Get your first digest today.</div>
+    <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your free trial</a>
+    <div class="hero-sub">14 days free. No credit card required.</div>
 </section>
 
 <!-- VALUE PROP (inspired by parentos.io) -->
@@ -633,8 +636,8 @@
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
     <h2>One less thing <span>to worry about</span></h2>
-    <p>Free while in beta. No credit card required.</p>
-    <a href="{{ url_for('auth_login') }}">Get started free</a>
+    <p>14 days free. No credit card required.</p>
+    <a href="{{ url_for('auth_login') }}">Start your free trial</a>
 </section>
 
 <!-- FOOTER -->
