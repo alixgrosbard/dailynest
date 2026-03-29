@@ -560,6 +560,43 @@ ALREADY_ADDED_TEMPLATE = """
 </html>
 """
 
+ERROR_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Error - DailyNest</title>
+    <style>
+        body {
+            font-family: -apple-system, sans-serif;
+            text-align: center;
+            padding: 50px 20px;
+            background-color: #FFFDF9;
+        }
+        .container {
+            background: white;
+            max-width: 400px;
+            margin: 0 auto;
+            padding: 40px;
+            border-radius: 12px;
+            border: 1px solid #EBE8E4;
+        }
+        h1 { color: #4A2C5E; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+        a { display: inline-block; margin-top: 16px; background: #4A2C5E; color: #fff;
+            padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Something went wrong</h1>
+        <p>{{ message }}</p>
+        <a href="/">Go home</a>
+    </div>
+</body>
+</html>
+"""
+
 NOT_FOUND_TEMPLATE = """
 <!DOCTYPE html>
 <html>
@@ -631,6 +668,10 @@ def add_event(event_id):
             gmail = GmailClient()
             creds = gmail.get_credentials()
 
+        if not creds:
+            return render_template_string(ERROR_TEMPLATE,
+                message="Could not load your Google credentials. Please log in to DailyNest and try again.")
+
         calendar_client = CalendarClient(
             creds,
             config.get('calendar', {}).get('calendar_id', 'primary')
@@ -654,8 +695,10 @@ def add_event(event_id):
         return render_template_string(SUCCESS_TEMPLATE, title=event['title'])
 
     except Exception as e:
-        flash(f"Error adding event: {str(e)}", 'error')
-        return redirect(url_for('confirm_event', event_id=event_id))
+        import traceback
+        traceback.print_exc()
+        return render_template_string(ERROR_TEMPLATE,
+            message=f"Could not add to calendar: {str(e)}")
 
 
 @app.route('/health')
