@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
+  <!-- Background -->
+  <rect width="120" height="120" rx="24" fill="#4A2C5E"/>
+  <!-- Nest icon centered, scaled up -->
+  <g transform="translate(22, 24) scale(1.15)">
+    <!-- Outer nest curve -->
+    <path d="M10 58 Q10 30, 35 22 Q55 16, 65 30" fill="none" stroke="#FFFDF9" stroke-width="3.5" stroke-linecap="round"/>
+    <!-- Middle nest curve -->
+    <path d="M16 60 Q18 38, 38 32 Q52 27, 58 38" fill="none" stroke="#FFFDF9" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+    <!-- Inner nest curve -->
+    <path d="M22 58 Q25 44, 38 40 Q48 37, 52 44" fill="none" stroke="#F4A77A" stroke-width="2.5" stroke-linecap="round"/>
+    <!-- Nest base -->
+    <path d="M6 58 Q37 72, 68 58" fill="none" stroke="#FFFDF9" stroke-width="3.5" stroke-linecap="round"/>
+    <!-- Small egg shapes -->
+    <ellipse cx="30" cy="54" rx="5" ry="6.5" fill="#F4A77A" opacity="0.9"/>
+    <ellipse cx="42" cy="53" rx="5" ry="6.5" fill="#F4A77A" opacity="0.7"/>
+    <ellipse cx="54" cy="54" rx="5" ry="6.5" fill="#F4A77A" opacity="0.8"/>
+  </g>
+</svg>

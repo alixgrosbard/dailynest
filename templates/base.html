@@ -7,7 +7,8 @@
     <title>{% block title %}DailyNest{% endblock %}</title>
     <meta name="description" content="{% block meta_description %}DailyNest is an AI-powered daily email digest for parents. It scans your Gmail for school and kid-related emails and sends one organized briefing with events, to-dos, and calendar sync.{% endblock %}">
     <link rel="canonical" href="{% block canonical_url %}https://dailynest.io{% endblock %}">
-    <link rel="icon" href="/static/favicon.ico" type="image/x-icon">
+    <link rel="icon" href="/static/icon-plum-notext.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/static/favicon.png">
 
     <!-- Open Graph -->
     <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
@@ -339,7 +340,7 @@
     {% if session.user_id %}
     <nav>
         <div class="nav-links">
-            <a href="{{ url_for('dashboard') }}" class="nav-brand">DailyNest</a>
+            <a href="{{ url_for('dashboard') }}" class="nav-brand"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px; vertical-align: middle;"></a>
             {% if not request.path.startswith('/onboard') %}
             <a href="{{ url_for('dashboard') }}">Dashboard</a>
             <a href="{{ url_for('settings') }}">Settings</a>
