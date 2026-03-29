@@ -6,7 +6,7 @@ google-auth-httplib2==0.2.0
 google-auth-oauthlib==1.2.0
 
 # Claude API
-anthropic==0.39.0
+anthropic>=0.49.0
 
 # Web framework
 flask==3.0.0
