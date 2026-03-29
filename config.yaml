@@ -126,7 +126,7 @@ web_server:
   # Examples:
   #   Local: "http://localhost:5050"
   #   Server: "https://dailynest.yourdomain.com"
-  base_url: "https://dailynest-kyxr.onrender.com"
+  base_url: "https://dailynest.io"
 
 # How many hours back to scan for emails (default 24)
 scan_hours: 24

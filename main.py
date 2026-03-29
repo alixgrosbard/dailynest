@@ -189,6 +189,80 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
     return parsed_data
 
 
+def run_digest_for_user(user_id: str, recipient_emails: list = None):
+    """
+    Run the digest workflow for a specific multi-user platform user.
+    Uses their OAuth credentials and recipients from the database.
+    """
+    from auth import get_user_credentials
+    from token_manager import TokenManager
+
+    config = load_config()
+    db = Database()
+
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError(f"User {user_id} not found")
+
+    # Build recipient list
+    if not recipient_emails:
+        recipients = db.get_user_recipients(user_id)
+        recipient_emails = [r['email'] for r in recipients]
+        user_email = user.get('email')
+        if user_email and user_email not in recipient_emails:
+            recipient_emails.insert(0, user_email)
+
+    if not recipient_emails:
+        raise ValueError("No recipients configured")
+
+    # Get user's Gmail client with their OAuth credentials
+    creds = get_user_credentials(user_id)
+    from googleapiclient.discovery import build
+    from gmail_client import GmailClient
+
+    gmail_client = GmailClient.__new__(GmailClient)
+    gmail_client.service = build('gmail', 'v1', credentials=creds)
+    gmail_client.creds = creds
+
+    # Smart scan
+    scanner = SmartScanner(
+        gmail_client=gmail_client,
+        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    )
+    emails = scanner.scan(hours_back=config.get('scan_hours', 24))
+    print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
+
+    # Filter already-processed
+    new_emails = [e for e in emails if not db.is_email_processed(e['id'], user_id)]
+    print(f"{len(new_emails)} new emails to process")
+
+    if not new_emails:
+        parsed_data = {
+            'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+            'summary': 'No new school emails in the past 24 hours. Enjoy the quiet!'
+        }
+    else:
+        user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+        parser = ClaudeParser(
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            user_name=user_name
+        )
+        parsed_data = parser.parse_emails(new_emails)
+
+    # Mark as processed
+    for email in new_emails:
+        db.mark_email_processed(email['id'], email.get('subject', ''), email.get('sender', ''), user_id)
+
+    # Send digest
+    base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+    sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+    sender.generate_and_send(recipient_emails, parsed_data, len(new_emails))
+
+    print(f"Digest sent to {recipient_emails}")
+    db.cleanup_old_records(days=30)
+    return parsed_data
+
+
 def run_scheduler(config: dict):
     """Run the scheduler to send digests at the configured time."""
     digest_config = config.get('digest', {})
