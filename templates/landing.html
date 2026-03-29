@@ -633,10 +633,88 @@
     </div>
 </section>
 
+<!-- PRICING -->
+<section class="pricing-section">
+    <div class="section-label">Pricing</div>
+    <h2 style="font-size: 36px; font-weight: 800; text-align: center; margin-bottom: 8px; letter-spacing: -0.8px; color: #4A2C5E;">Simple, transparent pricing</h2>
+    <p style="text-align: center; color: #7C7C8A; font-size: 16px; margin-bottom: 32px;">14-day free trial on all plans. No credit card required.</p>
+
+    <!-- Toggle -->
+    <div style="display: flex; justify-content: center; margin-bottom: 40px;">
+        <div id="billing-toggle" style="display: inline-flex; background: #EBE8E4; border-radius: 10px; padding: 3px;">
+            <button onclick="setBilling('monthly')" id="btn-monthly" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: #4A2C5E; color: #fff;">Monthly</button>
+            <button onclick="setBilling('annual')" id="btn-annual" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: #7C7C8A;">Annual <span style="font-size: 11px; color: #F4A77A; font-weight: 700;">Save 33%</span></button>
+        </div>
+    </div>
+
+    <!-- Cards -->
+    <div style="display: flex; gap: 24px; max-width: 720px; margin: 0 auto;">
+        <!-- Tier 1 -->
+        <div style="flex: 1; border: 1px solid #EBE8E4; border-radius: 16px; background: #fff; padding: 36px 32px;">
+            <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 8px;">DailyNest</div>
+            <div style="margin-bottom: 20px;">
+                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$4.99</span>
+                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$3.33</span>
+                <span style="font-size: 15px; color: #7C7C8A;">/month</span>
+            </div>
+            <div class="price-annual-note" style="display: none; font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $39.99/year</div>
+            <div style="font-size: 15px; color: #2B2B35; line-height: 1.7; margin-bottom: 28px;">
+                Daily email digest<br>
+                AI email scanning<br>
+                One-click calendar sync<br>
+                1 recipient (you)
+            </div>
+            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 12px; border: 2px solid #4A2C5E; border-radius: 10px; color: #4A2C5E; font-weight: 700; font-size: 15px; text-decoration: none;">Start free trial</a>
+        </div>
+
+        <!-- Tier 2 -->
+        <div style="flex: 1; border: 2px solid #4A2C5E; border-radius: 16px; background: #fff; padding: 36px 32px; position: relative;">
+            <div style="position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: #4A2C5E; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 14px; border-radius: 6px; text-transform: uppercase;">Most popular</div>
+            <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 8px;">DailyNest Family</div>
+            <div style="margin-bottom: 20px;">
+                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$7.99</span>
+                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$5.33</span>
+                <span style="font-size: 15px; color: #7C7C8A;">/month</span>
+            </div>
+            <div class="price-annual-note" style="display: none; font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $63.99/year</div>
+            <div style="font-size: 15px; color: #2B2B35; line-height: 1.7; margin-bottom: 28px;">
+                Everything in DailyNest, plus:<br>
+                Unlimited recipients<br>
+                Twice-daily digests<br>
+                Priority support
+            </div>
+            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 12px; background: #4A2C5E; border: 2px solid #4A2C5E; border-radius: 10px; color: #fff; font-weight: 700; font-size: 15px; text-decoration: none;">Start free trial</a>
+        </div>
+    </div>
+</section>
+
+<script>
+function setBilling(type) {
+    var monthly = document.querySelectorAll('.price-monthly');
+    var annual = document.querySelectorAll('.price-annual');
+    var notes = document.querySelectorAll('.price-annual-note');
+    var btnM = document.getElementById('btn-monthly');
+    var btnA = document.getElementById('btn-annual');
+    if (type === 'annual') {
+        monthly.forEach(function(el) { el.style.display = 'none'; });
+        annual.forEach(function(el) { el.style.display = ''; });
+        notes.forEach(function(el) { el.style.display = ''; });
+        btnA.style.background = '#4A2C5E'; btnA.style.color = '#fff';
+        btnM.style.background = 'transparent'; btnM.style.color = '#7C7C8A';
+    } else {
+        monthly.forEach(function(el) { el.style.display = ''; });
+        annual.forEach(function(el) { el.style.display = 'none'; });
+        notes.forEach(function(el) { el.style.display = 'none'; });
+        btnM.style.background = '#4A2C5E'; btnM.style.color = '#fff';
+        btnA.style.background = 'transparent'; btnA.style.color = '#7C7C8A';
+    }
+}
+</script>
+
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
     <h2>One less thing <span>to worry about</span></h2>
-    <p>14 days free. No credit card required.</p>
+    <p>14 days free. Cancel anytime.</p>
     <a href="{{ url_for('auth_login') }}">Start your free trial</a>
 </section>
 
