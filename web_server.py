@@ -356,7 +356,9 @@ def trigger_digest():
         run_digest_for_user(user_id)
         flash('Digest sent! Check your email.', 'success')
     except Exception as e:
-        flash(f'Error sending digest: {str(e)}', 'error')
+        import traceback
+        traceback.print_exc()
+        flash(f'Error sending digest: {type(e).__name__}: {str(e)}', 'error')
 
     return redirect(url_for('dashboard'))
 
