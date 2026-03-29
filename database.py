@@ -1,5 +1,5 @@
 """
-Database module for ParentOS multi-user platform.
+Database module for DailyNest multi-user platform.
 Handles users, OAuth tokens, children, watched senders, and email/event tracking.
 Uses SQLite for simplicity - no external database needed.
 """
@@ -15,7 +15,7 @@ from typing import List, Dict, Optional
 class Database:
     def __init__(self, db_path: str = None):
         if db_path is None:
-            db_path = Path(__file__).parent / "data" / "parentos.db"
+            db_path = Path(__file__).parent / "data" / "dailynest.db"
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()

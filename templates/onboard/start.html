@@ -1,20 +1,21 @@
 {% extends "base.html" %}
 
-{% block title %}Welcome to ParentOS{% endblock %}
+{% block title %}Welcome to DailyNest{% endblock %}
 
 {% block content %}
 <div style="padding: 40px 0; text-align: center;">
     <div class="step-indicator">Getting started</div>
-    <h1>Welcome to ParentOS</h1>
-    <p class="text-muted mb-20">Five quick steps and your inbox works for you.</p>
+    <h1>Welcome to DailyNest</h1>
+    <p class="text-muted mb-20">Two quick steps and your inbox works for you.</p>
 </div>
 
 <div class="card" style="text-align: center;">
-    <p style="color: #374151; font-size: 15px; margin-bottom: 24px; line-height: 1.6;">
-        We'll ask about your kids, what types of emails to watch for,
-        who should receive the digest, and when you want it delivered.
-        The whole thing takes about two minutes.
+    <p style="color: #2B2B35; font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
+        Your Gmail is connected. Our AI will automatically find school emails, activity updates, and everything kid-related. No sender lists. No keywords. No kid names to enter.
     </p>
-    <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Let's go</a>
+    <p style="color: #7C7C8A; font-size: 14px; margin-bottom: 24px; line-height: 1.6;">
+        We just need to know when to send your digest and who else should get a copy.
+    </p>
+    <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Let's go</a>
 </div>
 {% endblock %}

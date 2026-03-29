@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 
-{% block title %}Digest Recipients - ParentOS{% endblock %}
+{% block title %}Digest Recipients - DailyNest{% endblock %}
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Step 4 of 5</div>
+    <div class="step-indicator">Step 1 of 2</div>
     <h1>Who should receive the digest?</h1>
     <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
 </div>
@@ -63,7 +63,7 @@
 </div>
 
 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
-    <a href="{{ url_for('onboard_senders') }}" class="btn btn-secondary">Back</a>
+    <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
     <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue</a>
 </div>
 {% endblock %}

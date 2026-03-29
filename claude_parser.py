@@ -1,6 +1,7 @@
 """
 Claude API integration for parsing school emails.
 Extracts events, action items, schedule changes, and items to bring.
+Auto-discovers children, schools, and family context from the emails themselves.
 """
 
 import json
@@ -12,10 +13,10 @@ import anthropic
 
 
 class ClaudeParser:
-    def __init__(self, model: str = "claude-sonnet-4-20250514", children: List[Dict] = None):
+    def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None):
         self.client = anthropic.Anthropic()  # Uses ANTHROPIC_API_KEY env var
         self.model = model
-        self.children = children or []
+        self.user_name = user_name
         self.max_body_length = 3000  # Truncate long emails
         self.batch_size = 10  # Process emails in batches
 
@@ -64,46 +65,48 @@ class ClaudeParser:
         all_results['events'] = self._dedupe_events(all_results['events'])
         all_results['schedule_changes'] = self._dedupe_by_key(all_results['schedule_changes'], 'change')
 
-        # Generate overall summary
-        all_results['summary'] = self._generate_summary(all_results)
+        # Generate conversational summary
+        all_results['summary'] = self._generate_conversational_summary(all_results, emails)
 
         return all_results
 
     def _parse_batch(self, emails: List[Dict]) -> Dict[str, Any]:
         """Parse a single batch of emails."""
         emails_text = self._format_emails_for_prompt(emails)
-        children_info = self._format_children_info()
 
-        prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze school and activity emails and extract important information.
+        prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
-CHILDREN IN THE FAMILY:
-{children_info}
+You do NOT have a pre-configured list of children or schools. Instead, figure out the family's details from the email content itself. Look for children's names, school names, activity providers, and other family context in the emails.
 
 TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
 
 EMAILS TO ANALYZE:
 {emails_text}
 
-Please analyze these emails and extract ALL relevant information. Be thorough - don't miss anything a parent would need to know!
+Please analyze these emails and extract ALL relevant information. Be thorough.
 
 IMPORTANT:
+- Auto-detect children's names from context (e.g. "your child Jack", class rosters, "Dear Jack's family")
+- Auto-detect school/program names from sender domains, signatures, and email content
 - Extract ALL dates mentioned, especially school closures, days off, holidays, breaks
-- Include activity schedules (baseball, dance, etc.)
+- Include activity schedules (sports, dance, medical appointments, etc.)
 - For multi-day closures or breaks, create ONE event with start and end dates
-- If an email lists multiple dates (like "school closed Feb 17, 18, 19"), extract EACH as a separate event
 
-For each item, identify which child it's for based on context. If unclear, mark as "Both" or "Unknown".
+For each item, identify which child it's for based on context. If unclear, use the child's name if you can infer it, otherwise mark as "Family".
+
+Assign a CATEGORY to each event from: SCHOOL, MEDICAL, SOCIAL, ACTIVITY, ADMIN, OTHER
 
 Return your response as a JSON object with this exact structure:
 {{
     "events": [
         {{
-            "title": "Event name",
+            "title": "Event name (include child's name, e.g. 'Jack -- dental treatment with Dr. Smith')",
             "date": "YYYY-MM-DD or YYYY-MM-DD HH:MM if time specified",
             "end_date": "YYYY-MM-DD HH:MM if applicable, otherwise null",
             "all_day": true/false,
-            "child": "Jack/Lucie/Both/Unknown",
-            "location": "Location if mentioned",
+            "child": "Child's name or Family",
+            "category": "SCHOOL/MEDICAL/SOCIAL/ACTIVITY/ADMIN/OTHER",
+            "location": "Location if mentioned, include full address if available",
             "description": "Brief description",
             "source_subject": "Original email subject"
         }}
@@ -113,7 +116,7 @@ Return your response as a JSON object with this exact structure:
             "task": "What needs to be done",
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
-            "child": "Jack/Lucie/Both/Unknown",
+            "child": "Child's name or Family",
             "source_subject": "Original email subject"
         }}
     ],
@@ -123,7 +126,7 @@ Return your response as a JSON object with this exact structure:
             "date": "YYYY-MM-DD",
             "type": "half_day/early_dismissal/closure/delay/other",
             "new_time": "New pickup/dismissal time if applicable",
-            "child": "Jack/Lucie/Both/Unknown",
+            "child": "Child's name or Family",
             "source_subject": "Original email subject"
         }}
     ],
@@ -131,7 +134,7 @@ Return your response as a JSON object with this exact structure:
         {{
             "item": "What to bring/buy",
             "date_needed": "YYYY-MM-DD if specified",
-            "child": "Jack/Lucie/Both/Unknown",
+            "child": "Child's name or Family",
             "notes": "Any additional details",
             "source_subject": "Original email subject"
         }}
@@ -146,7 +149,7 @@ GUIDELINES:
 5. Payment deadlines = MEDIUM urgency
 6. Calculate actual dates from relative references (e.g., "next Tuesday")
 7. Events without specific times should have all_day: true
-8. Be specific about which child based on school/activity mentioned
+8. Include child's name in event titles when relevant (format: "Child -- event description")
 
 Return ONLY the JSON object, no other text."""
 
@@ -161,7 +164,6 @@ Return ONLY the JSON object, no other text."""
         # Handle potential markdown code blocks
         if response_text.startswith('```'):
             lines = response_text.split('\n')
-            # Find the end of the code block
             end_idx = -1
             for i, line in enumerate(lines[1:], 1):
                 if line.strip() == '```':
@@ -199,19 +201,71 @@ Date: {email.get('date', 'Unknown')}
 """)
         return '\n'.join(formatted)
 
-    def _format_children_info(self) -> str:
-        """Format children information for the prompt."""
-        if not self.children:
-            return "No children configured"
+    def _generate_conversational_summary(self, results: Dict, emails: List[Dict]) -> str:
+        """Generate a warm, conversational summary using Claude."""
+        # Build a quick context of what was found
+        events = results.get('events', [])
+        actions = results.get('action_items', [])
+        changes = results.get('schedule_changes', [])
+        items = results.get('items_to_bring', [])
 
-        lines = []
-        for child in self.children:
-            lines.append(
-                f"- {child['name']}: {child['school']}, "
-                f"Class/Room: {child['class_identifier']}, "
-                f"Keywords: {', '.join(child.get('keywords', []))}"
+        total = len(events) + len(actions) + len(changes) + len(items)
+
+        if total == 0:
+            # Still use Claude for a nice empty-state message
+            items_summary = "No kid-related items found in today's emails."
+        else:
+            parts = []
+            for e in events:
+                parts.append(f"Event: {e.get('title', '')} on {e.get('date', '')}")
+            for a in actions:
+                parts.append(f"Action ({a.get('urgency', 'low')}): {a.get('task', '')}")
+            for c in changes:
+                parts.append(f"Schedule change: {c.get('change', '')} on {c.get('date', '')}")
+            for it in items:
+                parts.append(f"Bring: {it.get('item', '')}")
+            items_summary = "\n".join(parts)
+
+        name_greeting = self.user_name if self.user_name else "there"
+        today = datetime.now().strftime('%A')
+
+        prompt = f"""Write a 2-3 sentence conversational summary for a parent's daily email digest. Address them as "{name_greeting}". Today is {today}.
+
+Here's what was found in their kid-related emails today:
+{items_summary}
+
+The tone should be warm and personal, like a helpful friend giving a quick heads-up. Mention the most important items coming up. If it's a quiet day, acknowledge that. Do NOT use bullet points. Do NOT use emdashes. Keep it natural and brief. No more than 3 sentences."""
+
+        try:
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=300,
+                messages=[{"role": "user", "content": prompt}]
             )
-        return '\n'.join(lines)
+            return response.content[0].text.strip()
+        except Exception:
+            # Fallback to simple summary
+            return self._generate_simple_summary(results)
+
+    def _generate_simple_summary(self, results: Dict) -> str:
+        """Fallback summary if Claude call fails."""
+        parts = []
+        schedule_changes = len(results.get('schedule_changes', []))
+        if schedule_changes > 0:
+            parts.append(f"{schedule_changes} schedule change(s) to note")
+        high_urgency = [a for a in results.get('action_items', []) if a.get('urgency') == 'high']
+        if high_urgency:
+            parts.append(f"{len(high_urgency)} urgent action item(s)")
+        events = len(results.get('events', []))
+        if events > 0:
+            parts.append(f"{events} upcoming event(s)")
+        items = len(results.get('items_to_bring', []))
+        if items > 0:
+            parts.append(f"{items} thing(s) to bring")
+        if parts:
+            return "Today's digest includes: " + ", ".join(parts) + "."
+        else:
+            return "No major items found in recent emails. Enjoy the quiet!"
 
     def _dedupe_events(self, events: List[Dict]) -> List[Dict]:
         """Remove duplicate events based on title and date."""
@@ -235,54 +289,10 @@ Date: {email.get('date', 'Unknown')}
                 unique.append(item)
         return unique
 
-    def _generate_summary(self, results: Dict) -> str:
-        """Generate a friendly summary of all extracted items."""
-        parts = []
-
-        # Count schedule changes
-        schedule_changes = len(results.get('schedule_changes', []))
-        if schedule_changes > 0:
-            parts.append(f"{schedule_changes} schedule change(s) to note")
-
-        # Count high urgency items
-        high_urgency = [a for a in results.get('action_items', []) if a.get('urgency') == 'high']
-        if high_urgency:
-            parts.append(f"{len(high_urgency)} urgent action item(s)")
-
-        # Count upcoming events
-        events = len(results.get('events', []))
-        if events > 0:
-            parts.append(f"{events} upcoming event(s)")
-
-        # Count items to bring
-        items = len(results.get('items_to_bring', []))
-        if items > 0:
-            parts.append(f"{items} thing(s) to bring")
-
-        if parts:
-            return "This digest includes: " + ", ".join(parts) + ". Check the details below!"
-        else:
-            return "No major items found in recent emails. Enjoy the quiet!"
-
 
 def test_parser():
     """Test the parser with sample data."""
-    parser = ClaudeParser(
-        children=[
-            {
-                'name': 'Jack',
-                'school': 'Ethical Culture Fieldston',
-                'class_identifier': '1S',
-                'keywords': ['fieldston', 'ethical culture', 'ecfs', '1S']
-            },
-            {
-                'name': 'Lucie',
-                'school': 'Brownstone',
-                'class_identifier': 'Oak Room',
-                'keywords': ['brownstone', 'oak room', 'oak']
-            }
-        ]
-    )
+    parser = ClaudeParser()
 
     sample_emails = [
         {

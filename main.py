@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ParentOS - Your Family Command Center
+DailyNest - Your Family Command Center
 Main orchestrator that coordinates all components.
 
 Usage:
@@ -51,7 +51,7 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
     4. Send digest email
     """
     print(f"\n{'='*50}")
-    print(f"ParentOS Digest Run - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"DailyNest Digest Run - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"{'='*50}\n")
 
     db = Database()
@@ -62,11 +62,10 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
         emails = get_sample_emails()
         gmail_client = None
     elif smart_mode:
-        print("🧠 Smart Mode: AI will auto-detect kid-related emails...")
+        print("Smart Mode: AI will auto-detect kid-related emails...")
         gmail_client = GmailClient()
         scanner = SmartScanner(
             gmail_client=gmail_client,
-            children=config.get('children', []),
             model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
         )
         emails = scanner.scan(hours_back=config.get('scan_hours', 24))
@@ -108,9 +107,12 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
     else:
         # Parse emails with Claude
         print("\nParsing emails with Claude...")
+        # Extract first name from email for personalized greeting
+        user_email = config.get('user_email', '')
+        user_name = user_email.split('@')[0].split('.')[0].capitalize() if user_email else None
         parser = ClaudeParser(
             model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
-            children=config.get('children', [])
+            user_name=user_name
         )
 
         emails_to_parse = new_emails if new_emails else emails
@@ -202,7 +204,7 @@ def run_scheduler(config: dict):
         func=lambda: run_digest(config),
         trigger=CronTrigger(hour=hour, minute=minute, timezone=tz),
         id='daily_digest',
-        name='Daily ParentOS Digest',
+        name='Daily DailyNest Digest',
         replace_existing=True
     )
 
@@ -241,7 +243,7 @@ def run_server_with_scheduler(config: dict):
 
 def main():
     parser = argparse.ArgumentParser(
-        description='ParentOS - Your Family Command Center',
+        description='DailyNest - Your Family Command Center',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:

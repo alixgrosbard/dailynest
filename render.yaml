@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: parentos
+    name: dailynest
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 2
@@ -14,6 +14,12 @@ services:
       - key: SECRET_KEY
         sync: false
       - key: OAUTH_REDIRECT_URI
-        sync: false
+        value: https://dailynest.io/auth/callback
       - key: PYTHON_VERSION
         value: 3.11.6
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PRICE_ID
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false

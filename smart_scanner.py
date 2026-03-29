@@ -20,10 +20,9 @@ class SmartScanner:
     No configuration needed - it just figures it out.
     """
 
-    def __init__(self, gmail_client: GmailClient, children: List[Dict], model: str = "claude-sonnet-4-20250514"):
+    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-20250514"):
         self.gmail = gmail_client
         self.service = gmail_client.service
-        self.children = children
         self.client = anthropic.Anthropic()
         self.model = model
         self.batch_size = 50  # Emails to classify at once
@@ -116,12 +115,8 @@ class SmartScanner:
 
             # Format emails for classification
             emails_text = self._format_for_classification(batch)
-            children_info = self._format_children_info()
 
-            prompt = f"""You are helping a parent filter their emails to find kid-related items.
-
-CHILDREN IN THE FAMILY:
-{children_info}
+            prompt = f"""You are helping a parent filter their emails to find kid-related and family-related items. You do NOT know the family's details in advance. Figure it out from context.
 
 Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 
@@ -132,15 +127,15 @@ An email is KID-RELATED if it's about:
 - Kids' health: pediatrician, dentist, therapy, vaccinations
 - Kids' social: playdates, birthday parties, invitations
 - Family events involving the kids
-- Anything mentioning the children by name (Jack or Lucie)
 - School platforms: Konstella, ClassDojo, Remind, Brightwheel, etc.
+- Any email that appears to come from a school, children's program, or family service provider
 
 An email is NOT kid-related if it's:
 - Work/professional emails
 - Shopping/retail (unless clearly for kids)
 - News/newsletters (unless school newsletters)
 - Social media notifications
-- Financial/banking
+- Financial/banking (unless clearly about kids' accounts, tuition, etc.)
 - Personal appointments for the parent (not kids)
 
 EMAILS TO CLASSIFY:
@@ -211,32 +206,12 @@ Preview: {email['snippet']}
 ---""")
         return '\n'.join(lines)
 
-    def _format_children_info(self) -> str:
-        """Format children info for the prompt."""
-        if not self.children:
-            return "No children configured"
-
-        lines = []
-        for child in self.children:
-            lines.append(
-                f"- {child['name']}: {child.get('school', 'Unknown school')}, "
-                f"Class/Room: {child.get('class_identifier', 'Unknown')}"
-            )
-        return '\n'.join(lines)
-
-
 def test_smart_scanner():
     """Test the smart scanner."""
     from gmail_client import GmailClient
 
     gmail = GmailClient()
-    scanner = SmartScanner(
-        gmail_client=gmail,
-        children=[
-            {'name': 'Jack', 'school': 'Ethical Culture Fieldston', 'class_identifier': '1S'},
-            {'name': 'Lucie', 'school': 'Brownstone', 'class_identifier': 'Oak Room'}
-        ]
-    )
+    scanner = SmartScanner(gmail_client=gmail)
 
     emails = scanner.scan(hours_back=48)
     print(f"\nFound {len(emails)} kid-related emails:")

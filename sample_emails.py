@@ -1,5 +1,5 @@
 """
-Sample test emails for ParentOS development and testing.
+Sample test emails for DailyNest development and testing.
 These simulate realistic school emails for Jack (ECFS, Class 1S) and Lucie (Brownstone, Oak Room).
 """
 

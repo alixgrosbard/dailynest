@@ -1,4 +1,4 @@
-# ParentOS - Your Family Command Center
+# DailyNest - Your Family Command Center
 
 A Python app that automatically parses school and activity emails and sends you a daily digest with action items, events, and schedule changes.
 
@@ -17,7 +17,7 @@ A Python app that automatically parses school and activity emails and sends you 
 ### 1. Install Dependencies
 
 ```bash
-cd parentos
+cd dailynest
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -41,7 +41,7 @@ pip install -r requirements.txt
    - Application type: Desktop app
    - Download the JSON file
    - Rename it to `credentials.json`
-   - Move it to `parentos/credentials/credentials.json`
+   - Move it to `dailynest/credentials/credentials.json`
 
 ### 3. Set Up Anthropic API Key
 
@@ -53,7 +53,7 @@ export ANTHROPIC_API_KEY="your-api-key-here"
 
 Or add it to your shell profile (`~/.bashrc`, `~/.zshrc`, etc.)
 
-### 4. Configure ParentOS
+### 4. Configure DailyNest
 
 Edit `config.yaml`:
 
@@ -130,7 +130,7 @@ Keep this running in a terminal, or use a process manager like `pm2` or `systemd
 crontab -e
 
 # Add this line (runs at 7pm ET every day)
-0 19 * * * cd /path/to/parentos && /path/to/venv/bin/python main.py >> /path/to/parentos/logs/cron.log 2>&1
+0 19 * * * cd /path/to/dailynest && /path/to/venv/bin/python main.py >> /path/to/dailynest/logs/cron.log 2>&1
 ```
 
 ### Option C: Using Task Scheduler (Windows)
@@ -141,13 +141,13 @@ crontab -e
 4. Action: Start a program
 5. Program: `C:\path\to\venv\Scripts\python.exe`
 6. Arguments: `main.py`
-7. Start in: `C:\path\to\parentos`
+7. Start in: `C:\path\to\dailynest`
 
 ## Calendar Confirmation Links
 
 When you click "Add to Calendar" in the digest email:
 
-1. The link goes to your ParentOS web server
+1. The link goes to your DailyNest web server
 2. You see a confirmation page with event details
 3. Click "Add to Calendar" to actually add it
 4. The event appears in your Google Calendar
@@ -183,22 +183,22 @@ python main.py --server-bg
 ```bash
 # On your server
 git clone your-repo
-cd parentos
+cd dailynest
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
 # Copy your credentials
-scp credentials/credentials.json server:/path/to/parentos/credentials/
+scp credentials/credentials.json server:/path/to/dailynest/credentials/
 
 # Run with systemd or pm2
-pm2 start "python main.py --server-bg" --name parentos
+pm2 start "python main.py --server-bg" --name dailynest
 ```
 
 ## File Structure
 
 ```
-parentos/
+dailynest/
 ├── config.yaml           # Your configuration (edit this!)
 ├── requirements.txt      # Python dependencies
 ├── main.py              # Main orchestrator
@@ -213,7 +213,7 @@ parentos/
 │   ├── credentials.json # Download from Google Cloud Console
 │   └── token.json       # Generated after first OAuth
 └── data/                # Database and logs (gitignored)
-    └── parentos.db      # SQLite database
+    └── dailynest.db      # SQLite database
 ```
 
 ## Troubleshooting

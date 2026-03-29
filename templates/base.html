@@ -3,8 +3,59 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}ParentOS{% endblock %}</title>
+    <title>{% block title %}DailyNest{% endblock %}</title>
+    <meta name="description" content="{% block meta_description %}DailyNest is an AI-powered daily email digest for parents. It scans your Gmail for school and kid-related emails and sends one organized briefing with events, to-dos, and calendar sync.{% endblock %}">
+    <link rel="canonical" href="{% block canonical_url %}https://dailynest.io{% endblock %}">
+    <link rel="icon" href="/static/favicon.ico" type="image/x-icon">
+
+    <!-- Open Graph -->
+    <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
+    <meta property="og:description" content="{% block og_description %}DailyNest scans your Gmail for school and kid-related emails and sends one organized daily briefing with events, to-dos, and calendar sync.{% endblock %}">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="{% block og_url %}https://dailynest.io{% endblock %}">
+    <meta property="og:image" content="{% block og_image %}https://dailynest.io/static/og-image.png{% endblock %}">
+    <meta property="og:site_name" content="DailyNest">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{% block twitter_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
+    <meta name="twitter:description" content="{% block twitter_description %}One daily email with every school update, kid event, and to-do from your inbox. Built for busy parents.{% endblock %}">
+    <meta name="twitter:image" content="{% block twitter_image %}https://dailynest.io/static/og-image.png{% endblock %}">
+
+    <!-- Structured Data -->
+    {% block structured_data %}
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "DailyNest",
+        "url": "https://dailynest.io",
+        "description": "AI-powered daily email digest for parents. Scans Gmail for school and kid-related emails and delivers one organized briefing with events, to-dos, and calendar sync.",
+        "applicationCategory": "LifestyleApplication",
+        "operatingSystem": "Web",
+        "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+        }
+    }
+    </script>
+    {% endblock %}
     <style>
+        :root {
+            --plum: #4A2C5E;
+            --plum-deep: #3A1F4E;
+            --peach: #F4A77A;
+            --peach-light: #FFF1E8;
+            --cream: #FFFDF9;
+            --white: #FFFFFF;
+            --text: #2B2B35;
+            --text-secondary: #6B6B7B;
+            --border: #EBE8E4;
+            --danger: #dc2626;
+            --danger-bg: #fef2f2;
+        }
+
         * {
             box-sizing: border-box;
             margin: 0;
@@ -13,8 +64,8 @@
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
-            color: #111;
-            background: #F7F7F5;
+            color: var(--text);
+            background: var(--cream);
         }
         .container {
             max-width: 720px;
@@ -22,30 +73,31 @@
             padding: 20px;
         }
         nav {
-            background: #fff;
+            background: var(--cream);
             padding: 14px 24px;
-            border-bottom: 1px solid #e5e5e3;
+            border-bottom: 1px solid var(--border);
             display: flex;
             align-items: center;
             justify-content: space-between;
         }
         nav a {
-            color: #374151;
+            color: var(--text-secondary);
             text-decoration: none;
             font-size: 14px;
             font-weight: 500;
             margin-right: 20px;
         }
         nav a:hover {
-            color: #0D7C66;
+            color: var(--plum);
         }
         nav .nav-brand {
-            font-weight: 700;
-            color: #111;
-            font-size: 16px;
+            font-weight: 800;
+            color: var(--plum);
+            font-size: 18px;
+            letter-spacing: -0.3px;
         }
         nav .nav-brand:hover {
-            color: #0D7C66;
+            color: var(--plum-deep);
         }
         .nav-links {
             display: flex;
@@ -57,128 +109,125 @@
             align-items: center;
             gap: 16px;
             font-size: 14px;
-            color: #6b7280;
+            color: var(--text-secondary);
         }
         h1, h2, h3 {
             margin-bottom: 15px;
-            color: #111;
+            color: var(--text);
             letter-spacing: -0.3px;
         }
-        h1 { font-size: 28px; font-weight: 700; }
-        h2 { font-size: 20px; font-weight: 600; }
-        h3 { font-size: 16px; font-weight: 600; }
+        h1 { font-size: 28px; font-weight: 800; color: var(--plum); }
+        h2 { font-size: 20px; font-weight: 700; }
+        h3 { font-size: 16px; font-weight: 700; }
         .card {
             background: white;
-            border-radius: 10px;
+            border-radius: 14px;
             padding: 24px;
             margin-bottom: 20px;
-            border: 1px solid #e5e5e3;
+            border: 1px solid var(--border);
         }
         .btn {
             display: inline-block;
             padding: 10px 20px;
             border: none;
-            border-radius: 8px;
+            border-radius: 10px;
             cursor: pointer;
             text-decoration: none;
             font-size: 14px;
             font-weight: 600;
-            transition: background 0.15s ease;
+            transition: all 0.15s ease;
         }
         .btn-primary {
-            background: #0D7C66;
+            background: var(--plum);
             color: white;
         }
         .btn-primary:hover {
-            background: #0A6352;
+            background: var(--plum-deep);
         }
         .btn-success {
-            background: #0D7C66;
+            background: var(--plum);
             color: white;
         }
-        .btn-success:hover {
-            background: #0A6352;
-        }
         .btn-danger {
-            background: #fff;
-            color: #dc2626;
-            border: 1px solid #e5e5e3;
+            background: var(--white);
+            color: var(--danger);
+            border: 1px solid var(--border);
             font-size: 13px;
             padding: 6px 14px;
         }
         .btn-danger:hover {
-            background: #fef2f2;
+            background: var(--danger-bg);
             border-color: #fca5a5;
         }
         .btn-secondary {
-            background: #fff;
-            color: #374151;
-            border: 1px solid #e5e5e3;
+            background: var(--white);
+            color: var(--text);
+            border: 1px solid var(--border);
         }
         .btn-secondary:hover {
-            background: #F7F7F5;
+            background: var(--cream);
         }
         .btn-google {
             background: white;
-            color: #374151;
-            border: 1px solid #e5e5e3;
+            color: var(--text);
+            border: 1px solid var(--border);
             display: flex;
             align-items: center;
             gap: 10px;
             font-weight: 600;
         }
         .btn-google:hover {
-            background: #F7F7F5;
+            background: var(--cream);
             border-color: #d1d5db;
         }
         input, select, textarea {
             width: 100%;
             padding: 10px 14px;
             margin-bottom: 15px;
-            border: 1px solid #e5e5e3;
-            border-radius: 8px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
             font-size: 15px;
             font-family: inherit;
-            background: #fff;
+            background: var(--white);
         }
         input:focus, select:focus, textarea:focus {
             outline: none;
-            border-color: #0D7C66;
-            box-shadow: 0 0 0 3px rgba(13, 124, 102, 0.08);
+            border-color: var(--plum);
+            box-shadow: 0 0 0 3px rgba(74, 44, 94, 0.08);
         }
         label {
             display: block;
             margin-bottom: 6px;
-            font-weight: 500;
+            font-weight: 600;
             font-size: 14px;
-            color: #374151;
+            color: var(--text);
         }
         .form-group {
             margin-bottom: 20px;
         }
         .alert {
             padding: 14px 16px;
-            border-radius: 8px;
+            border-radius: 10px;
             margin-bottom: 20px;
             font-size: 14px;
         }
         .alert-success {
-            background: #ecfdf5;
-            color: #065f46;
-            border: 1px solid #a7f3d0;
+            background: var(--peach-light);
+            color: var(--plum);
+            border: 1px solid var(--peach);
         }
         .alert-error {
-            background: #fef2f2;
+            background: var(--danger-bg);
             color: #991b1b;
             border: 1px solid #fca5a5;
         }
         .alert-info {
-            background: #f0fdfa;
-            color: #134e4a;
-            border: 1px solid #99f6e4;
+            background: var(--peach-light);
+            color: var(--plum);
+            border: 1px solid var(--peach);
         }
         .text-center { text-align: center; }
-        .text-muted { color: #6b7280; }
+        .text-muted { color: var(--text-secondary); }
         .mb-20 { margin-bottom: 20px; }
         .mt-20 { margin-top: 20px; }
         .list-item {
@@ -200,27 +249,25 @@
             font-weight: 600;
         }
         .badge-success {
-            background: #ecfdf5;
-            color: #065f46;
+            background: var(--peach-light);
+            color: var(--plum);
         }
         .badge-warning {
             background: #fffbeb;
             color: #92400e;
         }
         .badge-teal {
-            background: #f0fdfa;
-            color: #0D7C66;
+            background: var(--peach-light);
+            color: var(--plum);
         }
-        /* Onboarding step indicator */
         .step-indicator {
             font-size: 12px;
-            font-weight: 600;
+            font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 1.5px;
-            color: #0D7C66;
+            letter-spacing: 2px;
+            color: var(--peach);
             margin-bottom: 8px;
         }
-        /* Checkbox styling */
         .checkbox-group {
             display: flex;
             flex-direction: column;
@@ -231,31 +278,30 @@
             align-items: flex-start;
             gap: 12px;
             padding: 14px 16px;
-            background: #fff;
-            border: 1px solid #e5e5e3;
-            border-radius: 8px;
+            background: var(--white);
+            border: 1px solid var(--border);
+            border-radius: 10px;
             cursor: pointer;
             transition: border-color 0.15s;
         }
         .checkbox-item:hover {
-            border-color: #0D7C66;
+            border-color: var(--plum);
         }
         .checkbox-item input[type="checkbox"] {
             width: auto;
             margin: 2px 0 0 0;
-            accent-color: #0D7C66;
+            accent-color: var(--plum);
         }
         .checkbox-item .checkbox-label {
             font-weight: 600;
             font-size: 15px;
-            color: #111;
+            color: var(--text);
         }
         .checkbox-item .checkbox-desc {
             font-size: 13px;
-            color: #6b7280;
+            color: var(--text-secondary);
             margin-top: 2px;
         }
-        /* Quick-add buttons */
         .quick-add {
             display: flex;
             flex-wrap: wrap;
@@ -263,19 +309,19 @@
             margin-bottom: 20px;
         }
         .quick-add button, .quick-add .btn-quick {
-            background: #f0fdfa;
-            color: #0D7C66;
-            border: 1px solid #99f6e4;
+            background: var(--peach-light);
+            color: var(--plum);
+            border: 1px solid var(--peach);
             padding: 6px 14px;
-            border-radius: 6px;
+            border-radius: 8px;
             font-size: 13px;
             font-weight: 500;
             cursor: pointer;
         }
         .quick-add button:hover, .quick-add .btn-quick:hover {
-            background: #ccfbf1;
+            background: var(--peach);
+            color: var(--white);
         }
-        /* Page header */
         .page-header {
             margin-bottom: 24px;
         }
@@ -283,7 +329,7 @@
             margin-bottom: 4px;
         }
         .page-header p {
-            color: #6b7280;
+            color: var(--text-secondary);
             font-size: 15px;
         }
     </style>
@@ -292,7 +338,7 @@
     {% if session.user_id %}
     <nav>
         <div class="nav-links">
-            <a href="{{ url_for('dashboard') }}" class="nav-brand">ParentOS</a>
+            <a href="{{ url_for('dashboard') }}" class="nav-brand">DailyNest</a>
             <a href="{{ url_for('dashboard') }}">Dashboard</a>
             <a href="{{ url_for('settings') }}">Settings</a>
         </div>

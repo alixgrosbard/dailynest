@@ -1,5 +1,5 @@
 """
-Authentication module for ParentOS.
+Authentication module for DailyNest.
 Handles Google OAuth flow and session management.
 """
 

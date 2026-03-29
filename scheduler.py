@@ -1,5 +1,5 @@
 """
-Multi-user scheduler for ParentOS.
+Multi-user scheduler for DailyNest.
 Manages digest scheduling for multiple users.
 """
 

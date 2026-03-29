@@ -1,5 +1,5 @@
 """
-User configuration module for ParentOS.
+User configuration module for DailyNest.
 Loads user-specific configuration from the database.
 """
 

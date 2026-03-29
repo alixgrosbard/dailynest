@@ -1,4 +1,4 @@
-# ParentOS Configuration
+# DailyNest Configuration
 # Edit this file to customize your family command center
 
 # Your email address (used for sending/receiving)
@@ -125,8 +125,8 @@ web_server:
   # For local testing, use localhost. For production, set your server's URL
   # Examples:
   #   Local: "http://localhost:5050"
-  #   Server: "https://parentos.yourdomain.com"
-  base_url: "https://parentos-kyxr.onrender.com"
+  #   Server: "https://dailynest.yourdomain.com"
+  base_url: "https://dailynest-kyxr.onrender.com"
 
 # How many hours back to scan for emails (default 24)
 scan_hours: 24

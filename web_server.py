@@ -1,5 +1,5 @@
 """
-Flask web server for ParentOS multi-user platform.
+Flask web server for DailyNest multi-user platform.
 Handles authentication, onboarding, dashboard, settings, and calendar confirmations.
 """
 
@@ -90,67 +90,6 @@ def onboard():
         return redirect(url_for('dashboard'))
 
     return render_template('onboard/start.html')
-
-
-@app.route('/onboard/children', methods=['GET', 'POST'])
-@login_required
-def onboard_children():
-    """Onboarding step 1: Add children."""
-    db = Database()
-    user_id = session['user_id']
-
-    if request.method == 'POST':
-        name = request.form.get('name', '').strip()
-        school = request.form.get('school', '').strip()
-        class_identifier = request.form.get('class_identifier', '').strip()
-
-        if name:
-            db.add_child(user_id, name, school or None, class_identifier or None)
-            flash(f'Added {name}!', 'success')
-
-        return redirect(url_for('onboard_children'))
-
-    children = db.get_user_children(user_id)
-    return render_template('onboard/children.html', children=children)
-
-
-@app.route('/onboard/categories', methods=['GET', 'POST'])
-@login_required
-def onboard_categories():
-    """Onboarding step 2: Select content categories."""
-    db = Database()
-    user_id = session['user_id']
-
-    if request.method == 'POST':
-        categories = request.form.getlist('categories')
-        if not categories:
-            categories = ['school', 'sports_activities', 'medical', 'camps_programs', 'social', 'childcare']
-        db.set_content_categories(user_id, categories)
-        flash('Categories saved!', 'success')
-        return redirect(url_for('onboard_senders'))
-
-    return render_template('onboard/categories.html')
-
-
-@app.route('/onboard/senders', methods=['GET', 'POST'])
-@login_required
-def onboard_senders():
-    """Onboarding step 3: Add watched senders."""
-    db = Database()
-    user_id = session['user_id']
-
-    if request.method == 'POST':
-        sender_pattern = request.form.get('sender_pattern', '').strip()
-        label = request.form.get('label', '').strip()
-
-        if sender_pattern:
-            db.add_watched_sender(user_id, sender_pattern, label or None)
-            flash(f'Added {sender_pattern}!', 'success')
-
-        return redirect(url_for('onboard_senders'))
-
-    senders = db.get_user_watched_senders(user_id)
-    return render_template('onboard/senders.html', senders=senders)
 
 
 @app.route('/onboard/recipients', methods=['GET', 'POST'])
@@ -431,7 +370,7 @@ CONFIRM_TEMPLATE = """
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Add to Calendar - ParentOS</title>
+    <title>Add to Calendar - DailyNest</title>
     <style>
         * { box-sizing: border-box; }
         body {
@@ -510,7 +449,7 @@ SUCCESS_TEMPLATE = """
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Event Added - ParentOS</title>
+    <title>Event Added - DailyNest</title>
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -546,7 +485,7 @@ ALREADY_ADDED_TEMPLATE = """
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Already Added - ParentOS</title>
+    <title>Already Added - DailyNest</title>
     <style>
         body {
             font-family: -apple-system, sans-serif;
@@ -578,7 +517,7 @@ NOT_FOUND_TEMPLATE = """
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Not Found - ParentOS</title>
+    <title>Not Found - DailyNest</title>
     <style>
         body {
             font-family: -apple-system, sans-serif;
@@ -679,7 +618,7 @@ def health():
 
 def run_server(host='0.0.0.0', port=5000, debug=False):
     """Run the Flask server."""
-    print(f"Starting ParentOS web server on http://{host}:{port}")
+    print(f"Starting DailyNest web server on http://{host}:{port}")
     app.run(host=host, port=port, debug=debug)
 
 

@@ -122,7 +122,7 @@ def generate_calendar_link(title: str, start_time: str, end_time: str = None,
     This opens Google Calendar's event creation page with pre-filled details.
     The user must click "Save" to actually add the event.
 
-    NOTE: This is NOT used in ParentOS - we use our own confirmation page instead.
+    NOTE: This is NOT used in DailyNest - we use our own confirmation page instead.
     Keeping this for reference.
     """
     base_url = "https://calendar.google.com/calendar/render"

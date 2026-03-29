@@ -1,5 +1,5 @@
 """
-Shared pytest fixtures for ParentOS tests.
+Shared pytest fixtures for DailyNest tests.
 
 This file also patches missing third-party modules (google, cryptography,
 anthropic) so the test suite runs without installing those heavy packages.

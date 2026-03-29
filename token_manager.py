@@ -55,7 +55,7 @@ def decrypt_token(encrypted: str) -> str:
 class TokenManager:
     """Manages per-user OAuth tokens with encryption."""
 
-    # Google OAuth scopes needed for ParentOS
+    # Google OAuth scopes needed for DailyNest
     SCOPES = [
         'https://www.googleapis.com/auth/gmail.readonly',
         'https://www.googleapis.com/auth/gmail.send',

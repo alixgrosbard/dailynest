@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DailyNest - Option B</title>
+<style>
+    :root {
+        --plum: #4A2C5E;
+        --plum-deep: #3A1F4E;
+        --peach: #F4A77A;
+        --peach-light: #FFF1E8;
+        --cream: #FFFDF9;
+        --white: #FFFFFF;
+        --text: #2B2B35;
+        --muted: #7C7C8A;
+        --border: #EBE8E4;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: var(--text);
+        background: var(--cream);
+        -webkit-font-smoothing: antialiased;
+    }
+
+    /* ---- NAV ---- */
+    nav {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 48px;
+        background: var(--cream);
+        border-bottom: 1px solid var(--border);
+    }
+    .nav-logo {
+        font-size: 22px;
+        font-weight: 800;
+        color: var(--plum);
+        letter-spacing: -0.5px;
+    }
+    .nav-cta {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--white);
+        background: var(--plum);
+        padding: 10px 24px;
+        border-radius: 8px;
+        text-decoration: none;
+    }
+
+    /* ---- HERO ---- */
+    .hero {
+        padding: 100px 48px 110px;
+        text-align: center;
+        background: var(--cream);
+    }
+    .hero-pill {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        color: var(--plum);
+        background: var(--peach-light);
+        padding: 6px 16px;
+        border-radius: 20px;
+        margin-bottom: 28px;
+    }
+    .hero h1 {
+        font-size: 54px;
+        font-weight: 800;
+        line-height: 1.1;
+        color: var(--plum);
+        max-width: 700px;
+        margin: 0 auto 20px;
+        letter-spacing: -1.5px;
+    }
+    .hero h1 span {
+        color: var(--peach);
+    }
+    .hero p {
+        font-size: 18px;
+        line-height: 1.6;
+        color: var(--muted);
+        max-width: 500px;
+        margin: 0 auto 36px;
+    }
+    .hero-cta {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--white);
+        background: var(--plum);
+        padding: 16px 40px;
+        border-radius: 12px;
+        text-decoration: none;
+        transition: transform 0.15s, box-shadow 0.15s;
+        box-shadow: 0 4px 16px rgba(74, 44, 94, 0.2);
+    }
+    .hero-cta:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(74, 44, 94, 0.25); }
+    .hero-sub {
+        font-size: 13px;
+        color: var(--muted);
+        margin-top: 14px;
+    }
+
+    /* ---- HOW IT WORKS ---- */
+    .how {
+        padding: 80px 48px;
+        background: var(--white);
+    }
+    .section-label {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        color: var(--peach);
+        text-align: center;
+        margin-bottom: 12px;
+    }
+    .how h2 {
+        font-size: 36px;
+        font-weight: 800;
+        text-align: center;
+        margin-bottom: 56px;
+        letter-spacing: -0.8px;
+        color: var(--plum);
+    }
+    .steps {
+        display: flex;
+        gap: 40px;
+        max-width: 880px;
+        margin: 0 auto;
+    }
+    .step {
+        flex: 1;
+        position: relative;
+        padding: 32px 24px;
+        background: var(--cream);
+        border-radius: 16px;
+        text-align: left;
+    }
+    .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--peach-light);
+        color: var(--plum);
+        font-size: 14px;
+        font-weight: 800;
+        margin-bottom: 16px;
+    }
+    .step h3 {
+        font-size: 17px;
+        font-weight: 700;
+        margin-bottom: 8px;
+        color: var(--plum);
+    }
+    .step p {
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--muted);
+    }
+
+    /* ---- FEATURES ---- */
+    .features {
+        padding: 80px 48px;
+        background: var(--cream);
+    }
+    .features h2 {
+        font-size: 36px;
+        font-weight: 800;
+        text-align: center;
+        margin-bottom: 56px;
+        letter-spacing: -0.8px;
+        color: var(--plum);
+    }
+    .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 20px;
+        max-width: 900px;
+        margin: 0 auto;
+    }
+    .feature-card {
+        padding: 28px;
+        background: var(--white);
+        border-radius: 14px;
+        border: 1px solid var(--border);
+    }
+    .feature-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        background: var(--peach-light);
+        font-size: 18px;
+        margin-bottom: 14px;
+    }
+    .feature-card h3 {
+        font-size: 15px;
+        font-weight: 700;
+        margin-bottom: 8px;
+        color: var(--plum);
+    }
+    .feature-card p {
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--muted);
+    }
+
+    /* ---- BOTTOM CTA ---- */
+    .bottom-cta {
+        padding: 80px 48px;
+        background: var(--plum);
+        text-align: center;
+    }
+    .bottom-cta h2 {
+        font-size: 38px;
+        font-weight: 800;
+        color: var(--white);
+        margin-bottom: 12px;
+        letter-spacing: -0.8px;
+    }
+    .bottom-cta h2 span {
+        color: var(--peach);
+    }
+    .bottom-cta p {
+        font-size: 16px;
+        color: rgba(255,255,255,0.6);
+        margin-bottom: 32px;
+    }
+    .bottom-cta a {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--plum);
+        background: var(--peach);
+        padding: 16px 40px;
+        border-radius: 12px;
+        text-decoration: none;
+    }
+
+    /* ---- FOOTER ---- */
+    footer {
+        padding: 28px 48px;
+        background: var(--plum-deep);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    footer .foot-logo {
+        font-size: 15px;
+        font-weight: 800;
+        color: var(--peach);
+    }
+    footer .foot-note {
+        font-size: 12px;
+        color: rgba(255,255,255,0.4);
+    }
+</style>
+</head>
+<body>
+
+<nav>
+    <div class="nav-logo">DailyNest</div>
+    <a href="#" class="nav-cta">Get Started</a>
+</nav>
+
+<section class="hero">
+    <div class="hero-pill">For parents who don't miss things</div>
+    <h1>Every school email.<br>One daily <span>briefing.</span></h1>
+    <p>DailyNest reads your inbox, finds every kid-related update, and delivers a single organized digest. No setup. No configuration.</p>
+    <a href="#" class="hero-cta">Start free with Google</a>
+    <div class="hero-sub">Connect Gmail. Get your first digest today.</div>
+</section>
+
+<section class="how">
+    <div class="section-label">How it works</div>
+    <h2>Ready in 60 seconds</h2>
+    <div class="steps">
+        <div class="step">
+            <div class="step-num">1</div>
+            <h3>Connect your Gmail</h3>
+            <p>Sign in with Google. We only look at school and activity emails, nothing else.</p>
+        </div>
+        <div class="step">
+            <div class="step-num">2</div>
+            <h3>AI does the rest</h3>
+            <p>No senders to add. No kid names to enter. The AI figures out your family from context.</p>
+        </div>
+        <div class="step">
+            <div class="step-num">3</div>
+            <h3>Check your inbox</h3>
+            <p>Events, deadlines, schedule changes. All in one clean email with calendar buttons.</p>
+        </div>
+    </div>
+</section>
+
+<section class="features">
+    <div class="section-label">Features</div>
+    <h2>Built for busy parents</h2>
+    <div class="feature-grid">
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F9E0;</div>
+            <h3>Zero configuration</h3>
+            <p>No school names, no sender lists. Connect Gmail and the AI identifies your kids, schools, and activities automatically.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F6A8;</div>
+            <h3>Schedule changes first</h3>
+            <p>Early dismissals, closures, and delays are flagged at the top. The stuff that wrecks your day if you miss it.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F4C5;</div>
+            <h3>One-click calendar</h3>
+            <p>Every event includes an "Add to Calendar" button. Tap, confirm, done.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F46A;</div>
+            <h3>Share with your team</h3>
+            <p>Send the same digest to your co-parent, nanny, or anyone who helps. Everyone on the same page.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F4E7;</div>
+            <h3>Works with everything</h3>
+            <p>ParentSquare, ClassDojo, Remind, Konstella, Brightwheel, or plain email from a teacher.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x23F0;</div>
+            <h3>You pick the time</h3>
+            <p>Morning briefing before the school run. Evening recap after bedtime. Your call.</p>
+        </div>
+    </div>
+</section>
+
+<section class="bottom-cta">
+    <h2>One less thing <span>to worry about</span></h2>
+    <p>Free while in beta. No credit card needed.</p>
+    <a href="#">Get started free</a>
+</section>
+
+<footer>
+    <div class="foot-logo">DailyNest</div>
+    <div class="foot-note">We never store your emails. We read, extract, and forget.</div>
+</footer>
+
+</body>
+</html>
