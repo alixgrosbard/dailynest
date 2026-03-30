@@ -817,7 +817,7 @@ def health():
     return {'status': 'ok'}
 
 
-@app.route('/admin/reset-account', methods=['POST'])
+@app.route('/admin/reset-account')
 @login_required
 def admin_reset_account():
     """Reset the current user's onboarding state for testing. Wipes all user data."""
