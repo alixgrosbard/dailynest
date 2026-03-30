@@ -203,6 +203,7 @@ class DigestSender:
                 'text': change.get('change', ''),
                 'meta': self._format_date(change.get('date', '')),
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
+                'gmail_id': change.get('gmail_id', ''),
             })
 
         # High-urgency action items go into urgent, rest into action
@@ -215,6 +216,7 @@ class DigestSender:
                 'emoji': EMOJI['urgent'] if urgency == 'high' else EMOJI['action'],
                 'text': item.get('task', ''),
                 'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
+                'gmail_id': item.get('gmail_id', ''),
             }
             if urgency == 'high':
                 by_child[item.get('child', 'Family')]['urgent'].append(entry)
@@ -228,6 +230,7 @@ class DigestSender:
                 'emoji': EMOJI['bring'],
                 'text': item.get('item', ''),
                 'meta': meta,
+                'gmail_id': item.get('gmail_id', ''),
             })
 
         # Events go into events
@@ -255,6 +258,7 @@ class DigestSender:
                 'text': event.get('title', 'Event'),
                 'meta': meta,
                 'confirm_url': confirm_url,
+                'gmail_id': event.get('gmail_id', ''),
             })
 
         # Build HTML
@@ -427,12 +431,21 @@ class DigestSender:
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
+        # Make item text clickable to view original email
+        gmail_id = item.get('gmail_id', '')
+        text_content = f'{item["emoji"]} {item["text"]}'
+        if gmail_id:
+            gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
+            text_html = f'<a href="{gmail_url}" style="color: {color}; text-decoration: none; border-bottom: 1px dotted #D1D1D6;">{text_content}</a>'
+        else:
+            text_html = text_content
+
         return f"""
     <tr><td style="padding: 10px 18px; {divider}">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
         <tr>
             <td style="vertical-align: top;">
-                <div style="font-size: 14px; color: {color}; font-weight: {weight}; line-height: 1.4;">{item['emoji']} {item['text']}</div>
+                <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{text_html}</div>
                 {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
                 {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
             </td>

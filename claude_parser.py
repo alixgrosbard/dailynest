@@ -52,6 +52,15 @@ class ClaudeParser:
             try:
                 batch_result = self._parse_batch(batch)
 
+                # Attach Gmail message IDs based on source_email_num
+                for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+                    for item in batch_result.get(key, []):
+                        email_num = item.get('source_email_num')
+                        if email_num and isinstance(email_num, int) and 1 <= email_num <= len(batch):
+                            item['gmail_id'] = batch[email_num - 1].get('id', '')
+                        else:
+                            item['gmail_id'] = ''
+
                 # Merge results
                 all_results['events'].extend(batch_result.get('events', []))
                 all_results['action_items'].extend(batch_result.get('action_items', []))
@@ -108,7 +117,8 @@ Return your response as a JSON object with this exact structure:
             "category": "SCHOOL/MEDICAL/SOCIAL/ACTIVITY/ADMIN/OTHER",
             "location": "Location if mentioned, include full address if available",
             "description": "Brief description",
-            "source_subject": "Original email subject"
+            "source_subject": "Original email subject",
+            "source_email_num": 1
         }}
     ],
     "action_items": [
@@ -117,7 +127,8 @@ Return your response as a JSON object with this exact structure:
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "child": "Child's name or Family",
-            "source_subject": "Original email subject"
+            "source_subject": "Original email subject",
+            "source_email_num": 1
         }}
     ],
     "schedule_changes": [
@@ -127,7 +138,8 @@ Return your response as a JSON object with this exact structure:
             "type": "half_day/early_dismissal/closure/delay/other",
             "new_time": "New pickup/dismissal time if applicable",
             "child": "Child's name or Family",
-            "source_subject": "Original email subject"
+            "source_subject": "Original email subject",
+            "source_email_num": 1
         }}
     ],
     "items_to_bring": [
@@ -136,7 +148,8 @@ Return your response as a JSON object with this exact structure:
             "date_needed": "YYYY-MM-DD if specified",
             "child": "Child's name or Family",
             "notes": "Any additional details",
-            "source_subject": "Original email subject"
+            "source_subject": "Original email subject",
+            "source_email_num": 1
         }}
     ]
 }}
@@ -150,6 +163,7 @@ GUIDELINES:
 6. Calculate actual dates from relative references (e.g., "next Tuesday")
 7. Events without specific times should have all_day: true
 8. Include child's name in event titles when relevant (format: "Child -- event description")
+9. For source_email_num, use the EMAIL number (1, 2, 3...) that the item came from
 
 Return ONLY the JSON object, no other text."""
 
