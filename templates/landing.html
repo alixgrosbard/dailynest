@@ -554,23 +554,36 @@
 
 <!-- HERO -->
 <section class="hero">
-    <div class="hero-pill">The mental load... lifted</div>
-    <h1>Every kid email.<br>One daily <span>briefing.</span></h1>
-    <p>DailyNest reads your inbox, finds every kid-related update, and delivers a single organized digest. No setup. No configuration.</p>
+    <div class="hero-pill">Drowning in kid emails?</div>
+    <h1>One email.<br>Zero dropped <span>balls.</span></h1>
+    <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
     <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your free trial</a>
-    <div class="hero-sub">14 days free. No credit card required.</div>
+    <div style="font-size: 13px; color: #7C7C8A; margin-top: 16px;">We never store your emails. We read, extract, and delete.</div>
+
+    <!-- Trust quotes -->
+    <div style="display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; margin-top: 32px; max-width: 700px; margin-left: auto; margin-right: auto;">
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "I stopped missing school deadlines."<br><span style="font-weight: 600; color: #4A2C5E;">Jamie, mom of 2</span>
+        </div>
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "I kept forgetting picture day. Not anymore."<br><span style="font-weight: 600; color: #4A2C5E;">Rachel, mom of 3</span>
+        </div>
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "The first digest paid for itself in sanity."<br><span style="font-weight: 600; color: #4A2C5E;">Priya, mom of 2</span>
+        </div>
+    </div>
 </section>
 
 <!-- VALUE PROP (inspired by parentos.io) -->
 <section class="value-prop">
-    <h2>You're not forgetting things.<br>You're just overloaded.</h2>
-    <div class="vp-sub">DailyNest runs in the background, filtering out the noise and surfacing only what actually matters.</div>
+    <h2>Here's how it works.</h2>
+    <div class="vp-sub"></div>
 
     <div class="vp-cards">
         <div class="vp-card">
             <div class="vp-card-icon peach">&#x2709;&#xFE0F;</div>
-            <h3>Connects to Email</h3>
-            <p>We securely scan for school newsletters, sports schedules, and doctor confirmations, ignoring the spam.</p>
+            <h3>Scans Your Inbox</h3>
+            <p>We securely connect to Gmail and scan every incoming email for school updates, sports schedules, doctor confirmations, and activity reminders. The spam never makes it through.</p>
         </div>
         <div class="vp-card">
             <div class="vp-card-icon plum">&#x2728;</div>
@@ -579,10 +592,18 @@
         </div>
         <div class="vp-card">
             <div class="vp-card-icon peach">&#x1F4C5;</div>
-            <h3>Auto-Syncs Calendar</h3>
-            <p>Events like "Early Dismissal" or "Winter Concert" are instantly added to your family calendar.</p>
+            <h3>Syncs to Calendar</h3>
+            <p>Events like "Early Dismissal" or "Winter Concert" are added to your family calendar in one click.</p>
         </div>
     </div>
+</section>
+
+<!-- PULL QUOTE -->
+<section style="padding: 48px 48px 0; text-align: center; background: #fff;">
+    <div style="max-width: 560px; margin: 0 auto; font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-size: 20px; line-height: 1.5; color: #2B2B35;">
+        "I had three kids, four school newsletters, and somehow still forgot picture day. Then I found this."
+    </div>
+    <div style="margin-top: 12px; font-size: 14px; color: #7C7C8A; font-weight: 500;">Sarah K., mom of 3, New York</div>
 </section>
 
 <!-- SEE IT IN ACTION -->
@@ -688,14 +709,24 @@
     <div class="section-label">Pricing</div>
     <h2 style="font-size: 34px; font-weight: 800; text-align: center; margin-bottom: 40px; letter-spacing: -0.8px; color: #4A2C5E; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.2;">Never disappoint your kid again</h2>
 
+    <!-- Toggle -->
+    <div style="display: flex; justify-content: center; margin-bottom: 32px;">
+        <div id="billing-toggle" style="display: inline-flex; background: #EBE8E4; border-radius: 10px; padding: 3px;">
+            <button onclick="setBilling('monthly')" id="btn-monthly" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: #7C7C8A;">Monthly</button>
+            <button onclick="setBilling('annual')" id="btn-annual" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: #4A2C5E; color: #fff;">Annual</button>
+        </div>
+    </div>
+
     <div style="max-width: 440px; margin: 0 auto;">
         <div style="border: 2px solid #4A2C5E; border-radius: 16px; background: #fff; padding: 40px 36px; text-align: center;">
             <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 12px;">DailyNest</div>
             <div style="margin-bottom: 4px;">
-                <span style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$20.75</span>
+                <span class="price-monthly" style="font-size: 48px; font-weight: 800; color: #4A2C5E; display: none;">$29</span>
+                <span class="price-annual" style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$20.75</span>
                 <span style="font-size: 16px; color: #7C7C8A;">/month</span>
             </div>
-            <div style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px;">Billed annually at $249/year</div>
+            <div class="price-annual-note" style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px;">Billed annually at $249/year</div>
+            <div class="price-monthly-note" style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px; display: none;">Or $249/year (save 28%)</div>
             <div style="font-size: 15px; color: #2B2B35; line-height: 1.8; margin-bottom: 28px; text-align: left;">
                 Daily email digest<br>
                 AI email scanning<br>
@@ -708,19 +739,43 @@
         </div>
     </div>
 </section>
+
+<script>
+function setBilling(type) {
+    var monthly = document.querySelectorAll('.price-monthly');
+    var annual = document.querySelectorAll('.price-annual');
+    var mNotes = document.querySelectorAll('.price-monthly-note');
+    var aNotes = document.querySelectorAll('.price-annual-note');
+    var btnM = document.getElementById('btn-monthly');
+    var btnA = document.getElementById('btn-annual');
+    if (type === 'annual') {
+        monthly.forEach(function(el) { el.style.display = 'none'; });
+        annual.forEach(function(el) { el.style.display = ''; });
+        mNotes.forEach(function(el) { el.style.display = 'none'; });
+        aNotes.forEach(function(el) { el.style.display = ''; });
+        btnA.style.background = '#4A2C5E'; btnA.style.color = '#fff';
+        btnM.style.background = 'transparent'; btnM.style.color = '#7C7C8A';
+    } else {
+        monthly.forEach(function(el) { el.style.display = ''; });
+        annual.forEach(function(el) { el.style.display = 'none'; });
+        mNotes.forEach(function(el) { el.style.display = ''; });
+        aNotes.forEach(function(el) { el.style.display = 'none'; });
+        btnM.style.background = '#4A2C5E'; btnM.style.color = '#fff';
+        btnA.style.background = 'transparent'; btnA.style.color = '#7C7C8A';
+    }
+}
+</script>
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
-    <h2>One less thing <span>to worry about</span></h2>
-    <p>14 days free. Cancel anytime.</p>
-    <a href="{{ url_for('auth_login') }}">Start your free trial</a>
+    <h2>Stop drowning in <span>kid emails.</span></h2>
+    <p>Start your free trial today.</p>
+    <a href="{{ url_for('auth_login') }}">Get started</a>
 </section>
 
 <!-- FOOTER -->
 <div class="landing-footer">
     <div class="foot-logo"><img src="/static/icon-plum-notext.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #F4A77A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
     <div class="foot-note">
-        We never store your emails. We read, extract, and forget.
-        <span style="margin: 0 8px;">|</span>
         <a href="{{ url_for('privacy') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Privacy</a>
         <span style="margin: 0 8px;">|</span>
         <a href="{{ url_for('terms') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Terms</a>
