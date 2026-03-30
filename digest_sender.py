@@ -192,19 +192,45 @@ class DigestSender:
             if child and child.lower() not in ('family', 'both', 'unknown', ''):
                 self._get_child_style(child, child_map)
 
-        # Group all items by child
-        by_child = defaultdict(list)
+        # Group items by child, then by section (urgent, action, events)
+        # Structure: {child_name: {urgent: [...], action: [...], events: [...]}}
+        by_child = defaultdict(lambda: {'urgent': [], 'action': [], 'events': []})
 
+        # Schedule changes go into urgent
         for change in parsed_data.get('schedule_changes', []):
-            by_child[change.get('child', 'Family')].append({
-                'type': 'change',
+            by_child[change.get('child', 'Family')]['urgent'].append({
                 'emoji': EMOJI['change'],
                 'text': change.get('change', ''),
                 'meta': self._format_date(change.get('date', '')),
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
-                'urgency': 'high',
             })
 
+        # High-urgency action items go into urgent, rest into action
+        for item in parsed_data.get('action_items', []):
+            urgency = item.get('urgency', 'low')
+            meta_parts = []
+            if item.get('deadline'):
+                meta_parts.append(f"Due {self._format_date(item['deadline'])}")
+            entry = {
+                'emoji': EMOJI['urgent'] if urgency == 'high' else EMOJI['action'],
+                'text': item.get('task', ''),
+                'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
+            }
+            if urgency == 'high':
+                by_child[item.get('child', 'Family')]['urgent'].append(entry)
+            else:
+                by_child[item.get('child', 'Family')]['action'].append(entry)
+
+        # Items to bring go into action/to-do
+        for item in parsed_data.get('items_to_bring', []):
+            meta = f"Needed {self._format_date(item['date_needed'])}" if item.get('date_needed') else ''
+            by_child[item.get('child', 'Family')]['action'].append({
+                'emoji': EMOJI['bring'],
+                'text': item.get('item', ''),
+                'meta': meta,
+            })
+
+        # Events go into events
         for event in parsed_data.get('events', []):
             event_id = str(uuid.uuid4())
             self.db.add_pending_event(
@@ -224,43 +250,12 @@ class DigestSender:
             if location:
                 meta += f' &middot; {location}'
 
-            by_child[event.get('child', 'Family')].append({
-                'type': 'event',
+            by_child[event.get('child', 'Family')]['events'].append({
                 'emoji': EMOJI['event'],
                 'text': event.get('title', 'Event'),
                 'meta': meta,
                 'confirm_url': confirm_url,
-                'urgency': 'low',
             })
-
-        for item in parsed_data.get('action_items', []):
-            urgency = item.get('urgency', 'low')
-            emoji = EMOJI['urgent'] if urgency == 'high' else EMOJI['action']
-            meta_parts = []
-            if item.get('deadline'):
-                meta_parts.append(f"Due {self._format_date(item['deadline'])}")
-            by_child[item.get('child', 'Family')].append({
-                'type': 'action',
-                'emoji': emoji,
-                'text': item.get('task', ''),
-                'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
-                'urgency': urgency,
-            })
-
-        for item in parsed_data.get('items_to_bring', []):
-            meta = f"Needed {self._format_date(item['date_needed'])}" if item.get('date_needed') else ''
-            by_child[item.get('child', 'Family')].append({
-                'type': 'bring',
-                'emoji': EMOJI['bring'],
-                'text': item.get('item', ''),
-                'meta': meta,
-                'urgency': 'low',
-            })
-
-        # Sort items within each child: urgent first
-        urgency_order = {'high': 0, 'medium': 1, 'low': 2}
-        for child in by_child:
-            by_child[child].sort(key=lambda x: urgency_order.get(x.get('urgency', 'low'), 2))
 
         # Build HTML
         html = f"""<!DOCTYPE html>
@@ -296,40 +291,46 @@ class DigestSender:
 </td></tr>
 """
 
-        # Render each child's section
-        for child_name, items in by_child.items():
+        # Render each child's section with sub-sections
+        for child_name, sections in by_child.items():
             style = self._get_child_style(child_name, child_map)
+
+            # Skip empty children
+            if not sections['urgent'] and not sections['action'] and not sections['events']:
+                continue
 
             html += f"""
 <tr><td style="padding: 0 16px 4px 20px;">
-    <div style="font-size: 14px; font-weight: 700; color: {style['color']};">{style['emoji']} {child_name}</div>
+    <div style="font-size: 15px; font-weight: 700; color: {style['color']};">{style['emoji']} {child_name}</div>
 </td></tr>
 <tr><td style="padding: 0 16px 20px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
 """
-            for j, item in enumerate(items):
-                divider = 'border-top: 1px solid #F0F0F0;' if j > 0 else ''
-                confirm_html = ''
-                if item.get('confirm_url'):
-                    confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
+            row_idx = 0
 
-                urgency_color = CORAL if item.get('urgency') == 'high' else ('#F5A623' if item.get('urgency') == 'medium' else '#1C1C1E')
-                weight = '600' if item.get('urgency') == 'high' else '400'
+            # Sub-section: Urgent
+            if sections['urgent']:
+                html += self._sub_section_header('Urgent', CORAL, row_idx > 0)
+                row_idx += 1
+                for item in sections['urgent']:
+                    html += self._render_item(item, CORAL, '600', row_idx > 1)
+                    row_idx += 1
 
-                html += f"""
-    <tr><td style="padding: 12px 18px; {divider}">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-        <tr>
-            <td style="vertical-align: top;">
-                <div style="font-size: 14px; color: {urgency_color}; font-weight: {weight}; line-height: 1.4;">{item['emoji']} {item['text']}</div>
-                {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
-                {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
-            </td>
-            {confirm_html}
-        </tr>
-        </table>
-    </td></tr>
-"""
+            # Sub-section: Action Items / To Do
+            if sections['action']:
+                html += self._sub_section_header('To Do', '#F5A623', row_idx > 0)
+                row_idx += 1
+                for item in sections['action']:
+                    html += self._render_item(item, '#1C1C1E', '400', True)
+                    row_idx += 1
+
+            # Sub-section: Upcoming Events
+            if sections['events']:
+                html += self._sub_section_header('Upcoming Events', '#3478F6', row_idx > 0)
+                row_idx += 1
+                for item in sections['events']:
+                    html += self._render_item(item, '#1C1C1E', '400', True)
+                    row_idx += 1
 
             html += '</table></td></tr>'
 
@@ -411,6 +412,35 @@ class DigestSender:
 </html>"""
 
         return html
+
+    def _sub_section_header(self, title: str, color: str, has_border: bool) -> str:
+        border = 'border-top: 1px solid #F0F0F0;' if has_border else ''
+        return f"""
+    <tr><td style="padding: 10px 18px 2px 18px; {border}">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: {color};">{title}</div>
+    </td></tr>
+"""
+
+    def _render_item(self, item: Dict, color: str, weight: str, has_border: bool) -> str:
+        divider = 'border-top: 1px solid #F7F7F7;' if has_border else ''
+        confirm_html = ''
+        if item.get('confirm_url'):
+            confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
+
+        return f"""
+    <tr><td style="padding: 10px 18px; {divider}">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: top;">
+                <div style="font-size: 14px; color: {color}; font-weight: {weight}; line-height: 1.4;">{item['emoji']} {item['text']}</div>
+                {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
+                {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
+            </td>
+            {confirm_html}
+        </tr>
+        </table>
+    </td></tr>
+"""
 
     def _format_date(self, date_str: str) -> str:
         if not date_str:
