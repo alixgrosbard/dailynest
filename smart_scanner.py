@@ -192,32 +192,98 @@ Return ONLY the JSON, no other text."""
             'categories': categories
         }
 
-    # Keywords that should always trigger inclusion (case-insensitive)
-    ACTIVITY_KEYWORDS = [
-        'recital', 'rehearsal', 'performance', 'costume', 'ballet', 'dance',
-        'baseball', 'soccer', 'basketball', 'swimming', 'gymnastics', 'karate',
-        'tournament', 'game day', 'practice schedule', 'team photo',
-        'miss rachel', 'coach', 'instructor', 'studio',
-        'spring show', 'winter concert', 'fall festival', 'end of year',
-        'picture day', 'field trip', 'permission slip', 'early dismissal',
-        'school closed', 'no school', 'snow day', 'half day',
-        'report card', 'conference', 'open house',
-        'pediatric', 'dentist', 'dr.', 'appointment reminder',
+    # High-confidence kid keywords: auto-include (bypass AI)
+    # These are specific enough to never match adult-only emails
+    AUTO_INCLUDE_KEYWORDS = [
+        # School operations
+        'permission slip', 'field trip', 'picture day', 'school closed',
+        'no school', 'snow day', 'half day', 'early dismissal', 'report card',
+        'spirit day', 'spirit week', 'pajama day', 'book fair', 'science fair',
+        'spelling bee', 'field day', 'school supply list', 'back to school night',
+        'kindergarten', 'enrollment', 'school lunch', 'lunch balance',
+        'school bus', 'bus route', 'school uniform',
+        # Parent-addressed phrases (unambiguous)
         'your child', 'your son', 'your daughter', 'your student',
-        'dear families', 'dear parents',
+        'your camper', 'your player', 'your athlete', 'your dancer',
+        'your swimmer', 'your scout',
+        'dear families', 'dear parents', 'dear caregivers',
+        # Organizations (kid-specific)
+        'PTA ', 'PTO ', 'PTSA', 'booster club',
+        'cub scouts', 'girl scouts', 'boy scouts', 'brownie troop',
+        'little league', '4-H',
+        # Platforms (always kid-related)
+        'parentsquare', 'classdojo', 'konstella', 'brightwheel',
+        'seesaw', 'bloomz', 'myschoolbucks', 'schoolcafe',
+        'signupgenius',
+        # Kid medical (specific)
+        'pediatric', 'well child', 'well visit', 'immunization schedule',
+        'orthodontist', 'braces', 'speech therapy', 'occupational therapy',
+    ]
+
+    # Medium-confidence keywords: always send to AI for classification
+    # These could match adult content, so AI decides
+    BOOST_KEYWORDS = [
+        # Activities (could be adult classes too)
+        'recital', 'rehearsal', 'ballet', 'dance class', 'dance recital',
+        'baseball', 'soccer', 'basketball', 'swimming', 'gymnastics',
+        'karate', 'taekwondo', 'martial arts', 'hockey', 'lacrosse',
+        'volleyball', 'cheerleading', 'figure skating', 'ice skating',
+        'tennis lesson', 'swim lesson', 'swim meet', 'track meet',
+        't-ball', 'flag football', 'wrestling',
+        # Arts
+        'drama class', 'theater', 'theatre', 'choir', 'band',
+        'orchestra', 'art class', 'pottery class', 'robotics', 'coding class',
+        'chess club',
+        # Events
+        'spring show', 'winter concert', 'fall festival', 'end of year',
+        'costume', 'performance', 'tournament', 'game day',
+        'practice schedule', 'team photo', 'graduation',
+        # Camps
+        'summer camp', 'day camp', 'camp registration', 'camp packing',
+        # Tutoring
+        'kumon', 'mathnasium', 'tutoring', 'SAT prep', 'ACT prep',
+        # Religious ed
+        'sunday school', 'hebrew school', 'CCD', 'confirmation class',
+        'vacation bible',
+        # Invites (could be adult or kid)
+        'birthday party', 'playdate',
+        # Misc
+        'parent-teacher conference', 'parent conference',
+        'miss rachel', 'aftercare', 'before care', 'extended day',
+        'college prep', 'campus visit',
+    ]
+
+    # Negative keywords: if present, demote from auto-include back to AI review
+    NEGATIVE_KEYWORDS = [
+        'unsubscribe from', 'your order has shipped', 'your payment',
+        'your subscription', 'manage preferences', 'view in browser',
+        'auto-reply', 'automatic reply', 'out of office',
+        'your invoice', 'your receipt',
     ]
 
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
-        """Split emails into auto-includes (keyword match) and needs-classification."""
+        """
+        Two-tier keyword filter:
+        - AUTO_INCLUDE: high-confidence kid keywords, bypass AI
+        - BOOST: medium-confidence, always sent to AI (never skipped)
+        - NEGATIVE: demotes auto-include back to AI review
+        """
         auto_include_ids = []
         needs_classification = []
 
         for email in emails:
             text = f"{email.get('sender', '')} {email.get('subject', '')} {email.get('snippet', '')}".lower()
-            matched = any(kw in text for kw in self.ACTIVITY_KEYWORDS)
-            if matched:
+
+            # Check for negative keywords first
+            has_negative = any(kw in text for kw in self.NEGATIVE_KEYWORDS)
+
+            # Check for high-confidence auto-include
+            has_auto = any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)
+
+            if has_auto and not has_negative:
                 auto_include_ids.append(email['id'])
             else:
+                # Always include in classification batch (AI will decide)
                 needs_classification.append(email)
 
         return auto_include_ids, needs_classification
@@ -244,9 +310,10 @@ Return ONLY the JSON, no other text."""
         after_time = datetime.now() - timedelta(hours=hours_back)
         after_timestamp = int(after_time.timestamp())
 
+        # Skip Gmail Promotions and Social tabs to reduce noise and API cost
         results = self.service.users().messages().list(
             userId='me',
-            q=f"after:{after_timestamp}",
+            q=f"after:{after_timestamp} -category:promotions -category:social",
             maxResults=200
         ).execute()
 
@@ -307,26 +374,35 @@ Return ONLY the JSON, no other text."""
 Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 
 An email is KID-RELATED if it's about:
-- Schools, teachers, classes, grades, homework, school events
-- Kids' activities: sports, dance, music, art, camps, lessons, classes, recitals, performances, rehearsals, tournaments, games, meets, concerts
-- Dance studios, music schools, martial arts, gymnastics, swimming, baseball, soccer, ballet, any extracurricular
-- Childcare: daycare, caregiver, babysitter, afterschool programs
-- Kids' health: pediatrician, dentist, therapy, vaccinations, doctor appointments
-- Kids' social: playdates, birthday parties, invitations
-- Family events involving the kids
-- School platforms: Konstella, ClassDojo, Remind, Brightwheel, ParentSquare, etc.
-- Any email that appears to come from a school, children's program, activity provider, or family service provider
-- Emails mentioning costumes, rehearsals, performances, tickets for kids' events, recitals
+- Schools, teachers, classes, grades, homework, school events, school newsletters
+- Kids' activities: sports teams, dance studios, music schools, art classes, camps, lessons, recitals, performances, rehearsals, tournaments, games, meets, concerts
+- Specific activities: ballet, baseball, soccer, basketball, swimming, gymnastics, karate, hockey, lacrosse, volleyball, cheerleading, scouts, robotics, coding, chess club, drama, theater, choir, band, orchestra
+- Childcare: daycare, caregiver, babysitter, afterschool programs, before/after care
+- Kids' health: pediatrician, dentist, orthodontist, allergist, speech therapy, occupational therapy, well-child visits, immunizations
+- Kids' social: playdates, birthday party invitations (from Evite, Paperless Post, Partiful, etc. if clearly for a child's party)
+- School services: school bus/transportation, school lunch (MySchoolBucks, SchoolCafe), school uniforms, school supply lists
+- Parent organizations: PTA, PTO, PTSA, booster clubs
+- Camp: summer camp, day camp registration, camp forms, packing lists
+- Tutoring/enrichment: Kumon, Mathnasium, tutoring centers, SAT/ACT prep
+- Religious education: Sunday school, Hebrew school, CCD, confirmation, vacation Bible school
+- College prep for teenagers: campus visits, application deadlines, counselor emails
+- School platforms: Konstella, ClassDojo, Remind, Brightwheel, ParentSquare, Seesaw, Bloomz, SignUpGenius
+- Insurance claims/EOBs related to a child's medical visit
+- Any email addressed to "families", "parents", or referencing "your child/student/camper/player"
 
-IMPORTANT: When in doubt, INCLUDE the email. It's better to include a borderline email than to miss something a parent needs to know. Be aggressive about including activity-related emails.
+IMPORTANT: When in doubt, INCLUDE the email. Missing a school email is worse than including an irrelevant one.
 
 An email is NOT kid-related if it's:
-- Work/professional emails
-- Shopping/retail (unless clearly for kids)
-- News/newsletters (unless school or activity newsletters)
+- Work/professional emails, corporate meetings, professional development
+- Shopping/retail marketing (unless clearly school supplies or kids' items)
+- News, politics, newsletters the parent subscribes to (unless school newsletters)
 - Social media notifications
-- Financial/banking (unless clearly about kids' accounts, tuition, etc.)
-- Personal appointments for the parent only (not kids)
+- Financial/banking/credit card (unless tuition, school fees, or kids' savings)
+- THE PARENT'S OWN personal appointments: adult doctor, adult dentist, adult fitness classes, adult social events, hair salon, car service, etc.
+- Pet/veterinary appointments
+- Adult recreational sports leagues (the parent's own tennis, golf, softball, etc.)
+- Real estate, home services, travel deals
+- Subscription services (Netflix, Spotify, etc.)
 
 EMAILS TO CLASSIFY:
 {emails_text}
