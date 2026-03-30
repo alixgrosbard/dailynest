@@ -51,12 +51,20 @@ class SmartScanner:
         if not emails_metadata:
             return []
 
-        # Use Claude to classify which are kid-related
-        kid_related_ids = self._classify_emails(emails_metadata)
-        print(f"  Identified {len(kid_related_ids)} kid-related emails")
+        # Pre-filter: auto-include emails with obvious kid/activity keywords
+        auto_ids, remaining = self._keyword_pre_filter(emails_metadata)
+        print(f"  {len(auto_ids)} auto-included by keywords, {len(remaining)} need AI classification")
+
+        # Use Claude to classify the remaining emails
+        kid_related_ids = self._classify_emails(remaining) if remaining else []
+        print(f"  AI identified {len(kid_related_ids)} more kid-related emails")
+
+        # Merge both sets, deduplicate
+        all_ids = list(set(auto_ids + kid_related_ids))
 
         # Fetch full content of kid-related emails
-        kid_emails = self._fetch_full_emails(kid_related_ids)
+        kid_emails = self._fetch_full_emails(all_ids)
+        print(f"  Total: {len(kid_emails)} kid-related emails")
 
         return kid_emails
 
@@ -109,14 +117,16 @@ Here are email summaries. For each kid-related email, assign it to ONE category.
 
 Categories to use:
 - School (school newsletters, teacher emails, grades, homework, school events)
-- Activities (sports, dance, music, art, camps, lessons, extracurriculars)
+- Activities (sports, dance, music, art, camps, lessons, extracurriculars, recitals, performances, rehearsals, tournaments, ballet, baseball, soccer, gymnastics)
 - Health (pediatrician, dentist, therapy, vaccinations)
 - Childcare (daycare, caregiver, babysitter, afterschool)
 - Social (playdates, birthday parties, invitations)
 - Family (family events, family logistics involving kids)
 - Other (anything kid-related that doesn't fit above)
 
-Skip emails that are NOT kid-related (work, shopping, news, social media, banking, personal appointments for parents).
+IMPORTANT: When in doubt, INCLUDE the email. Be aggressive about including activity-related emails (dance studios, sports teams, music schools, etc.)
+
+Skip emails that are clearly NOT kid-related (work, shopping, news, social media, banking, personal appointments for parents only).
 
 EMAILS TO CLASSIFY:
 {emails_text}
@@ -181,6 +191,36 @@ Return ONLY the JSON, no other text."""
             'total': len(all_categorized),
             'categories': categories
         }
+
+    # Keywords that should always trigger inclusion (case-insensitive)
+    ACTIVITY_KEYWORDS = [
+        'recital', 'rehearsal', 'performance', 'costume', 'ballet', 'dance',
+        'baseball', 'soccer', 'basketball', 'swimming', 'gymnastics', 'karate',
+        'tournament', 'game day', 'practice schedule', 'team photo',
+        'miss rachel', 'coach', 'instructor', 'studio',
+        'spring show', 'winter concert', 'fall festival', 'end of year',
+        'picture day', 'field trip', 'permission slip', 'early dismissal',
+        'school closed', 'no school', 'snow day', 'half day',
+        'report card', 'conference', 'open house',
+        'pediatric', 'dentist', 'dr.', 'appointment reminder',
+        'your child', 'your son', 'your daughter', 'your student',
+        'dear families', 'dear parents',
+    ]
+
+    def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
+        """Split emails into auto-includes (keyword match) and needs-classification."""
+        auto_include_ids = []
+        needs_classification = []
+
+        for email in emails:
+            text = f"{email.get('sender', '')} {email.get('subject', '')} {email.get('snippet', '')}".lower()
+            matched = any(kw in text for kw in self.ACTIVITY_KEYWORDS)
+            if matched:
+                auto_include_ids.append(email['id'])
+            else:
+                needs_classification.append(email)
+
+        return auto_include_ids, needs_classification
 
     def _exclude_own_emails(self, emails: List[Dict]) -> List[Dict]:
         """Filter out DailyNest's own digest emails to prevent feedback loops."""
@@ -268,21 +308,25 @@ Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 
 An email is KID-RELATED if it's about:
 - Schools, teachers, classes, grades, homework, school events
-- Kids' activities: sports, dance, music, art, camps, lessons, classes
+- Kids' activities: sports, dance, music, art, camps, lessons, classes, recitals, performances, rehearsals, tournaments, games, meets, concerts
+- Dance studios, music schools, martial arts, gymnastics, swimming, baseball, soccer, ballet, any extracurricular
 - Childcare: daycare, caregiver, babysitter, afterschool programs
-- Kids' health: pediatrician, dentist, therapy, vaccinations
+- Kids' health: pediatrician, dentist, therapy, vaccinations, doctor appointments
 - Kids' social: playdates, birthday parties, invitations
 - Family events involving the kids
-- School platforms: Konstella, ClassDojo, Remind, Brightwheel, etc.
-- Any email that appears to come from a school, children's program, or family service provider
+- School platforms: Konstella, ClassDojo, Remind, Brightwheel, ParentSquare, etc.
+- Any email that appears to come from a school, children's program, activity provider, or family service provider
+- Emails mentioning costumes, rehearsals, performances, tickets for kids' events, recitals
+
+IMPORTANT: When in doubt, INCLUDE the email. It's better to include a borderline email than to miss something a parent needs to know. Be aggressive about including activity-related emails.
 
 An email is NOT kid-related if it's:
 - Work/professional emails
 - Shopping/retail (unless clearly for kids)
-- News/newsletters (unless school newsletters)
+- News/newsletters (unless school or activity newsletters)
 - Social media notifications
 - Financial/banking (unless clearly about kids' accounts, tuition, etc.)
-- Personal appointments for the parent (not kids)
+- Personal appointments for the parent only (not kids)
 
 EMAILS TO CLASSIFY:
 {emails_text}
