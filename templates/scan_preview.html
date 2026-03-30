@@ -37,7 +37,11 @@
     </div>
 
     <div style="text-align: center; margin-top: 24px;">
+        {% if user and user.onboarding_complete %}
+        <a href="{{ url_for('dashboard') }}" class="btn btn-primary" style="padding: 12px 32px; font-size: 16px;">Back to dashboard</a>
+        {% else %}
         <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary" style="padding: 12px 32px; font-size: 16px;">Looks good, next step</a>
+        {% endif %}
     </div>
 
     <div style="text-align: center; margin-top: 16px;">

@@ -15,6 +15,8 @@ from typing import List, Dict, Optional
 
 
 class Database:
+    _initialized_dbs = set()  # Track which DB files have been initialized
+
     def __init__(self, db_path: str = None):
         if db_path is None:
             # Use DATABASE_PATH env var for production (Render persistent disk),
@@ -22,17 +24,21 @@ class Database:
             db_path = os.environ.get('DATABASE_PATH', str(Path(__file__).parent / "data" / "dailynest.db"))
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+        # Only run _init_db once per DB path per process to avoid lock contention
+        db_key = str(self.db_path.resolve())
+        if db_key not in Database._initialized_dbs:
+            self._init_db()
+            Database._initialized_dbs.add(db_key)
 
     def _get_connection(self):
         """Get a database connection. Always use inside a `with` block to ensure it is closed."""
-        conn = sqlite3.connect(self.db_path, detect_types=sqlite3.PARSE_DECLTYPES)
+        conn = sqlite3.connect(self.db_path, timeout=10, detect_types=sqlite3.PARSE_DECLTYPES)
         return conn
 
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
-        conn = sqlite3.connect(self.db_path, detect_types=sqlite3.PARSE_DECLTYPES)
+        conn = sqlite3.connect(self.db_path, timeout=10, detect_types=sqlite3.PARSE_DECLTYPES)
         try:
             yield conn
             conn.commit()

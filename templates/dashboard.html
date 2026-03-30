@@ -249,6 +249,18 @@
     </div>
 </div>
 
+<!-- Inbox Coverage -->
+<div class="card" style="border-left: 3px solid var(--peach);">
+    <h2 style="margin-bottom: 8px;">Inbox Coverage</h2>
+    <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
+        DailyNest uses AI to automatically detect kid-related emails. You can review what we're picking up and add any senders or keywords we might be missing.
+    </p>
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('scan_preview') }}" class="btn btn-primary" style="font-size: 13px; padding: 8px 18px;">Review detected emails</a>
+        <a href="{{ url_for('settings_senders') }}" class="btn btn-secondary" style="font-size: 13px; padding: 8px 18px;">Manage watched senders</a>
+    </div>
+</div>
+
 <!-- Recent Digests -->
 <div class="section-title">Recent Digests</div>
 {% if digests %}

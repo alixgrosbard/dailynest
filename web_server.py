@@ -254,7 +254,9 @@ def onboard_schedule():
 @login_required
 def scan_preview():
     """Show the inbox scan preview page."""
-    return render_template('scan_preview.html')
+    db = Database()
+    user = db.get_user(session['user_id'])
+    return render_template('scan_preview.html', user=user)
 
 
 @app.route('/api/scan/start', methods=['POST'])
