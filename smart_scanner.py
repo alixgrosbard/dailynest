@@ -200,28 +200,43 @@ Return ONLY the JSON, no other text."""
         'no school', 'snow day', 'half day', 'early dismissal', 'report card',
         'spirit day', 'spirit week', 'pajama day', 'book fair', 'science fair',
         'spelling bee', 'field day', 'school supply list', 'back to school night',
-        'kindergarten', 'enrollment', 'school lunch', 'lunch balance',
-        'school bus', 'bus route', 'school uniform',
+        'kindergarten', 'preschool', 'elementary', 'middle school',
+        'school lunch', 'lunch balance', 'school bus', 'bus route',
+        'school uniform', 'homeroom', 'recess', 'missing assignment',
+        'school nurse', 'IEP meeting', '504 meeting', 'head lice',
+        'lockdown', 'shelter in place',
         # Parent-addressed phrases (unambiguous)
         'your child', 'your son', 'your daughter', 'your student',
         'your camper', 'your player', 'your athlete', 'your dancer',
-        'your swimmer', 'your scout',
+        'your swimmer', 'your scout', 'your teen',
         'dear families', 'dear parents', 'dear caregivers',
         # Organizations (kid-specific)
         'PTA ', 'PTO ', 'PTSA', 'booster club',
         'cub scouts', 'girl scouts', 'boy scouts', 'brownie troop',
         'little league', '4-H',
-        # Platforms (always kid-related)
+        # Platforms (always kid-related sender domains)
         'parentsquare', 'classdojo', 'konstella', 'brightwheel',
         'seesaw', 'bloomz', 'myschoolbucks', 'schoolcafe',
-        'signupgenius',
+        'signupgenius', 'schoolmessenger', 'powerschool',
+        'classroom.google.com', 'classroom-noreply',
+        'teacherlists', 'scoutbook', 'teamsnap', 'sportsengine',
+        'gamechanger', 'leagueapps', 'jackrabbitclass', 'iclasspro',
+        'campminder', 'campbrain', 'campdoc',
+        'lifetouch', 'mylifetouch', 'scholastic',
+        'tadpoles', 'himama', 'lillio', 'childpilot',
+        'flocknote',
         # Kid medical (specific)
-        'pediatric', 'well child', 'well visit', 'immunization schedule',
+        'pediatric', 'well child', 'well visit', 'immunization',
         'orthodontist', 'braces', 'speech therapy', 'occupational therapy',
+        'booster shot',
+        # School-adjacent
+        'yearbook', 'snack duty', 'carpool',
+        'volunteer sign up', 'class parent',
+        # K12 domains
+        '.k12.',
     ]
 
     # Medium-confidence keywords: always send to AI for classification
-    # These could match adult content, so AI decides
     BOOST_KEYWORDS = [
         # Activities (could be adult classes too)
         'recital', 'rehearsal', 'ballet', 'dance class', 'dance recital',
@@ -229,36 +244,58 @@ Return ONLY the JSON, no other text."""
         'karate', 'taekwondo', 'martial arts', 'hockey', 'lacrosse',
         'volleyball', 'cheerleading', 'figure skating', 'ice skating',
         'tennis lesson', 'swim lesson', 'swim meet', 'track meet',
-        't-ball', 'flag football', 'wrestling',
+        't-ball', 'flag football', 'wrestling', 'cross country',
+        'fencing', 'rowing', 'rock climbing',
         # Arts
         'drama class', 'theater', 'theatre', 'choir', 'band',
         'orchestra', 'art class', 'pottery class', 'robotics', 'coding class',
-        'chess club',
+        'chess club', 'STEM class', 'Lego',
         # Events
         'spring show', 'winter concert', 'fall festival', 'end of year',
         'costume', 'performance', 'tournament', 'game day',
         'practice schedule', 'team photo', 'graduation',
+        'belt test', 'level up', 'court of honor', 'merit badge',
         # Camps
-        'summer camp', 'day camp', 'camp registration', 'camp packing',
-        # Tutoring
-        'kumon', 'mathnasium', 'tutoring', 'SAT prep', 'ACT prep',
+        'summer camp', 'day camp', 'sleepaway camp', 'camp registration',
+        'camp packing', 'cabin assignment',
+        # Tutoring/enrichment
+        'kumon', 'mathnasium', 'sylvan', 'huntington learning',
+        'code ninjas', 'outschool', 'varsity tutors',
+        'tutoring', 'SAT prep', 'ACT prep', 'PSAT',
+        'reading level', 'math level',
         # Religious ed
         'sunday school', 'hebrew school', 'CCD', 'confirmation class',
-        'vacation bible',
+        'vacation bible', 'bar mitzvah', 'bat mitzvah',
+        'first communion', 'faith formation', 'youth group',
+        # College prep
+        'college prep', 'campus visit', 'common app', 'FAFSA',
+        'college board', 'financial aid',
         # Invites (could be adult or kid)
-        'birthday party', 'playdate',
+        'birthday party', 'playdate', 'evite.com', 'paperlesspost.com',
+        'partiful.com', 'punchbowl.com',
+        # Childcare/logistics
+        'aftercare', 'before care', 'extended day', 'latchkey',
+        'daily report', 'incident report',
+        'miss rachel', 'dancewithmissrachel',
         # Misc
         'parent-teacher conference', 'parent conference',
-        'miss rachel', 'aftercare', 'before care', 'extended day',
-        'college prep', 'campus visit',
+        'enrollment', 'registration open', 'tuition',
+        'fun run', 'spirit wear', 'fundraiser',
     ]
 
-    # Negative keywords: if present, demote from auto-include back to AI review
+    # Negative keywords: demote from auto-include back to AI review
     NEGATIVE_KEYWORDS = [
         'unsubscribe from', 'your order has shipped', 'your payment',
         'your subscription', 'manage preferences', 'view in browser',
         'auto-reply', 'automatic reply', 'out of office',
-        'your invoice', 'your receipt',
+        'your invoice', 'your receipt', 'your order',
+    ]
+
+    # Sender domains that are NEVER kid-related (skip entirely)
+    EXCLUDE_SENDER_DOMAINS = [
+        'petdesk.com', 'vetsource.com', 'vetster.com',  # pets
+        'classpass.com', 'peloton.com',  # adult fitness
+        'coursera.org', 'udemy.com', 'linkedin.com',  # adult education
     ]
 
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
@@ -272,9 +309,14 @@ Return ONLY the JSON, no other text."""
         needs_classification = []
 
         for email in emails:
-            text = f"{email.get('sender', '')} {email.get('subject', '')} {email.get('snippet', '')}".lower()
+            sender = (email.get('sender', '') or '').lower()
+            text = f"{sender} {email.get('subject', '')} {email.get('snippet', '')}".lower()
 
-            # Check for negative keywords first
+            # Skip known non-kid sender domains entirely
+            if any(domain in sender for domain in self.EXCLUDE_SENDER_DOMAINS):
+                continue
+
+            # Check for negative keywords
             has_negative = any(kw in text for kw in self.NEGATIVE_KEYWORDS)
 
             # Check for high-confidence auto-include
@@ -283,7 +325,6 @@ Return ONLY the JSON, no other text."""
             if has_auto and not has_negative:
                 auto_include_ids.append(email['id'])
             else:
-                # Always include in classification batch (AI will decide)
                 needs_classification.append(email)
 
         return auto_include_ids, needs_classification
