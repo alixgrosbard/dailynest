@@ -817,6 +817,28 @@ def health():
     return {'status': 'ok'}
 
 
+@app.route('/admin/reset-account', methods=['POST'])
+@login_required
+def admin_reset_account():
+    """Reset the current user's onboarding state for testing. Wipes all user data."""
+    db = Database()
+    user_id = session['user_id']
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM digest_recipients WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM watched_senders WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM children WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM processed_emails WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM pending_events WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM digest_history WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM scan_jobs WHERE user_id = ?", (user_id,))
+        cursor.execute("UPDATE users SET onboarding_complete = 0 WHERE id = ?", (user_id,))
+        conn.commit()
+    session.clear()
+    flash('Account reset. Sign in to start fresh.', 'success')
+    return redirect(url_for('index'))
+
+
 @app.route('/privacy')
 def privacy():
     """Privacy policy page."""
