@@ -498,12 +498,16 @@ def delete_sender(sender_id):
 @login_required
 def delete_recipient(recipient_id):
     """Delete a digest recipient."""
-    db = Database()
-    db.delete_recipient(recipient_id)
-    flash('Recipient removed.', 'success')
+    try:
+        db = Database()
+        db.delete_recipient(recipient_id)
+        flash('Recipient removed.', 'success')
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        flash(f'Error removing recipient: {str(e)}', 'error')
 
-    next_url = request.referrer or url_for('settings_recipients')
-    return redirect(next_url)
+    return redirect(url_for('settings_recipients'))
 
 
 @app.route('/settings/recipients', methods=['GET', 'POST'])
@@ -1014,6 +1018,50 @@ def privacy():
 def terms():
     """Terms of service page."""
     return render_template('terms.html')
+
+
+@app.errorhandler(500)
+def internal_error(e):
+    """Branded 500 page."""
+    import traceback
+    traceback.print_exc()
+    try:
+        session.clear()
+    except Exception:
+        pass
+    return render_template_string("""
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Something went wrong - DailyNest</title>
+    <style>
+        body {
+            font-family: -apple-system, sans-serif;
+            background: #FFFDF9;
+            color: #2B2B35;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+        .container { text-align: center; padding: 40px; }
+        h1 { font-size: 28px; font-weight: 800; color: #4A2C5E; margin-bottom: 8px; }
+        p { font-size: 16px; color: #7C7C8A; margin: 12px 0 24px; }
+        a { display: inline-block; background: #4A2C5E; color: #fff;
+            padding: 12px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Something went wrong</h1>
+        <p>We hit an unexpected error. Try again or head back to the homepage.</p>
+        <a href="/">Go home</a>
+    </div>
+</body>
+</html>
+"""), 500
 
 
 @app.errorhandler(404)
