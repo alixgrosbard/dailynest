@@ -244,7 +244,7 @@ class DigestSender:
                 description=event.get('description', ''),
                 all_day=event.get('all_day', True),
                 child_name=event.get('child'),
-                source_email_id=event.get('source_subject', ''),
+                source_email_id=event.get('gmail_id', ''),
                 user_id=self.user_id
             )
             confirm_url = f"{self.base_url}/confirm/{event_id}"
@@ -354,13 +354,21 @@ class DigestSender:
                 title = reminder.get('title', '')
                 child = reminder.get('child_name', '')
                 date = self._format_date(reminder.get('start_time', ''))
+                gmail_id = reminder.get('source_email_id', '')
+
+                # Make title clickable to source email if we have the gmail ID
+                if gmail_id and not gmail_id.startswith(('http', '/')):
+                    gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
+                    title_html = f'<a href="{gmail_url}" style="color: #8E8E93; text-decoration: none; border-bottom: 1px dotted #C7C7CC;">{EMOJI["reminder"]} {title}</a>'
+                else:
+                    title_html = f'{EMOJI["reminder"]} {title}'
 
                 html += f"""
     <tr><td style="padding: 12px 18px; {divider}">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
         <tr>
             <td style="vertical-align: top;">
-                <div style="font-size: 14px; color: #8E8E93; line-height: 1.4;">{EMOJI['reminder']} {title}</div>
+                <div style="font-size: 14px; line-height: 1.4;">{title_html}</div>
                 <div style="font-size: 12px; color: #AEAEB2; margin-top: 3px;">{date}{f' &middot; {child}' if child else ''} &middot; Not yet added to calendar</div>
             </td>
             <td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;">
