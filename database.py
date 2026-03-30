@@ -469,6 +469,19 @@ class Database:
                 return dict(row)
             return None
 
+    def get_unconfirmed_events(self, user_id: str, limit: int = 10) -> List[dict]:
+        """Get pending events that haven't been added to calendar yet."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = ? AND confirmed = 0
+                   ORDER BY start_time ASC LIMIT ?""",
+                (user_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def confirm_event(self, event_id: str, calendar_event_id: str):
         """Mark an event as confirmed and store the Google Calendar event ID."""
         with self._connection() as conn:

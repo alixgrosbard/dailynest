@@ -1,31 +1,40 @@
 """
 Digest email generator and sender.
-Clean, card-based HTML digest email with DailyNest branding.
+Simple, scannable daily email grouped by child with emoji markers.
 """
 
 import hashlib
 import uuid
 from datetime import datetime
 from typing import Dict, List, Any
+from collections import defaultdict
 
 from database import Database
 
-
-# Category colors — each distinct, muted enough for pill backgrounds
-CATEGORY_COLORS = {
-    'MEDICAL':  {'text': '#C0392B', 'bg': '#FDECEA'},
-    'SOCIAL':   {'text': '#8E44AD', 'bg': '#F4ECF7'},
-    'SCHOOL':   {'text': '#2471A3', 'bg': '#EBF5FB'},
-    'ACTIVITY': {'text': '#1E8449', 'bg': '#EAFAF1'},
-    'ADMIN':    {'text': '#B7950B', 'bg': '#FEF9E7'},
-    'OTHER':    {'text': '#717171', 'bg': '#F2F2F2'},
-}
 
 # Brand
 CORAL = '#E8726A'
 CORAL_LIGHT = '#FFF0EF'
 
-# Rotating motivational closers — keyed by time of day
+# Child colors (assigned in order)
+CHILD_COLORS = [
+    {'emoji': '&#x1F535;', 'color': '#3478F6', 'bg': '#EBF2FF'},   # blue
+    {'emoji': '&#x1F7E0;', 'color': '#E67E22', 'bg': '#FFF3E6'},   # orange
+    {'emoji': '&#x1F7E2;', 'color': '#27AE60', 'bg': '#EAFAF1'},   # green
+    {'emoji': '&#x1F7E3;', 'color': '#8E44AD', 'bg': '#F4ECF7'},   # purple
+]
+
+# Emoji markers for item types
+EMOJI = {
+    'urgent': '&#x26A1;',      # lightning
+    'event': '&#x1F4C5;',      # calendar
+    'action': '&#x1F4DD;',     # memo
+    'change': '&#x1F6A8;',     # alert
+    'bring': '&#x1F392;',      # backpack
+    'reminder': '&#x1F504;',   # repeat (for unacted items)
+}
+
+# Rotating closers
 CLOSERS_MORNING = [
     "Nothing missed. You're doing great.",
     "All caught up. You make it look easy.",
@@ -36,15 +45,12 @@ CLOSERS_MORNING = [
     "All sorted. The day is yours.",
     "Zero loose ends. Not on your watch.",
     "Everything handled. Kids are lucky to have you.",
-    "Briefing complete. Gold star for you.",
-    "You showed up today. That's the whole game.",
     "Checked, sorted, done. You're that parent.",
     "Your family is in good hands. Yours.",
     "Nothing falling through the cracks. As usual.",
     "All set. Go make today count.",
     "Covered on all fronts. Way to go.",
     "Nothing slipped. Nothing will.",
-    "Handled with care, like everything you do.",
     "All wrapped up. You're doing better than you think.",
     "You're on top of it. Have a great day.",
 ]
@@ -65,8 +71,6 @@ CLOSERS_EVENING = [
     "That's a wrap. Nicely done.",
     "All good here. Go make some memories.",
     "Nothing falling through the cracks. Not on your watch.",
-    "Briefing complete. Gold star for you.",
-    "You showed up today. That's the whole game.",
     "All squared away. Pour yourself something nice.",
     "Nothing left to do but relax.",
     "Checked, sorted, done. You're that parent.",
@@ -75,10 +79,7 @@ CLOSERS_EVENING = [
     "No loose threads. Sleep well tonight.",
     "All set. Tomorrow's a fresh start.",
     "You didn't miss a thing. As usual.",
-    "The hard part's done. The rest is just living.",
     "Covered on all fronts. Way to go.",
-    "Nothing slipped. Nothing will.",
-    "Handled with care, like everything you do.",
     "All wrapped up. You're doing better than you think.",
     "End of briefing. Beginning of downtime.",
 ]
@@ -95,6 +96,12 @@ class DigestSender:
                           email_count: int) -> bool:
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+
+        # Check for unacted pending events to repeat
+        reminders = self._get_unacted_reminders()
+        if reminders:
+            parsed_data = dict(parsed_data)  # don't mutate original
+            parsed_data['reminders'] = reminders
 
         html_content = self._generate_html(parsed_data, email_count)
         text_content = self._generate_text(parsed_data, email_count)
@@ -116,6 +123,16 @@ class DigestSender:
         )
         self.db.log_digest(email_count, items_count, html_content, user_id=self.user_id)
         return True
+
+    def _get_unacted_reminders(self) -> List[Dict]:
+        """Get pending events that were suggested but not added to calendar."""
+        if not self.user_id:
+            return []
+        try:
+            events = self.db.get_unconfirmed_events(self.user_id)
+            return [e for e in events if e.get('title')]
+        except Exception:
+            return []
 
     def _generate_subject(self, parsed_data: Dict) -> str:
         today = datetime.now().strftime('%b %-d')
@@ -142,8 +159,15 @@ class DigestSender:
             else:
                 return f"DailyNest | {today} — All quiet"
 
-    def _cat(self, category: str) -> Dict[str, str]:
-        return CATEGORY_COLORS.get((category or '').upper(), CATEGORY_COLORS['OTHER'])
+    def _get_child_style(self, child_name: str, child_map: Dict) -> Dict:
+        """Get consistent color for a child name."""
+        if not child_name or child_name.lower() in ('family', 'both', 'unknown', ''):
+            return {'emoji': '&#x1F3E0;', 'color': '#8E8E93', 'bg': '#F2F2F7'}
+        name = child_name.strip()
+        if name not in child_map:
+            idx = len(child_map) % len(CHILD_COLORS)
+            child_map[name] = CHILD_COLORS[idx]
+        return child_map[name]
 
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         day = datetime.now().day
@@ -155,6 +179,90 @@ class DigestSender:
 
         summary_text = parsed_data.get('summary', 'No updates today.')
 
+        # Collect all children mentioned, assign colors
+        child_map = {}
+        all_items = (
+            parsed_data.get('events', []) +
+            parsed_data.get('action_items', []) +
+            parsed_data.get('schedule_changes', []) +
+            parsed_data.get('items_to_bring', [])
+        )
+        for item in all_items:
+            child = item.get('child', '')
+            if child and child.lower() not in ('family', 'both', 'unknown', ''):
+                self._get_child_style(child, child_map)
+
+        # Group all items by child
+        by_child = defaultdict(list)
+
+        for change in parsed_data.get('schedule_changes', []):
+            by_child[change.get('child', 'Family')].append({
+                'type': 'change',
+                'emoji': EMOJI['change'],
+                'text': change.get('change', ''),
+                'meta': self._format_date(change.get('date', '')),
+                'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
+                'urgency': 'high',
+            })
+
+        for event in parsed_data.get('events', []):
+            event_id = str(uuid.uuid4())
+            self.db.add_pending_event(
+                event_id=event_id,
+                title=event.get('title', 'Event'),
+                start_time=event.get('date', ''),
+                end_time=event.get('end_date'),
+                description=event.get('description', ''),
+                all_day=event.get('all_day', True),
+                child_name=event.get('child'),
+                source_email_id=event.get('source_subject', ''),
+                user_id=self.user_id
+            )
+            confirm_url = f"{self.base_url}/confirm/{event_id}"
+            location = event.get('location', '')
+            meta = self._format_date(event.get('date', ''))
+            if location:
+                meta += f' &middot; {location}'
+
+            by_child[event.get('child', 'Family')].append({
+                'type': 'event',
+                'emoji': EMOJI['event'],
+                'text': event.get('title', 'Event'),
+                'meta': meta,
+                'confirm_url': confirm_url,
+                'urgency': 'low',
+            })
+
+        for item in parsed_data.get('action_items', []):
+            urgency = item.get('urgency', 'low')
+            emoji = EMOJI['urgent'] if urgency == 'high' else EMOJI['action']
+            meta_parts = []
+            if item.get('deadline'):
+                meta_parts.append(f"Due {self._format_date(item['deadline'])}")
+            by_child[item.get('child', 'Family')].append({
+                'type': 'action',
+                'emoji': emoji,
+                'text': item.get('task', ''),
+                'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
+                'urgency': urgency,
+            })
+
+        for item in parsed_data.get('items_to_bring', []):
+            meta = f"Needed {self._format_date(item['date_needed'])}" if item.get('date_needed') else ''
+            by_child[item.get('child', 'Family')].append({
+                'type': 'bring',
+                'emoji': EMOJI['bring'],
+                'text': item.get('item', ''),
+                'meta': meta,
+                'urgency': 'low',
+            })
+
+        # Sort items within each child: urgent first
+        urgency_order = {'high': 0, 'medium': 1, 'low': 2}
+        for child in by_child:
+            by_child[child].sort(key=lambda x: urgency_order.get(x.get('urgency', 'low'), 2))
+
+        # Build HTML
         html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -170,169 +278,108 @@ class DigestSender:
 
 <!-- Brand bar -->
 <tr><td style="height: 4px; background-color: {CORAL}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
-
-<!-- Spacer -->
-<tr><td style="height: 24px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
 
 <!-- Header -->
-<tr><td style="padding: 0 20px 20px 20px;">
-    <h1 style="margin: 0; font-size: 26px; font-weight: 700; color: {CORAL}; letter-spacing: -0.5px;">DailyNest</h1>
+<tr><td style="padding: 0 20px 16px 20px;">
+    <span style="font-size: 22px; font-weight: 700; color: {CORAL};">DailyNest</span>
 </td></tr>
 
-<!-- Summary Card -->
-<tr><td style="padding: 0 16px 28px 16px;">
+<!-- Summary -->
+<tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
-    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 22px 24px;">
-        <div style="font-size: 16px; font-weight: 600; color: {CORAL}; margin-bottom: 10px;">{today_pretty}</div>
-        <div style="font-size: 15px; line-height: 1.6; color: #3A3A3C;">{summary_text}</div>
+    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 20px 22px;">
+        <div style="font-size: 15px; font-weight: 600; color: {CORAL}; margin-bottom: 8px;">{today_pretty}</div>
+        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C;">{summary_text}</div>
     </td></tr>
     </table>
 </td></tr>
 """
 
-        # Schedule Changes
-        schedule_changes = parsed_data.get('schedule_changes', [])
-        if schedule_changes:
-            html += self._section_header("Schedule Changes")
-            html += '<tr><td style="padding: 0 16px 24px 16px;">'
-            for i, change in enumerate(schedule_changes):
-                child = change.get('child', 'Family')
-                date_display = self._format_date(change.get('date', ''))
-                detail = f"New time: {change.get('new_time')}" if change.get('new_time') else None
-                border_top = '' if i == 0 else f'border-top: 1px solid #F0F0F0;'
+        # Render each child's section
+        for child_name, items in by_child.items():
+            style = self._get_child_style(child_name, child_map)
 
-                html += f"""
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: {CORAL_LIGHT}; border-radius: {'14px 14px' if i == 0 else '0'} {'0 0' if i < len(schedule_changes) - 1 else '14px 14px' if i > 0 else '14px 14px'}; {'border-radius: 14px;' if len(schedule_changes) == 1 else ''}">
-<tr><td style="padding: 16px 20px; {border_top}">
-    <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: {CORAL}; margin-bottom: 5px;">SCHEDULE CHANGE</div>
-    <div style="font-size: 15px; font-weight: 600; color: #1C1C1E; line-height: 1.4;">{change.get('change', 'Schedule change')}</div>
-    <div style="font-size: 12px; color: #8E8E93; margin-top: 5px;">{date_display}{f' &middot; {child}' if child else ''}</div>
-    {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 3px;">{detail}</div>' if detail else ''}
+            html += f"""
+<tr><td style="padding: 0 16px 4px 20px;">
+    <div style="font-size: 14px; font-weight: 700; color: {style['color']};">{style['emoji']} {child_name}</div>
 </td></tr>
-</table>
+<tr><td style="padding: 0 16px 20px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
 """
-            html += '</td></tr>'
+            for j, item in enumerate(items):
+                divider = 'border-top: 1px solid #F0F0F0;' if j > 0 else ''
+                confirm_html = ''
+                if item.get('confirm_url'):
+                    confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
-        # Upcoming Events — single card, rows with dividers
-        events = parsed_data.get('events', [])
-        if events:
-            html += self._section_header("Upcoming Events")
-            html += f'<tr><td style="padding: 0 16px 24px 16px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">'
-
-            for i, event in enumerate(events):
-                event_id = str(uuid.uuid4())
-                self.db.add_pending_event(
-                    event_id=event_id,
-                    title=event.get('title', 'Event'),
-                    start_time=event.get('date', ''),
-                    end_time=event.get('end_date'),
-                    description=event.get('description', ''),
-                    all_day=event.get('all_day', True),
-                    child_name=event.get('child'),
-                    source_email_id=event.get('source_subject', ''),
-                    user_id=self.user_id
-                )
-                confirm_url = f"{self.base_url}/confirm/{event_id}"
-                category = event.get('category', 'OTHER')
-                cat = self._cat(category)
-                date_display = self._format_date(event.get('date', ''))
-                location = event.get('location', '')
-                divider = f'border-top: 1px solid #F0F0F0;' if i > 0 else ''
+                urgency_color = CORAL if item.get('urgency') == 'high' else ('#F5A623' if item.get('urgency') == 'medium' else '#1C1C1E')
+                weight = '600' if item.get('urgency') == 'high' else '400'
 
                 html += f"""
-<tr><td style="padding: 16px 20px; {divider}">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-    <tr>
-        <td style="vertical-align: top;">
-            <div style="margin-bottom: 6px;">
-                <span style="display: inline-block; background-color: {cat['bg']}; color: {cat['text']}; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; padding: 3px 8px; border-radius: 4px; text-transform: uppercase;">{category}</span>
-            </div>
-            <div style="font-size: 15px; font-weight: 600; color: #1C1C1E; line-height: 1.4;">{event.get('title', 'Event')}</div>
-            <div style="font-size: 12px; color: #8E8E93; margin-top: 4px;">{date_display}{f' &middot; {location}' if location else ''}</div>
-        </td>
-        <td width="100" style="vertical-align: middle; text-align: right; padding-left: 12px;">
-            <a href="{confirm_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 12px; font-weight: 600; padding: 8px 12px; border-radius: 8px; text-decoration: none; white-space: nowrap;">+ Calendar</a>
-        </td>
-    </tr>
-    </table>
-</td></tr>
+    <tr><td style="padding: 12px 18px; {divider}">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: top;">
+                <div style="font-size: 14px; color: {urgency_color}; font-weight: {weight}; line-height: 1.4;">{item['emoji']} {item['text']}</div>
+                {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
+                {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
+            </td>
+            {confirm_html}
+        </tr>
+        </table>
+    </td></tr>
 """
 
             html += '</table></td></tr>'
 
-        # Key Announcements — single card, rows with dividers
-        action_items = parsed_data.get('action_items', [])
-        items_to_bring = parsed_data.get('items_to_bring', [])
-        announcements = action_items + [
-            {
-                'task': it.get('item', ''),
-                'urgency': 'low',
-                'child': it.get('child', ''),
-                'deadline': it.get('date_needed'),
-                'source_subject': it.get('source_subject', ''),
-                '_type': 'bring'
-            } for it in items_to_bring
-        ]
-
-        if announcements:
-            urgency_order = {'high': 0, 'medium': 1, 'low': 2}
-            announcements = sorted(announcements, key=lambda x: urgency_order.get(x.get('urgency', 'low'), 2))
-
-            html += self._section_header("Key Announcements")
-            html += '<tr><td style="padding: 0 16px 24px 16px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">'
-
-            for i, item in enumerate(announcements):
-                urgency = item.get('urgency', 'low')
-                is_bring = item.get('_type') == 'bring'
-                task = item.get('task', item.get('item', ''))
-                child = item.get('child', '')
-                deadline_raw = item.get('deadline', '')
-                deadline = self._format_date(deadline_raw) if deadline_raw else ''
-
-                if urgency == 'high':
-                    accent = CORAL
-                    badge = 'URGENT'
-                elif urgency == 'medium':
-                    accent = '#F5A623'
-                    badge = 'ACTION NEEDED'
-                else:
-                    accent = '#AAAAAA'
-                    badge = 'BRING' if is_bring else 'FYI'
-
-                divider = f'border-top: 1px solid #F0F0F0;' if i > 0 else ''
-
-                # Build meta line, avoiding empty middots
-                meta_parts = []
-                if deadline:
-                    meta_parts.append(f"Due {deadline}")
-                if child:
-                    meta_parts.append(child)
-                meta_line = ' &middot; '.join(meta_parts)
+        # Reminders (unacted items from previous digests)
+        reminders = parsed_data.get('reminders', [])
+        if reminders:
+            html += f"""
+<tr><td style="padding: 0 16px 4px 20px;">
+    <div style="font-size: 14px; font-weight: 700; color: #8E8E93;">{EMOJI['reminder']} Still pending</div>
+</td></tr>
+<tr><td style="padding: 0 16px 20px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
+"""
+            for j, reminder in enumerate(reminders):
+                divider = 'border-top: 1px solid #F0F0F0;' if j > 0 else ''
+                confirm_url = f"{self.base_url}/confirm/{reminder.get('event_id', '')}"
+                title = reminder.get('title', '')
+                child = reminder.get('child_name', '')
+                date = self._format_date(reminder.get('start_time', ''))
 
                 html += f"""
-<tr><td style="padding: 16px 20px; border-left: 4px solid {accent}; {divider}">
-    <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: {accent}; margin-bottom: 3px;">{badge}</div>
-    <div style="font-size: 15px; color: #1C1C1E; line-height: 1.4;">{task}</div>
-    {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 4px;">{meta_line}</div>' if meta_line else ''}
-</td></tr>
+    <tr><td style="padding: 12px 18px; {divider}">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: top;">
+                <div style="font-size: 14px; color: #8E8E93; line-height: 1.4;">{EMOJI['reminder']} {title}</div>
+                <div style="font-size: 12px; color: #AEAEB2; margin-top: 3px;">{date}{f' &middot; {child}' if child else ''} &middot; Not yet added to calendar</div>
+            </td>
+            <td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;">
+                <a href="{confirm_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a>
+            </td>
+        </tr>
+        </table>
+    </td></tr>
 """
-
             html += '</table></td></tr>'
 
         # Empty state
-        total_items = len(schedule_changes) + len(events) + len(announcements)
-        if total_items == 0:
-            html += f"""
+        if not by_child and not reminders:
+            html += """
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
     <tr><td style="padding: 32px; text-align: center;">
-        <div style="font-size: 15px; color: #8E8E93;">No action items or events found today. Enjoy the quiet.</div>
+        <div style="font-size: 14px; color: #8E8E93;">No action items or events found today. Enjoy the quiet.</div>
     </td></tr>
     </table>
 </td></tr>
 """
 
-        # Footer with rotating motivational closer, time-aware
+        # Footer
         now = datetime.now()
         day_of_year = now.timetuple().tm_yday
         closers = CLOSERS_MORNING if now.hour < 17 else CLOSERS_EVENING
@@ -343,8 +390,8 @@ class DigestSender:
     <div style="height: 1px; background-color: #D1D1D6;"></div>
 </td></tr>
 
-<tr><td style="padding: 20px 20px 8px 20px;">
-    <div style="font-size: 15px; color: #3A3A3C; line-height: 1.5;">{closer} &#x1F49B;</div>
+<tr><td style="padding: 16px 20px 8px 20px;">
+    <div style="font-size: 14px; color: #3A3A3C; line-height: 1.5;">{closer} &#x1F49B;</div>
 </td></tr>
 
 <tr><td style="padding: 4px 20px 0 20px;">
@@ -352,8 +399,8 @@ class DigestSender:
 </td></tr>
 
 <tr><td style="padding: 12px 20px 32px 20px;">
-    <span style="font-size: 13px; font-weight: 600; color: {CORAL};">DailyNest</span>
-    <span style="font-size: 13px; color: #AEAEB2;"> &middot; Your Family Command Center</span>
+    <span style="font-size: 12px; font-weight: 600; color: {CORAL};">DailyNest</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your Family Command Center</span>
 </td></tr>
 
 </table>
@@ -364,13 +411,6 @@ class DigestSender:
 </html>"""
 
         return html
-
-    def _section_header(self, title: str) -> str:
-        return f"""
-<tr><td style="padding: 4px 20px 10px 20px;">
-    <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: #1C1C1E; letter-spacing: -0.2px;">{title}</h2>
-</td></tr>
-"""
 
     def _format_date(self, date_str: str) -> str:
         if not date_str:
@@ -394,41 +434,26 @@ class DigestSender:
             "",
         ]
 
-        if parsed_data.get('schedule_changes'):
-            lines.append("SCHEDULE CHANGES:")
-            for change in parsed_data['schedule_changes']:
-                lines.append(f"  [{change.get('child', '?')}] {change.get('change')}")
-                lines.append(f"    Date: {change.get('date', 'TBD')}")
-                if change.get('new_time'):
-                    lines.append(f"    New Time: {change.get('new_time')}")
-            lines.append("")
+        for change in parsed_data.get('schedule_changes', []):
+            lines.append(f"  {change.get('child', '?')} | SCHEDULE CHANGE: {change.get('change')}")
+            if change.get('new_time'):
+                lines.append(f"    New time: {change.get('new_time')}")
 
-        if parsed_data.get('events'):
-            lines.append("UPCOMING EVENTS:")
-            for event in parsed_data['events']:
-                lines.append(f"  [{event.get('category', '')}] {event.get('title')}")
-                lines.append(f"    Date: {event.get('date', 'TBD')}")
-                if event.get('location'):
-                    lines.append(f"    Location: {event.get('location')}")
-            lines.append("")
+        for event in parsed_data.get('events', []):
+            lines.append(f"  {event.get('child', '?')} | EVENT: {event.get('title')}")
+            lines.append(f"    {event.get('date', 'TBD')}")
 
-        if parsed_data.get('action_items'):
-            lines.append("KEY ANNOUNCEMENTS:")
-            for item in parsed_data['action_items']:
-                urgency = {'high': '[URGENT]', 'medium': '[ACTION]', 'low': ''}.get(item.get('urgency'), '')
-                lines.append(f"  {urgency} {item.get('task')}")
-                if item.get('deadline'):
-                    lines.append(f"    Deadline: {item.get('deadline')}")
-            lines.append("")
+        for item in parsed_data.get('action_items', []):
+            urgency = '[!]' if item.get('urgency') == 'high' else ''
+            lines.append(f"  {item.get('child', '?')} | {urgency} {item.get('task')}")
 
-        if parsed_data.get('items_to_bring'):
-            lines.append("THINGS TO BRING:")
-            for item in parsed_data['items_to_bring']:
-                lines.append(f"  [{item.get('child', '?')}] {item.get('item')}")
-                if item.get('date_needed'):
-                    lines.append(f"    Needed by: {item.get('date_needed')}")
-            lines.append("")
+        for item in parsed_data.get('items_to_bring', []):
+            lines.append(f"  {item.get('child', '?')} | BRING: {item.get('item')}")
 
+        for reminder in parsed_data.get('reminders', []):
+            lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
+
+        lines.append("")
         lines.append("--")
         lines.append("DailyNest")
         return '\n'.join(lines)
