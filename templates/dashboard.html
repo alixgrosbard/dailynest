@@ -4,10 +4,50 @@
 
 {% block content %}
 <style>
+    .dash-hero {
+        background: linear-gradient(135deg, var(--plum) 0%, var(--plum-deep) 100%);
+        border-radius: 14px;
+        padding: 32px 28px;
+        margin-bottom: 24px;
+        color: white;
+        margin-top: 8px;
+    }
+    .dash-hero img {
+        height: 32px;
+        margin-bottom: 16px;
+        filter: brightness(0) invert(1);
+    }
+    .dash-hero h1 {
+        color: white;
+        font-size: 24px;
+        margin-bottom: 6px;
+    }
+    .dash-hero p {
+        color: rgba(255,255,255,0.8);
+        font-size: 15px;
+        margin: 0;
+        line-height: 1.5;
+    }
+    .dash-hero .status-pill {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 20px;
+        font-size: 12px;
+        font-weight: 600;
+        margin-top: 12px;
+    }
+    .dash-hero .status-active {
+        background: rgba(244,167,122,0.25);
+        color: var(--peach);
+    }
+    .dash-hero .status-paused {
+        background: rgba(255,255,255,0.15);
+        color: rgba(255,255,255,0.7);
+    }
     .stats-grid {
         display: grid;
         grid-template-columns: repeat(4, 1fr);
-        gap: 16px;
+        gap: 14px;
         margin-bottom: 24px;
     }
     @media (max-width: 600px) {
@@ -21,10 +61,9 @@
         padding: 20px;
         text-align: center;
         border: 1px solid var(--border);
-        border-top: 3px solid var(--plum);
     }
     .stat-card .stat-number {
-        font-size: 32px;
+        font-size: 30px;
         font-weight: 700;
         color: var(--plum);
         display: block;
@@ -34,123 +73,220 @@
         color: var(--text-secondary);
         margin-top: 4px;
     }
-    .stat-card .stat-context {
-        font-size: 11px;
+    .section-title {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
         color: var(--text-secondary);
-        margin-top: 2px;
-        display: block;
+        margin-bottom: 12px;
+        margin-top: 8px;
     }
-    .digest-link {
+    .digest-card {
+        background: white;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        padding: 18px 20px;
+        margin-bottom: 12px;
         text-decoration: none;
         color: inherit;
-        display: block;
-        padding: 14px 0;
-        border-bottom: 1px solid #f3f4f6;
-        transition: background 0.15s;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        transition: border-color 0.15s, box-shadow 0.15s;
     }
-    .digest-link:hover {
+    .digest-card:hover {
+        border-color: var(--peach);
+        box-shadow: 0 2px 8px rgba(74,44,94,0.06);
+    }
+    .digest-card .digest-date {
+        font-weight: 600;
+        font-size: 15px;
+        color: var(--text);
+    }
+    .digest-card .digest-meta {
+        font-size: 13px;
+        color: var(--text-secondary);
+        margin-top: 3px;
+    }
+    .digest-card .digest-view {
+        color: var(--plum);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .next-digest-card {
         background: var(--peach-light);
+        border-radius: 14px;
+        border: 1px solid var(--peach);
+        padding: 20px 22px;
+        margin-bottom: 24px;
+        display: flex;
+        align-items: center;
+        gap: 16px;
     }
-    .digest-link:last-child {
-        border-bottom: none;
+    .next-digest-card .clock-icon {
+        font-size: 28px;
+        flex-shrink: 0;
+    }
+    .next-digest-card .next-label {
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+        color: var(--plum);
+        opacity: 0.7;
+    }
+    .next-digest-card .next-time {
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--plum);
+        margin-top: 2px;
+    }
+    .action-card {
+        background: white;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        padding: 20px 22px;
+        margin-bottom: 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+    }
+    .action-card .action-info h3 {
+        font-size: 15px;
+        font-weight: 600;
+        margin-bottom: 4px;
+        color: var(--text);
+    }
+    .action-card .action-info p {
+        font-size: 13px;
+        color: var(--text-secondary);
+        margin: 0;
+        line-height: 1.4;
+    }
+    .action-card form {
+        flex-shrink: 0;
+    }
+    .recipients-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 6px;
+    }
+    .recipient-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--peach-light);
+        border: 1px solid var(--peach);
+        border-radius: 20px;
+        padding: 5px 14px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--plum);
     }
 </style>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-top: 8px;">
-    <h1 style="margin-bottom: 0;">Dashboard</h1>
-    <span class="badge {{ 'badge-success' if user.is_active else 'badge-warning' }}">
-        {{ 'Active' if user.is_active else 'Paused' }}
+<!-- Hero welcome card with logo -->
+<div class="dash-hero">
+    <img src="/static/logo.svg" alt="DailyNest">
+    <h1>Welcome back, {{ user.display_name or user.email.split('@')[0] }}</h1>
+    <p>DailyNest scans your inbox for school updates, kid activities, and events, then delivers one organized digest so nothing slips through.</p>
+    <span class="status-pill {{ 'status-active' if user.is_active else 'status-paused' }}">
+        {{ 'Digests active' if user.is_active else 'Digests paused' }}
     </span>
 </div>
 
+<!-- Stats grid -->
 <div class="stats-grid">
     <div class="stat-card">
         <span class="stat-number">{{ stats.emails_processed }}</span>
-        <span class="stat-label">Emails Processed</span>
-        <span class="stat-context">all time</span>
+        <span class="stat-label">Emails Scanned</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.events_found }}</span>
         <span class="stat-label">Events Found</span>
-        <span class="stat-context">all time</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.digests_sent }}</span>
         <span class="stat-label">Digests Sent</span>
-        <span class="stat-context">all time</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.recipients_count }}</span>
         <span class="stat-label">Recipients</span>
-        <span class="stat-context">total</span>
     </div>
 </div>
 
-<div class="card">
-    <h2>Welcome, {{ user.display_name or user.email }}</h2>
-    <p class="text-muted">
-        Your {{ user.digest_frequency or 'daily' }} digest is scheduled for <strong>{{ user.digest_time|format_time }}</strong>
-        ({{ user.timezone|format_timezone }}).
-        DailyNest automatically finds your kids' schools, activities, and events from your inbox.
-    </p>
-</div>
-
-<div class="card">
-    <h2>Recipients</h2>
-    <div class="list-item">
-        <div>
-            <strong>{{ user.email }}</strong>
-            <span class="badge badge-teal">You</span>
-        </div>
+<!-- Next digest card -->
+{% if user.is_active %}
+<div class="next-digest-card">
+    <span class="clock-icon">&#128340;</span>
+    <div>
+        <div class="next-label">Your next digest</div>
+        <div class="next-time">{{ user.digest_time|format_time }} {{ user.timezone|format_timezone }}</div>
     </div>
-    {% for recipient in recipients if recipients %}
-    <div class="list-item">
-        <div>
-            <strong>{{ recipient.email }}</strong>
-            {% if recipient.name %}
-                <span class="text-muted"> ({{ recipient.name }})</span>
-            {% endif %}
+</div>
+{% endif %}
+
+<!-- Recipients -->
+<div class="card">
+    <h2 style="margin-bottom: 12px;">Recipients</h2>
+    <div class="recipients-row">
+        <span class="recipient-chip">{{ user.email }} <span class="badge badge-teal" style="margin: 0; padding: 2px 8px;">You</span></span>
+        {% for recipient in recipients if recipients %}
+        <span class="recipient-chip">
+            {{ recipient.name or recipient.email }}
             {% if recipient.relationship %}
-                <span class="badge badge-teal">{{ recipient.relationship }}</span>
+            <span class="badge badge-teal" style="margin: 0; padding: 2px 8px;">{{ recipient.relationship }}</span>
             {% endif %}
-        </div>
-    </div>
-    {% endfor %}
-    <a href="{{ url_for('settings_recipients') }}" class="btn btn-secondary mt-20">Manage Recipients</a>
-</div>
-
-<div class="card">
-    <h2>Recent Digests</h2>
-    {% if digests %}
-        {% for digest in digests %}
-        <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="digest-link">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div>
-                    <strong>{{ digest.sent_at|format_datetime }}</strong>
-                    <span class="text-muted">
-                        - {{ digest.email_count }} emails, {{ digest.items_extracted }} items
-                    </span>
-                </div>
-                <span style="color: var(--plum); font-size: 14px;">View</span>
-            </div>
-        </a>
+        </span>
         {% endfor %}
-    {% else %}
-        <p class="text-muted">No digests sent yet. Send a test below!</p>
-    {% endif %}
+    </div>
+    <div style="margin-top: 14px;">
+        <a href="{{ url_for('settings_recipients') }}" class="btn btn-secondary" style="font-size: 13px; padding: 7px 16px;">Manage Recipients</a>
+    </div>
 </div>
 
-<div class="card">
-    <h2>Actions</h2>
-    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-        <form action="{{ url_for('trigger_digest') }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-primary">Send Test Digest Now</button>
-        </form>
-        <form action="{{ url_for('settings_pause') }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-secondary">
-                {{ 'Resume Digests' if not user.is_active else 'Pause Digests' }}
-            </button>
-        </form>
+<!-- Recent Digests -->
+<div class="section-title">Recent Digests</div>
+{% if digests %}
+    {% for digest in digests %}
+    <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="digest-card">
+        <div>
+            <div class="digest-date">{{ digest.sent_at|format_datetime }}</div>
+            <div class="digest-meta">{{ digest.email_count }} email{{ 's' if digest.email_count != 1 else '' }} scanned, {{ digest.items_extracted }} item{{ 's' if digest.items_extracted != 1 else '' }} extracted</div>
+        </div>
+        <span class="digest-view">View digest &rarr;</span>
+    </a>
+    {% endfor %}
+{% else %}
+    <div class="card" style="text-align: center; padding: 32px;">
+        <p style="color: var(--text-secondary); margin-bottom: 0;">No digests sent yet. Send a test below to see DailyNest in action.</p>
     </div>
+{% endif %}
+
+<!-- Actions -->
+<div class="section-title" style="margin-top: 24px;">Actions</div>
+
+<div class="action-card">
+    <div class="action-info">
+        <h3>Send Test Digest</h3>
+        <p>Send a test digest to see what DailyNest finds in your inbox right now.</p>
+    </div>
+    <form action="{{ url_for('trigger_digest') }}" method="POST">
+        <button type="submit" class="btn btn-primary">Send Now</button>
+    </form>
+</div>
+
+<div class="action-card">
+    <div class="action-info">
+        <h3>{{ 'Resume Digests' if not user.is_active else 'Pause Digests' }}</h3>
+        <p>{{ 'Your digests are paused. Resume to start receiving them again.' if not user.is_active else 'Temporarily stop receiving digests. Your settings and history are preserved.' }}</p>
+    </div>
+    <form action="{{ url_for('settings_pause') }}" method="POST">
+        <button type="submit" class="btn btn-secondary">{{ 'Resume' if not user.is_active else 'Pause' }}</button>
+    </form>
 </div>
 {% endblock %}

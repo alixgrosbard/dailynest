@@ -3,13 +3,53 @@
 {% block title %}Manage Recipients - DailyNest{% endblock %}
 
 {% block content %}
-<div class="page-header" style="padding-top: 8px;">
-    <h1>Manage digest recipients</h1>
-    <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
+<style>
+    .back-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text-secondary);
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 500;
+        margin-bottom: 16px;
+        padding-top: 8px;
+    }
+    .back-link:hover {
+        color: var(--plum);
+    }
+    .recipient-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 14px 0;
+        border-bottom: 1px solid #f3f4f6;
+    }
+    .recipient-item:last-child {
+        border-bottom: none;
+    }
+    .section-label {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+        color: var(--text-secondary);
+        margin-bottom: 12px;
+        margin-top: 8px;
+    }
+</style>
+
+<a href="{{ url_for('settings') }}" class="back-link">&larr; Back to Settings</a>
+
+<div class="page-header">
+    <h1>Manage Recipients</h1>
+    <p style="color: var(--text-secondary); font-size: 15px;">Your digest goes to you automatically. Add others who should get a copy.</p>
 </div>
 
+<!-- Current Recipients -->
+<div class="section-label">Current Recipients</div>
 <div class="card">
-    <div class="list-item">
+    <div class="recipient-item">
         <div>
             <strong>{{ session.email }}</strong>
             <span class="badge badge-teal">You</span>
@@ -17,7 +57,7 @@
     </div>
     {% if recipients %}
         {% for recipient in recipients %}
-        <div class="list-item">
+        <div class="recipient-item">
             <div>
                 <strong>{{ recipient.email }}</strong>
                 {% if recipient.name %}
@@ -32,11 +72,14 @@
             </form>
         </div>
         {% endfor %}
+    {% else %}
+        <p class="text-muted" style="padding: 10px 0; font-size: 14px;">No additional recipients yet.</p>
     {% endif %}
 </div>
 
+<!-- Add recipient -->
+<div class="section-label">Add a Recipient</div>
 <div class="card">
-    <h3>Add a recipient</h3>
     <form action="{{ url_for('settings_recipients') }}" method="POST">
         <div class="form-group">
             <label for="email">Email address</label>
@@ -59,9 +102,7 @@
             </select>
         </div>
 
-        <button type="submit" class="btn btn-secondary">Add recipient</button>
+        <button type="submit" class="btn btn-primary">Add Recipient</button>
     </form>
 </div>
-
-<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
 {% endblock %}

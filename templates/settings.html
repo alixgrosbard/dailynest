@@ -3,53 +3,184 @@
 {% block title %}Settings - DailyNest{% endblock %}
 
 {% block content %}
-<div class="page-header" style="padding-top: 8px;">
+<style>
+    .settings-header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 24px;
+        padding-top: 8px;
+    }
+    .settings-header img {
+        height: 28px;
+    }
+    .settings-header h1 {
+        margin-bottom: 0;
+    }
+    .section-label {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+        color: var(--text-secondary);
+        margin-bottom: 12px;
+        margin-top: 8px;
+    }
+    .pref-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 14px 0;
+        border-bottom: 1px solid #f3f4f6;
+    }
+    .pref-row:last-child {
+        border-bottom: none;
+    }
+    .pref-label {
+        font-size: 14px;
+        color: var(--text-secondary);
+        font-weight: 500;
+    }
+    .pref-value {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+    }
+    .edit-form-area {
+        display: none;
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+    }
+    .edit-form-area.is-open {
+        display: block;
+    }
+    .card-header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+    .card-header-row h2 {
+        margin-bottom: 0;
+    }
+    .danger-zone {
+        border-color: #fca5a5;
+    }
+    .danger-zone h2 {
+        color: var(--danger);
+    }
+</style>
+
+<div class="settings-header">
+    <img src="/static/icon-plum-notext.svg" alt="">
     <h1>Settings</h1>
 </div>
 
+<!-- Digest Preferences -->
+<div class="section-label">Digest Preferences</div>
 <div class="card">
-    <h2>Digest Preferences</h2>
-    <form action="{{ url_for('settings_digest') }}" method="POST">
-        <div class="form-group">
-            <label for="digest_time">Digest Time</label>
-            <select id="digest_time" name="digest_time">
-                <option value="06:00" {% if user.digest_time == '06:00' %}selected{% endif %}>6:00 AM</option>
-                <option value="07:00" {% if user.digest_time == '07:00' %}selected{% endif %}>7:00 AM</option>
-                <option value="08:00" {% if user.digest_time == '08:00' %}selected{% endif %}>8:00 AM</option>
-                <option value="12:00" {% if user.digest_time == '12:00' %}selected{% endif %}>12:00 PM</option>
-                <option value="17:00" {% if user.digest_time == '17:00' %}selected{% endif %}>5:00 PM</option>
-                <option value="18:00" {% if user.digest_time == '18:00' %}selected{% endif %}>6:00 PM</option>
-                <option value="19:00" {% if user.digest_time == '19:00' %}selected{% endif %}>7:00 PM</option>
-                <option value="20:00" {% if user.digest_time == '20:00' %}selected{% endif %}>8:00 PM</option>
-                <option value="21:00" {% if user.digest_time == '21:00' %}selected{% endif %}>9:00 PM</option>
-            </select>
-        </div>
+    <div class="card-header-row">
+        <h2 style="font-size: 17px;">Delivery Schedule</h2>
+        <button class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;" onclick="document.getElementById('edit-prefs').classList.toggle('is-open'); this.textContent = this.textContent === 'Edit' ? 'Cancel' : 'Edit';">Edit</button>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Digest time</span>
+        <span class="pref-value">{{ user.digest_time|format_time }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Timezone</span>
+        <span class="pref-value">{{ user.timezone|format_timezone }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Frequency</span>
+        <span class="pref-value">{{ (user.digest_frequency or 'daily')|capitalize }}</span>
+    </div>
 
-        <div class="form-group">
-            <label for="timezone">Timezone</label>
-            <select id="timezone" name="timezone">
-                <option value="America/New_York" {% if user.timezone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
-                <option value="America/Chicago" {% if user.timezone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
-                <option value="America/Denver" {% if user.timezone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
-                <option value="America/Los_Angeles" {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
-                <option value="America/Anchorage" {% if user.timezone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
-                <option value="Pacific/Honolulu" {% if user.timezone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
-            </select>
-        </div>
+    <div id="edit-prefs" class="edit-form-area">
+        <form action="{{ url_for('settings_digest') }}" method="POST">
+            <div class="form-group">
+                <label for="digest_time">Digest Time</label>
+                <select id="digest_time" name="digest_time">
+                    <option value="06:00" {% if user.digest_time == '06:00' %}selected{% endif %}>6:00 AM</option>
+                    <option value="07:00" {% if user.digest_time == '07:00' %}selected{% endif %}>7:00 AM</option>
+                    <option value="08:00" {% if user.digest_time == '08:00' %}selected{% endif %}>8:00 AM</option>
+                    <option value="12:00" {% if user.digest_time == '12:00' %}selected{% endif %}>12:00 PM</option>
+                    <option value="17:00" {% if user.digest_time == '17:00' %}selected{% endif %}>5:00 PM</option>
+                    <option value="18:00" {% if user.digest_time == '18:00' %}selected{% endif %}>6:00 PM</option>
+                    <option value="19:00" {% if user.digest_time == '19:00' %}selected{% endif %}>7:00 PM</option>
+                    <option value="20:00" {% if user.digest_time == '20:00' %}selected{% endif %}>8:00 PM</option>
+                    <option value="21:00" {% if user.digest_time == '21:00' %}selected{% endif %}>9:00 PM</option>
+                </select>
+            </div>
 
-        <button type="submit" class="btn btn-primary">Save Preferences</button>
-    </form>
+            <div class="form-group">
+                <label for="timezone">Timezone</label>
+                <select id="timezone" name="timezone">
+                    <option value="America/New_York" {% if user.timezone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
+                    <option value="America/Chicago" {% if user.timezone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
+                    <option value="America/Denver" {% if user.timezone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
+                    <option value="America/Los_Angeles" {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
+                    <option value="America/Anchorage" {% if user.timezone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
+                    <option value="Pacific/Honolulu" {% if user.timezone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
+                </select>
+            </div>
+
+            <button type="submit" class="btn btn-primary">Save Preferences</button>
+        </form>
+    </div>
 </div>
 
+<!-- Recipients -->
+<div class="section-label">Recipients</div>
 <div class="card">
-    <h2>Account</h2>
-    <p><strong>Email:</strong> {{ user.email }}</p>
-    <p><strong>Member since:</strong> {{ user.created_at }}</p>
+    <div class="card-header-row">
+        <h2 style="font-size: 17px;">Who gets your digest</h2>
+        <a href="{{ url_for('settings_recipients') }}" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;">Manage</a>
+    </div>
+    <div class="list-item">
+        <div>
+            <strong>{{ user.email }}</strong>
+            <span class="badge badge-teal">You</span>
+        </div>
+    </div>
+    {% if recipients %}
+        {% for recipient in recipients %}
+        <div class="list-item">
+            <div>
+                <strong>{{ recipient.email }}</strong>
+                {% if recipient.name %}
+                    <span class="text-muted"> ({{ recipient.name }})</span>
+                {% endif %}
+                {% if recipient.relationship %}
+                    <span class="badge badge-teal">{{ recipient.relationship }}</span>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="text-muted" style="padding: 10px 0; font-size: 14px;">Only you. Add a co-parent, caregiver, or nanny so they stay in the loop.</p>
+    {% endif %}
 </div>
 
-<div class="card" style="border-color: #fca5a5;">
-    <h2 style="color: var(--danger);">Delete Account</h2>
-    <p class="text-muted" style="margin-bottom: 16px;">This will permanently delete your account and all associated data, including digest history, recipients, and saved preferences. This action cannot be undone.</p>
+<!-- Account -->
+<div class="section-label">Account</div>
+<div class="card">
+    <h2 style="font-size: 17px; margin-bottom: 12px;">Account Info</h2>
+    <div class="pref-row">
+        <span class="pref-label">Email</span>
+        <span class="pref-value">{{ user.email }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Member since</span>
+        <span class="pref-value">{{ user.created_at|format_datetime }}</span>
+    </div>
+</div>
+
+<!-- Delete Account -->
+<div class="card danger-zone">
+    <h2 style="font-size: 17px; margin-bottom: 8px;">Delete Account</h2>
+    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">This will permanently delete your account and all associated data, including digest history, recipients, and saved preferences. This action cannot be undone.</p>
     <form action="{{ url_for('settings_delete_account') }}" method="POST" onsubmit="return confirm('Are you sure you want to delete your account? All your data will be permanently removed. This cannot be undone.');">
         <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none;">Delete My Account</button>
     </form>

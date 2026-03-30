@@ -400,11 +400,13 @@ def settings():
     user = db.get_user(user_id)
     children = db.get_user_children(user_id)
     senders = db.get_user_watched_senders(user_id)
+    recipients = db.get_user_recipients(user_id)
 
     return render_template('settings.html',
                           user=user,
                           children=children,
-                          senders=senders)
+                          senders=senders,
+                          recipients=recipients)
 
 
 @app.route('/settings/digest', methods=['POST'])
