@@ -44,6 +44,13 @@ class SmartScanner:
         if not emails_metadata:
             return []
 
+        # Filter out DailyNest's own digest emails to prevent feedback loops
+        emails_metadata = self._exclude_own_emails(emails_metadata)
+        print(f"  {len(emails_metadata)} after excluding DailyNest digests")
+
+        if not emails_metadata:
+            return []
+
         # Use Claude to classify which are kid-related
         kid_related_ids = self._classify_emails(emails_metadata)
         print(f"  Identified {len(kid_related_ids)} kid-related emails")
@@ -63,6 +70,13 @@ class SmartScanner:
 
         emails_metadata = self._fetch_email_metadata(hours_back)
         print(f"  Found {len(emails_metadata)} total emails")
+
+        if not emails_metadata:
+            return {'total': 0, 'categories': [], 'emails_per_day': 0}
+
+        # Filter out our own digest emails
+        emails_metadata = self._exclude_own_emails(emails_metadata)
+        print(f"  {len(emails_metadata)} after excluding DailyNest digests")
 
         if not emails_metadata:
             return {'total': 0, 'categories': [], 'emails_per_day': 0}
@@ -167,6 +181,23 @@ Return ONLY the JSON, no other text."""
             'total': len(all_categorized),
             'categories': categories
         }
+
+    def _exclude_own_emails(self, emails: List[Dict]) -> List[Dict]:
+        """Filter out DailyNest's own digest emails to prevent feedback loops."""
+        excluded = []
+        for email in emails:
+            sender = (email.get('sender', '') or '').lower()
+            subject = (email.get('subject', '') or '').lower()
+            # Exclude if sent by DailyNest or if subject contains DailyNest markers
+            if 'dailynest' in subject or 'daily nest' in subject:
+                continue
+            if 'dailynest' in sender:
+                continue
+            # Also exclude old ParentOS digests
+            if 'parentos' in subject or 'parentos' in sender:
+                continue
+            excluded.append(email)
+        return excluded
 
     def _fetch_email_metadata(self, hours_back: int) -> List[Dict]:
         """Fetch just metadata (sender, subject, snippet) for classification."""
