@@ -97,7 +97,7 @@ Categories to use:
 - School (school newsletters, teacher emails, grades, homework, school events)
 - Activities (sports, dance, music, art, camps, lessons, extracurriculars)
 - Health (pediatrician, dentist, therapy, vaccinations)
-- Childcare (daycare, nanny, babysitter, afterschool)
+- Childcare (daycare, caregiver, babysitter, afterschool)
 - Social (playdates, birthday parties, invitations)
 - Family (family events, family logistics involving kids)
 - Other (anything kid-related that doesn't fit above)
@@ -238,7 +238,7 @@ Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 An email is KID-RELATED if it's about:
 - Schools, teachers, classes, grades, homework, school events
 - Kids' activities: sports, dance, music, art, camps, lessons, classes
-- Childcare: daycare, nanny, babysitter, afterschool programs
+- Childcare: daycare, caregiver, babysitter, afterschool programs
 - Kids' health: pediatrician, dentist, therapy, vaccinations
 - Kids' social: playdates, birthday parties, invitations
 - Family events involving the kids

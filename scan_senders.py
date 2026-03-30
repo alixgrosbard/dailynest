@@ -18,7 +18,7 @@ KID_KEYWORDS = [
     'music', 'piano', 'violin', 'guitar', 'art', 'camp', 'summer',
     'scouts', 'troop', 'ymca', 'jcc',
     # Childcare
-    'daycare', 'childcare', 'nanny', 'babysit', 'afterschool', 'after-school',
+    'daycare', 'childcare', 'caregiver', 'babysit', 'afterschool', 'after-school',
     'cocoon', 'enrichment', 'tutor',
     # Kid services
     'pediatric', 'children', 'kids', 'child', 'family', 'families',
