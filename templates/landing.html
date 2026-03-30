@@ -476,6 +476,22 @@
         color: rgba(255,255,255,0.4);
     }
 
+    /* Pricing section */
+    .pricing-section {
+        padding: 80px 48px;
+        background: #FFFDF9;
+    }
+    .pricing-section h2 {
+        word-wrap: break-word;
+        overflow-wrap: break-word;
+    }
+    .pricing-cards {
+        display: flex;
+        gap: 24px;
+        max-width: 720px;
+        margin: 0 auto;
+    }
+
     /* Responsive */
     @media (max-width: 768px) {
         .hero { padding: 80px 20px 60px; }
@@ -484,12 +500,46 @@
         .value-prop { padding: 60px 20px; }
         .value-prop h2 { font-size: 28px; }
         .vp-cards { flex-direction: column; }
-        .demo { padding: 60px 20px; }
+        .demo { padding: 60px 12px; }
         .feature-grid { grid-template-columns: 1fr; }
         .features { padding: 60px 20px; }
-        .landing-nav { padding: 16px 20px; }
+        .landing-nav { padding: 16px 20px; flex-wrap: wrap; gap: 12px; }
+        .landing-nav .logo { flex-shrink: 0; }
         .bottom-cta { padding: 60px 20px; }
+        .bottom-cta h2 { font-size: 28px; word-wrap: break-word; }
         .landing-footer { flex-direction: column; gap: 8px; text-align: center; padding: 24px 20px; }
+        .pricing-section { padding: 60px 20px; }
+        .pricing-section h2 { font-size: 28px; }
+        .pricing-cards { flex-direction: column; }
+
+        .email-frame {
+            max-width: 100%;
+            border-radius: 10px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+        }
+        .email-chrome {
+            display: none;
+        }
+        .email-body {
+            padding: 16px 10px;
+        }
+        .dp-header {
+            padding: 14px 16px 10px;
+        }
+        .dp-summary {
+            padding: 16px;
+        }
+        .dp-event-row {
+            padding: 12px 14px;
+        }
+        .dp-todo-row {
+            padding: 10px 14px;
+        }
+        .dp-cal-btn {
+            font-size: 10px;
+            padding: 5px 8px;
+            margin-left: 8px;
+        }
     }
 </style>
 
@@ -569,7 +619,7 @@
                         <div class="dp-event-title">Ethan, dental treatment with Dr. Patel</div>
                         <div class="dp-event-meta">Monday, March 30 &middot; 11:45 AM &middot; 150 E 58th St</div>
                     </div>
-                    <a href="#" class="dp-cal-btn">+ Calendar</a>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
                 </div>
                 <div class="dp-event-row">
                     <div>
@@ -577,7 +627,7 @@
                         <div class="dp-event-title">Maya's birthday party (Lily invited)</div>
                         <div class="dp-event-meta">Friday, April 3 &middot; 2:00 PM &middot; Play Street</div>
                     </div>
-                    <a href="#" class="dp-cal-btn">+ Calendar</a>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
                 </div>
                 <div class="dp-event-row">
                     <div>
@@ -585,7 +635,7 @@
                         <div class="dp-event-title">Spring Pictures Day</div>
                         <div class="dp-event-meta">Monday, April 6</div>
                     </div>
-                    <a href="#" class="dp-cal-btn">+ Calendar</a>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
                 </div>
             </div>
 
@@ -642,22 +692,22 @@
     <!-- Toggle -->
     <div style="display: flex; justify-content: center; margin-bottom: 40px;">
         <div id="billing-toggle" style="display: inline-flex; background: #EBE8E4; border-radius: 10px; padding: 3px;">
-            <button onclick="setBilling('monthly')" id="btn-monthly" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: #4A2C5E; color: #fff;">Monthly</button>
-            <button onclick="setBilling('annual')" id="btn-annual" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: #7C7C8A;">Annual <span style="font-size: 11px; color: #F4A77A; font-weight: 700;">Save 33%</span></button>
+            <button onclick="setBilling('monthly')" id="btn-monthly" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: #7C7C8A;">Monthly</button>
+            <button onclick="setBilling('annual')" id="btn-annual" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: #4A2C5E; color: #fff;">Annual <span style="font-size: 11px; color: #F4A77A; font-weight: 700;">Save 33%</span></button>
         </div>
     </div>
 
     <!-- Cards -->
-    <div style="display: flex; gap: 24px; max-width: 720px; margin: 0 auto;">
+    <div class="pricing-cards">
         <!-- Tier 1 -->
         <div style="flex: 1; border: 1px solid #EBE8E4; border-radius: 16px; background: #fff; padding: 36px 32px;">
             <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 8px;">DailyNest</div>
             <div style="margin-bottom: 20px;">
-                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$4.99</span>
-                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$3.33</span>
+                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$4.99</span>
+                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$3.33</span>
                 <span style="font-size: 15px; color: #7C7C8A;">/month</span>
             </div>
-            <div class="price-annual-note" style="display: none; font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $39.99/year</div>
+            <div class="price-annual-note" style="font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $39.99/year</div>
             <div style="font-size: 15px; color: #2B2B35; line-height: 1.7; margin-bottom: 28px;">
                 Daily email digest<br>
                 AI email scanning<br>
@@ -672,11 +722,11 @@
             <div style="position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: #4A2C5E; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 14px; border-radius: 6px; text-transform: uppercase;">Most popular</div>
             <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 8px;">DailyNest Family</div>
             <div style="margin-bottom: 20px;">
-                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$7.99</span>
-                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$5.33</span>
+                <span class="price-monthly" style="font-size: 40px; font-weight: 800; color: #4A2C5E; display: none;">$7.99</span>
+                <span class="price-annual" style="font-size: 40px; font-weight: 800; color: #4A2C5E;">$5.33</span>
                 <span style="font-size: 15px; color: #7C7C8A;">/month</span>
             </div>
-            <div class="price-annual-note" style="display: none; font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $63.99/year</div>
+            <div class="price-annual-note" style="font-size: 13px; color: #7C7C8A; margin-top: -16px; margin-bottom: 20px;">Billed annually at $63.99/year</div>
             <div style="font-size: 15px; color: #2B2B35; line-height: 1.7; margin-bottom: 28px;">
                 Everything in DailyNest, plus:<br>
                 Unlimited recipients<br>

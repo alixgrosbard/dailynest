@@ -4,6 +4,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 """
 
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -35,6 +36,68 @@ else:
     config = {}
 
 
+# ============ JINJA2 FILTERS ============
+
+TIMEZONE_DISPLAY = {
+    'America/New_York': 'Eastern Time',
+    'America/Chicago': 'Central Time',
+    'America/Denver': 'Mountain Time',
+    'America/Los_Angeles': 'Pacific Time',
+    'America/Anchorage': 'Alaska Time',
+    'Pacific/Honolulu': 'Hawaii Time',
+    'America/Phoenix': 'Arizona Time',
+    'UTC': 'UTC',
+}
+
+
+@app.template_filter('format_time')
+def format_time_filter(value):
+    """Convert '19:00' or '07:00,19:00' to '7:00 PM' or '7:00 AM, 7:00 PM'."""
+    if not value:
+        return value
+    parts = [v.strip() for v in str(value).split(',')]
+    formatted = []
+    for part in parts:
+        match = re.match(r'^(\d{1,2}):(\d{2})$', part)
+        if match:
+            hour, minute = int(match.group(1)), int(match.group(2))
+            period = 'AM' if hour < 12 else 'PM'
+            display_hour = hour % 12
+            if display_hour == 0:
+                display_hour = 12
+            formatted.append(f"{display_hour}:{minute:02d} {period}")
+        else:
+            formatted.append(part)
+    return ', '.join(formatted)
+
+
+@app.template_filter('format_timezone')
+def format_timezone_filter(value):
+    """Convert 'America/New_York' to 'Eastern Time'."""
+    if not value:
+        return value
+    return TIMEZONE_DISPLAY.get(str(value), str(value).replace('_', ' ').split('/')[-1])
+
+
+@app.template_filter('format_datetime')
+def format_datetime_filter(value):
+    """Convert '2026-03-29 18:55:16' to 'March 29, 2026 at 6:55 PM'."""
+    if not value:
+        return value
+    val = str(value)
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%dT%H:%M:%S'):
+        try:
+            dt = datetime.strptime(val, fmt)
+            hour = dt.hour % 12
+            if hour == 0:
+                hour = 12
+            period = 'AM' if dt.hour < 12 else 'PM'
+            return f"{dt.strftime('%B')} {dt.day}, {dt.year} at {hour}:{dt.minute:02d} {period}"
+        except ValueError:
+            continue
+    return val
+
+
 # ============ AUTHENTICATION ROUTES ============
 
 @app.route('/')
@@ -47,7 +110,13 @@ def index():
 
 @app.route('/auth/login')
 def auth_login():
-    """Initiate Google OAuth login."""
+    """Show the login interstitial page."""
+    return render_template('login.html')
+
+
+@app.route('/auth/google')
+def auth_google():
+    """Initiate Google OAuth login (actual redirect to Google)."""
     authorization_url, state = get_authorization_url()
     return redirect(authorization_url)
 
@@ -76,8 +145,12 @@ def auth_callback():
 @app.route('/auth/logout')
 def auth_logout():
     """Log out the user."""
-    logout()
-    flash('You have been logged out.', 'success')
+    try:
+        logout()
+        flash('You have been logged out.', 'success')
+    except Exception:
+        # If anything fails during logout, just redirect home
+        pass
     return redirect(url_for('index'))
 
 
@@ -470,8 +543,47 @@ def view_digest(digest_id):
         flash('Digest not found.', 'error')
         return redirect(url_for('dashboard'))
 
-    # The digest content is stored as HTML, render it directly
-    return render_template_string(content)
+    # Wrap the stored HTML digest in a minimal shell with a back link
+    wrapper = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Digest - DailyNest</title>
+        <style>
+            .digest-nav {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 14px 24px;
+                background: #FFFDF9;
+                border-bottom: 1px solid #EBE8E4;
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            }
+            .digest-nav a {
+                text-decoration: none;
+                font-size: 14px;
+                font-weight: 600;
+                color: #4A2C5E;
+            }
+            .digest-nav .logo {
+                font-size: 18px;
+                font-weight: 800;
+                color: #4A2C5E;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="digest-nav">
+            <a href="/dashboard" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+            <a href="/dashboard">&larr; Back to Dashboard</a>
+        </div>
+        """ + content + """
+    </body>
+    </html>
+    """
+    return render_template_string(wrapper)
 
 
 @app.route('/settings/pause', methods=['POST'])
@@ -491,6 +603,50 @@ def settings_pause():
         flash('Digests paused.', 'success')
 
     return redirect(url_for('dashboard'))
+
+
+@app.route('/settings/delete-account', methods=['POST'])
+@onboarding_required
+def settings_delete_account():
+    """Delete the current user's account and all associated data."""
+    db = Database()
+    user_id = session['user_id']
+
+    # Attempt to revoke the OAuth token
+    try:
+        import requests as http_requests
+        token_manager = TokenManager(db)
+        creds = token_manager.get_credentials(user_id)
+        if creds and creds.token:
+            http_requests.post(
+                'https://oauth2.googleapis.com/revoke',
+                params={'token': creds.token},
+                headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                timeout=5
+            )
+    except Exception:
+        pass  # Best-effort revocation; proceed with deletion regardless
+
+    # Delete all user data from every table
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM digest_recipients WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM watched_senders WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM children WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM processed_emails WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM pending_events WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM digest_history WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM scan_jobs WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM content_categories WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.commit()
+
+    # Clear the session
+    session.clear()
+
+    flash('Your account has been deleted. All data has been permanently removed.', 'success')
+    return redirect(url_for('index'))
 
 
 @app.route('/trigger-digest', methods=['POST'])
@@ -534,51 +690,55 @@ CONFIRM_TEMPLATE = """
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
-            color: #333;
+            color: #2B2B35;
             max-width: 500px;
             margin: 0 auto;
             padding: 20px;
-            background-color: #f5f5f5;
+            background-color: #FFFDF9;
         }
         .container {
-            background-color: white;
-            border-radius: 12px;
-            padding: 24px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            background-color: #fff;
+            border-radius: 14px;
+            padding: 28px;
+            border: 1px solid #EBE8E4;
         }
         .header { text-align: center; margin-bottom: 24px; }
-        .header h1 { margin: 0; color: #2c3e50; font-size: 22px; }
+        .header h1 { margin: 0; color: #4A2C5E; font-size: 22px; font-weight: 800; }
         .event-card {
-            background-color: #f8f9fa;
-            border-radius: 8px;
-            padding: 16px;
+            background-color: #FFFDF9;
+            border-radius: 10px;
+            padding: 18px;
             margin-bottom: 20px;
-            border-left: 4px solid #4285f4;
+            border: 1px solid #EBE8E4;
+            border-left: 4px solid #4A2C5E;
         }
-        .event-title { font-size: 18px; font-weight: 600; color: #2c3e50; margin-bottom: 8px; }
-        .event-detail { font-size: 14px; color: #666; margin-bottom: 4px; }
+        .event-title { font-size: 18px; font-weight: 700; color: #2B2B35; margin-bottom: 8px; }
+        .event-detail { font-size: 14px; color: #7C7C8A; margin-bottom: 4px; }
         .child-tag {
             display: inline-block;
-            padding: 2px 8px;
-            border-radius: 12px;
+            padding: 2px 10px;
+            border-radius: 6px;
             font-size: 11px;
-            font-weight: 600;
-            background-color: #667eea;
-            color: white;
+            font-weight: 700;
+            background-color: #F0E6F6;
+            color: #4A2C5E;
             margin-bottom: 8px;
         }
         .buttons { display: flex; gap: 12px; justify-content: center; }
         .btn {
-            padding: 12px 24px;
-            border-radius: 8px;
-            font-size: 16px;
-            font-weight: 500;
+            padding: 12px 28px;
+            border-radius: 10px;
+            font-size: 15px;
+            font-weight: 600;
             text-decoration: none;
             cursor: pointer;
             border: none;
+            transition: all 0.15s ease;
         }
-        .btn-primary { background-color: #4285f4; color: white; }
-        .btn-secondary { background-color: #e0e0e0; color: #333; }
+        .btn-primary { background-color: #4A2C5E; color: #fff; }
+        .btn-primary:hover { background-color: #3A1F4E; }
+        .btn-secondary { background-color: #fff; color: #2B2B35; border: 1px solid #EBE8E4; }
+        .btn-secondary:hover { background-color: #FFFDF9; }
     </style>
 </head>
 <body>
@@ -587,10 +747,10 @@ CONFIRM_TEMPLATE = """
         <div class="event-card">
             {% if event.child_name %}<span class="child-tag">{{ event.child_name }}</span>{% endif %}
             <div class="event-title">{{ event.title }}</div>
-            <div class="event-detail">{{ event.start_time }}</div>
+            <div class="event-detail">{{ event.start_time|format_datetime }}</div>
             {% if event.description %}<div class="event-detail">{{ event.description }}</div>{% endif %}
         </div>
-        <p style="text-align: center; color: #666; font-size: 14px;">
+        <p style="text-align: center; color: #7C7C8A; font-size: 14px;">
             Click below to add this event to your Google Calendar
         </p>
         <div class="buttons">
@@ -613,18 +773,19 @@ SUCCESS_TEMPLATE = """
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             text-align: center;
             padding: 50px 20px;
-            background-color: #f5f5f5;
+            background-color: #FFFDF9;
         }
         .container {
-            background: white;
+            background: #fff;
             max-width: 400px;
             margin: 0 auto;
             padding: 40px;
-            border-radius: 12px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            border-radius: 14px;
+            border: 1px solid #EBE8E4;
         }
         .checkmark { font-size: 64px; }
-        h1 { color: #27ae60; }
+        h1 { color: #4A2C5E; font-size: 22px; font-weight: 800; }
+        p { color: #2B2B35; font-size: 15px; }
     </style>
 </head>
 <body>
@@ -632,7 +793,7 @@ SUCCESS_TEMPLATE = """
         <div class="checkmark">✅</div>
         <h1>Event Added!</h1>
         <p><strong>{{ title }}</strong> has been added to your calendar.</p>
-        <p style="color: #666; font-size: 14px;">You can close this window.</p>
+        <p style="color: #7C7C8A; font-size: 14px;">You can close this window.</p>
     </div>
 </body>
 </html>

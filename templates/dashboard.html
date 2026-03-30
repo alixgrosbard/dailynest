@@ -6,9 +6,14 @@
 <style>
     .stats-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        grid-template-columns: repeat(4, 1fr);
         gap: 16px;
         margin-bottom: 24px;
+    }
+    @media (max-width: 600px) {
+        .stats-grid {
+            grid-template-columns: repeat(2, 1fr);
+        }
     }
     .stat-card {
         background: white;
@@ -28,6 +33,12 @@
         font-size: 13px;
         color: var(--text-secondary);
         margin-top: 4px;
+    }
+    .stat-card .stat-context {
+        font-size: 11px;
+        color: var(--text-secondary);
+        margin-top: 2px;
+        display: block;
     }
     .digest-link {
         text-decoration: none;
@@ -56,26 +67,30 @@
     <div class="stat-card">
         <span class="stat-number">{{ stats.emails_processed }}</span>
         <span class="stat-label">Emails Processed</span>
+        <span class="stat-context">all time</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.events_found }}</span>
         <span class="stat-label">Events Found</span>
+        <span class="stat-context">all time</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.digests_sent }}</span>
         <span class="stat-label">Digests Sent</span>
+        <span class="stat-context">all time</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.recipients_count }}</span>
         <span class="stat-label">Recipients</span>
+        <span class="stat-context">total</span>
     </div>
 </div>
 
 <div class="card">
     <h2>Welcome, {{ user.display_name or user.email }}</h2>
     <p class="text-muted">
-        Your {{ user.digest_frequency or 'daily' }} digest is scheduled for <strong>{{ user.digest_time }}</strong>
-        ({{ user.timezone }}).
+        Your {{ user.digest_frequency or 'daily' }} digest is scheduled for <strong>{{ user.digest_time|format_time }}</strong>
+        ({{ user.timezone|format_timezone }}).
         DailyNest automatically finds your kids' schools, activities, and events from your inbox.
     </p>
 </div>
@@ -111,7 +126,7 @@
         <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="digest-link">
             <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div>
-                    <strong>{{ digest.sent_at }}</strong>
+                    <strong>{{ digest.sent_at|format_datetime }}</strong>
                     <span class="text-muted">
                         - {{ digest.email_count }} emails, {{ digest.items_extracted }} items
                     </span>

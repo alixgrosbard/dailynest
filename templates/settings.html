@@ -42,46 +42,16 @@
 </div>
 
 <div class="card">
-    <h2>Your Children</h2>
-    {% if children %}
-        {% for child in children %}
-        <div class="list-item">
-            <div>
-                <strong>{{ child.name }}</strong>
-                {% if child.school %}
-                    <span class="text-muted"> - {{ child.school }}</span>
-                {% endif %}
-            </div>
-        </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No children added.</p>
-    {% endif %}
-    <a href="{{ url_for('settings_children') }}" class="btn btn-primary mt-20">Manage Children</a>
-</div>
-
-<div class="card">
-    <h2>Watched Senders</h2>
-    {% if senders %}
-        {% for sender in senders %}
-        <div class="list-item">
-            <div>
-                <strong>{{ sender.sender_pattern }}</strong>
-                {% if sender.label %}
-                    <span class="badge badge-teal">{{ sender.label }}</span>
-                {% endif %}
-            </div>
-        </div>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No watched senders added.</p>
-    {% endif %}
-    <a href="{{ url_for('settings_senders') }}" class="btn btn-primary mt-20">Manage Senders</a>
-</div>
-
-<div class="card">
     <h2>Account</h2>
     <p><strong>Email:</strong> {{ user.email }}</p>
     <p><strong>Member since:</strong> {{ user.created_at }}</p>
+</div>
+
+<div class="card" style="border-color: #fca5a5;">
+    <h2 style="color: var(--danger);">Delete Account</h2>
+    <p class="text-muted" style="margin-bottom: 16px;">This will permanently delete your account and all associated data, including digest history, recipients, and saved preferences. This action cannot be undone.</p>
+    <form action="{{ url_for('settings_delete_account') }}" method="POST" onsubmit="return confirm('Are you sure you want to delete your account? All your data will be permanently removed. This cannot be undone.');">
+        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none;">Delete My Account</button>
+    </form>
 </div>
 {% endblock %}

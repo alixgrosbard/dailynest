@@ -199,7 +199,15 @@ def handle_oauth_callback(authorization_response: str) -> dict:
 
 def logout():
     """Log out the current user."""
-    session.clear()
+    try:
+        session.clear()
+    except Exception:
+        # If session clearing fails (e.g. corrupted session), force-clear keys
+        for key in list(session.keys()):
+            try:
+                session.pop(key, None)
+            except Exception:
+                pass
 
 
 def get_user_credentials(user_id: str = None) -> Credentials:
