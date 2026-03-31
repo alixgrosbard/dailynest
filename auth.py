@@ -127,8 +127,9 @@ def get_authorization_url() -> tuple:
     authorization_url, _ = flow.authorization_url(
         access_type='offline',  # Get refresh token
         include_granted_scopes='true',
-        prompt='consent' if not session.get('user_id') else 'none',
         state=state
+        # No 'prompt' parameter: Google will auto-skip consent for returning
+        # users who already granted access. Only new users see the consent screen.
     )
 
     return authorization_url, state
@@ -184,7 +185,8 @@ def handle_oauth_callback(authorization_response: str) -> dict:
     # Store OAuth tokens
     token_manager.store_tokens(user_id, credentials)
 
-    # Create session
+    # Create session (permanent so it survives browser restarts)
+    session.permanent = True
     session['user_id'] = user_id
     session['email'] = email
     session['display_name'] = display_name

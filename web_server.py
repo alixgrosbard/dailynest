@@ -26,6 +26,8 @@ from calendar_client import CalendarClient
 # Initialize Flask app
 app = Flask(__name__, template_folder='templates', static_folder='static')
 app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
+from datetime import timedelta
+app.permanent_session_lifetime = timedelta(days=30)
 
 # Load system config (not user-specific)
 config_path = Path(__file__).parent / "config.yaml"

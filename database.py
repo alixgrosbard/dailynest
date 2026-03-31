@@ -297,7 +297,7 @@ class Database:
                    VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(user_id) DO UPDATE SET
                    access_token = excluded.access_token,
-                   refresh_token = excluded.refresh_token,
+                   refresh_token = COALESCE(excluded.refresh_token, user_tokens.refresh_token),
                    token_expiry = excluded.token_expiry,
                    scopes = excluded.scopes,
                    updated_at = excluded.updated_at""",
