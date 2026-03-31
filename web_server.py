@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 import yaml
-from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify
+from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response
 
 from database import Database
 from auth import (
@@ -221,12 +221,12 @@ def onboard_schedule():
         else:
             digest_time = request.form.get('digest_time', '19:00')
 
-        digest_day = request.form.get('digest_day')
+        digest_days = request.form.get('digest_day')
 
         update_kwargs = dict(digest_time=digest_time, timezone=timezone,
                              digest_frequency=digest_frequency, onboarding_complete=1)
-        if digest_day is not None:
-            update_kwargs['digest_day'] = digest_day
+        if digest_days is not None:
+            update_kwargs['digest_days'] = digest_days
 
         updated = db.update_user(user_id, **update_kwargs)
         if not updated:
@@ -420,8 +420,9 @@ def settings_digest():
 
     digest_time = request.form.get('digest_time', '19:00')
     timezone = request.form.get('timezone', 'America/New_York')
+    digest_frequency = request.form.get('digest_frequency', 'daily')
 
-    db.update_user(user_id, digest_time=digest_time, timezone=timezone)
+    db.update_user(user_id, digest_time=digest_time, timezone=timezone, digest_frequency=digest_frequency)
     flash('Digest preferences saved!', 'success')
     return redirect(url_for('settings'))
 
@@ -474,6 +475,9 @@ def settings_senders():
 def delete_child(child_id):
     """Delete a child."""
     db = Database()
+    if not db.verify_ownership('children', child_id, session['user_id']):
+        flash('Not authorized.', 'error')
+        return redirect(url_for('settings_children')), 403
     db.delete_child(child_id)
     flash('Child removed.', 'success')
 
@@ -487,6 +491,9 @@ def delete_child(child_id):
 def delete_sender(sender_id):
     """Delete a watched sender."""
     db = Database()
+    if not db.verify_ownership('watched_senders', sender_id, session['user_id']):
+        flash('Not authorized.', 'error')
+        return redirect(url_for('settings_senders')), 403
     db.delete_watched_sender(sender_id)
     flash('Sender removed.', 'success')
 
@@ -500,6 +507,12 @@ def delete_recipient(recipient_id):
     """Delete a digest recipient."""
     try:
         db = Database()
+        if not db.verify_ownership('digest_recipients', recipient_id, session['user_id']):
+            flash('Not authorized.', 'error')
+            referrer = request.referrer or ''
+            if 'onboard' in referrer:
+                return redirect(url_for('onboard_recipients')), 403
+            return redirect(url_for('settings_recipients')), 403
         db.delete_recipient(recipient_id)
         flash('Recipient removed.', 'success')
     except Exception as e:
@@ -507,6 +520,9 @@ def delete_recipient(recipient_id):
         traceback.print_exc()
         flash(f'Error removing recipient: {str(e)}', 'error')
 
+    referrer = request.referrer or ''
+    if 'onboard' in referrer:
+        return redirect(url_for('onboard_recipients'))
     return redirect(url_for('settings_recipients'))
 
 
@@ -545,53 +561,55 @@ def settings_recipients():
 def view_digest(digest_id):
     """View a past digest's full content."""
     db = Database()
-    content = db.get_digest_content(digest_id)
+    content = db.get_digest_content(digest_id, user_id=session['user_id'])
 
     if not content:
         flash('Digest not found.', 'error')
         return redirect(url_for('dashboard'))
 
-    # Wrap the stored HTML digest in a minimal shell with a back link
-    wrapper = """
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Digest - DailyNest</title>
-        <style>
-            .digest-nav {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                padding: 14px 24px;
-                background: #FFFDF9;
-                border-bottom: 1px solid #EBE8E4;
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            }
-            .digest-nav a {
-                text-decoration: none;
-                font-size: 14px;
-                font-weight: 600;
-                color: #4A2C5E;
-            }
-            .digest-nav .logo {
-                font-size: 18px;
-                font-weight: 800;
-                color: #4A2C5E;
-            }
-        </style>
-    </head>
-    <body>
-        <div class="digest-nav">
-            <a href="/dashboard" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-            <a href="/dashboard">&larr; Back to Dashboard</a>
-        </div>
-        """ + content + """
-    </body>
-    </html>
-    """
-    return render_template_string(wrapper)
+    # Wrap the stored HTML digest in a minimal shell with a back link.
+    # Use Response directly instead of render_template_string to avoid
+    # Jinja2 processing of user-generated digest content (SSTI/XSS risk).
+    wrapper = (
+        '<!DOCTYPE html>'
+        '<html>'
+        '<head>'
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+        '<title>Digest - DailyNest</title>'
+        '<style>'
+        '.digest-nav {'
+        '  display: flex;'
+        '  justify-content: space-between;'
+        '  align-items: center;'
+        '  padding: 14px 24px;'
+        '  background: #FFFDF9;'
+        '  border-bottom: 1px solid #EBE8E4;'
+        '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;'
+        '}'
+        '.digest-nav a {'
+        '  text-decoration: none;'
+        '  font-size: 14px;'
+        '  font-weight: 600;'
+        '  color: #4A2C5E;'
+        '}'
+        '.digest-nav .logo {'
+        '  font-size: 18px;'
+        '  font-weight: 800;'
+        '  color: #4A2C5E;'
+        '}'
+        '</style>'
+        '</head>'
+        '<body>'
+        '<div class="digest-nav">'
+        '<a href="/dashboard" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>'
+        '<a href="/dashboard">&larr; Back to Dashboard</a>'
+        '</div>'
+        + content +
+        '</body>'
+        '</html>'
+    )
+    return Response(wrapper, content_type='text/html')
 
 
 @app.route('/settings/pause', methods=['POST'])
@@ -911,7 +929,9 @@ NOT_FOUND_TEMPLATE = """
 
 @app.route('/confirm/<event_id>')
 def confirm_event(event_id):
-    """Show confirmation page for an event."""
+    """Show confirmation page for an event.
+    Intentionally unauthenticated: accessed via links in digest emails.
+    Safe because it only displays event info, no mutations."""
     db = Database()
     event = db.get_pending_event(event_id)
 
@@ -926,7 +946,10 @@ def confirm_event(event_id):
 
 @app.route('/add/<event_id>')
 def add_event(event_id):
-    """Add event to Google Calendar."""
+    """Add event to Google Calendar.
+    Intentionally unauthenticated: accessed via links in digest emails.
+    Security is handled by looking up event.user_id to get that user's
+    credentials, so only the event owner's calendar is ever modified."""
     db = Database()
     event = db.get_pending_event(event_id)
 
@@ -986,10 +1009,13 @@ def health():
     return {'status': 'ok'}
 
 
-@app.route('/admin/reset-account')
+@app.route('/admin/reset-account', methods=['POST'])
 @login_required
 def admin_reset_account():
     """Reset the current user's onboarding state for testing. Wipes all user data."""
+    if not (os.environ.get('ENABLE_ADMIN_RESET') or app.debug):
+        flash('This endpoint is disabled.', 'error')
+        return redirect(url_for('dashboard')), 403
     db = Database()
     user_id = session['user_id']
     with db._connection() as conn:

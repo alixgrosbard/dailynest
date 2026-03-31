@@ -203,7 +203,7 @@ Return ONLY the JSON, no other text."""
         'kindergarten', 'preschool', 'elementary', 'middle school',
         'school lunch', 'lunch balance', 'school bus', 'bus route',
         'school uniform', 'homeroom', 'recess', 'missing assignment',
-        'school nurse', 'IEP meeting', '504 meeting', 'head lice',
+        'school nurse', 'iep meeting', '504 meeting', 'head lice',
         'lockdown', 'shelter in place',
         # Parent-addressed phrases (unambiguous)
         'your child', 'your son', 'your daughter', 'your student',
@@ -211,7 +211,7 @@ Return ONLY the JSON, no other text."""
         'your swimmer', 'your scout', 'your teen',
         'dear families', 'dear parents', 'dear caregivers',
         # Organizations (kid-specific)
-        'PTA ', 'PTO ', 'PTSA', 'booster club',
+        'pta ', 'pto ', 'ptsa', 'booster club',
         'cub scouts', 'girl scouts', 'boy scouts', 'brownie troop',
         'little league', '4-H',
         # Platforms (always kid-related sender domains)
@@ -249,7 +249,7 @@ Return ONLY the JSON, no other text."""
         # Arts
         'drama class', 'theater', 'theatre', 'choir', 'band',
         'orchestra', 'art class', 'pottery class', 'robotics', 'coding class',
-        'chess club', 'STEM class', 'Lego',
+        'chess club', 'stem class', 'lego',
         # Events
         'spring show', 'winter concert', 'fall festival', 'end of year',
         'costume', 'performance', 'tournament', 'game day',
@@ -261,14 +261,14 @@ Return ONLY the JSON, no other text."""
         # Tutoring/enrichment
         'kumon', 'mathnasium', 'sylvan', 'huntington learning',
         'code ninjas', 'outschool', 'varsity tutors',
-        'tutoring', 'SAT prep', 'ACT prep', 'PSAT',
+        'tutoring', 'sat prep', 'act prep', 'psat',
         'reading level', 'math level',
         # Religious ed
-        'sunday school', 'hebrew school', 'CCD', 'confirmation class',
+        'sunday school', 'hebrew school', 'ccd', 'confirmation class',
         'vacation bible', 'bar mitzvah', 'bat mitzvah',
         'first communion', 'faith formation', 'youth group',
         # College prep
-        'college prep', 'campus visit', 'common app', 'FAFSA',
+        'college prep', 'campus visit', 'common app', 'fafsa',
         'college board', 'financial aid',
         # Invites (could be adult or kid)
         'birthday party', 'playdate', 'evite.com', 'paperlesspost.com',

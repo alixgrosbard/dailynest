@@ -2,7 +2,7 @@
 
 {% block title %}DailyNest - AI Daily Email Digest for Busy Parents | School Updates, Events & To-Dos{% endblock %}
 
-{% block meta_description %}DailyNest scans your Gmail for school emails, kid activities, and parent to-dos, then delivers one organized daily briefing. Events, deadlines, and calendar sync in a single email. Free 14-day trial.{% endblock %}
+{% block meta_description %}DailyNest scans your Gmail for school and kid emails, then sends one daily briefing with events, deadlines, and calendar sync.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% endblock %}
 
@@ -511,6 +511,7 @@
         .pricing-section { padding: 60px 20px; }
         .pricing-section h2 { font-size: 28px; }
         .pricing-cards { flex-direction: column; }
+        .pull-quote-section { padding: 32px 20px 0 !important; }
 
         .email-frame {
             max-width: 100%;
@@ -558,19 +559,19 @@
     <h1>One email.<br>Zero dropped <span>balls.</span></h1>
     <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
     <p style="font-size: 15px; color: #4A2C5E; font-weight: 600; margin-top: -12px; margin-bottom: 36px;">No setup. No configuration.</p>
-    <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your free trial</a>
+    <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your 14-day free trial</a>
     <div style="font-size: 13px; color: #7C7C8A; margin-top: 16px;">We never store your emails. We read, extract, and delete.</div>
 
     <!-- Trust quotes -->
     <div style="display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; margin-top: 56px; max-width: 700px; margin-left: auto; margin-right: auto;">
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "I stopped missing school deadlines."<br><span style="font-weight: 600; color: #4A2C5E;">Jamie, mom of 2</span>
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "Stop missing school deadlines."
         </div>
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "I kept forgetting picture day. Not anymore."<br><span style="font-weight: 600; color: #4A2C5E;">Rachel, mom of 3</span>
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "Never forget picture day again."
         </div>
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "The first digest paid for itself in sanity."<br><span style="font-weight: 600; color: #4A2C5E;">Priya, mom of 2</span>
+        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
+            <span style="color: #F4A77A;">&#x2B50;</span> "One digest. Total peace of mind."
         </div>
     </div>
 </section>
@@ -578,8 +579,6 @@
 <!-- VALUE PROP (inspired by parentos.io) -->
 <section class="value-prop">
     <h2>Here's how it works.</h2>
-    <div class="vp-sub"></div>
-
     <div class="vp-cards">
         <div class="vp-card">
             <div class="vp-card-icon peach">&#x2709;&#xFE0F;</div>
@@ -600,11 +599,10 @@
 </section>
 
 <!-- PULL QUOTE -->
-<section style="padding: 48px 48px 0; text-align: center; background: #fff;">
+<section class="pull-quote-section" style="padding: 48px 48px 0; text-align: center; background: #fff;">
     <div style="max-width: 560px; margin: 0 auto; font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-size: 20px; line-height: 1.5; color: #2B2B35;">
-        "I had three kids, four school newsletters, and somehow still forgot picture day. Then I found this."
+        "Three kids, four school newsletters, and somehow you still forgot picture day. Sound familiar?"
     </div>
-    <div style="margin-top: 12px; font-size: 14px; color: #7C7C8A; font-weight: 500;">Sarah K., mom of 3, New York</div>
 </section>
 
 <!-- SEE IT IN ACTION -->
@@ -680,7 +678,7 @@
                     <div class="dp-checkbox"></div>
                     <div>
                         <div class="dp-event-title">Bring nut-free snack for class party</div>
-                        <div class="dp-event-meta">Due Tuesday, April 1 &middot; Lily</div>
+                        <div class="dp-event-meta">Due Wednesday, April 1 &middot; Lily</div>
                     </div>
                 </div>
                 <div class="dp-todo-row">
@@ -734,7 +732,7 @@
                 Twice-daily digest option<br>
                 Priority support
             </div>
-            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 14px; background: #4A2C5E; border: 2px solid #4A2C5E; border-radius: 10px; color: #fff; font-weight: 700; font-size: 16px; text-decoration: none;">Start your free trial</a>
+            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 14px; background: #4A2C5E; border: 2px solid #4A2C5E; border-radius: 10px; color: #fff; font-weight: 700; font-size: 16px; text-decoration: none;">Start your 14-day free trial</a>
         </div>
     </div>
 </section>
@@ -767,7 +765,7 @@ function setBilling(type) {
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
     <h2>Stop drowning in <span>kid emails.</span></h2>
-    <p>Start your free trial today.</p>
+    <p>Start your 14-day free trial today.</p>
     <a href="{{ url_for('auth_login') }}">Get started</a>
 </section>
 

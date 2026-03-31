@@ -56,7 +56,11 @@ class ClaudeParser:
                 for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
                     for item in batch_result.get(key, []):
                         email_num = item.get('source_email_num')
-                        if email_num and isinstance(email_num, int) and 1 <= email_num <= len(batch):
+                        try:
+                            email_num = int(email_num)
+                        except (TypeError, ValueError):
+                            email_num = None
+                        if email_num and 1 <= email_num <= len(batch):
                             item['gmail_id'] = batch[email_num - 1].get('id', '')
                         else:
                             item['gmail_id'] = ''

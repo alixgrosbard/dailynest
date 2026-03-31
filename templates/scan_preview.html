@@ -138,12 +138,15 @@
 
     var jobId = null;
     var pollTimer = null;
+    var pollCount = 0;
+    var maxPolls = 40; // 40 polls x 3 seconds = 120 seconds timeout
 
     // Start the scan
     fetch('{{ url_for("api_scan_start") }}', {method: 'POST', headers: {'Content-Type': 'application/json'}})
         .then(function(r) { return r.json(); })
         .then(function(data) {
             jobId = data.job_id;
+            pollCount = 0;
             pollTimer = setInterval(pollStatus, 3000);
         })
         .catch(function(err) {
@@ -152,6 +155,13 @@
 
     function pollStatus() {
         if (!jobId) return;
+        pollCount++;
+        if (pollCount > maxPolls) {
+            clearInterval(pollTimer);
+            clearInterval(msgInterval);
+            showError('The scan is taking longer than expected. Please try again.');
+            return;
+        }
         fetch('{{ url_for("api_scan_status", job_id="__JOB__") }}'.replace('__JOB__', jobId))
             .then(function(r) { return r.json(); })
             .then(function(data) {
@@ -269,6 +279,7 @@
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 jobId = data.job_id;
+                pollCount = 0;
                 pollTimer = setInterval(pollStatus, 3000);
             });
     });

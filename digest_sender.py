@@ -108,12 +108,16 @@ class DigestSender:
         subject = self._generate_subject(parsed_data)
 
         for recipient_email in to_emails:
-            self.gmail.send_email(
-                to=recipient_email,
-                subject=subject,
-                html_body=html_content,
-                text_body=text_content
-            )
+            try:
+                self.gmail.send_email(
+                    to=recipient_email,
+                    subject=subject,
+                    html_body=html_content,
+                    text_body=text_content
+                )
+            except Exception as e:
+                print(f"Failed to send digest to {recipient_email}: {e}")
+                continue
 
         items_count = (
             len(parsed_data.get('events', [])) +
@@ -143,9 +147,9 @@ class DigestSender:
         )
 
         if schedule_changes > 0:
-            return f"DailyNest | {today} — {schedule_changes} Schedule Change(s)"
+            return f"DailyNest | {today} | {schedule_changes} Schedule Change(s)"
         elif high_urgency > 0:
-            return f"DailyNest | {today} — {high_urgency} Urgent Action(s)"
+            return f"DailyNest | {today} | {high_urgency} Urgent Action(s)"
         else:
             events = len(parsed_data.get('events', []))
             actions = len(parsed_data.get('action_items', []))
@@ -155,9 +159,9 @@ class DigestSender:
                     parts.append(f"{events} event{'s' if events != 1 else ''}")
                 if actions:
                     parts.append(f"{actions} action{'s' if actions != 1 else ''}")
-                return f"DailyNest | {today} — {', '.join(parts)}"
+                return f"DailyNest | {today} | {', '.join(parts)}"
             else:
-                return f"DailyNest | {today} — All quiet"
+                return f"DailyNest | {today} | All quiet"
 
     def _get_child_style(self, child_name: str, child_map: Dict) -> Dict:
         """Get consistent color for a child name."""

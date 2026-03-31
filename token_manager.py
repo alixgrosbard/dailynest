@@ -142,8 +142,11 @@ class TokenManager:
 
     def has_valid_tokens(self, user_id: str) -> bool:
         """Check if a user has valid tokens stored."""
-        creds = self.get_credentials(user_id)
-        return creds is not None and creds.valid
+        try:
+            creds = self.get_credentials(user_id)
+            return creds is not None and creds.valid
+        except Exception:
+            return False
 
     def delete_tokens(self, user_id: str):
         """Delete tokens for a user (e.g., on logout or revocation)."""

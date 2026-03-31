@@ -11,16 +11,18 @@ from googleapiclient.errors import HttpError
 
 
 class CalendarClient:
-    def __init__(self, credentials, calendar_id: str = 'primary'):
+    def __init__(self, credentials, calendar_id: str = 'primary', timezone: str = 'America/New_York'):
         """
         Initialize Calendar client with existing credentials.
 
         Args:
             credentials: Google OAuth2 credentials (from GmailClient)
             calendar_id: Calendar to add events to (default: 'primary')
+            timezone: IANA timezone string (default: 'America/New_York')
         """
         self.service = build('calendar', 'v3', credentials=credentials)
         self.calendar_id = calendar_id
+        self.timezone = timezone
 
     def add_event(self, title: str, start_time: str, end_time: str = None,
                   description: str = None, location: str = None,
@@ -59,25 +61,23 @@ class CalendarClient:
             event['end'] = {'date': end_date}
         else:
             # Timed events
-            # Ensure proper ISO format with timezone
+            # Ensure proper ISO format; let Google Calendar handle
+            # timezone conversion via the timeZone field instead of
+            # hardcoding a UTC offset (which breaks during DST).
             if 'T' not in start_time:
                 start_time = f"{start_time}T09:00:00"
-            if not start_time.endswith('Z') and '+' not in start_time and '-' not in start_time[-6:]:
-                start_time = f"{start_time}-05:00"  # Default to ET
 
             if end_time:
                 if 'T' not in end_time:
                     end_time = f"{end_time}T10:00:00"
-                if not end_time.endswith('Z') and '+' not in end_time and '-' not in end_time[-6:]:
-                    end_time = f"{end_time}-05:00"
             else:
                 # Default to 1 hour duration
                 start_dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
                 end_dt = start_dt + timedelta(hours=1)
                 end_time = end_dt.isoformat()
 
-            event['start'] = {'dateTime': start_time, 'timeZone': 'America/New_York'}
-            event['end'] = {'dateTime': end_time, 'timeZone': 'America/New_York'}
+            event['start'] = {'dateTime': start_time, 'timeZone': self.timezone}
+            event['end'] = {'dateTime': end_time, 'timeZone': self.timezone}
 
         try:
             created_event = self.service.events().insert(

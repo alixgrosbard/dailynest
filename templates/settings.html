@@ -128,6 +128,15 @@
                 </select>
             </div>
 
+            <div class="form-group">
+                <label for="digest_frequency">Frequency</label>
+                <select id="digest_frequency" name="digest_frequency">
+                    <option value="daily" {% if (user.digest_frequency or 'daily') == 'daily' %}selected{% endif %}>Daily</option>
+                    <option value="twice_daily" {% if user.digest_frequency == 'twice_daily' %}selected{% endif %}>Twice daily</option>
+                    <option value="weekly" {% if user.digest_frequency == 'weekly' %}selected{% endif %}>Weekly summary</option>
+                </select>
+            </div>
+
             <button type="submit" class="btn btn-primary">Save Preferences</button>
         </form>
     </div>

@@ -140,9 +140,13 @@ def handle_oauth_callback(authorization_response: str) -> dict:
     Returns user info dict on success.
     Raises exception on error.
     """
-    # Verify state
-    state = session.get('oauth_state')
-    # Note: In production, verify the state parameter matches
+    # Verify state parameter matches to prevent CSRF attacks
+    expected_state = session.get('oauth_state')
+    from urllib.parse import urlparse, parse_qs
+    parsed = urlparse(authorization_response)
+    callback_state = parse_qs(parsed.query).get('state', [None])[0]
+    if not expected_state or callback_state != expected_state:
+        raise ValueError("OAuth state mismatch. Possible CSRF attack. Please try logging in again.")
 
     flow = create_oauth_flow()
 

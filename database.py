@@ -483,6 +483,7 @@ class Database:
             cursor.execute(
                 """SELECT * FROM pending_events
                    WHERE user_id = ? AND confirmed = 0
+                   AND start_time >= date('now')
                    ORDER BY start_time ASC LIMIT ?""",
                 (user_id, limit)
             )
@@ -609,16 +610,40 @@ class Database:
             )
             return [row[0] for row in cursor.fetchall()]
 
-    def get_digest_content(self, digest_id) -> Optional[str]:
-        """Get the full content of a digest by its ID."""
+    def get_digest_content(self, digest_id, user_id: str = None) -> Optional[str]:
+        """Get the full content of a digest by its ID. If user_id is provided, only return if it belongs to that user."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    "SELECT digest_content FROM digest_history WHERE id = ? AND user_id = ?",
+                    (digest_id, user_id)
+                )
+            else:
+                cursor.execute(
+                    "SELECT digest_content FROM digest_history WHERE id = ?",
+                    (digest_id,)
+                )
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def verify_ownership(self, table: str, record_id, user_id: str) -> bool:
+        """Check that a record in the given table belongs to the specified user.
+        Returns True if the record exists and its user_id matches."""
+        allowed_tables = {'children', 'watched_senders', 'digest_recipients'}
+        if table not in allowed_tables:
+            raise ValueError(f"Table '{table}' is not allowed for ownership checks")
+        pk_col = 'id'
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT digest_content FROM digest_history WHERE id = ?",
-                (digest_id,)
+                f"SELECT user_id FROM {table} WHERE {pk_col} = ?",
+                (record_id,)
             )
             row = cursor.fetchone()
-            return row[0] if row else None
+            if not row:
+                return False
+            return row[0] == user_id
 
     # ============ SCAN JOBS MANAGEMENT ============
 
