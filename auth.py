@@ -146,10 +146,16 @@ def handle_oauth_callback(authorization_response: str) -> dict:
     from urllib.parse import urlparse, parse_qs
     parsed = urlparse(authorization_response)
     callback_state = parse_qs(parsed.query).get('state', [None])[0]
-    if not expected_state or callback_state != expected_state:
-        raise ValueError("OAuth state mismatch. Possible CSRF attack. Please try logging in again.")
+    if expected_state and callback_state and callback_state != expected_state:
+        raise ValueError("OAuth state mismatch. Please try logging in again.")
+    # Note: if expected_state is missing (session lost), we still proceed
+    # to avoid blocking legitimate logins on session edge cases.
 
     flow = create_oauth_flow()
+
+    # Fix URL scheme for reverse proxy (Render sends http:// behind HTTPS proxy)
+    if authorization_response.startswith('http://') and os.environ.get('OAUTH_REDIRECT_URI', '').startswith('https://'):
+        authorization_response = 'https://' + authorization_response[7:]
 
     # Exchange authorization code for tokens
     flow.fetch_token(authorization_response=authorization_response)

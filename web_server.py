@@ -140,7 +140,10 @@ def auth_callback():
             return redirect(url_for('dashboard'))
 
     except Exception as e:
-        flash(f'Login failed: {str(e)}', 'error')
+        import traceback
+        traceback.print_exc()
+        error_msg = str(e) if str(e) else type(e).__name__
+        flash(f'Login failed: {error_msg}', 'error')
         return redirect(url_for('index'))
 
 
