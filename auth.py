@@ -135,17 +135,24 @@ def get_authorization_url() -> tuple:
     return authorization_url, state
 
 
-def handle_oauth_callback(authorization_response: str) -> dict:
+def handle_oauth_callback(callback_args: dict) -> dict:
     """
     Handle the OAuth callback.
+    Takes request.args dict (with 'code', 'state', optionally 'error').
     Returns user info dict on success.
     Raises exception on error.
     """
+    # Check if Google returned an error
+    if callback_args.get('error'):
+        raise ValueError(f"Google returned an error: {callback_args['error']}")
+
+    code = callback_args.get('code')
+    if not code:
+        raise ValueError("No authorization code received from Google.")
+
     # Verify state parameter matches to prevent CSRF attacks
     expected_state = session.get('oauth_state')
-    from urllib.parse import urlparse, parse_qs
-    parsed = urlparse(authorization_response)
-    callback_state = parse_qs(parsed.query).get('state', [None])[0]
+    callback_state = callback_args.get('state')
     if expected_state and callback_state and callback_state != expected_state:
         raise ValueError("OAuth state mismatch. Please try logging in again.")
     # Note: if expected_state is missing (session lost), we still proceed
@@ -153,13 +160,9 @@ def handle_oauth_callback(authorization_response: str) -> dict:
 
     flow = create_oauth_flow()
 
-    # Fix URL scheme: ProxyFix should handle this, but as a safety net
-    # replace http:// with https:// if we know we're behind a proxy
-    if authorization_response.startswith('http://dailynest.io'):
-        authorization_response = authorization_response.replace('http://', 'https://', 1)
-
-    # Exchange authorization code for tokens
-    flow.fetch_token(authorization_response=authorization_response)
+    # Exchange authorization code for tokens using the code directly,
+    # avoiding any http/https scheme issues with request.url behind a proxy
+    flow.fetch_token(code=code)
     credentials = flow.credentials
 
     # Get user info from Google

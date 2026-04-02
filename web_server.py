@@ -134,7 +134,7 @@ def auth_google():
 def auth_callback():
     """Handle Google OAuth callback."""
     try:
-        result = handle_oauth_callback(request.url)
+        result = handle_oauth_callback(request.args)
 
         if result['is_new_user']:
             flash('Welcome! Let\'s see what we find in your inbox.', 'success')
@@ -150,8 +150,9 @@ def auth_callback():
         import traceback
         traceback.print_exc()
         error_msg = str(e) if str(e) else type(e).__name__
+        app.logger.error(f'OAuth callback failed: {error_msg}')
         flash(f'Login failed: {error_msg}', 'error')
-        return redirect(url_for('index'))
+        return redirect(url_for('auth_login'))
 
 
 @app.route('/auth/logout')
@@ -163,6 +164,14 @@ def auth_logout():
     except Exception:
         # If anything fails during logout, just redirect home
         pass
+    return redirect(url_for('index'))
+
+
+@app.route('/auth/test-flash')
+def auth_test_flash():
+    """Test route to verify flash messages display correctly."""
+    flash('Test error message: if you can see this, flash messages work.', 'error')
+    flash('Test success message.', 'success')
     return redirect(url_for('index'))
 
 

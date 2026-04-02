@@ -13,12 +13,13 @@
 {% block twitter_title %}DailyNest - Every Kid Email, One Daily Briefing{% endblock %}
 {% block twitter_description %}AI-powered email digest for parents. Scans Gmail for school updates, kid activities, and deadlines. One organized daily briefing with calendar sync.{% endblock %}
 
-{% block container_class %}landing-hidden{% endblock %}
+{% block container_class %}landing-container{% endblock %}
 
 {% block full_width %}
 <style>
     body { background: #FFFDF9; }
-    .landing-hidden { display: none; }
+    .landing-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+    .landing-container .alert { margin-top: 16px; }
 
     /* Nav */
     .landing-nav {
