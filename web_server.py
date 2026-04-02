@@ -29,6 +29,13 @@ app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
 from datetime import timedelta
 app.permanent_session_lifetime = timedelta(days=30)
 
+# Handle reverse proxy (Render terminates TLS, Flask sees http://)
+from werkzeug.middleware.proxy_fix import ProxyFix
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+
+# Allow OAuth over http behind proxy
+os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+
 # Load system config (not user-specific)
 config_path = Path(__file__).parent / "config.yaml"
 if config_path.exists():

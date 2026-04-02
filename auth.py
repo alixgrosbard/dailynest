@@ -153,19 +153,12 @@ def handle_oauth_callback(authorization_response: str) -> dict:
 
     flow = create_oauth_flow()
 
-    # Fix URL scheme for reverse proxy (Render sends http:// behind HTTPS proxy)
-    # Google OAuth requires the callback URL scheme to match the registered redirect_uri
-    import os as _os
-    redirect_uri = _os.environ.get('OAUTH_REDIRECT_URI', '')
-    if redirect_uri.startswith('https://') and authorization_response.startswith('http://'):
-        authorization_response = 'https://' + authorization_response[7:]
-    print(f"[OAuth Debug] authorization_response scheme: {authorization_response[:8]}")
-    print(f"[OAuth Debug] redirect_uri: {redirect_uri}")
+    # Fix URL scheme: ProxyFix should handle this, but as a safety net
+    # replace http:// with https:// if we know we're behind a proxy
+    if authorization_response.startswith('http://dailynest.io'):
+        authorization_response = authorization_response.replace('http://', 'https://', 1)
 
     # Exchange authorization code for tokens
-    # Set OAUTHLIB_INSECURE_TRANSPORT to allow http in development
-    # On Render, the proxy terminates TLS so Flask sees http
-    _os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
     flow.fetch_token(authorization_response=authorization_response)
     credentials = flow.credentials
 
