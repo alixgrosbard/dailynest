@@ -3,7 +3,7 @@ services:
     name: dailynest
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 60
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 120
     disk:
       name: dailynest-data
       mountPath: /var/data
