@@ -84,30 +84,18 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
 
     print(f"Found {len(emails)} matching emails")
 
-    # Filter out already-processed emails
-    new_emails = []
-    for email in emails:
-        if not db.is_email_processed(email['id']):
-            new_emails.append(email)
-        else:
-            print(f"  Skipping already-processed: {email.get('subject', 'No subject')[:50]}")
-
-    print(f"{len(new_emails)} new emails to process")
-
-    if not new_emails and not use_test_emails:
-        print("\nNo new emails to process. Sending 'all quiet' digest.")
-        # Still send a digest even if no new emails
+    if not emails and not use_test_emails:
+        print("\nNo emails found. Sending 'all quiet' digest.")
         parsed_data = {
             'events': [],
             'action_items': [],
             'schedule_changes': [],
             'items_to_bring': [],
-            'summary': 'No new school emails in the past 24 hours. Enjoy the quiet!'
+            'summary': 'No school emails in the past 24 hours. Enjoy the quiet!'
         }
     else:
         # Parse emails with Claude
         print("\nParsing emails with Claude...")
-        # Extract first name from email for personalized greeting
         user_email = config.get('user_email', '')
         user_name = user_email.split('@')[0].split('.')[0].capitalize() if user_email else None
         parser = ClaudeParser(
@@ -115,22 +103,13 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
             user_name=user_name
         )
 
-        emails_to_parse = new_emails if new_emails else emails
-        parsed_data = parser.parse_emails(emails_to_parse)
+        parsed_data = parser.parse_emails(emails)
 
         print(f"\nExtracted:")
         print(f"  - {len(parsed_data.get('events', []))} events")
         print(f"  - {len(parsed_data.get('action_items', []))} action items")
         print(f"  - {len(parsed_data.get('schedule_changes', []))} schedule changes")
         print(f"  - {len(parsed_data.get('items_to_bring', []))} items to bring")
-
-    # Mark emails as processed
-    for email in new_emails:
-        db.mark_email_processed(
-            email['id'],
-            email.get('subject', ''),
-            email.get('sender', '')
-        )
 
     # Send digest email
     print("\nPreparing digest email...")
@@ -239,14 +218,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None):
     emails = scanner.scan(hours_back=config.get('scan_hours', 24))
     print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
-    # Filter already-processed
-    new_emails = [e for e in emails if not db.is_email_processed(e['id'], user_id)]
-    print(f"{len(new_emails)} new emails to process")
-
-    if not new_emails:
+    if not emails:
         parsed_data = {
             'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
-            'summary': 'No new school emails in the past 24 hours. Enjoy the quiet!'
+            'summary': 'No school emails in the past 24 hours. Enjoy the quiet!'
         }
     else:
         user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
@@ -254,16 +229,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None):
             model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
             user_name=user_name
         )
-        parsed_data = parser.parse_emails(new_emails)
-
-    # Mark as processed
-    for email in new_emails:
-        db.mark_email_processed(email['id'], email.get('subject', ''), email.get('sender', ''), user_id)
+        parsed_data = parser.parse_emails(emails)
 
     # Send digest
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
-    sender.generate_and_send(recipient_emails, parsed_data, len(new_emails))
+    sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
     print(f"Digest sent to {recipient_emails}")
     db.cleanup_old_records(days=30)
