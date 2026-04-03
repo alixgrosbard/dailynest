@@ -124,22 +124,18 @@ def get_authorization_url() -> tuple:
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
 
-    # Check if we need a fresh refresh token
-    # If user has no stored tokens, force consent to get a refresh token
-    # If they do, skip consent for a smoother login
-    needs_consent = True
-    if session.get('user_id'):
-        db = Database()
-        tokens = db.get_user_tokens(session['user_id'])
-        if tokens and tokens.get('refresh_token'):
-            needs_consent = False
+    # Check if this browser has authenticated before (cookie-based)
+    # First-time users: force consent to get refresh token
+    # Returning users: skip consent for smooth login (use stored refresh token)
+    from flask import request as _request
+    has_authed_before = _request.cookies.get('dn_authed') == '1'
 
     auth_params = {
         'access_type': 'offline',
         'include_granted_scopes': 'true',
         'state': state,
     }
-    if needs_consent:
+    if not has_authed_before:
         auth_params['prompt'] = 'consent'
 
     authorization_url, _ = flow.authorization_url(**auth_params)

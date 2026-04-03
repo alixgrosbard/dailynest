@@ -138,13 +138,17 @@ def auth_callback():
 
         if result['is_new_user']:
             flash('Welcome! Let\'s see what we find in your inbox.', 'success')
-            return redirect(url_for('scan_preview'))
+            resp = redirect(url_for('scan_preview'))
         elif not result['onboarding_complete']:
             flash('Welcome back! Let\'s finish setting up your account.', 'success')
-            return redirect(url_for('onboard'))
+            resp = redirect(url_for('onboard'))
         else:
             flash('Welcome back!', 'success')
-            return redirect(url_for('dashboard'))
+            resp = redirect(url_for('dashboard'))
+
+        # Set cookie so next login skips consent screen (lasts 1 year)
+        resp.set_cookie('dn_authed', '1', max_age=365*24*60*60, httponly=True, samesite='Lax')
+        return resp
 
     except Exception as e:
         import traceback
