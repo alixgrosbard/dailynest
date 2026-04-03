@@ -36,6 +36,23 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 # Allow OAuth over http behind proxy
 os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 
+# Start the multi-user digest scheduler in the background
+def _start_scheduler():
+    try:
+        from scheduler import MultiUserScheduler
+        scheduler = MultiUserScheduler()
+        scheduler.start()
+        print("[Scheduler] Multi-user digest scheduler started")
+    except Exception as e:
+        print(f"[Scheduler] Failed to start: {e}")
+
+# Only start scheduler once (not on every gunicorn fork)
+import atexit
+_scheduler_started = False
+if not _scheduler_started:
+    _start_scheduler()
+    _scheduler_started = True
+
 # Load system config (not user-specific)
 config_path = Path(__file__).parent / "config.yaml"
 if config_path.exists():
