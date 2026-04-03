@@ -76,12 +76,36 @@ class Database:
                 CREATE TABLE IF NOT EXISTS user_tokens (
                     user_id TEXT PRIMARY KEY REFERENCES users(id),
                     access_token TEXT NOT NULL,
-                    refresh_token TEXT NOT NULL,
+                    refresh_token TEXT,
                     token_expiry TIMESTAMP,
                     scopes TEXT,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Migration: make refresh_token nullable on existing databases
+            try:
+                cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='user_tokens'")
+                row = cursor.fetchone()
+                if row and 'refresh_token TEXT NOT NULL' in (row[0] or ''):
+                    cursor.execute("ALTER TABLE user_tokens RENAME TO user_tokens_old")
+                    cursor.execute("""
+                        CREATE TABLE user_tokens (
+                            user_id TEXT PRIMARY KEY REFERENCES users(id),
+                            access_token TEXT NOT NULL,
+                            refresh_token TEXT,
+                            token_expiry TIMESTAMP,
+                            scopes TEXT,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+                    cursor.execute("""
+                        INSERT INTO user_tokens SELECT * FROM user_tokens_old
+                    """)
+                    cursor.execute("DROP TABLE user_tokens_old")
+                    conn.commit()
+            except Exception:
+                pass  # Migration already applied or table doesn't exist yet
 
             # Children (per user)
             cursor.execute("""

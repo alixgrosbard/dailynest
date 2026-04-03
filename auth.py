@@ -124,13 +124,25 @@ def get_authorization_url() -> tuple:
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
 
-    authorization_url, _ = flow.authorization_url(
-        access_type='offline',  # Get refresh token
-        include_granted_scopes='true',
-        state=state
-        # No 'prompt' parameter: Google will auto-skip consent for returning
-        # users who already granted access. Only new users see the consent screen.
-    )
+    # Check if we need a fresh refresh token
+    # If user has no stored tokens, force consent to get a refresh token
+    # If they do, skip consent for a smoother login
+    needs_consent = True
+    if session.get('user_id'):
+        db = Database()
+        tokens = db.get_user_tokens(session['user_id'])
+        if tokens and tokens.get('refresh_token'):
+            needs_consent = False
+
+    auth_params = {
+        'access_type': 'offline',
+        'include_granted_scopes': 'true',
+        'state': state,
+    }
+    if needs_consent:
+        auth_params['prompt'] = 'consent'
+
+    authorization_url, _ = flow.authorization_url(**auth_params)
 
     return authorization_url, state
 
@@ -192,7 +204,13 @@ def handle_oauth_callback(callback_args: dict) -> dict:
             display_name=display_name
         )
 
-    # Store OAuth tokens
+    # Store OAuth tokens (refresh_token may be None for returning users)
+    # For returning users, the DB COALESCE keeps the existing refresh token
+    # For new users without a refresh token, we need to force re-consent
+    if not existing_user and not credentials.refresh_token:
+        # New user but no refresh token. This shouldn't happen with prompt=consent
+        # but as a safety net, store what we have and the user can re-auth later
+        pass
     token_manager.store_tokens(user_id, credentials)
 
     # Create session (permanent so it survives browser restarts)
