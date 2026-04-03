@@ -116,9 +116,16 @@ CRITICAL: If any email is FROM DailyNest, ParentOS, or is a digest/summary email
 IMPORTANT:
 - Auto-detect children's names from context (e.g. "your child Jack", class rosters, "Dear Jack's family")
 - Auto-detect school/program names from sender domains, signatures, and email content
-- Extract ALL dates mentioned, especially school closures, days off, holidays, breaks
+- Extract dates mentioned that are TODAY ({datetime.now().strftime('%B %d, %Y')}) or in the FUTURE
 - Include activity schedules (sports, dance, medical appointments, etc.)
 - For multi-day closures or breaks, create ONE event with start and end dates
+
+DATE ACCURACY IS CRITICAL:
+- Read dates EXACTLY as written in the email. Do not guess or infer dates.
+- If the email says "Saturday, April 12" the date is 2026-04-12, not any other date.
+- If the email says "this Sunday" and today is {datetime.now().strftime('%A, %B %d')}, calculate the actual date.
+- Double-check day-of-week matches the date. If "Saturday, April 5" but April 5 is actually a Sunday, use the DATE not the day name.
+- When in doubt, use the explicit date number over the day-of-week name.
 
 For each item, identify which child it's for based on context. If unclear, use the child's name if you can infer it, otherwise mark as "Family".
 
