@@ -699,26 +699,28 @@ def settings_delete_account():
 @app.route('/trigger-digest', methods=['POST'])
 @onboarding_required
 def trigger_digest():
-    """Manually trigger a digest for the current user."""
-    # Import here to avoid circular dependency
-    from main import run_digest_for_user
-
+    """Manually trigger a digest in the background (avoids timeout)."""
     user_id = session['user_id']
 
-    try:
-        run_digest_for_user(user_id)
-        flash('Digest sent! Check your email.', 'success')
-    except ValueError as e:
-        # Auth/config errors with user-friendly messages
-        import traceback
-        traceback.print_exc()
-        flash(f'Error sending digest: {str(e)}', 'error')
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        error_msg = str(e) if str(e) else type(e).__name__
-        flash(f'Error sending digest: {error_msg}', 'error')
+    def run_in_background(app_context, uid):
+        with app_context:
+            try:
+                from main import run_digest_for_user
+                run_digest_for_user(uid)
+                print(f"[Digest] Successfully sent for user {uid}")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[Digest] Failed for user {uid}: {e}")
 
+    thread = threading.Thread(
+        target=run_in_background,
+        args=(app.app_context(), user_id),
+        daemon=True
+    )
+    thread.start()
+
+    flash('Digest is being generated. Check your email in a minute or two.', 'success')
     return redirect(url_for('dashboard'))
 
 
