@@ -74,9 +74,22 @@ class ClaudeParser:
                 print(f"  Error processing batch {batch_num}: {e}")
                 continue
 
-        # Deduplicate events by title+date
+        # Deduplicate
         all_results['events'] = self._dedupe_events(all_results['events'])
+        all_results['action_items'] = self._dedupe_by_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_by_key(all_results['schedule_changes'], 'change')
+        all_results['items_to_bring'] = self._dedupe_by_key(all_results['items_to_bring'], 'item')
+
+        # Filter out past events and schedule changes (keep only today and future)
+        today = datetime.now().strftime('%Y-%m-%d')
+        all_results['events'] = [
+            e for e in all_results['events']
+            if not e.get('date') or e.get('date', '')[:10] >= today
+        ]
+        all_results['schedule_changes'] = [
+            s for s in all_results['schedule_changes']
+            if not s.get('date') or s.get('date', '')[:10] >= today
+        ]
 
         # Generate conversational summary
         all_results['summary'] = self._generate_conversational_summary(all_results, emails)
@@ -161,8 +174,8 @@ Return your response as a JSON object with this exact structure:
 }}
 
 GUIDELINES:
-1. Extract ALL dates - school closures, holidays, breaks, activity schedules
-2. For action items, prioritize things with deadlines
+1. ONLY extract events and dates that are TODAY or in the FUTURE. Skip anything that has already passed.
+2. For action items, prioritize things with deadlines. Skip action items for past events.
 3. Flag any schedule changes prominently - these affect pickup/dropoff!
 4. Permission slips and forms = HIGH urgency
 5. Payment deadlines = MEDIUM urgency
@@ -170,6 +183,7 @@ GUIDELINES:
 7. Events without specific times should have all_day: true
 8. Include child's name in event titles when relevant (format: "Child -- event description")
 9. For source_email_num, use the EMAIL number (1, 2, 3...) that the item came from
+10. Do NOT extract duplicate items. If the same event appears in multiple emails, include it only once.
 
 Return ONLY the JSON object, no other text."""
 
