@@ -31,7 +31,6 @@ EMOJI = {
     'action': '&#x1F4DD;',     # memo
     'change': '&#x1F6A8;',     # alert
     'bring': '&#x1F392;',      # backpack
-    'reminder': '&#x1F504;',   # repeat (for unacted items)
 }
 
 # Rotating closers
@@ -97,12 +96,6 @@ class DigestSender:
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
-        # Check for unacted pending events to repeat
-        reminders = self._get_unacted_reminders()
-        if reminders:
-            parsed_data = dict(parsed_data)  # don't mutate original
-            parsed_data['reminders'] = reminders
-
         html_content = self._generate_html(parsed_data, email_count)
         text_content = self._generate_text(parsed_data, email_count)
         subject = self._generate_subject(parsed_data)
@@ -128,15 +121,6 @@ class DigestSender:
         self.db.log_digest(email_count, items_count, html_content, user_id=self.user_id)
         return True
 
-    def _get_unacted_reminders(self) -> List[Dict]:
-        """Get pending events that were suggested but not added to calendar."""
-        if not self.user_id:
-            return []
-        try:
-            events = self.db.get_unconfirmed_events(self.user_id)
-            return [e for e in events if e.get('title')]
-        except Exception:
-            return []
 
     def _generate_subject(self, parsed_data: Dict) -> str:
         today = datetime.now().strftime('%b %-d')
@@ -342,50 +326,8 @@ class DigestSender:
 
             html += '</table></td></tr>'
 
-        # Reminders (unacted items from previous digests)
-        reminders = parsed_data.get('reminders', [])
-        if reminders:
-            html += f"""
-<tr><td style="padding: 0 16px 4px 20px;">
-    <div style="font-size: 14px; font-weight: 700; color: #8E8E93;">{EMOJI['reminder']} Still pending</div>
-</td></tr>
-<tr><td style="padding: 0 16px 20px 16px;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
-"""
-            for j, reminder in enumerate(reminders):
-                divider = 'border-top: 1px solid #F0F0F0;' if j > 0 else ''
-                confirm_url = f"{self.base_url}/confirm/{reminder.get('event_id', '')}"
-                title = reminder.get('title', '')
-                child = reminder.get('child_name', '')
-                date = self._format_date(reminder.get('start_time', ''))
-                gmail_id = reminder.get('source_email_id', '')
-
-                # Make title clickable to source email if we have the gmail ID
-                if gmail_id and not gmail_id.startswith(('http', '/')):
-                    gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
-                    title_html = f'<a href="{gmail_url}" style="color: #8E8E93; text-decoration: none; border-bottom: 1px dotted #C7C7CC;">{EMOJI["reminder"]} {title}</a>'
-                else:
-                    title_html = f'{EMOJI["reminder"]} {title}'
-
-                html += f"""
-    <tr><td style="padding: 12px 18px; {divider}">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-        <tr>
-            <td style="vertical-align: top;">
-                <div style="font-size: 14px; line-height: 1.4;">{title_html}</div>
-                <div style="font-size: 12px; color: #AEAEB2; margin-top: 3px;">{date}{f' &middot; {child}' if child else ''} &middot; Not yet added to calendar</div>
-            </td>
-            <td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;">
-                <a href="{confirm_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a>
-            </td>
-        </tr>
-        </table>
-    </td></tr>
-"""
-            html += '</table></td></tr>'
-
         # Empty state
-        if not by_child and not reminders:
+        if not by_child:
             html += """
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
