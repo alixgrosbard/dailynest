@@ -145,7 +145,12 @@ STRICT RULES:
 
 6. Today is {datetime.now().strftime('%A, %B %d, %Y')}. Only extract items for today or the future.
 
-For each item, identify which child it's for based on context. If unclear, use the child's name if you can infer it, otherwise mark as "Family".
+CHILD ASSIGNMENT:
+- Only assign a child's name if the email EXPLICITLY mentions that child or is clearly about them.
+- If the email mentions a child by name (e.g., "Jack's baseball practice"), assign to that child.
+- If the email is from a school/provider that only one child attends, assign to that child.
+- Do NOT guess which child an activity belongs to. If uncertain, mark as "Family".
+- Baseball and a boy's name = probably the boy. Ballet and a girl's name = probably the girl. But if the email doesn't specify, use "Family".
 
 Assign a CATEGORY to each event from: SCHOOL, MEDICAL, SOCIAL, ACTIVITY, ADMIN, OTHER
 

@@ -1047,6 +1047,14 @@ def add_event(event_id):
             message=f"Could not add to calendar: {str(e)}")
 
 
+@app.route('/email/<message_id>')
+def view_email(message_id):
+    """Redirect to the source email in Gmail. Works on mobile and desktop."""
+    # Use the Google Mail message URL format that works across platforms
+    gmail_url = f'https://mail.google.com/mail/u/0/?view=om&th={message_id}'
+    return redirect(gmail_url)
+
+
 @app.route('/health')
 def health():
     """Health check endpoint."""

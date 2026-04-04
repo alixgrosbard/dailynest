@@ -385,12 +385,13 @@ class DigestSender:
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
-        # Link to original email
+        # Link to original email via our server redirect (works on mobile)
         gmail_id = item.get('gmail_id', '')
         text_content = f'{item["emoji"]} {item["text"]}'
         if gmail_id:
-            gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
-            source_link = f'<div style="margin-top: 4px;"><a href="{gmail_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a></div>'
+            # Use our own redirect endpoint which serves the right URL
+            source_url = f'{self.base_url}/email/{gmail_id}'
+            source_link = f'<div style="margin-top: 4px;"><a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a></div>'
         else:
             source_link = ''
         text_html = text_content
