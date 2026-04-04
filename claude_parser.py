@@ -60,10 +60,24 @@ class ClaudeParser:
                             email_num = int(email_num)
                         except (TypeError, ValueError):
                             email_num = None
+
                         if email_num and 1 <= email_num <= len(batch):
                             item['gmail_id'] = batch[email_num - 1].get('id', '')
+                        elif len(batch) == 1:
+                            # Only one email in batch, must be the source
+                            item['gmail_id'] = batch[0].get('id', '')
                         else:
-                            item['gmail_id'] = ''
+                            # Try to match by source_subject
+                            subject = (item.get('source_subject', '') or '').lower()
+                            matched = False
+                            if subject:
+                                for email in batch:
+                                    if subject in (email.get('subject', '') or '').lower():
+                                        item['gmail_id'] = email.get('id', '')
+                                        matched = True
+                                        break
+                            if not matched:
+                                item['gmail_id'] = ''
 
                 # Merge results
                 all_results['events'].extend(batch_result.get('events', []))
