@@ -707,14 +707,24 @@
     <div class="section-label">Pricing</div>
     <h2 style="font-size: 34px; font-weight: 800; text-align: center; margin-bottom: 40px; letter-spacing: -0.8px; color: #4A2C5E; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.2;">Never disappoint your kid again</h2>
 
+    <!-- Toggle -->
+    <div style="display: flex; justify-content: center; margin-bottom: 32px;">
+        <div id="billing-toggle" style="display: inline-flex; background: #EBE8E4; border-radius: 10px; padding: 3px;">
+            <button onclick="setBilling('monthly')" id="btn-monthly" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: #7C7C8A;">Monthly</button>
+            <button onclick="setBilling('annual')" id="btn-annual" style="padding: 8px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; background: #4A2C5E; color: #fff;">Annual</button>
+        </div>
+    </div>
+
     <div style="max-width: 440px; margin: 0 auto;">
         <div style="border: 2px solid #4A2C5E; border-radius: 16px; background: #fff; padding: 40px 36px; text-align: center;">
             <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 12px;">DailyNest</div>
             <div style="margin-bottom: 4px;">
-                <span style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$20</span>
+                <span class="price-monthly" style="font-size: 48px; font-weight: 800; color: #4A2C5E; display: none;">$29</span>
+                <span class="price-annual" style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$20</span>
                 <span style="font-size: 16px; color: #7C7C8A;">/month</span>
             </div>
-            <div style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px;">Billed annually at $240/year</div>
+            <div class="price-annual-note" style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px;">Billed annually at $240/year</div>
+            <div class="price-monthly-note" style="font-size: 14px; color: #7C7C8A; margin-bottom: 28px; display: none;">Or $240/year (save 31%)</div>
             <div style="font-size: 15px; color: #2B2B35; line-height: 1.8; margin-bottom: 28px; text-align: left;">
                 Daily email digest<br>
                 AI email scanning<br>
@@ -727,6 +737,32 @@
         </div>
     </div>
 </section>
+
+<script>
+function setBilling(type) {
+    var monthly = document.querySelectorAll('.price-monthly');
+    var annual = document.querySelectorAll('.price-annual');
+    var mNotes = document.querySelectorAll('.price-monthly-note');
+    var aNotes = document.querySelectorAll('.price-annual-note');
+    var btnM = document.getElementById('btn-monthly');
+    var btnA = document.getElementById('btn-annual');
+    if (type === 'annual') {
+        monthly.forEach(function(el) { el.style.display = 'none'; });
+        annual.forEach(function(el) { el.style.display = ''; });
+        mNotes.forEach(function(el) { el.style.display = 'none'; });
+        aNotes.forEach(function(el) { el.style.display = ''; });
+        btnA.style.background = '#4A2C5E'; btnA.style.color = '#fff';
+        btnM.style.background = 'transparent'; btnM.style.color = '#7C7C8A';
+    } else {
+        monthly.forEach(function(el) { el.style.display = ''; });
+        annual.forEach(function(el) { el.style.display = 'none'; });
+        mNotes.forEach(function(el) { el.style.display = ''; });
+        aNotes.forEach(function(el) { el.style.display = 'none'; });
+        btnM.style.background = '#4A2C5E'; btnM.style.color = '#fff';
+        btnA.style.background = 'transparent'; btnA.style.color = '#7C7C8A';
+    }
+}
+</script>
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
     <h2>Stop drowning in <span>kid emails.</span></h2>
