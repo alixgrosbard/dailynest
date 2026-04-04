@@ -52,7 +52,7 @@ class ClaudeParser:
             try:
                 batch_result = self._parse_batch(batch)
 
-                # Attach Gmail message IDs based on source_email_num
+                # Attach Gmail message IDs and source info for each item
                 for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
                     for item in batch_result.get(key, []):
                         email_num = item.get('source_email_num')
@@ -61,23 +61,28 @@ class ClaudeParser:
                         except (TypeError, ValueError):
                             email_num = None
 
+                        source_email = None
                         if email_num and 1 <= email_num <= len(batch):
-                            item['gmail_id'] = batch[email_num - 1].get('id', '')
+                            source_email = batch[email_num - 1]
                         elif len(batch) == 1:
-                            # Only one email in batch, must be the source
-                            item['gmail_id'] = batch[0].get('id', '')
+                            source_email = batch[0]
                         else:
                             # Try to match by source_subject
                             subject = (item.get('source_subject', '') or '').lower()
-                            matched = False
                             if subject:
                                 for email in batch:
                                     if subject in (email.get('subject', '') or '').lower():
-                                        item['gmail_id'] = email.get('id', '')
-                                        matched = True
+                                        source_email = email
                                         break
-                            if not matched:
-                                item['gmail_id'] = ''
+
+                        if source_email:
+                            item['gmail_id'] = source_email.get('id', '')
+                            item['source_sender'] = source_email.get('sender', '')
+                            item['source_subject_full'] = source_email.get('subject', '')
+                        else:
+                            item['gmail_id'] = ''
+                            item['source_sender'] = ''
+                            item['source_subject_full'] = ''
 
                 # Merge results
                 all_results['events'].extend(batch_result.get('events', []))

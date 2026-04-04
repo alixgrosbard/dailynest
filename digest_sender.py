@@ -191,7 +191,7 @@ class DigestSender:
                 'text': change.get('change', ''),
                 'meta': self._format_date(change.get('date', '')),
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
-                'gmail_id': change.get('gmail_id', ''),
+                'gmail_id': change.get('gmail_id', ''), 'source_subject_full': change.get('source_subject_full', ''),
             })
 
         # High-urgency action items go into urgent, rest into action
@@ -204,7 +204,7 @@ class DigestSender:
                 'emoji': EMOJI['urgent'] if urgency == 'high' else EMOJI['action'],
                 'text': item.get('task', ''),
                 'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
-                'gmail_id': item.get('gmail_id', ''),
+                'gmail_id': item.get('gmail_id', ''), 'source_subject_full': item.get('source_subject_full', ''),
             }
             if urgency == 'high':
                 by_child[item.get('child', 'Family')]['urgent'].append(entry)
@@ -218,7 +218,7 @@ class DigestSender:
                 'emoji': EMOJI['bring'],
                 'text': item.get('item', ''),
                 'meta': meta,
-                'gmail_id': item.get('gmail_id', ''),
+                'gmail_id': item.get('gmail_id', ''), 'source_subject_full': item.get('source_subject_full', ''),
             })
 
         # Events go into events
@@ -246,7 +246,7 @@ class DigestSender:
                 'text': event.get('title', 'Event'),
                 'meta': meta,
                 'confirm_url': confirm_url,
-                'gmail_id': event.get('gmail_id', ''),
+                'gmail_id': event.get('gmail_id', ''), 'source_subject_full': event.get('source_subject_full', ''),
             })
 
         # Build HTML
@@ -385,13 +385,21 @@ class DigestSender:
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
-        # Link to original email via our server redirect (works on mobile)
+        # Link to original email
         gmail_id = item.get('gmail_id', '')
+        source_subject = item.get('source_subject_full', '')
         text_content = f'{item["emoji"]} {item["text"]}'
+
         if gmail_id:
-            # Use our own redirect endpoint which serves the right URL
+            # Primary: inline view on dailynest.io (fetches email via API)
             source_url = f'{self.base_url}/email/{gmail_id}'
             source_link = f'<div style="margin-top: 4px;"><a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a></div>'
+        elif source_subject:
+            # Fallback: Gmail search by subject
+            from urllib.parse import quote
+            search_query = quote(f'subject:({source_subject})')
+            gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
+            source_link = f'<div style="margin-top: 4px;"><a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a></div>'
         else:
             source_link = ''
         text_html = text_content
