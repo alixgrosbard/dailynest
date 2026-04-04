@@ -1049,10 +1049,17 @@ def add_event(event_id):
 
 @app.route('/email/<message_id>')
 def view_email(message_id):
-    """Redirect to the source email in Gmail. Works on mobile and desktop."""
-    # Use the Google Mail message URL format that works across platforms
-    gmail_url = f'https://mail.google.com/mail/u/0/?view=om&th={message_id}'
-    return redirect(gmail_url)
+    """Redirect to the source email in Gmail.
+    Uses a page that renders a meta-refresh to the Gmail URL,
+    which preserves the hash fragment (302 redirects strip it)."""
+    gmail_url = f'https://mail.google.com/mail/u/0/#all/{message_id}'
+    return f'''<!DOCTYPE html>
+<html><head>
+<meta http-equiv="refresh" content="0;url={gmail_url}">
+<title>Opening email...</title>
+</head><body>
+<p>Opening email... <a href="{gmail_url}">Click here if not redirected</a></p>
+</body></html>'''
 
 
 @app.route('/health')
