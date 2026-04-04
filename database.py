@@ -51,6 +51,7 @@ class Database:
     def _init_db(self):
         """Initialize database tables."""
         with self._connection() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             cursor = conn.cursor()
 
             # ============ NEW MULTI-USER TABLES ============
@@ -104,8 +105,8 @@ class Database:
                     """)
                     cursor.execute("DROP TABLE user_tokens_old")
                     conn.commit()
-            except Exception:
-                pass  # Migration already applied or table doesn't exist yet
+            except Exception as e:
+                print(f"[DB Migration] Warning: {e}")
 
             # Children (per user)
             cursor.execute("""
@@ -733,6 +734,11 @@ class Database:
                        WHERE created_at < datetime('now', ?) AND confirmed = 0 AND user_id = ?""",
                     (f'-{days} days', user_id)
                 )
+                cursor.execute(
+                    """DELETE FROM digest_history
+                       WHERE sent_at < datetime('now', ?) AND user_id = ?""",
+                    (f'-{days} days', user_id)
+                )
             else:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -742,6 +748,11 @@ class Database:
                 cursor.execute(
                     """DELETE FROM pending_events
                        WHERE created_at < datetime('now', ?) AND confirmed = 0""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM digest_history
+                       WHERE sent_at < datetime('now', ?)""",
                     (f'-{days} days',)
                 )
             conn.commit()

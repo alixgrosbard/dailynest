@@ -3,6 +3,7 @@ Flask web server for DailyNest multi-user platform.
 Handles authentication, onboarding, dashboard, settings, and calendar confirmations.
 """
 
+import html
 import os
 import re
 import secrets
@@ -26,8 +27,14 @@ from calendar_client import CalendarClient
 # Initialize Flask app
 app = Flask(__name__, template_folder='templates', static_folder='static')
 app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
+if not os.environ.get('SECRET_KEY') and not app.debug:
+    import warnings
+    warnings.warn("SECRET_KEY not set! Sessions will not persist across restarts.")
 from datetime import timedelta
 app.permanent_session_lifetime = timedelta(days=30)
+app.config['SESSION_COOKIE_SECURE'] = True
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
 # Handle reverse proxy (Render terminates TLS, Flask sees http://)
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -38,20 +45,26 @@ os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 
 # Start the multi-user digest scheduler in the background
 def _start_scheduler():
+    # Only start scheduler in the first worker (use a lock file)
+    import fcntl
+    lock_file = '/tmp/dailynest_scheduler.lock'
     try:
+        _lock_fd = open(lock_file, 'w')
+        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Got the lock, this worker runs the scheduler
         from scheduler import MultiUserScheduler
         scheduler = MultiUserScheduler()
         scheduler.start()
         print("[Scheduler] Multi-user digest scheduler started")
+        # Keep reference to prevent GC closing the fd
+        _start_scheduler._lock_fd = _lock_fd
+    except (IOError, OSError):
+        # Another worker already has the lock
+        print("[Scheduler] Scheduler already running in another worker")
     except Exception as e:
         print(f"[Scheduler] Failed to start: {e}")
 
-# Only start scheduler once (not on every gunicorn fork)
-import atexit
-_scheduler_started = False
-if not _scheduler_started:
-    _start_scheduler()
-    _scheduler_started = True
+_start_scheduler()
 
 # Load system config (not user-specific)
 config_path = Path(__file__).parent / "config.yaml"
@@ -164,7 +177,7 @@ def auth_callback():
             resp = redirect(url_for('dashboard'))
 
         # Set cookie so next login skips consent screen (lasts 1 year)
-        resp.set_cookie('dn_authed', '1', max_age=365*24*60*60, httponly=True, samesite='Lax')
+        resp.set_cookie('dn_authed', '1', max_age=365*24*60*60, httponly=True, samesite='Lax', secure=True)
         return resp
 
     except Exception as e:
@@ -172,7 +185,7 @@ def auth_callback():
         traceback.print_exc()
         error_msg = str(e) if str(e) else type(e).__name__
         app.logger.error(f'OAuth callback failed: {error_msg}')
-        flash(f'Login failed: {error_msg}', 'error')
+        flash('Login failed. Please try again.', 'error')
         return redirect(url_for('auth_login'))
 
 
@@ -310,6 +323,19 @@ def api_scan_start():
 
     # Clean up old scan jobs first
     db.cleanup_scan_jobs(hours=24)
+
+    # Check for an existing pending/running scan for this user
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id FROM scan_jobs WHERE user_id = ? AND status IN ('pending', 'running') ORDER BY created_at DESC LIMIT 1",
+            (user_id,)
+        )
+        existing = cursor.fetchone()
+    if existing:
+        return jsonify({'job_id': existing['id']})
 
     job_id = db.create_scan_job(user_id)
 
@@ -519,7 +545,7 @@ def delete_child(child_id):
     db = Database()
     if not db.verify_ownership('children', child_id, session['user_id']):
         flash('Not authorized.', 'error')
-        return redirect(url_for('settings_children')), 403
+        flash('Not authorized.', 'error'); return redirect(url_for('settings_children'))
     db.delete_child(child_id)
     flash('Child removed.', 'success')
 
@@ -535,7 +561,7 @@ def delete_sender(sender_id):
     db = Database()
     if not db.verify_ownership('watched_senders', sender_id, session['user_id']):
         flash('Not authorized.', 'error')
-        return redirect(url_for('settings_senders')), 403
+        flash('Not authorized.', 'error'); return redirect(url_for('settings_senders'))
     db.delete_watched_sender(sender_id)
     flash('Sender removed.', 'success')
 
@@ -553,8 +579,8 @@ def delete_recipient(recipient_id):
             flash('Not authorized.', 'error')
             referrer = request.referrer or ''
             if 'onboard' in referrer:
-                return redirect(url_for('onboard_recipients')), 403
-            return redirect(url_for('settings_recipients')), 403
+                flash('Not authorized.', 'error'); return redirect(url_for('onboard_recipients'))
+            flash('Not authorized.', 'error'); return redirect(url_for('settings_recipients'))
         db.delete_recipient(recipient_id)
         flash('Recipient removed.', 'success')
     except Exception as e:
@@ -714,7 +740,9 @@ def settings_delete_account():
     session.clear()
 
     flash('Your account has been deleted. All data has been permanently removed.', 'success')
-    return redirect(url_for('index'))
+    resp = redirect(url_for('index'))
+    resp.delete_cookie('dn_authed')
+    return resp
 
 
 @app.route('/trigger-digest', methods=['POST'])
@@ -824,7 +852,9 @@ CONFIRM_TEMPLATE = """
             Click below to add this event to your Google Calendar
         </p>
         <div class="buttons">
-            <a href="{{ url_for('add_event', event_id=event.event_id) }}" class="btn btn-primary">Add to Calendar</a>
+            <form method="POST" action="{{ url_for('add_event', event_id=event.event_id) }}" style="display:inline">
+                <button type="submit" class="btn btn-primary">Add to Calendar</button>
+            </form>
             <a href="javascript:window.close()" class="btn btn-secondary">Cancel</a>
         </div>
     </div>
@@ -988,7 +1018,7 @@ def confirm_event(event_id):
     return render_template_string(CONFIRM_TEMPLATE, event=event)
 
 
-@app.route('/add/<event_id>')
+@app.route('/add/<event_id>', methods=['POST'])
 def add_event(event_id):
     """Add event to Google Calendar.
     Intentionally unauthenticated: accessed via links in digest emails.
@@ -1121,7 +1151,7 @@ def view_email(message_id):
     </div>
     {% if has_html %}
     <div class="body-frame">
-        <iframe srcdoc="{{ content_escaped }}" sandbox="allow-same-origin" onload="this.style.height=this.contentWindow.document.body.scrollHeight+'px'"></iframe>
+        <iframe srcdoc="{{ content_escaped }}" sandbox="" style="height:80vh"></iframe>
     </div>
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
@@ -1129,7 +1159,7 @@ def view_email(message_id):
 </body>
 </html>""", subject=subject, sender=sender, date=date,
                     has_html=bool(body_html),
-                    content_escaped=content.replace('"', '&quot;') if body_html else '',
+                    content_escaped=html.escape(content) if body_html else '',
                     content_raw=body_text)
         except Exception as e:
             print(f"[Email View] Error fetching message {message_id}: {e}")
@@ -1137,13 +1167,31 @@ def view_email(message_id):
             traceback.print_exc()
 
     # Fallback: redirect to Gmail search
-    return redirect(f'https://mail.google.com/mail/u/0/#search/in%3Aanywhere+rfc822msgid%3A{message_id}')
+    # Fallback: just redirect to Gmail inbox (can't reliably deep-link to a specific message)
+    return redirect('https://mail.google.com/mail/u/0/#inbox')
 
 
 @app.route('/health')
 def health():
-    """Health check endpoint."""
-    return {'status': 'ok'}
+    """Health check endpoint with database and env var checks."""
+    checks = {'status': 'ok'}
+    # Database connectivity
+    try:
+        db = Database()
+        with db._connection() as conn:
+            conn.execute("SELECT 1")
+        checks['database'] = 'ok'
+    except Exception as e:
+        checks['database'] = f'error: {e}'
+        checks['status'] = 'degraded'
+    # Required env vars
+    required_vars = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'SECRET_KEY']
+    missing = [v for v in required_vars if not os.environ.get(v)]
+    if missing:
+        checks['missing_env_vars'] = missing
+        checks['status'] = 'degraded'
+    status_code = 200 if checks['status'] == 'ok' else 503
+    return checks, status_code
 
 
 @app.route('/admin/reset-account', methods=['POST'])
@@ -1152,7 +1200,7 @@ def admin_reset_account():
     """Reset the current user's onboarding state for testing. Wipes all user data."""
     if not (os.environ.get('ENABLE_ADMIN_RESET') or app.debug):
         flash('This endpoint is disabled.', 'error')
-        return redirect(url_for('dashboard')), 403
+        flash('This endpoint is disabled.', 'error'); return redirect(url_for('dashboard'))
     db = Database()
     user_id = session['user_id']
     with db._connection() as conn:
@@ -1188,10 +1236,6 @@ def internal_error(e):
     """Branded 500 page."""
     import traceback
     traceback.print_exc()
-    try:
-        session.clear()
-    except Exception:
-        pass
     return render_template_string("""
 <!DOCTYPE html>
 <html>

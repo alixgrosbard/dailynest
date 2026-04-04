@@ -138,7 +138,7 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
         mock_sender.generate_and_send(
             config.get('user_email', 'test@example.com'),
             parsed_data,
-            len(emails_to_parse)
+            len(emails)
         )
     else:
         if gmail_client is None:
@@ -153,7 +153,7 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
         sender.generate_and_send(
             config.get('user_email'),
             parsed_data,
-            len(new_emails) if new_emails else len(emails)
+            len(emails)
         )
 
         print(f"Digest sent to {config.get('user_email')}")

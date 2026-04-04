@@ -100,6 +100,7 @@ class DigestSender:
         text_content = self._generate_text(parsed_data, email_count)
         subject = self._generate_subject(parsed_data)
 
+        send_count = 0
         for recipient_email in to_emails:
             try:
                 self.gmail.send_email(
@@ -108,9 +109,14 @@ class DigestSender:
                     html_body=html_content,
                     text_body=text_content
                 )
+                send_count += 1
             except Exception as e:
                 print(f"Failed to send digest to {recipient_email}: {e}")
                 continue
+
+        if send_count == 0:
+            print(f"All sends failed ({len(to_emails)} recipients). Not logging digest.")
+            return False
 
         items_count = (
             len(parsed_data.get('events', [])) +

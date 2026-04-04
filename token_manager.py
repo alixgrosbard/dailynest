@@ -29,8 +29,9 @@ def get_encryption_key() -> bytes:
     try:
         Fernet(default_key)
         return default_key
-    except:
+    except Exception:
         # Generate a new key for development
+        print("WARNING: ENCRYPTION_KEY not set and default key invalid. Generating a random key. Tokens will not survive restarts.")
         return Fernet.generate_key()
 
 
@@ -134,8 +135,9 @@ class TokenManager:
                 self.store_tokens(user_id, creds)  # Save refreshed tokens
             except Exception as e:
                 print(f"Error refreshing token for user {user_id}: {e}")
-                # Token may be revoked - delete it
-                self.db.delete_user_tokens(user_id)
+                # Only delete tokens if the grant was revoked; transient errors should not wipe credentials
+                if 'invalid_grant' in str(e):
+                    self.db.delete_user_tokens(user_id)
                 raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
 
         return creds

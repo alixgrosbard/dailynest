@@ -161,10 +161,8 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # Verify state parameter matches to prevent CSRF attacks
     expected_state = session.get('oauth_state')
     callback_state = callback_args.get('state')
-    if expected_state and callback_state and callback_state != expected_state:
-        raise ValueError("OAuth state mismatch. Please try logging in again.")
-    # Note: if expected_state is missing (session lost), we still proceed
-    # to avoid blocking legitimate logins on session edge cases.
+    if not expected_state or not callback_state or callback_state != expected_state:
+        raise ValueError("Session expired. Please try logging in again.")
 
     flow = create_oauth_flow()
 

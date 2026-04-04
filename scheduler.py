@@ -65,11 +65,24 @@ class MultiUserScheduler:
         digest_days = user.get('digest_days', 'weekdays')
 
         try:
-            hour, minute = map(int, digest_time.split(':'))
             tz = pytz.timezone(timezone_str)
         except Exception as e:
-            print(f"Error parsing schedule for user {user_id}: {e}")
+            print(f"Error parsing timezone for user {user_id}: {e}")
             return
+
+        # Parse times: single time "19:00" or twice-daily "07:00,19:00"
+        times = [t.strip() for t in digest_time.split(',')]
+        parsed_times = []
+        for t in times:
+            try:
+                h, m = map(int, t.split(':'))
+                parsed_times.append((h, m))
+            except (ValueError, TypeError):
+                print(f"Error parsing time '{t}' for user {user_id}")
+                continue
+
+        if not parsed_times:
+            parsed_times = [(19, 0)]  # fallback to 7pm
 
         job_id = f'digest_{user_id}'
         job_id_2 = f'digest_{user_id}_2'
@@ -89,7 +102,8 @@ class MultiUserScheduler:
         else:
             day_of_week = 'mon-fri'
 
-        # Add primary job
+        # Schedule primary job with first time
+        hour, minute = parsed_times[0]
         self.scheduler.add_job(
             func=self._run_user_digest,
             trigger=CronTrigger(hour=hour, minute=minute, day_of_week=day_of_week, timezone=tz),
@@ -99,12 +113,15 @@ class MultiUserScheduler:
             replace_existing=True
         )
 
-        # For twice_daily, schedule a second run 8 hours after the first
+        # For twice_daily, schedule second job with second time (or +8 hours fallback)
         if digest_frequency == 'twice_daily':
-            second_hour = (hour + 8) % 24
+            if len(parsed_times) >= 2:
+                hour2, minute2 = parsed_times[1]
+            else:
+                hour2, minute2 = (hour + 8) % 24, minute
             self.scheduler.add_job(
                 func=self._run_user_digest,
-                trigger=CronTrigger(hour=second_hour, minute=minute, day_of_week=day_of_week, timezone=tz),
+                trigger=CronTrigger(hour=hour2, minute=minute2, day_of_week=day_of_week, timezone=tz),
                 args=[user_id],
                 id=job_id_2,
                 name=f"Digest (2nd) for {user.get('email', user_id)}",
