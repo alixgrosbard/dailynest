@@ -385,14 +385,15 @@ class DigestSender:
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
-        # Make item text clickable to view original email
+        # Link to original email
         gmail_id = item.get('gmail_id', '')
         text_content = f'{item["emoji"]} {item["text"]}'
         if gmail_id:
             gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
-            text_html = f'<a href="{gmail_url}" style="color: {color}; text-decoration: underline; text-decoration-color: #D1D1D6; text-underline-offset: 3px; display: inline-block; padding: 2px 0;">{text_content}</a>'
+            source_link = f'<div style="margin-top: 4px;"><a href="{gmail_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a></div>'
         else:
-            text_html = text_content
+            source_link = ''
+        text_html = text_content
 
         return f"""
     <tr><td style="padding: 10px 18px; {divider}">
@@ -402,6 +403,7 @@ class DigestSender:
                 <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{text_html}</div>
                 {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
                 {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
+                {source_link}
             </td>
             {confirm_html}
         </tr>
