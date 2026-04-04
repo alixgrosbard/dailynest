@@ -60,21 +60,19 @@ class CalendarClient:
             event['start'] = {'date': start_date}
             event['end'] = {'date': end_date}
         else:
-            # Timed events
-            # Ensure proper ISO format; let Google Calendar handle
-            # timezone conversion via the timeZone field instead of
-            # hardcoding a UTC offset (which breaks during DST).
-            if 'T' not in start_time:
-                start_time = f"{start_time}T09:00:00"
+            # Timed events: normalize start_time to proper ISO format
+            start_time = self._normalize_datetime(start_time)
 
             if end_time:
-                if 'T' not in end_time:
-                    end_time = f"{end_time}T10:00:00"
+                end_time = self._normalize_datetime(end_time)
             else:
                 # Default to 1 hour duration
-                start_dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
-                end_dt = start_dt + timedelta(hours=1)
-                end_time = end_dt.isoformat()
+                try:
+                    start_dt = datetime.fromisoformat(start_time)
+                    end_dt = start_dt + timedelta(hours=1)
+                    end_time = end_dt.isoformat()
+                except ValueError:
+                    end_time = start_time  # fallback, same time
 
             event['start'] = {'dateTime': start_time, 'timeZone': self.timezone}
             event['end'] = {'dateTime': end_time, 'timeZone': self.timezone}
@@ -91,6 +89,35 @@ class CalendarClient:
         except HttpError as error:
             print(f"Error creating calendar event: {error}")
             raise
+
+    def _normalize_datetime(self, dt_str: str) -> str:
+        """Normalize various date/time formats to ISO 8601 (YYYY-MM-DDTHH:MM:SS)."""
+        if not dt_str:
+            return dt_str
+        dt_str = dt_str.strip()
+
+        # Already proper ISO
+        if 'T' in dt_str and len(dt_str) >= 19:
+            return dt_str
+
+        # "2026-05-02 10:30" -> "2026-05-02T10:30:00"
+        if ' ' in dt_str and ':' in dt_str:
+            parts = dt_str.split(' ')
+            date_part = parts[0][:10]
+            time_part = parts[1].split('T')[0]  # strip any trailing T junk
+            if len(time_part) == 5:  # HH:MM
+                time_part += ':00'
+            return f"{date_part}T{time_part}"
+
+        # "2026-05-02" (date only, no time) -> add default 9am
+        if len(dt_str) == 10 and '-' in dt_str:
+            return f"{dt_str}T09:00:00"
+
+        # "2026-05-02T10:30" (missing seconds)
+        if 'T' in dt_str and len(dt_str) == 16:
+            return f"{dt_str}:00"
+
+        return dt_str
 
     def get_event(self, event_id: str) -> Optional[Dict]:
         """Get an event by ID."""

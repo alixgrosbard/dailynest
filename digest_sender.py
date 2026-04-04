@@ -390,7 +390,7 @@ class DigestSender:
         text_content = f'{item["emoji"]} {item["text"]}'
         if gmail_id:
             gmail_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
-            text_html = f'<a href="{gmail_url}" style="color: {color}; text-decoration: none; border-bottom: 1px dotted #D1D1D6;">{text_content}</a>'
+            text_html = f'<a href="{gmail_url}" style="color: {color}; text-decoration: underline; text-decoration-color: #D1D1D6; text-underline-offset: 3px; display: inline-block; padding: 2px 0;">{text_content}</a>'
         else:
             text_html = text_content
 
