@@ -870,7 +870,7 @@ CONFIRM_TEMPLATE = """
         <div class="event-card">
             {% if event.child_name %}<span class="child-tag">{{ event.child_name }}</span>{% endif %}
             <div class="event-title">{{ event.title }}</div>
-            <div class="event-detail">{{ event.start_time|format_datetime }}</div>
+            <div class="event-detail">{{ event.formatted_date }}</div>
             {% if event.description %}<div class="event-detail">{{ event.description }}</div>{% endif %}
         </div>
         <p style="text-align: center; color: #7C7C8A; font-size: 14px;">
@@ -880,7 +880,7 @@ CONFIRM_TEMPLATE = """
             <form method="POST" action="{{ url_for('add_event', event_id=event.event_id) }}" style="display:inline">
                 <button type="submit" class="btn btn-primary">Add to Calendar</button>
             </form>
-            <a href="javascript:window.close()" class="btn btn-secondary">Cancel</a>
+            <a href="javascript:void(0)" onclick="if(history.length>1){history.back()}else{location.href='/dashboard'}" class="btn btn-secondary">Cancel</a>
         </div>
     </div>
 </body>
@@ -1040,6 +1040,10 @@ def confirm_event(event_id):
     if event.get('confirmed'):
         return render_template_string(ALREADY_ADDED_TEMPLATE)
 
+    # Pre-format the date for display since render_template_string may not
+    # reliably parse all date formats from the database
+    event['formatted_date'] = format_datetime_filter(event.get('start_time', ''))
+
     return render_template_string(CONFIRM_TEMPLATE, event=event)
 
 
@@ -1175,6 +1179,9 @@ def view_email(message_id):
         <div class="meta"><strong>Date:</strong> {{ date }}</div>
     </div>
     {% if has_html %}
+    <div style="padding: 12px 20px 0; font-size: 13px; color: #8E8E93;">
+        Some images may not display. <a href="https://mail.google.com/mail/u/0/#search/rfc822msgid:{{ message_id }}" target="_blank" style="color: #4A2C5E; font-weight: 500;">View the original email in Gmail</a> for the full version.
+    </div>
     <div class="body-frame">
         <iframe srcdoc="{{ content_escaped }}" sandbox="" style="height:80vh"></iframe>
     </div>
@@ -1183,6 +1190,7 @@ def view_email(message_id):
     {% endif %}
 </body>
 </html>""", subject=subject, sender=sender, date=date,
+                    message_id=message_id,
                     has_html=bool(body_html),
                     content_escaped=html.escape(content) if body_html else '',
                     content_raw=body_text)
