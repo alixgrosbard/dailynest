@@ -1049,17 +1049,95 @@ def add_event(event_id):
 
 @app.route('/email/<message_id>')
 def view_email(message_id):
-    """Redirect to the source email in Gmail.
-    Uses a page that renders a meta-refresh to the Gmail URL,
-    which preserves the hash fragment (302 redirects strip it)."""
-    gmail_url = f'https://mail.google.com/mail/u/0/#all/{message_id}'
-    return f'''<!DOCTYPE html>
-<html><head>
-<meta http-equiv="refresh" content="0;url={gmail_url}">
-<title>Opening email...</title>
-</head><body>
-<p>Opening email... <a href="{gmail_url}">Click here if not redirected</a></p>
-</body></html>'''
+    """Show the source email content inline, or fall back to Gmail search."""
+    # Try to fetch the email content via Gmail API
+    if 'user_id' in session:
+        try:
+            creds = get_user_credentials(session['user_id'])
+            if creds:
+                from googleapiclient.discovery import build as gbuild
+                service = gbuild('gmail', 'v1', credentials=creds)
+                msg = service.users().messages().get(userId='me', id=message_id, format='full').execute()
+
+                # Extract headers
+                headers = msg.get('payload', {}).get('headers', [])
+                subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
+                sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
+                date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
+
+                # Extract body
+                import base64
+                body_html = ''
+                body_text = ''
+                payload = msg.get('payload', {})
+
+                def extract_body(part):
+                    nonlocal body_html, body_text
+                    mime = part.get('mimeType', '')
+                    data = part.get('body', {}).get('data', '')
+                    if data:
+                        decoded = base64.urlsafe_b64decode(data).decode('utf-8', errors='replace')
+                        if mime == 'text/html':
+                            body_html = decoded
+                        elif mime == 'text/plain' and not body_html:
+                            body_text = decoded
+                    for sub in part.get('parts', []):
+                        extract_body(sub)
+
+                extract_body(payload)
+
+                content = body_html if body_html else f'<pre style="white-space: pre-wrap; font-family: inherit;">{body_text}</pre>'
+
+                return render_template_string("""
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ subject }} - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; background: #FFFDF9; color: #2B2B35; }
+        .nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4; }
+        .nav a { text-decoration: none; font-size: 14px; font-weight: 600; color: #4A2C5E; }
+        .nav img { height: 28px; }
+        .header { padding: 20px 20px 16px; border-bottom: 1px solid #EBE8E4; }
+        .subject { font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 8px; }
+        .meta { font-size: 13px; color: #8E8E93; line-height: 1.5; }
+        .meta strong { color: #2B2B35; }
+        .body-frame { padding: 20px; }
+        .body-frame iframe { width: 100%; border: none; min-height: 400px; }
+        .body-text { padding: 20px; font-size: 15px; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="nav">
+        <a href="/dashboard"><img src="/static/logo.svg" alt="DailyNest"></a>
+        <a href="javascript:history.back()">&larr; Back</a>
+    </div>
+    <div class="header">
+        <div class="subject">{{ subject }}</div>
+        <div class="meta"><strong>From:</strong> {{ sender }}</div>
+        <div class="meta"><strong>Date:</strong> {{ date }}</div>
+    </div>
+    {% if has_html %}
+    <div class="body-frame">
+        <iframe srcdoc="{{ content_escaped }}" sandbox="allow-same-origin" onload="this.style.height=this.contentWindow.document.body.scrollHeight+'px'"></iframe>
+    </div>
+    {% else %}
+    <div class="body-text">{{ content_raw }}</div>
+    {% endif %}
+</body>
+</html>""", subject=subject, sender=sender, date=date,
+                    has_html=bool(body_html),
+                    content_escaped=content.replace('"', '&quot;') if body_html else '',
+                    content_raw=body_text)
+        except Exception as e:
+            print(f"[Email View] Error fetching message {message_id}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    # Fallback: redirect to Gmail search
+    return redirect(f'https://mail.google.com/mail/u/0/#search/in%3Aanywhere+rfc822msgid%3A{message_id}')
 
 
 @app.route('/health')
