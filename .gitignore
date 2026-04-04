@@ -2,6 +2,7 @@
 credentials/
 token.json
 credentials.json
+config.yaml
 
 # Database and logs
 data/

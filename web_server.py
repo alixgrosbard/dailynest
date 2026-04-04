@@ -453,11 +453,36 @@ def dashboard():
         'recipients_count': len(recipients) + 1,
     }
 
+    # Fetch the most recent scan results for "What We Scanned" transparency
+    latest_scan = db.get_latest_scan_results(user_id)
+    scan_senders = []
+    if latest_scan and latest_scan.get('results'):
+        results = latest_scan['results']
+        # Extract sender names from the scan results categories
+        seen = set()
+        if isinstance(results, dict):
+            for category_data in results.values():
+                if isinstance(category_data, list):
+                    for item in category_data:
+                        sender = item.get('sender') or item.get('from') or item.get('sender_name')
+                        if sender and sender not in seen:
+                            seen.add(sender)
+                            scan_senders.append(sender)
+                elif isinstance(category_data, dict):
+                    for item_list in category_data.values():
+                        if isinstance(item_list, list):
+                            for item in item_list:
+                                sender = item.get('sender') or item.get('from') or item.get('sender_name')
+                                if sender and sender not in seen:
+                                    seen.add(sender)
+                                    scan_senders.append(sender)
+
     return render_template('dashboard.html',
                           user=user,
                           digests=digests,
                           recipients=recipients,
-                          stats=stats)
+                          stats=stats,
+                          scan_senders=scan_senders)
 
 
 @app.route('/settings')

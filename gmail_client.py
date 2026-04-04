@@ -249,12 +249,17 @@ class GmailClient:
 
         return False
 
-    def send_email(self, to: str, subject: str, html_body: str, text_body: str = None):
+    def send_email(self, to: str, subject: str, html_body: str, text_body: str = None, extra_headers: dict = None):
         """Send an email (used for the digest)."""
         try:
             message = MIMEMultipart('alternative')
             message['to'] = to
             message['subject'] = subject
+
+            # Add any extra headers (e.g. List-Unsubscribe)
+            if extra_headers:
+                for header_name, header_value in extra_headers.items():
+                    message[header_name] = header_value
 
             # Plain text version
             if text_body:

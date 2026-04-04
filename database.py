@@ -710,6 +710,26 @@ class Database:
                 return result
             return None
 
+    def get_latest_scan_results(self, user_id: str) -> Optional[Dict]:
+        """Fetch the most recent completed scan job's results JSON for a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM scan_jobs
+                   WHERE user_id = ? AND status = 'complete' AND results IS NOT NULL
+                   ORDER BY completed_at DESC
+                   LIMIT 1""",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                result = dict(row)
+                if result.get('results'):
+                    result['results'] = json.loads(result['results'])
+                return result
+            return None
+
     def cleanup_scan_jobs(self, hours: int = 24):
         """Remove scan jobs older than the specified hours."""
         with self._connection() as conn:

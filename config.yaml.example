@@ -1,0 +1,58 @@
+# DailyNest Configuration
+# Copy this file to config.yaml and fill in your details.
+
+# Your email address (used for sending/receiving)
+user_email: "you@example.com"
+
+# Your children's information
+children:
+  - name: "Child Name"
+    school: "School Name"
+    class_identifier: "Class ID"
+    keywords: ["school-keyword", "class-keyword"]
+
+# Email senders to watch (emails FROM these addresses will be captured)
+watched_senders:
+  - "school@example.org"
+  - "activity@example.com"
+
+# Subject lines that ALWAYS trigger capture (regardless of sender)
+watched_subjects:
+  - "Weekly Announcements"
+
+# Body text that ALWAYS triggers capture (regardless of sender)
+watched_body_phrases:
+  - "your child"
+  - "school calendar"
+  - "pickup"
+
+# Additional subject line keywords to look for (in emails from watched senders)
+subject_keywords:
+  - "permission slip"
+  - "field trip"
+  - "half day"
+  - "early dismissal"
+  - "reminder"
+  - "action required"
+
+# Digest settings
+digest:
+  send_time: "19:00"  # 7:00 PM in 24-hour format
+  timezone: "America/New_York"
+
+# Web server settings
+web_server:
+  host: "0.0.0.0"
+  port: 5050
+  base_url: "http://localhost:5050"
+
+# How many hours back to scan for emails (default 24)
+scan_hours: 24
+
+# Google Calendar settings
+calendar:
+  calendar_id: "primary"
+
+# Claude API settings
+claude:
+  model: "claude-sonnet-4-20250514"

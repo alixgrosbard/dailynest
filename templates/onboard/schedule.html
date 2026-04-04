@@ -92,5 +92,19 @@ function toggleTimeFields() {
     document.getElementById('twice-time').style.display = freq === 'twice_daily' ? '' : 'none';
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
 }
+
+// Auto-detect timezone on page load
+try {
+    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    var select = document.getElementById('timezone');
+    if (select) {
+        for (var i = 0; i < select.options.length; i++) {
+            if (select.options[i].value === tz) {
+                select.selectedIndex = i;
+                break;
+            }
+        }
+    }
+} catch(e) {}
 </script>
 {% endblock %}

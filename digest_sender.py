@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Any
 from collections import defaultdict
+from urllib.parse import quote as url_quote
 
 from database import Database
 
@@ -107,7 +108,11 @@ class DigestSender:
                     to=recipient_email,
                     subject=subject,
                     html_body=html_content,
-                    text_body=text_content
+                    text_body=text_content,
+                    extra_headers={
+                        'List-Unsubscribe': '<https://dailynest.io/settings>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    }
                 )
                 send_count += 1
             except Exception as e:
@@ -363,9 +368,10 @@ class DigestSender:
     <div style="height: 1px; background-color: #D1D1D6;"></div>
 </td></tr>
 
-<tr><td style="padding: 12px 20px 32px 20px;">
+<tr><td style="padding: 12px 20px 8px 20px;">
     <span style="font-size: 12px; font-weight: 600; color: {CORAL};">DailyNest</span>
     <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your Family Command Center</span>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
 </td></tr>
 
 </table>
@@ -399,15 +405,27 @@ class DigestSender:
         if gmail_id:
             # Primary: inline view on dailynest.io (fetches email via API)
             source_url = f'{self.base_url}/email/{gmail_id}'
-            source_link = f'<div style="margin-top: 4px;"><a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a></div>'
+            source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a>'
         elif source_subject:
             # Fallback: Gmail search by subject
             from urllib.parse import quote
             search_query = quote(f'subject:({source_subject})')
             gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
-            source_link = f'<div style="margin-top: 4px;"><a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a></div>'
+            source_link = f'<a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a>'
         else:
             source_link = ''
+
+        # "Report issue" mailto link
+        encoded_item_text = url_quote(item.get('text', ''))
+        report_mailto = f'mailto:support@dailynest.io?subject=Issue%20with%20digest%20item&body=Item:%20{encoded_item_text}%0A%0AWhat%27s%20wrong:%0A'
+        report_link = f'<a href="{report_mailto}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Report issue</a>'
+
+        # Combine source link and report link with separator
+        if source_link:
+            links_html = f'<div style="margin-top: 4px;">{source_link} <span style="color: #AEAEB2; font-size: 11px;">&middot;</span> {report_link}</div>'
+        else:
+            links_html = f'<div style="margin-top: 4px;">{report_link}</div>'
+
         text_html = text_content
 
         return f"""
@@ -418,7 +436,7 @@ class DigestSender:
                 <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{text_html}</div>
                 {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
                 {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
-                {source_link}
+                {links_html}
             </td>
             {confirm_html}
         </tr>
