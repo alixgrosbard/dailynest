@@ -174,6 +174,53 @@
     {% endif %}
 </div>
 
+<!-- Billing -->
+<div class="section-label">Billing</div>
+<div class="card">
+    <h2 style="font-size: 17px; margin-bottom: 12px;">Subscription</h2>
+    {% if billing.status == 'trialing' %}
+    <div class="pref-row">
+        <span class="pref-label">Plan</span>
+        <span class="pref-value">{{ billing.plan }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Trial ends</span>
+        <span class="pref-value">{{ billing.trial_end }} ({{ billing.days_left }} days left)</span>
+    </div>
+    <div style="margin-top: 14px;">
+        <form action="{{ url_for('billing_checkout') }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe now ($240/year)</button>
+        </form>
+    </div>
+    {% elif billing.status == 'active' %}
+    <div class="pref-row">
+        <span class="pref-label">Plan</span>
+        <span class="pref-value">{{ billing.plan }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Renews</span>
+        <span class="pref-value">{{ billing.current_period_end }}</span>
+    </div>
+    <div style="margin-top: 14px;">
+        <form action="{{ url_for('billing_portal') }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary" style="font-size: 13px;">Manage subscription</button>
+        </form>
+    </div>
+    {% elif billing.status == 'trial_expired' %}
+    <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px;">
+        <p style="color: #991B1B; font-size: 14px; margin: 0;">Your free trial has ended. Subscribe to keep receiving digests.</p>
+    </div>
+    <form action="{{ url_for('billing_checkout') }}" method="POST">
+        <button type="submit" class="btn btn-primary">Subscribe now ($240/year)</button>
+    </form>
+    {% else %}
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 12px;">No active subscription.</p>
+    <form action="{{ url_for('billing_checkout') }}" method="POST">
+        <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe ($240/year)</button>
+    </form>
+    {% endif %}
+</div>
+
 <!-- Account -->
 <div class="section-label">Account</div>
 <div class="card">

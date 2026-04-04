@@ -191,12 +191,15 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         user_id = existing_user['id']
         db.update_user(user_id, last_login=datetime.now())
     else:
-        # Create new user
+        # Create new user with 14-day trial
         user_id = db.create_user(
             email=email,
             google_id=google_id,
             display_name=display_name
         )
+        from datetime import timedelta as _td
+        trial_end = datetime.now() + _td(days=14)
+        db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
 
     # Store OAuth tokens (refresh_token may be None for returning users)
     # For returning users, the DB COALESCE keeps the existing refresh token

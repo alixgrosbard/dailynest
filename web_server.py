@@ -497,11 +497,15 @@ def settings():
     senders = db.get_user_watched_senders(user_id)
     recipients = db.get_user_recipients(user_id)
 
+    from billing import get_subscription_status
+    billing = get_subscription_status(user_id)
+
     return render_template('settings.html',
                           user=user,
                           children=children,
                           senders=senders,
-                          recipients=recipients)
+                          recipients=recipients,
+                          billing=billing)
 
 
 @app.route('/settings/digest', methods=['POST'])
@@ -768,6 +772,63 @@ def settings_delete_account():
     resp = redirect(url_for('index'))
     resp.delete_cookie('dn_authed')
     return resp
+
+
+# ============ BILLING ROUTES ============
+
+@app.route('/billing/checkout', methods=['POST'])
+@onboarding_required
+def billing_checkout():
+    """Start a Stripe checkout session."""
+    from billing import create_checkout_session
+    user_id = session['user_id']
+    db = Database()
+    user = db.get_user(user_id)
+    try:
+        url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
+        return redirect(url)
+    except Exception as e:
+        app.logger.error(f'Checkout failed: {e}')
+        flash('Could not start checkout. Please try again.', 'error')
+        return redirect(url_for('dashboard'))
+
+
+@app.route('/billing/success')
+@onboarding_required
+def billing_success():
+    """Handle successful checkout return."""
+    flash('Subscription activated! Thank you for subscribing to DailyNest.', 'success')
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/billing/portal', methods=['POST'])
+@onboarding_required
+def billing_portal():
+    """Open the Stripe Customer Portal for managing subscription."""
+    from billing import create_portal_session
+    db = Database()
+    user = db.get_user(session['user_id'])
+    customer_id = user.get('stripe_customer_id')
+    if not customer_id:
+        flash('No active subscription found.', 'error')
+        return redirect(url_for('settings'))
+    try:
+        url = create_portal_session(customer_id, request.host_url)
+        return redirect(url)
+    except Exception as e:
+        app.logger.error(f'Portal session failed: {e}')
+        flash('Could not open billing portal. Please try again.', 'error')
+        return redirect(url_for('settings'))
+
+
+@app.route('/billing/webhook', methods=['POST'])
+def billing_webhook():
+    """Handle Stripe webhook events."""
+    from billing import handle_webhook
+    payload = request.get_data(as_text=True)
+    sig_header = request.headers.get('Stripe-Signature', '')
+    result, status = handle_webhook(payload, sig_header)
+    return result, status
 
 
 @app.route('/trigger-digest', methods=['POST'])

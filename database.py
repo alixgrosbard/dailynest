@@ -108,6 +108,21 @@ class Database:
             except Exception as e:
                 print(f"[DB Migration] Warning: {e}")
 
+            # Migration: add billing columns to users table
+            try:
+                cursor.execute("SELECT stripe_customer_id FROM users LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN stripe_customer_id TEXT")
+                    cursor.execute("ALTER TABLE users ADD COLUMN stripe_subscription_id TEXT")
+                    cursor.execute("ALTER TABLE users ADD COLUMN trial_ends_at TIMESTAMP")
+                    cursor.execute("ALTER TABLE users ADD COLUMN digest_frequency TEXT DEFAULT 'daily'")
+                    cursor.execute("ALTER TABLE users ADD COLUMN digest_days TEXT DEFAULT 'everyday'")
+                    conn.commit()
+                    print("[DB Migration] Added billing columns to users table")
+                except Exception as e:
+                    print(f"[DB Migration] Billing columns warning: {e}")
+
             # Children (per user)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS children (
@@ -309,6 +324,29 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
+
+    # ============ BILLING ============
+
+    def update_user_billing(self, user_id: str, **kwargs):
+        """Update billing-related fields on a user."""
+        allowed = ['stripe_customer_id', 'stripe_subscription_id', 'trial_ends_at']
+        updates = {k: v for k, v in kwargs.items() if k in allowed}
+        if not updates:
+            return
+        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+        values = list(updates.values()) + [user_id]
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+
+    def get_user_by_stripe_customer(self, stripe_customer_id: str) -> Optional[Dict]:
+        """Find a user by their Stripe customer ID."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE stripe_customer_id = ?", (stripe_customer_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     # ============ TOKEN MANAGEMENT ============
 
