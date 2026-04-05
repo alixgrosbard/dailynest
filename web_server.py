@@ -22,6 +22,7 @@ from auth import (
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
+from blog_posts import get_all_posts, get_post_by_slug, get_reading_time, get_preview
 
 
 # Initialize Flask app
@@ -1376,6 +1377,29 @@ def faq():
 def about():
     """About page."""
     return render_template('about.html')
+
+
+@app.route('/blog')
+def blog_index():
+    """Blog index page."""
+    posts = get_all_posts()
+    for post in posts:
+        post['preview'] = get_preview(post['content'])
+        dt = datetime.strptime(post['date'], '%Y-%m-%d')
+        post['date_formatted'] = dt.strftime('%B %-d, %Y')
+    return render_template('blog_index.html', posts=posts)
+
+
+@app.route('/blog/<slug>')
+def blog_post(slug):
+    """Individual blog post page."""
+    post = get_post_by_slug(slug)
+    if not post:
+        return redirect(url_for('blog_index'))
+    reading_time = get_reading_time(post['content'])
+    dt = datetime.strptime(post['date'], '%Y-%m-%d')
+    post['date_formatted'] = dt.strftime('%B %-d, %Y')
+    return render_template('blog_post.html', post=post, reading_time=reading_time)
 
 
 @app.errorhandler(500)

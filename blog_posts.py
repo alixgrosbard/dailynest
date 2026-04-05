@@ -1,0 +1,268 @@
+"""
+Blog post data for DailyNest.
+Each post is a dict with: slug, title, date, meta_description, content (HTML string).
+Posts are ordered newest-first.
+"""
+
+import math
+import re
+
+BLOG_POSTS = [
+    {
+        "slug": "missed-permission-slip",
+        "title": "I Missed Another Permission Slip and I'm Done Pretending I Have It Together",
+        "date": "2026-03-25",
+        "meta_description": "The permission slip was buried under 11 other emails. Here's why school email overload isn't a you problem, and what actually fixes it.",
+        "content": """
+<p>It was 7:14 on a Tuesday morning. My daughter was eating cereal. I was packing lunches and half-listening to a podcast when she said, casually, "Mom, did you sign that thing for the field trip?"</p>
+
+<p>What thing. What field trip.</p>
+
+<p>I grabbed my phone and started scrolling through Gmail. There it was, nine days old, sandwiched between a PTA fundraiser update and a ClassDojo notification about somebody's birthday treats. The subject line read "PERMISSION SLIP ENCLOSED: Grade 3 Nature Center Trip, Due March 14." It was March 18.</p>
+
+<p>I felt the wave of dread that every parent knows. The quick mental math: Is this fixable? Can I email the teacher? Will she be the only kid who can't go? Then the guilt spiral: I should have seen this. I should be more organized. Other parents clearly have this figured out.</p>
+
+<p>Here's the thing, though. They don't.</p>
+
+<h2>You're not bad at email. The system is broken.</h2>
+
+<p>I did some counting after that morning. In the previous seven days, I had received 43 emails related to my two kids. Forty-three. They came from the school district, the elementary school office, two different teachers, the PTA, the after-school program, a room parent, ParentSquare, Remind, and the soccer league. Some arrived as standalone emails. Others were buried in reply-all threads I'd been looped into weeks earlier.</p>
+
+<p>Of those 43, maybe 10 actually required me to do something. Sign a form. Send in money. Remember a date change. The other 33 were informational, duplicates, or fundraising asks. But all 43 showed up in the same inbox, with the same level of urgency (which is to say, none), and the same tiny font previews that blur together after your third cup of coffee.</p>
+
+<p>The permission slip didn't get lost because I'm careless. It got lost because it was one signal in a river of noise.</p>
+
+<h2>The real problem is structural</h2>
+
+<p>Schools have never had more ways to reach parents, and it's never been harder for parents to actually absorb the information. Think about it. Ten years ago, your kid came home with a folder. You opened the folder. You signed what needed signing and threw out the rest. It took three minutes.</p>
+
+<p>Now the same information comes through five different channels. The school uses ParentSquare for official communications. The teacher uses ClassDojo for classroom updates. The PTA sends emails through Gmail. The sports league uses TeamSnap. The room parent texts. And half the time the same announcement goes out on two or three of those platforms, so you're seeing it multiple times but somehow still missing the one that matters.</p>
+
+<p>Gmail filters don't fix this. I've tried. I spent a Saturday afternoon setting up labels and filters for every sender. It worked for about two weeks, until the school switched their email domain and the new art teacher started sending from her personal Gmail account. Filters assume a predictable system. School communications are anything but.</p>
+
+<h2>What a bad morning taught me</h2>
+
+<p>After the permission slip incident, I did what any reasonable person does: I complained to another parent at pickup. She laughed and told me she'd missed picture day retakes the week before. Same reason. Buried email, too many senders, not enough hours.</p>
+
+<p>Then she said something that stuck with me. "The problem isn't that we don't check our email. We check it constantly. The problem is there's no way to know which emails are the ones that matter until you've read all of them."</p>
+
+<p>She was right. The time cost isn't just reading the emails. It's the mental sorting. Every time you open your inbox, your brain has to scan, evaluate, categorize, and decide on each message. Is this actionable? Is this time-sensitive? Is this a duplicate of something I already saw? That cognitive load adds up, and when you're doing it between meetings, or while making dinner, or at 6:45am before anyone's fully awake, things fall through.</p>
+
+<h2>What actually helps</h2>
+
+<p>I started thinking about what would actually solve this. Not another app to check. Not another system to maintain. The answer, at least for me, was something that could sit between all those email sources and my brain, do the sorting automatically, and just tell me what needed my attention.</p>
+
+<p>That's the idea behind a daily digest. Instead of 43 emails across a week, you get one summary each day with the things that require action flagged at the top. Dates, deadlines, forms, schedule changes. The stuff that matters, pulled out of the noise.</p>
+
+<p>DailyNest does this by connecting to your Gmail and scanning for school and kid-related emails. It reads them, extracts the important details, and sends you one clean briefing each morning. I've been using it for a few months now, and I haven't missed a permission slip since. Not because I became more organized, but because the information finally shows up in a format my brain can process at 7am.</p>
+
+<h2>It's not about being a better parent</h2>
+
+<p>The permission slip problem isn't a parenting problem. It's an information architecture problem. Schools are sending more communication than ever through more channels than ever, and parents are expected to synthesize all of it perfectly. That's not realistic.</p>
+
+<p>If you're the parent who has missed a form, forgotten a spirit day, or showed up on the wrong day for conferences, you're not failing. You're dealing with a system that was never designed for the volume it now carries. The fix isn't trying harder. It's finding a better filter.</p>
+
+<p>My daughter made it on the field trip, by the way. I emailed the teacher at 7:16am, sent in the signed form that afternoon, and it was fine. But I'd rather not have that 7:14am panic again. Life's stressful enough.</p>
+"""
+    },
+    {
+        "slug": "organize-school-emails",
+        "title": "How to Keep Track of School Emails Without Losing Your Mind",
+        "date": "2026-03-18",
+        "meta_description": "Five practical ways to organize school emails, from Gmail filters to automated digests. Honest pros and cons for each approach.",
+        "content": """
+<p>If you have school-aged kids, you already know the problem. The emails never stop. Between the school office, classroom teachers, the PTA, after-school programs, and whatever platform your district decided to adopt this year, you're getting hit with messages from a dozen different sources every week. Keeping track of what actually matters in that flood is a job in itself.</p>
+
+<p>I've tried most of the solutions floating around parent forums and Facebook groups. Some work better than others. Here's an honest breakdown of five approaches, what they're good at, and where they fall apart.</p>
+
+<h2>1. Gmail filters and labels</h2>
+
+<p>This is the first thing most people try. You set up filters to automatically label or sort emails from your school's domain, from specific teachers, from ParentSquare or ClassDojo notifications. Anything from "@myschooldistrict.org" gets tagged and routed to a "School" label.</p>
+
+<p>Pros: Free, built into Gmail, takes about 30 minutes to set up. If your school uses a single email domain, it catches most of the official communications.</p>
+
+<p>Cons: It breaks fast. Schools use multiple domains. Teachers send from personal accounts. Room parents email from their own Gmail. ParentSquare notifications come from a generic @parentsquare.com address that you might also want to filter differently depending on which child it's about. You end up maintaining a growing list of filters, and every time a new source shows up, you have to manually add it. Plus, filters don't tell you what's urgent. A fundraising reminder and a "your child has a medical form due tomorrow" both land in the same label.</p>
+
+<h2>2. A dedicated email address for school stuff</h2>
+
+<p>Some parents create a separate email, something like "smithfamilyschool@gmail.com," and give that address to every school, coach, and activity. The theory is that only kid-related stuff lands there, so it's easier to manage.</p>
+
+<p>Pros: Clean separation from your personal and work email. If you check that inbox daily, everything school-related is in one place.</p>
+
+<p>Cons: You have to remember to check a second inbox. Most people forget within two weeks. You also can't control what other parents send to your primary email. Reply-all threads, room parent messages, group texts that spill into email. Those all go to your main account regardless. And if your school already has your primary email on file, getting them to switch takes more effort than you'd expect.</p>
+
+<h2>3. A shared family calendar</h2>
+
+<p>This approach focuses on the output rather than the input. Instead of organizing emails, you and your co-parent manually add important dates to a shared Google Calendar or Apple Calendar as you encounter them. Field trips, early dismissals, picture days, game schedules.</p>
+
+<p>Pros: Everyone in the family sees the same schedule. Calendar reminders actually pop up at the right time. It's the most reliable way to make sure you don't forget a specific date.</p>
+
+<p>Cons: Someone has to do the work. Every email that contains a date needs a human to read it, extract the information, and create a calendar event. That's the exact problem we're trying to solve. If you had time to read and process every school email, you wouldn't need a system in the first place. This also doesn't help with non-date items like permission slips, forms, supply requests, or volunteer sign-ups.</p>
+
+<h2>4. School-specific apps (ParentSquare, ClassDojo, Remind, Bloomz)</h2>
+
+<p>Most schools have adopted at least one of these platforms. They centralize announcements, allow teachers to send updates, and sometimes include calendars or sign-up sheets. ParentSquare in particular has become the default for a lot of districts.</p>
+
+<p>Pros: The information is organized by school and classroom. Some of these apps send push notifications, which are harder to miss than email. Teachers can post photos, updates, and assignments in one place.</p>
+
+<p>Cons: Your kids probably aren't all on the same platform. Elementary uses ParentSquare, the middle school uses Remind, soccer uses TeamSnap, dance uses a private Facebook group. Now you're checking four apps instead of one inbox. These platforms also generate their own email notifications, which adds to the inbox problem rather than solving it. And none of them capture the emails that come from outside the platform, like direct messages from other parents, medical office reminders, or camp registration deadlines.</p>
+
+<h2>5. An automated daily digest</h2>
+
+<p>This is the newest approach. Tools that connect to your email, scan for kid-related messages, and send you one organized summary each day. Instead of reading 40 emails a week, you read one digest that tells you what needs your attention.</p>
+
+<p>Pros: No manual work after initial setup. Catches emails from every source, not just one platform. Flags action items and deadlines. Some tools (like DailyNest) also let you add events to your calendar with one click and forward the digest to a co-parent.</p>
+
+<p>Cons: You have to be comfortable giving an app access to your email. There's a learning curve while the tool figures out which senders are relevant to your kids. And if you prefer browsing your inbox yourself, this might feel like giving up control.</p>
+
+<h2>So which one actually works?</h2>
+
+<p>Honestly, the best system is the one you'll actually use. If you're disciplined about checking a dedicated email daily, option two might work. If your school is all on ParentSquare and that covers 90% of your communications, lean into that.</p>
+
+<p>But if you're like most parents I know, you've tried two or three of these approaches, half-maintained them for a while, and eventually fallen back to just scrolling through your inbox and hoping you don't miss anything. That's not a character flaw. It's a sign that the problem is harder than any single manual system can solve.</p>
+
+<p>The automated digest approach is the only one that doesn't require ongoing effort from you. Set it up, let it scan, and read one email a day. That's why DailyNest built its entire product around that model. It connects to Gmail, uses AI to identify and extract the important stuff, and delivers it in a morning briefing organized by child.</p>
+
+<p>Whatever approach you pick, the goal is the same: stop spending mental energy sorting through noise and start spending it on the things that actually matter. Like remembering to buy the poster board for the science fair. Which is due Thursday. (Check your email.)</p>
+"""
+    },
+    {
+        "slug": "too-many-school-emails",
+        "title": "What 47 Emails a Week From My Kids' Schools Actually Looks Like",
+        "date": "2026-03-11",
+        "meta_description": "A real breakdown of one parent's weekly school email volume. 47 messages, 12 that mattered, and how the rest buried them.",
+        "content": """
+<p>Last week I decided to count. Not estimate, not guess. Actually count every email I received that was related to my kids, their schools, their activities, or their schedules. I have two children: a third grader and a sixth grader. Between the two of them, the total was 47 emails in seven days.</p>
+
+<p>Forty-seven.</p>
+
+<p>I realize this sounds dramatic, so let me walk through exactly where they came from and what they said. Because the volume itself isn't the real problem. The real problem is what happens when 12 emails that actually matter are mixed in with 35 that don't.</p>
+
+<h2>The breakdown</h2>
+
+<p><strong>12 emails that required action.</strong> These were the ones I needed to read and do something about. A permission slip for a field trip. A form for the sixth grader's spring sports sign-up (due Friday). A reminder that school picture retakes were happening Wednesday. A request from the room parent to sign up for the class party. An email from the after-school program about a schedule change. The school nurse asking me to update my daughter's emergency contact info. A few others in that category. These were the emails that, if I missed them, would result in my kid being left out, showing up at the wrong time, or me getting a follow-up call from the office.</p>
+
+<p><strong>8 emails that were informational but not actionable.</strong> The weekly principal's newsletter (which is actually useful but long). A "what we learned this week" update from the third grade teacher via ClassDojo. A Remind message about the sixth grade book fair schedule. A summary of the last PTA meeting. These are nice to know. I appreciate that the school sends them. But nothing in them required me to do anything, and if I skipped them entirely, nothing bad would happen.</p>
+
+<p><strong>15 emails from the PTA and fundraising.</strong> The spring auction committee. The annual fund drive update. A reminder about the Scholastic book fair. A volunteer sign-up for the end-of-year party (three months away). A survey about next year's enrichment programs. Box Tops reminders. Restaurant night promotions. I support the PTA. I've volunteered. But fifteen emails in a single week is a lot, especially when they're mixed in with the stuff I can't afford to miss.</p>
+
+<p><strong>7 duplicate or near-duplicate messages.</strong> This is the one that really gets me. The school sent an announcement about early dismissal next Friday. It went out through ParentSquare (which emailed me), the school's direct email system (which also emailed me), and the district's mass notification tool (which, yes, also emailed me). That's three emails about the same early dismissal. The field trip permission slip came from both the teacher and ParentSquare. The class party sign-up came from the room parent and from SignUpGenius. If you count the duplicates, I saw the same information two or three times, which sounds like it would make it harder to miss. In practice, the opposite happens. Your brain starts skimming because you assume you've already seen everything, and that's exactly when you miss the one new thing buried in the repetition.</p>
+
+<p><strong>5 emails from other parents.</strong> A group thread about organizing a carpool for soccer. A message from another mom asking if my daughter wanted to come to a birthday party (sent by email because she didn't have my number). A reply-all chain about the class gift for the teacher. These are person-to-person messages that no filter or app would catch, because they come from personal Gmail accounts with no pattern to match on.</p>
+
+<h2>What this actually feels like</h2>
+
+<p>Here's a typical Monday. I open Gmail over coffee and see 11 unread messages. Three are work emails. Eight are kid-related. I skim the subjects. PTA auction update. ClassDojo notification. ParentSquare: new message from your school. Remind: message from Mr. Torres. Room parent: class party sign-up. Another ParentSquare. School district: important update.</p>
+
+<p>I have about six minutes before I need to get everyone out the door. I open the "important update" from the district. It's about a school board meeting next month. Not urgent. I open the ParentSquare messages. One is the weekly lunch menu. The other is a permission slip due Wednesday. I make a mental note to deal with the permission slip later.</p>
+
+<p>Later never comes. Or it comes at 10pm when I'm too tired to find the email again. By Tuesday, six more messages have pushed it further down. By Wednesday morning, my daughter asks if I signed the thing. I haven't.</p>
+
+<p>This isn't disorganization. It's a volume problem. When the signal-to-noise ratio is roughly 1 to 3 (12 actionable messages out of 47), your odds of catching everything by manual scanning are not great. Especially when you're scanning on a phone screen between other responsibilities.</p>
+
+<h2>Why this matters beyond one family</h2>
+
+<p>I posted a version of this breakdown in a parents' Facebook group. Within an hour, I had 40 comments. Every single one was some version of "oh my god, this is me." One mom said she counted 62 emails in a week across three kids. A dad said he missed his son's class picture because the reminder came through a platform he didn't have notifications turned on for. Multiple people said they'd given up trying to organize it and just accepted that they'd miss things.</p>
+
+<p>That acceptance bothers me. Not because those parents are doing anything wrong, but because the resignation means we've normalized a system that doesn't work. Schools aren't going to send fewer emails. They can't. They have legal obligations, administrative requirements, and a genuine desire to keep parents informed. The answer isn't less communication. It's better processing of the communication we already get.</p>
+
+<h2>What would actually fix this</h2>
+
+<p>What I need is not another inbox or another app. What I need is something that reads all 47 of those emails, figures out which 12 require action, and tells me about those 12 in a format I can process in two minutes over coffee. Date, deadline, what I need to do, done.</p>
+
+<p>That's the concept behind a daily digest tool. It does the sorting that my brain doesn't have bandwidth for at 7am. It catches every source, not just the ones on a specific platform. And it turns a week of 47 emails into a daily summary I can read in the time it takes my coffee to cool down.</p>
+
+<p>I'm not saying email is the enemy. I'm saying 47 of them a week, from 12 different sources, with no way to tell which ones matter without opening all of them, is a system that's failing parents. If that number sounds familiar to you, you're not alone. You're just dealing with a problem that hasn't had a good solution until now.</p>
+"""
+    },
+    {
+        "slug": "gmail-filters-school-emails",
+        "title": "Gmail Filters Won't Save You: Why School Emails Need Something Different",
+        "date": "2026-03-04",
+        "meta_description": "Gmail filters seem like the answer to school email overload. Here's why they break within weeks and what works better.",
+        "content": """
+<p>If you've ever searched "how to organize school emails" you've seen the advice. Set up Gmail filters. Create labels. Auto-sort by sender. Color-code everything. It sounds clean, logical, and totally manageable.</p>
+
+<p>I believed it too. I spent a Saturday afternoon building what I thought was the perfect system. A "School" label with sub-labels for each kid. Filters for the school district's domain, the elementary school, the middle school, ParentSquare notifications, ClassDojo, Remind, and TeamSnap. I even created a filter for the PTA treasurer's email address because she sends something every other day. When I was done, I had 14 filters and felt like I'd finally conquered the chaos.</p>
+
+<p>It lasted about three weeks.</p>
+
+<h2>The first crack: multiple domains</h2>
+
+<p>My kids' school district uses at least four different email domains. There's the main district domain for administrative emails. There's a separate domain for the student information system. ParentSquare sends from @parentsquare.com. And the district's emergency notification system sends from yet another address. I caught three of those in my initial filter setup. The fourth slipped through because I didn't even know it existed until I almost missed an early dismissal notice.</p>
+
+<p>Most school districts are like this. They've accumulated tools over the years, each with its own sending domain. Your filters would need to cover every one of them, and new ones get added without warning. The art teacher starts using Artsonia. The PE teacher sends updates from a personal Gmail. The music program signs up for a Remind group. Each new source is another filter you need to create, except you won't know it exists until you've already missed something from it.</p>
+
+<h2>The second crack: personal emails</h2>
+
+<p>A good chunk of school-related communication comes from people, not platforms. The room parent organizing the class party sends from her personal Gmail. The soccer coach emails from his Yahoo account. Another parent coordinates a carpool through a group email chain. The birthday party invite comes from a Paperless Post notification.</p>
+
+<p>None of these match any filter pattern. You can't create a filter for "emails from other parents about my kid" because there's no consistent sender, domain, or subject line format. These messages look exactly like every other personal email in your inbox. The only way to know they're kid-related is to read them.</p>
+
+<h2>The third crack: filters can't read context</h2>
+
+<p>Here's where the fundamental limitation of filters shows up. Gmail filters match on sender, subject line, keywords, and a few other metadata fields. They cannot understand what an email is about.</p>
+
+<p>Say you get an email from ParentSquare. It might be a lunch menu update (not urgent), a field trip permission slip (very urgent), or a message from the principal about a policy change (worth reading but not time-sensitive). All three come from the same sender address with similar subject line formats. A filter treats them all the same. It puts them in the "School" label and moves on.</p>
+
+<p>But you don't care about them equally. The permission slip needs action by Friday. The lunch menu can wait. The policy change is somewhere in between. Filters can't make that distinction because they can't parse the content of the email and determine what type of information it contains or how urgently you need to respond.</p>
+
+<p>This is the gap that makes filters feel productive but not actually helpful. You still have to open every filtered email and make the same decisions you were making before. The emails are just in a different folder now.</p>
+
+<h2>The fourth crack: maintenance</h2>
+
+<p>Filters don't maintain themselves. Every September brings new teachers with new email addresses. Schools switch platforms, sometimes mid-year. The district adopts a new notification system. A coach changes their contact info. Your kid joins a new activity with a new set of senders.</p>
+
+<p>Each of these changes requires you to notice the change, go into Gmail settings, and update your filters. If you're the kind of person who enjoys maintaining email infrastructure, great. But most parents I know are not that person. They built their filters once, never touched them again, and gradually watched as more and more school emails bypassed the system entirely.</p>
+
+<h2>What school emails actually need</h2>
+
+<p>The reason filters fail at school email isn't because filters are bad. Filters work well for predictable, high-volume email from consistent sources. Promotional emails from stores. Newsletters you subscribe to. Automated notifications from services you use.</p>
+
+<p>School email is none of those things. It's unpredictable in volume (three emails one week, fifteen the next). It comes from inconsistent sources (platforms, teachers, parents, coaches, districts). And the urgency varies wildly from message to message, even from the same sender.</p>
+
+<p>What school emails need is something that can read the actual content, understand context, and make smart decisions about what matters. Not "this email is from the school domain, so file it." More like "this email contains a deadline for a permission slip that's due in two days, so flag it as urgent."</p>
+
+<p>That's what AI-powered tools can do that filters can't. They parse the body of the email, identify dates and deadlines, recognize whether something requires action or is just informational, and surface the things you need to see. DailyNest takes this approach by scanning your Gmail for school and kid-related emails and delivering a daily digest with the actionable items pulled to the top.</p>
+
+<h2>The filter graveyard</h2>
+
+<p>I still have my 14 Gmail filters. I never deleted them. They sit there in my settings, quietly sorting a fraction of my school email into a label I rarely check because I know it's incomplete. They're a monument to the idea that school email is a solvable problem if you just try hard enough.</p>
+
+<p>It's not a try-harder problem. It's a wrong-tool problem. Gmail filters were built for a world where email comes from predictable sources in predictable patterns. School email in 2026, with two kids, three schools' worth of platforms, a dozen teachers, twenty other parents, and who knows how many apps, doesn't fit that world. The sooner you stop blaming yourself for not maintaining the perfect filter system, the sooner you can find something that actually works.</p>
+
+<p>Your Saturday afternoons deserve better than Gmail settings. Trust me on that one.</p>
+"""
+    },
+]
+
+
+def get_all_posts():
+    """Return all blog posts, sorted by date descending."""
+    return sorted(BLOG_POSTS, key=lambda p: p["date"], reverse=True)
+
+
+def get_post_by_slug(slug):
+    """Return a single blog post by slug, or None."""
+    for post in BLOG_POSTS:
+        if post["slug"] == slug:
+            return post
+    return None
+
+
+def get_reading_time(html_content):
+    """Estimate reading time in minutes from HTML content."""
+    text = re.sub(r'<[^>]+>', '', html_content)
+    word_count = len(text.split())
+    return max(1, math.ceil(word_count / 250))
+
+
+def get_preview(html_content, sentences=2):
+    """Extract the first N sentences from HTML content as plain text preview."""
+    text = re.sub(r'<[^>]+>', '', html_content).strip()
+    # Split on sentence-ending punctuation
+    parts = re.split(r'(?<=[.!?])\s+', text)
+    preview = ' '.join(parts[:sentences])
+    if len(preview) > 300:
+        preview = preview[:297] + "..."
+    return preview
