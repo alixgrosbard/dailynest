@@ -243,7 +243,7 @@ def auth_callback():
         traceback.print_exc()
         error_msg = str(e) if str(e) else type(e).__name__
         app.logger.error(f'OAuth callback failed: {error_msg}')
-        flash('Login failed. Please try again.', 'error')
+        flash(f'Login failed: {error_msg}', 'error')
         return redirect(url_for('auth_login'))
 
 
