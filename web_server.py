@@ -1307,6 +1307,18 @@ def view_email(message_id):
     return redirect('https://mail.google.com/mail/u/0/#inbox')
 
 
+@app.route('/sitemap.xml')
+def sitemap():
+    """Serve sitemap for search engines."""
+    return app.send_static_file('sitemap.xml'), 200, {'Content-Type': 'application/xml'}
+
+
+@app.route('/robots.txt')
+def robots():
+    """Serve robots.txt for search engines."""
+    return app.send_static_file('robots.txt'), 200, {'Content-Type': 'text/plain'}
+
+
 @app.route('/health')
 def health():
     """Health check endpoint with database and env var checks."""

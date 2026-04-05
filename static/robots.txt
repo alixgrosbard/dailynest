@@ -1,0 +1,17 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
+Disallow: /billing/
+Disallow: /settings/
+Disallow: /dashboard
+Disallow: /onboard/
+Disallow: /email/
+Disallow: /confirm/
+Disallow: /add/
+Disallow: /delete/
+Disallow: /trigger-digest
+Disallow: /scan-preview
+
+Sitemap: https://dailynest.io/static/sitemap.xml
