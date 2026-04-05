@@ -210,6 +210,12 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         trial_end = datetime.now() + _td(days=14)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
 
+        # Schedule drip nurture emails for the trial period
+        try:
+            db.schedule_user_drips(user_id, signup_date=datetime.now())
+        except Exception as e:
+            print(f"[Auth] Failed to schedule drip emails for {email}: {e}")
+
     # Store OAuth tokens (refresh_token may be None for returning users)
     # For returning users, the DB COALESCE keeps the existing refresh token
     # For new users without a refresh token, we need to force re-consent
@@ -218,6 +224,19 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         # but as a safety net, store what we have and the user can re-auth later
         pass
     token_manager.store_tokens(user_id, credentials)
+
+    # Log referral if this is a new user who came via a referral link
+    if not existing_user:
+        referrer_id = session.get('referrer_id')
+        if referrer_id:
+            try:
+                referrer = db.get_user(referrer_id)
+                if referrer and referrer_id != user_id:
+                    db.create_referral(referrer_id, user_id)
+            except Exception as e:
+                print(f"[Referral] Failed to log referral: {e}")
+            # Clean up so it doesn't get logged again
+            session.pop('referrer_id', None)
 
     # Create session (permanent so it survives browser restarts)
     session.permanent = True

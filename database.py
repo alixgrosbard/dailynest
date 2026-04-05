@@ -9,7 +9,7 @@ import sqlite3
 import json
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Optional
 
@@ -258,6 +258,32 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_watched_senders_user ON watched_senders(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_recipients_user ON digest_recipients(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_categories_user ON content_categories(user_id)")
+
+            # Drip emails table (trial nurture sequence)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS user_drips (
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    drip_number INTEGER NOT NULL,
+                    scheduled_at TIMESTAMP NOT NULL,
+                    sent_at TIMESTAMP,
+                    status TEXT DEFAULT 'pending',
+                    PRIMARY KEY (user_id, drip_number)
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_drips_pending ON user_drips(status, scheduled_at)")
+
+            # Referrals table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS referrals (
+                    id TEXT PRIMARY KEY,
+                    referrer_user_id TEXT NOT NULL REFERENCES users(id),
+                    referred_user_id TEXT NOT NULL REFERENCES users(id),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    status TEXT DEFAULT 'pending'
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals(referred_user_id)")
 
             conn.commit()
 
@@ -777,6 +803,30 @@ class Database:
                 (f'-{hours} hours',)
             )
 
+    # ============ REFERRALS ============
+
+    def create_referral(self, referrer_id: str, referred_id: str) -> str:
+        """Create a referral record. Returns the referral ID."""
+        referral_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO referrals (id, referrer_user_id, referred_user_id, status)
+                   VALUES (?, ?, ?, 'converted')""",
+                (referral_id, referrer_id, referred_id)
+            )
+        return referral_id
+
+    def get_user_referral_count(self, user_id: str) -> int:
+        """Get the number of users this user has referred."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_user_id = ?",
+                (user_id,)
+            )
+            return cursor.fetchone()[0]
+
     def cleanup_old_records(self, days: int = 30, user_id: str = None):
         """Remove records older than specified days."""
         with self._connection() as conn:
@@ -829,3 +879,53 @@ class Database:
                 (time_str,)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    # ============ DRIP EMAIL MANAGEMENT ============
+
+    def schedule_user_drips(self, user_id: str, signup_date: datetime = None):
+        """Schedule all 5 drip emails for a new trial user."""
+        from drip_emails import DRIP_SCHEDULE
+        if signup_date is None:
+            signup_date = datetime.now()
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            for drip_number, timing in DRIP_SCHEDULE.items():
+                scheduled_at = signup_date + timedelta(
+                    days=timing['day_offset'],
+                    hours=timing.get('hour_offset', 0)
+                )
+                cursor.execute(
+                    """INSERT OR IGNORE INTO user_drips
+                       (user_id, drip_number, scheduled_at, status)
+                       VALUES (?, ?, ?, 'pending')""",
+                    (user_id, drip_number, scheduled_at)
+                )
+            conn.commit()
+
+    def get_pending_drips(self, current_time: datetime = None) -> List[Dict]:
+        """Get all drip emails that are due to be sent."""
+        if current_time is None:
+            current_time = datetime.now()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM user_drips
+                   WHERE status = 'pending'
+                   AND scheduled_at <= ?
+                   ORDER BY scheduled_at ASC""",
+                (current_time.isoformat(),)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_drip_sent(self, user_id: str, drip_number: int):
+        """Mark a drip email as sent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_drips
+                   SET status = 'sent', sent_at = ?
+                   WHERE user_id = ? AND drip_number = ?""",
+                (datetime.now(), user_id, drip_number)
+            )

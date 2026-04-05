@@ -1,0 +1,388 @@
+{% extends "base.html" %}
+
+{% block title %}Busy Parent Email Organizer - Stop Drowning in School Emails | DailyNest{% endblock %}
+
+{% block meta_description %}You get 47 emails a day from schools, sports teams, doctors, and PTA. None of them talk to each other. DailyNest scans your Gmail and sends one daily briefing with everything about your kids.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/for-busy-parents{% endblock %}
+
+{% block og_title %}You're Not Disorganized. You're Just Getting 47 Emails a Day. | DailyNest{% endblock %}
+{% block og_description %}Schools, sports teams, dance studios, doctors, PTA. DailyNest reads them all and sends you one daily briefing. Nothing slips through.{% endblock %}
+{% block og_url %}https://dailynest.io/for-busy-parents{% endblock %}
+
+{% block twitter_title %}You're Not Disorganized. You're Just Getting 47 Emails a Day. | DailyNest{% endblock %}
+{% block twitter_description %}Schools, sports teams, dance studios, doctors, PTA. DailyNest reads them all and sends you one daily briefing. Nothing slips through.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "DailyNest for Busy Parents",
+    "url": "https://dailynest.io/for-busy-parents",
+    "description": "AI-powered email digest that scans Gmail for school, sports, medical, and activity emails and delivers one organized daily briefing for parents.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block container_class %}fbp-container{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: #FFFDF9; }
+    .fbp-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+
+    /* Hero */
+    .fbp-hero {
+        padding: 80px 48px 60px;
+        text-align: center;
+        background: #FFFDF9;
+    }
+    .fbp-hero h1 {
+        font-size: 40px;
+        font-weight: 800;
+        line-height: 1.15;
+        color: #4A2C5E;
+        max-width: 660px;
+        margin: 0 auto 24px;
+        letter-spacing: -1px;
+    }
+    .fbp-hero .subhead {
+        font-size: 17px;
+        line-height: 1.65;
+        color: #7C7C8A;
+        max-width: 560px;
+        margin: 0 auto;
+    }
+
+    /* Sections */
+    .fbp-section {
+        padding: 60px 48px;
+    }
+    .fbp-section.white-bg {
+        background: #fff;
+    }
+    .fbp-section h2 {
+        font-size: 28px;
+        font-weight: 800;
+        color: #4A2C5E;
+        margin-bottom: 24px;
+        letter-spacing: -0.5px;
+    }
+    .fbp-section p {
+        font-size: 15px;
+        line-height: 1.7;
+        color: #2B2B35;
+        margin-bottom: 16px;
+    }
+
+    /* Email source breakdown */
+    .email-source {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        padding: 18px 0;
+        border-bottom: 1px solid #F0F0F0;
+    }
+    .email-source:last-child {
+        border-bottom: none;
+    }
+    .email-source-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        min-width: 40px;
+        border-radius: 10px;
+        background: #FFF1E8;
+        font-size: 18px;
+    }
+    .email-source-title {
+        font-size: 15px;
+        font-weight: 700;
+        color: #2B2B35;
+        margin-bottom: 4px;
+    }
+    .email-source-desc {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #7C7C8A;
+    }
+
+    /* Before/After */
+    .ba-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+        margin-top: 24px;
+    }
+    .ba-card {
+        padding: 28px;
+        border-radius: 14px;
+        border: 1px solid #EBE8E4;
+    }
+    .ba-card.before {
+        background: #FEF2F2;
+        border-color: #FECACA;
+    }
+    .ba-card.after {
+        background: #FFF1E8;
+        border-color: #F4A77A;
+    }
+    .ba-card h3 {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        margin-bottom: 16px;
+    }
+    .ba-card.before h3 { color: #991B1B; }
+    .ba-card.after h3 { color: #4A2C5E; }
+    .ba-card p {
+        font-size: 14px;
+        line-height: 1.6;
+        color: #2B2B35;
+        margin-bottom: 10px;
+    }
+    .ba-card p:last-child { margin-bottom: 0; }
+
+    /* Steps */
+    .step-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 20px;
+        padding: 24px 0;
+        border-bottom: 1px solid #F0F0F0;
+    }
+    .step-row:last-child { border-bottom: none; }
+    .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        min-width: 40px;
+        border-radius: 50%;
+        background: #4A2C5E;
+        color: #fff;
+        font-size: 16px;
+        font-weight: 700;
+    }
+    .step-text h3 {
+        font-size: 16px;
+        font-weight: 700;
+        color: #2B2B35;
+        margin-bottom: 4px;
+    }
+    .step-text p {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #7C7C8A;
+        margin-bottom: 0;
+    }
+
+    /* CTA */
+    .fbp-cta {
+        padding: 80px 48px;
+        background: #4A2C5E;
+        text-align: center;
+    }
+    .fbp-cta h2 {
+        font-size: 34px;
+        font-weight: 800;
+        color: #fff;
+        margin-bottom: 12px;
+        letter-spacing: -0.8px;
+    }
+    .fbp-cta p {
+        font-size: 16px;
+        color: rgba(255,255,255,0.6);
+        margin-bottom: 32px;
+    }
+    .fbp-cta a.cta-btn {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: #4A2C5E;
+        background: #F4A77A;
+        padding: 16px 40px;
+        border-radius: 12px;
+        text-decoration: none;
+        transition: opacity 0.15s;
+    }
+    .fbp-cta a.cta-btn:hover { opacity: 0.9; }
+    .fbp-cta .cta-sub {
+        font-size: 13px;
+        color: rgba(255,255,255,0.5);
+        margin-top: 14px;
+    }
+
+    /* Footer */
+    .fbp-footer {
+        padding: 28px 48px;
+        background: #3A1F4E;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .fbp-footer .foot-logo {
+        font-size: 15px;
+        font-weight: 800;
+        color: #F4A77A;
+    }
+    .fbp-footer .foot-note {
+        font-size: 12px;
+        color: rgba(255,255,255,0.4);
+    }
+
+    @media (max-width: 768px) {
+        .fbp-hero { padding: 60px 20px 40px; }
+        .fbp-hero h1 { font-size: 28px; }
+        .fbp-section { padding: 40px 20px; }
+        .ba-grid { grid-template-columns: 1fr; }
+        .fbp-cta { padding: 60px 20px; }
+        .fbp-cta h2 { font-size: 26px; }
+        .fbp-footer { flex-direction: column; gap: 8px; text-align: center; padding: 24px 20px; }
+    }
+</style>
+
+<!-- Nav (logged-out) -->
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4;">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <div style="display: flex; align-items: center; gap: 20px;">
+        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">About</a>
+        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">FAQ</a>
+        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Blog</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Sign in</a>
+    </div>
+</div>
+
+<!-- Hero -->
+<section class="fbp-hero">
+    <h1>You're not disorganized. You're just getting 47 emails a day from 6 different places.</h1>
+    <p class="subhead">Schools, sports teams, dance studios, doctors, PTA. Each one sends emails. None of them talk to each other. You're the integration layer. DailyNest fixes that.</p>
+</section>
+
+<!-- What a typical week looks like -->
+<section class="fbp-section white-bg">
+    <h2>What a typical week looks like</h2>
+    <p>You already know this, but seeing it written out might explain why you feel behind all the time.</p>
+
+    <div class="email-source">
+        <div class="email-source-icon">&#x1F3EB;</div>
+        <div>
+            <div class="email-source-title">School newsletters</div>
+            <div class="email-source-desc">Weekly updates from the principal, grade-level emails, ParentSquare notifications, ClassDojo messages. Each school sends 3 to 5 emails per week. If you have kids at two schools, double it.</div>
+        </div>
+    </div>
+    <div class="email-source">
+        <div class="email-source-icon">&#x26BD;</div>
+        <div>
+            <div class="email-source-title">Activity schedules</div>
+            <div class="email-source-desc">Soccer practice moved to Thursday. Dance recital costume pickup is Friday. Swim team carpool changed. TeamSnap, Remind, and one-off emails from coaches.</div>
+        </div>
+    </div>
+    <div class="email-source">
+        <div class="email-source-icon">&#x1F3E5;</div>
+        <div>
+            <div class="email-source-title">Medical reminders</div>
+            <div class="email-source-desc">Dental appointment confirmation. Pediatrician follow-up. Vision screening form due. Each office has its own portal and its own email cadence.</div>
+        </div>
+    </div>
+    <div class="email-source">
+        <div class="email-source-icon">&#x1F4CB;</div>
+        <div>
+            <div class="email-source-title">PTA and volunteer asks</div>
+            <div class="email-source-desc">Bake sale sign-ups, fundraiser deadlines, room parent coordination, field trip chaperone slots. These come in bursts and always feel urgent.</div>
+        </div>
+    </div>
+    <div class="email-source">
+        <div class="email-source-icon">&#x1F4F1;</div>
+        <div>
+            <div class="email-source-title">Other parents</div>
+            <div class="email-source-desc">Birthday party invitations, playdate scheduling, group texts that should have been emails, and emails that should have been texts. The logistics never stop.</div>
+        </div>
+    </div>
+</section>
+
+<!-- What changes with DailyNest -->
+<section class="fbp-section">
+    <h2>What changes with DailyNest</h2>
+
+    <div class="ba-grid">
+        <div class="ba-card before">
+            <h3>Before</h3>
+            <p>You scan 47 emails looking for the one that matters.</p>
+            <p>You miss the permission slip buried under a PTA fundraiser thread.</p>
+            <p>You realize at 8pm that picture day is tomorrow.</p>
+            <p>You and your co-parent both think the other one handled it.</p>
+            <p>You spend 45 minutes a day just triaging kid logistics.</p>
+        </div>
+        <div class="ba-card after">
+            <h3>After</h3>
+            <p>You read one email. It takes 90 seconds.</p>
+            <p>Every event, deadline, and to-do is pulled out and organized by child.</p>
+            <p>Calendar items sync with one click.</p>
+            <p>Your co-parent gets the same digest. Same page, no coordination tax.</p>
+            <p>You get your mornings back.</p>
+        </div>
+    </div>
+</section>
+
+<!-- How it works -->
+<section class="fbp-section white-bg">
+    <h2>How it works</h2>
+
+    <div class="step-row">
+        <div class="step-num">1</div>
+        <div class="step-text">
+            <h3>Connect your Gmail</h3>
+            <p>Sign in with Google. DailyNest gets read-only access to scan for kid-related emails. We never store the full email. We read, extract, and delete.</p>
+        </div>
+    </div>
+    <div class="step-row">
+        <div class="step-num">2</div>
+        <div class="step-text">
+            <h3>AI scans every morning</h3>
+            <p>Our AI reads your inbox for school newsletters, activity updates, medical confirmations, and anything else about your kids. It pulls out events, deadlines, and action items.</p>
+        </div>
+    </div>
+    <div class="step-row">
+        <div class="step-num">3</div>
+        <div class="step-text">
+            <h3>Get your daily briefing</h3>
+            <p>One clean email lands in your inbox each morning. Events, to-dos, and calendar links, all organized by child. Read it in 90 seconds and move on with your day.</p>
+        </div>
+    </div>
+</section>
+
+<!-- Bottom CTA -->
+<section class="fbp-cta">
+    <h2>Start your 14-day free trial</h2>
+    <p>No credit card required. Cancel anytime.</p>
+    <a href="{{ url_for('auth_login') }}" class="cta-btn">Get started</a>
+    <div class="cta-sub">Works with Gmail and Google Workspace. Outlook and Yahoo coming soon.</div>
+</section>
+
+<!-- Footer -->
+<div class="fbp-footer">
+    <div class="foot-logo"><img src="/static/icon-plum-notext.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #F4A77A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
+    <div class="foot-note">
+        <a href="{{ url_for('about') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">About</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('faq') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">FAQ</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('blog_index') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Blog</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('privacy') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Privacy</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('terms') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Terms</a>
+    </div>
+</div>
+{% endblock %}

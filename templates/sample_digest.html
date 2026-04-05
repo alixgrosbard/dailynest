@@ -1,0 +1,354 @@
+{% extends "base.html" %}
+
+{% block title %}Sample Daily Digest for Parents - See What You Get | DailyNest{% endblock %}
+
+{% block meta_description %}See a real DailyNest daily briefing. One email with every school update, kid event, medical appointment, and to-do from your inbox. Takes 90 seconds to read.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/sample-digest{% endblock %}
+
+{% block og_title %}See What a DailyNest Digest Looks Like{% endblock %}
+{% block og_description %}One email. Every school update, kid event, and to-do. See a real DailyNest daily briefing and decide if it's for you.{% endblock %}
+{% block og_url %}https://dailynest.io/sample-digest{% endblock %}
+
+{% block twitter_title %}See What a DailyNest Digest Looks Like{% endblock %}
+{% block twitter_description %}One email. Every school update, kid event, and to-do. See a real DailyNest daily briefing and decide if it's for you.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Sample DailyNest Digest",
+    "url": "https://dailynest.io/sample-digest",
+    "description": "See a real example of the DailyNest daily email digest for parents. One email with every school update, kid event, and to-do.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block container_class %}sd-container{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: #FFFDF9; }
+    .sd-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+
+    /* Hero */
+    .sd-hero {
+        padding: 80px 48px 40px;
+        text-align: center;
+        background: #FFFDF9;
+    }
+    .sd-hero h1 {
+        font-size: 38px;
+        font-weight: 800;
+        line-height: 1.15;
+        color: #4A2C5E;
+        max-width: 600px;
+        margin: 0 auto 16px;
+        letter-spacing: -1px;
+    }
+    .sd-hero p {
+        font-size: 17px;
+        line-height: 1.6;
+        color: #7C7C8A;
+        max-width: 520px;
+        margin: 0 auto;
+    }
+
+    /* Demo section */
+    .sd-demo {
+        padding: 40px 48px 60px;
+        background: #FFFDF9;
+    }
+    .email-frame {
+        max-width: 580px;
+        margin: 0 auto;
+        border-radius: 16px;
+        border: 1px solid #E0E0E0;
+        overflow: hidden;
+        box-shadow: 0 8px 40px rgba(0,0,0,0.08);
+    }
+    .email-chrome {
+        background: #F7F7F7;
+        padding: 14px 20px;
+        border-bottom: 1px solid #E0E0E0;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .email-dots {
+        display: flex;
+        gap: 6px;
+    }
+    .email-dots span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #D5D5D5;
+    }
+    .email-subject {
+        font-size: 13px;
+        font-weight: 600;
+        color: #555;
+        flex: 1;
+        text-align: center;
+    }
+    .email-body {
+        background: #F2F2F7;
+        padding: 24px 20px;
+    }
+
+    /* Digest preview styles (same as landing page) */
+    .dp-header { padding: 20px 24px 16px; }
+    .dp-brand { font-size: 22px; font-weight: 700; color: #4A2C5E; margin-bottom: 12px; }
+    .dp-summary { background: #fff; border-radius: 14px; padding: 20px 24px; border-top: 3px solid #E8726A; margin-bottom: 16px; }
+    .dp-date { font-size: 15px; font-weight: 600; color: #E8726A; margin-bottom: 8px; }
+    .dp-text { font-size: 14px; line-height: 1.55; color: #3A3A3C; }
+    .dp-section-title { font-size: 16px; font-weight: 700; color: #1C1C1E; padding: 4px 4px 10px; }
+    .dp-event-card { background: #fff; border-radius: 14px; margin-bottom: 2px; }
+    .dp-event-row { padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; }
+    .dp-event-row + .dp-event-row { border-top: 1px solid #F0F0F0; }
+    .dp-pill { display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 7px; border-radius: 4px; text-transform: uppercase; margin-bottom: 3px; }
+    .dp-pill-medical { background: #FDECEA; color: #C0392B; }
+    .dp-pill-social { background: #F4ECF7; color: #8E44AD; }
+    .dp-pill-school { background: #EBF5FB; color: #2471A3; }
+    .dp-event-title { font-size: 13px; font-weight: 600; color: #1C1C1E; line-height: 1.3; }
+    .dp-event-meta { font-size: 11px; color: #8E8E93; margin-top: 2px; }
+    .dp-cal-btn { display: inline-block; background: #FFF0EF; color: #E8726A; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap; flex-shrink: 0; margin-left: 12px; }
+    .dp-todo-row { padding: 12px 20px; display: flex; align-items: flex-start; gap: 12px; }
+    .dp-todo-row + .dp-todo-row { border-top: 1px solid #F0F0F0; }
+    .dp-checkbox { width: 18px; height: 18px; min-width: 18px; border-radius: 5px; border: 2px solid #D1D1D6; margin-top: 1px; }
+    .dp-footer { padding: 16px 20px; text-align: left; }
+    .dp-footer-msg { font-size: 13px; color: #3A3A3C; margin-bottom: 8px; }
+    .dp-footer-brand { font-size: 12px; font-weight: 600; color: #E8726A; }
+    .dp-footer-brand span { color: #AEAEB2; font-weight: 400; }
+
+    /* Post-demo callout */
+    .sd-callout {
+        max-width: 580px;
+        margin: 40px auto 0;
+        text-align: center;
+    }
+    .sd-callout p {
+        font-size: 17px;
+        line-height: 1.6;
+        color: #2B2B35;
+        margin-bottom: 8px;
+    }
+    .sd-callout .time-compare {
+        font-size: 15px;
+        color: #7C7C8A;
+        font-style: italic;
+    }
+
+    /* CTA */
+    .sd-cta {
+        padding: 80px 48px;
+        background: #4A2C5E;
+        text-align: center;
+    }
+    .sd-cta h2 {
+        font-size: 30px;
+        font-weight: 800;
+        color: #fff;
+        margin-bottom: 8px;
+        letter-spacing: -0.5px;
+    }
+    .sd-cta p {
+        font-size: 16px;
+        color: rgba(255,255,255,0.6);
+        margin-bottom: 32px;
+    }
+    .sd-cta a.cta-btn {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: #4A2C5E;
+        background: #F4A77A;
+        padding: 16px 40px;
+        border-radius: 12px;
+        text-decoration: none;
+        transition: opacity 0.15s;
+    }
+    .sd-cta a.cta-btn:hover { opacity: 0.9; }
+
+    /* Footer */
+    .sd-footer {
+        padding: 28px 48px;
+        background: #3A1F4E;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .sd-footer .foot-logo {
+        font-size: 15px;
+        font-weight: 800;
+        color: #F4A77A;
+    }
+    .sd-footer .foot-note {
+        font-size: 12px;
+        color: rgba(255,255,255,0.4);
+    }
+
+    @media (max-width: 768px) {
+        .sd-hero { padding: 60px 20px 30px; }
+        .sd-hero h1 { font-size: 28px; }
+        .sd-demo { padding: 20px 12px 40px; }
+        .email-frame { max-width: 100%; border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
+        .email-chrome { display: none; }
+        .email-body { padding: 16px 10px; }
+        .dp-header { padding: 14px 16px 10px; }
+        .dp-summary { padding: 16px; }
+        .dp-event-row { padding: 12px 14px; }
+        .dp-todo-row { padding: 10px 14px; }
+        .dp-cal-btn { font-size: 10px; padding: 5px 8px; margin-left: 8px; }
+        .sd-cta { padding: 60px 20px; }
+        .sd-cta h2 { font-size: 24px; }
+        .sd-footer { flex-direction: column; gap: 8px; text-align: center; padding: 24px 20px; }
+    }
+</style>
+
+<!-- Nav (logged-out) -->
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4;">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <div style="display: flex; align-items: center; gap: 20px;">
+        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">About</a>
+        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">FAQ</a>
+        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Blog</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Sign in</a>
+    </div>
+</div>
+
+<!-- Hero -->
+<section class="sd-hero">
+    <h1>Here's what a DailyNest digest looks like</h1>
+    <p>This is a real daily briefing. One email, everything about your kids' week.</p>
+</section>
+
+<!-- Digest Preview -->
+<section class="sd-demo">
+    <div class="email-frame">
+        <div class="email-chrome">
+            <div class="email-dots"><span></span><span></span><span></span></div>
+            <div class="email-subject">DailyNest | Mar 28</div>
+            <div style="width: 30px;"></div>
+        </div>
+        <div class="email-body">
+
+            <!-- Brand -->
+            <div class="dp-header">
+                <div class="dp-brand"><img src="/static/logo.svg" alt="DailyNest" style="height: 26px;"></div>
+            </div>
+
+            <!-- Summary -->
+            <div class="dp-summary">
+                <div class="dp-date">Saturday, March 28th</div>
+                <div class="dp-text">Happy Saturday, Sarah! It's a quiet spring break weekend, no school emails for Ethan or Lily today. Coming up fast: Ethan has his dental treatment Monday morning, and Lily's school account balance is due by Tuesday.</div>
+            </div>
+
+            <!-- Events -->
+            <div class="dp-section-title">Upcoming Events</div>
+            <div class="dp-event-card">
+                <div class="dp-event-row">
+                    <div>
+                        <div class="dp-pill dp-pill-medical">MEDICAL</div>
+                        <div class="dp-event-title">Ethan, dental treatment with Dr. Patel</div>
+                        <div class="dp-event-meta">Monday, March 30 &middot; 11:45 AM &middot; 150 E 58th St</div>
+                    </div>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
+                </div>
+                <div class="dp-event-row">
+                    <div>
+                        <div class="dp-pill dp-pill-social">SOCIAL</div>
+                        <div class="dp-event-title">Maya's birthday party (Lily invited)</div>
+                        <div class="dp-event-meta">Friday, April 3 &middot; 2:00 PM &middot; Play Street</div>
+                    </div>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
+                </div>
+                <div class="dp-event-row">
+                    <div>
+                        <div class="dp-pill dp-pill-school">SCHOOL</div>
+                        <div class="dp-event-title">Spring Pictures Day</div>
+                        <div class="dp-event-meta">Monday, April 6</div>
+                    </div>
+                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
+                </div>
+            </div>
+
+            <!-- To Do List -->
+            <div class="dp-section-title" style="margin-top: 12px;">To Do List</div>
+            <div class="dp-event-card">
+                <div class="dp-todo-row">
+                    <div class="dp-checkbox"></div>
+                    <div>
+                        <div class="dp-event-title">Pay school account balance</div>
+                        <div class="dp-event-meta">Due Tuesday, March 31 &middot; Lily</div>
+                    </div>
+                </div>
+                <div class="dp-todo-row">
+                    <div class="dp-checkbox"></div>
+                    <div>
+                        <div class="dp-event-title">Review insurance pre-treatment estimate</div>
+                        <div class="dp-event-meta">Ethan &middot; dental treatment Monday</div>
+                    </div>
+                </div>
+                <div class="dp-todo-row">
+                    <div class="dp-checkbox"></div>
+                    <div>
+                        <div class="dp-event-title">Bring nut-free snack for class party</div>
+                        <div class="dp-event-meta">Due Wednesday, April 1 &middot; Lily</div>
+                    </div>
+                </div>
+                <div class="dp-todo-row">
+                    <div class="dp-checkbox"></div>
+                    <div>
+                        <div class="dp-event-title">RSVP to Maya's birthday party</div>
+                        <div class="dp-event-meta">Lily &middot; April 3 at Play Street</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="dp-footer">
+                <div class="dp-footer-msg">You're on top of it. Go enjoy your evening. &#x1F49B;</div>
+                <div style="height: 1px; background: #D1D1D6; margin: 10px 0;"></div>
+                <div class="dp-footer-brand">DailyNest <span>&middot; Your daily parent briefing</span></div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- Post-demo callout -->
+    <div class="sd-callout">
+        <p>This took 90 seconds to read. The 47 emails it came from would have taken 45 minutes.</p>
+    </div>
+</section>
+
+<!-- CTA -->
+<section class="sd-cta">
+    <h2>Get your own daily digest</h2>
+    <p>Start your 14-day free trial. No credit card required.</p>
+    <a href="{{ url_for('auth_login') }}" class="cta-btn">Get started</a>
+</section>
+
+<!-- Footer -->
+<div class="sd-footer">
+    <div class="foot-logo"><img src="/static/icon-plum-notext.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #F4A77A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
+    <div class="foot-note">
+        <a href="{{ url_for('about') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">About</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('faq') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">FAQ</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('blog_index') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Blog</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('privacy') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Privacy</a>
+        <span style="margin: 0 8px;">|</span>
+        <a href="{{ url_for('terms') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Terms</a>
+    </div>
+</div>
+{% endblock %}

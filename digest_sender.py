@@ -355,6 +355,15 @@ class DigestSender:
         closers = CLOSERS_MORNING if now.hour < 17 else CLOSERS_EVENING
         closer = closers[day_of_year % len(closers)]
 
+        # Count total digest items for referral line
+        total_items = (
+            len(parsed_data.get('events', [])) +
+            len(parsed_data.get('action_items', [])) +
+            len(parsed_data.get('schedule_changes', [])) +
+            len(parsed_data.get('items_to_bring', []))
+        )
+        referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
+
         html += f"""
 <tr><td style="padding: 16px 20px 0 20px;">
     <div style="height: 1px; background-color: #D1D1D6;"></div>
@@ -362,6 +371,10 @@ class DigestSender:
 
 <tr><td style="padding: 16px 20px 8px 20px;">
     <div style="font-size: 14px; color: #3A3A3C; line-height: 1.5;">{closer} &#x1F49B;</div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 16px 20px;">
+    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this? <a href="{referral_url}" style="color: {CORAL}; text-decoration: underline;">Give them a free month</a></div>
 </td></tr>
 
 <tr><td style="padding: 4px 20px 0 20px;">
@@ -485,6 +498,16 @@ class DigestSender:
         for reminder in parsed_data.get('reminders', []):
             lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
 
+        total_items = (
+            len(parsed_data.get('events', [])) +
+            len(parsed_data.get('action_items', [])) +
+            len(parsed_data.get('schedule_changes', [])) +
+            len(parsed_data.get('items_to_bring', []))
+        )
+        referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
+        lines.append("")
+        lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
+        lines.append(f"Give them a free month: {referral_url}")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")

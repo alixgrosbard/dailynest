@@ -57,6 +57,19 @@ def _start_scheduler():
         scheduler = MultiUserScheduler()
         scheduler.start()
         print("[Scheduler] Multi-user digest scheduler started")
+
+        # Add drip email processing to the scheduler (check every 15 minutes)
+        from drip_scheduler import process_pending_drips
+        from apscheduler.triggers.interval import IntervalTrigger
+        scheduler.scheduler.add_job(
+            func=process_pending_drips,
+            trigger=IntervalTrigger(minutes=15),
+            id='drip_processor',
+            name='Drip email processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Drip email processor started (every 15 min)")
+
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
@@ -143,6 +156,11 @@ def format_datetime_filter(value):
 @app.route('/')
 def index():
     """Landing page or redirect to dashboard if logged in."""
+    # Capture referral parameter
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+
     if 'user_id' in session:
         # Verify user actually exists before redirecting
         try:
@@ -476,11 +494,14 @@ def dashboard():
         cursor.execute("SELECT COUNT(*) FROM digest_history WHERE user_id = ?", (user_id,))
         digests_sent = cursor.fetchone()[0]
 
+    referral_count = db.get_user_referral_count(user_id)
+
     stats = {
         'emails_processed': emails_processed,
         'events_found': events_found,
         'digests_sent': digests_sent,
         'recipients_count': len(recipients) + 1,
+        'referrals': referral_count,
     }
 
     # Fetch the most recent scan results for "What We Scanned" transparency
@@ -1389,6 +1410,18 @@ def faq():
 def about():
     """About page."""
     return render_template('about.html')
+
+
+@app.route('/for-busy-parents')
+def for_busy_parents():
+    """SEO landing page for busy parents."""
+    return render_template('for_parents.html')
+
+
+@app.route('/sample-digest')
+def sample_digest():
+    """Sample digest preview page."""
+    return render_template('sample_digest.html')
 
 
 @app.route('/blog')

@@ -46,7 +46,7 @@
     }
     .stats-grid {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(5, 1fr);
         gap: 14px;
         margin-bottom: 24px;
     }
@@ -228,6 +228,10 @@
     <div class="stat-card">
         <span class="stat-number">{{ stats.recipients_count }}</span>
         <span class="stat-label">Recipients</span>
+    </div>
+    <div class="stat-card">
+        <span class="stat-number">{{ stats.referrals }}</span>
+        <span class="stat-label">Referrals</span>
     </div>
 </div>
 
