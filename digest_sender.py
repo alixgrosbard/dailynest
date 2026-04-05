@@ -417,7 +417,7 @@ class DigestSender:
 
         # "Report issue" mailto link
         encoded_item_text = url_quote(item.get('text', ''))
-        report_mailto = f'mailto:support@dailynest.io?subject=Issue%20with%20digest%20item&body=Item:%20{encoded_item_text}%0A%0AWhat%27s%20wrong:%0A'
+        report_mailto = f'mailto:hi@dailynest.io?subject=Issue%20with%20digest%20item&body=Item:%20{encoded_item_text}%0A%0AWhat%27s%20wrong:%0A'
         report_link = f'<a href="{report_mailto}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Report issue</a>'
 
         # Combine source link and report link with separator
