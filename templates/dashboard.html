@@ -199,6 +199,18 @@
     </span>
 </div>
 
+<!-- First digest hero card for new users -->
+{% if stats.digests_sent == 0 %}
+<div style="background: #FFF1E8; border-radius: 16px; padding: 36px 32px; margin-bottom: 24px; text-align: center; border: 2px solid #F4A77A;">
+    <div style="font-size: 28px; margin-bottom: 12px;">&#x1F4EC;</div>
+    <h2 style="font-size: 20px; font-weight: 700; color: #4A2C5E; margin-bottom: 8px;">Your inbox is connected. Want to see your first digest now?</h2>
+    <p style="font-size: 15px; color: #7C7C8A; margin-bottom: 24px;">We'll scan your inbox and send you a sample digest in a minute or two.</p>
+    <form action="{{ url_for('trigger_digest') }}" method="POST" style="display: inline;">
+        <button type="submit" class="btn" style="background: #4A2C5E; color: #fff; font-size: 16px; font-weight: 700; padding: 14px 40px; border-radius: 12px; border: none; cursor: pointer; box-shadow: 0 4px 16px rgba(74, 44, 94, 0.2);">Send My First Digest</button>
+    </form>
+</div>
+{% endif %}
+
 <!-- Stats grid -->
 <div class="stats-grid">
     <div class="stat-card">

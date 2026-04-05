@@ -866,6 +866,18 @@ def trigger_digest():
     """Manually trigger a digest in the background (avoids timeout)."""
     user_id = session['user_id']
 
+    # Rate limit: no more than one digest every 5 minutes
+    recent = db.get_user_digest_history(user_id, limit=1)
+    if recent:
+        last_sent = recent[0].get('sent_at')
+        if last_sent:
+            if isinstance(last_sent, str):
+                last_sent = datetime.fromisoformat(last_sent)
+            seconds_since = (datetime.now() - last_sent).total_seconds()
+            if seconds_since < 300:
+                flash('A digest was recently sent. Please wait a few minutes.', 'warning')
+                return redirect(url_for('dashboard'))
+
     def run_in_background(app_context, uid):
         with app_context:
             try:

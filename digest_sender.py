@@ -370,7 +370,7 @@ class DigestSender:
 
 <tr><td style="padding: 12px 20px 8px 20px;">
     <span style="font-size: 12px; font-weight: 600; color: {CORAL};">DailyNest</span>
-    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your Family Command Center</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
     <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
 </td></tr>
 
