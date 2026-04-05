@@ -132,41 +132,23 @@ https://dailynest.io/unsubscribe - Unsubscribe from these emails"""
 
 
 def _drip_4(greeting: str, emails_processed: int, events_found: int, action_items: int) -> dict:
-    highlights = []
-    if events_found > 0:
-        highlights.append(f"{events_found} events found and organized")
-    if action_items > 0:
-        highlights.append(f"{action_items} action items surfaced before you missed them")
-    if emails_processed > 0:
-        highlights.append(f"{emails_processed} emails scanned so you didn't have to")
-
-    if highlights:
-        highlights_text = "During your trial, DailyNest caught:\n" + "\n".join(f"- {h}" for h in highlights)
-    else:
-        highlights_text = "DailyNest has been scanning your inbox and organizing everything into one daily briefing."
-
     body = f"""{greeting}
 
-Your trial ends in 4 days.
+Quick tip: did you know you can add your co-parent, a grandparent, or a caregiver as a digest recipient? They'll get the same daily briefing you do. Everyone stays on the same page without anyone having to forward emails around.
 
-{highlights_text}
+You can add recipients in your settings:
+https://dailynest.io/settings
 
-Without DailyNest, these would have been buried in your inbox.
-
-If you want to keep your digest running, you can subscribe here:
-https://dailynest.io/billing
-
-No pressure. Just don't want you to lose something that's working.
+Also, if there's a sender DailyNest is missing (a coach who emails from a personal address, a class parent who organizes via Gmail), you can add them as a watched sender so nothing slips through.
 
 Alix
 
 --
 Alix at DailyNest
-https://dailynest.io/settings - Manage preferences
-https://dailynest.io/unsubscribe - Unsubscribe from these emails"""
+https://dailynest.io/settings - Manage preferences"""
 
     return {
-        'subject': 'Your trial ends in 4 days',
+        'subject': 'A tip most parents miss',
         'text_body': body,
         'html_body': _plain_html(body),
     }
@@ -175,24 +157,22 @@ https://dailynest.io/unsubscribe - Unsubscribe from these emails"""
 def _drip_5(greeting: str) -> dict:
     body = f"""{greeting}
 
-Tomorrow is the last day of your free trial. After that, your daily digest will stop arriving.
+One thing I hear from parents after a couple weeks: "I didn't realize how much I was carrying until I stopped carrying it."
 
-Your school emails won't.
+The permission slips, the schedule changes, the forms buried in email chains. DailyNest handles all of it so your brain doesn't have to.
 
-If you'd like to keep DailyNest:
-https://dailynest.io/billing
+If you know another parent who's drowning in school emails, you can share your referral link from any digest. They get a free month, and honestly, they'll thank you for it.
 
-Thanks for trying it out.
+Glad you're here.
 
 Alix
 
 --
 Alix at DailyNest
-https://dailynest.io/settings - Manage preferences
-https://dailynest.io/unsubscribe - Unsubscribe from these emails"""
+https://dailynest.io/settings - Manage preferences"""
 
     return {
-        'subject': 'Tomorrow is the last day of your trial',
+        'subject': 'The thing parents notice after 2 weeks',
         'text_body': body,
         'html_body': _plain_html(body),
     }
