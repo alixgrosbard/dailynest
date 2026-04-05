@@ -143,7 +143,19 @@ def format_datetime_filter(value):
 def index():
     """Landing page or redirect to dashboard if logged in."""
     if 'user_id' in session:
-        return redirect(url_for('dashboard'))
+        # Verify user actually exists before redirecting
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+            else:
+                # User in session doesn't exist in DB, clear stale session
+                session.clear()
+        except Exception:
+            session.clear()
     return render_template('landing.html')
 
 
@@ -296,7 +308,24 @@ def onboard_schedule():
             flash('Something went wrong saving your preferences. Please try again.', 'error')
             return redirect(url_for('onboard_schedule'))
 
-        flash('Setup complete! Your digest is scheduled.', 'success')
+        # Auto-send first digest immediately so user sees value right away
+        def send_first_digest(app_context, uid):
+            with app_context:
+                try:
+                    from main import run_digest_for_user
+                    run_digest_for_user(uid)
+                    print(f"[Onboarding] First digest sent for user {uid}")
+                except Exception as e:
+                    print(f"[Onboarding] First digest failed for user {uid}: {e}")
+
+        thread = threading.Thread(
+            target=send_first_digest,
+            args=(app.app_context(), user_id),
+            daemon=True
+        )
+        thread.start()
+
+        flash('Setup complete! Your first digest is being generated. Check your email in a minute or two.', 'success')
         return redirect(url_for('dashboard'))
 
     user = db.get_user(user_id)
@@ -1325,11 +1354,28 @@ def terms():
     return render_template('terms.html')
 
 
+@app.route('/faq')
+def faq():
+    """FAQ page."""
+    return render_template('faq.html')
+
+
+@app.route('/about')
+def about():
+    """About page."""
+    return render_template('about.html')
+
+
 @app.errorhandler(500)
 def internal_error(e):
-    """Branded 500 page."""
+    """Branded 500 page. Clears session to break redirect loops."""
     import traceback
     traceback.print_exc()
+    # Clear session to break any redirect loops caused by stale auth
+    try:
+        session.clear()
+    except Exception:
+        pass
     return render_template_string("""
 <!DOCTYPE html>
 <html>
@@ -1347,18 +1393,20 @@ def internal_error(e):
             min-height: 100vh;
             margin: 0;
         }
-        .container { text-align: center; padding: 40px; }
+        .container { text-align: center; padding: 40px; max-width: 400px; }
         h1 { font-size: 28px; font-weight: 800; color: #4A2C5E; margin-bottom: 8px; }
         p { font-size: 16px; color: #7C7C8A; margin: 12px 0 24px; }
-        a { display: inline-block; background: #4A2C5E; color: #fff;
+        .btn { display: inline-block; background: #4A2C5E; color: #fff;
             padding: 12px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+        .logout-link { display: block; margin-top: 16px; font-size: 14px; color: #7C7C8A; text-decoration: underline; }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>Something went wrong</h1>
-        <p>We hit an unexpected error. Try again or head back to the homepage.</p>
-        <a href="/">Go home</a>
+        <p>We hit an unexpected error. Your session has been reset. Click below to start fresh.</p>
+        <a href="/" class="btn">Go to homepage</a>
+        <a href="/auth/logout" class="logout-link">Log out and try again</a>
     </div>
 </body>
 </html>

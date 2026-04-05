@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block title %}FAQ - DailyNest{% endblock %}
+
+{% block full_width %}
+{% if not session.user_id %}
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4;">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <a href="/" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Back to home</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div style="padding: 40px 0; max-width: 640px; margin: 0 auto;">
+    <h1 style="margin-bottom: 24px;">Frequently Asked Questions</h1>
+
+    <div style="font-size: 15px; line-height: 1.7; color: #2B2B35;">
+
+    <h2 style="margin-top: 32px;">Who built DailyNest?</h2>
+    <p>DailyNest was built by a working parent who was tired of missing permission slips, picture days, and early dismissals buried in an overflowing inbox. The product was born from a real need: one parent's frustration turned into a tool that helps families stay on top of everything.</p>
+
+    <h2 style="margin-top: 32px;">Is my email safe?</h2>
+    <p>Yes. DailyNest scans your email to find kid-related messages, extracts the important details (dates, events, action items), and then discards the email content. We never store the body of your emails. Your OAuth tokens are encrypted at rest, and we only access the minimum data needed to generate your digest.</p>
+
+    <h2 style="margin-top: 32px;">What do you do with my data?</h2>
+    <p>We store your account information (name, email, digest preferences) and the extracted items from your emails (event titles, dates, action items). We do not store full email content. Email data is processed by AI to extract structured information, then the raw content is discarded. We never sell, share, or use your data for advertising.</p>
+
+    <h2 style="margin-top: 32px;">Can I disconnect DailyNest anytime?</h2>
+    <p>Yes. You can pause or delete your account from the Settings page at any time. You can also revoke DailyNest's access to your Google account directly from your <a href="https://myaccount.google.com/permissions" style="color: #4A2C5E;">Google Account settings</a>. When you revoke access, we can no longer read your email or add events to your calendar.</p>
+
+    <h2 style="margin-top: 32px;">Why do you need Gmail access?</h2>
+    <p>DailyNest needs to read your Gmail to find school newsletters, activity updates, medical appointments, and other kid-related emails. We need send access to deliver your daily digest to your inbox. We need Calendar access so you can add events with one click. These are the only things we use these permissions for.</p>
+
+    <h2 style="margin-top: 32px;">Does it work with Outlook or Yahoo?</h2>
+    <p>Currently DailyNest only works with Gmail (Google Workspace accounts included). We plan to add support for other email providers in the future.</p>
+
+    <h2 style="margin-top: 32px;">What if I have kids at different schools?</h2>
+    <p>DailyNest handles this automatically. Our AI detects your children's names, schools, and activities from your email content. Your digest is organized by child, so you can see each kid's events, to-dos, and schedule changes grouped together.</p>
+
+    <h2 style="margin-top: 32px;">Can my co-parent get the digest too?</h2>
+    <p>Yes. During setup (or anytime in Settings), you can add additional recipients. Your co-parent, a caregiver, or a grandparent can all receive the same daily digest. Everyone stays on the same page.</p>
+
+    <h2 style="margin-top: 32px;">What types of emails does it catch?</h2>
+    <p>DailyNest detects emails from schools, sports teams, dance studios, medical offices, tutoring services, camps, PTA/PTO organizations, and more. It recognizes platforms like ParentSquare, ClassDojo, Remind, Brightwheel, TeamSnap, and dozens of others. It also catches direct emails from teachers and activity providers.</p>
+
+    <h2 style="margin-top: 32px;">What if it misses an email or gets something wrong?</h2>
+    <p>Every item in your digest has a "View source email" link so you can verify the original. If something is wrong, each item also has a "Report issue" link. You can also add specific senders to watch from your Settings page to make sure nothing slips through.</p>
+
+    </div>
+</div>
+
+{% if not session.user_id %}
+<footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: #A0A0A8;">
+    <span style="font-weight: 700; color: #B0B0B8;">DailyNest</span>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="/" style="color: #A0A0A8; text-decoration: none;">Home</a>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="{{ url_for('privacy') }}" style="color: #A0A0A8; text-decoration: none;">Privacy</a>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="{{ url_for('terms') }}" style="color: #A0A0A8; text-decoration: none;">Terms</a>
+</footer>
+{% endif %}
+{% endblock %}

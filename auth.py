@@ -76,10 +76,19 @@ def onboarding_required(f):
             session['next'] = request.url
             return redirect(url_for('auth_login'))
 
-        db = Database()
-        user = db.get_user(session['user_id'])
-        if not user or not user.get('onboarding_complete'):
-            return redirect(url_for('onboard'))
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if not user:
+                # User in session but not in DB, clear stale session
+                session.clear()
+                return redirect(url_for('index'))
+            if not user.get('onboarding_complete'):
+                return redirect(url_for('onboard'))
+        except Exception:
+            # DB error, clear session to prevent loops
+            session.clear()
+            return redirect(url_for('index'))
 
         return f(*args, **kwargs)
     return decorated_function

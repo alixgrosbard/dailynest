@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}About - DailyNest{% endblock %}
+
+{% block full_width %}
+{% if not session.user_id %}
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4;">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <a href="/" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Back to home</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div style="padding: 40px 0; max-width: 640px; margin: 0 auto;">
+    <h1 style="margin-bottom: 24px;">About DailyNest</h1>
+
+    <div style="font-size: 15px; line-height: 1.7; color: #2B2B35;">
+
+    <p>DailyNest was built by a parent who kept missing things.</p>
+
+    <p>Not because they didn't care, but because the information was scattered across dozens of emails from schools, sports teams, dance studios, doctors, and other parents. A permission slip buried under 40 newsletters. An early dismissal mentioned in a thread from two weeks ago. Picture day, again.</p>
+
+    <p>The idea was simple: what if one tool could read all of that, pull out the things that actually matter, and send you one clean email every day? No app to check. No dashboard to log into. Just the stuff you need to know, delivered to your inbox.</p>
+
+    <p>That's DailyNest. It connects to your Gmail, uses AI to identify emails about your kids (schools, activities, appointments, social events), and sends you a daily briefing organized by child with events, to-dos, and one-click calendar adds.</p>
+
+    <h2 style="margin-top: 32px;">Who it's for</h2>
+
+    <p>DailyNest is for busy parents who are doing their best but drowning in email. The working mom who checks her phone between meetings and can't remember if soccer practice moved to Thursday. The dad who gets the school newsletter but never reads past the first paragraph. The co-parent who needs to stay in the loop but doesn't get the emails directly.</p>
+
+    <h2 style="margin-top: 32px;">What we believe</h2>
+
+    <p>Your email is private. We scan it to find what matters, extract the details, and delete the content. We never store your emails, never share your data, and never sell anything to anyone. You can disconnect DailyNest at any time from your Google Account settings. Read our <a href="/privacy" style="color: #4A2C5E;">Privacy Policy</a> for the full details.</p>
+
+    <h2 style="margin-top: 32px;">Get in touch</h2>
+
+    <p>Questions, feedback, or just want to say hi: <a href="mailto:support@dailynest.io" style="color: #4A2C5E;">support@dailynest.io</a></p>
+
+    </div>
+</div>
+
+{% if not session.user_id %}
+<footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: #A0A0A8;">
+    <span style="font-weight: 700; color: #B0B0B8;">DailyNest</span>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="/" style="color: #A0A0A8; text-decoration: none;">Home</a>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="{{ url_for('privacy') }}" style="color: #A0A0A8; text-decoration: none;">Privacy</a>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="{{ url_for('terms') }}" style="color: #A0A0A8; text-decoration: none;">Terms</a>
+</footer>
+{% endif %}
+{% endblock %}
