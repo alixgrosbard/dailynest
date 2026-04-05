@@ -135,21 +135,45 @@ def format_timezone_filter(value):
 
 @app.template_filter('format_datetime')
 def format_datetime_filter(value):
-    """Convert '2026-03-29 18:55:16' to 'March 29, 2026 at 6:55 PM'."""
+    """Convert UTC timestamp to user's timezone and format nicely."""
     if not value:
         return value
     val = str(value)
+    dt = None
     for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%dT%H:%M:%S'):
         try:
             dt = datetime.strptime(val, fmt)
-            hour = dt.hour % 12
-            if hour == 0:
-                hour = 12
-            period = 'AM' if dt.hour < 12 else 'PM'
-            return f"{dt.strftime('%B')} {dt.day}, {dt.year} at {hour}:{dt.minute:02d} {period}"
+            break
         except ValueError:
             continue
-    return val
+    if not dt:
+        return val
+
+    # Convert from UTC to user's timezone
+    try:
+        import pytz
+        utc = pytz.utc
+        user_tz_str = session.get('timezone') or 'America/New_York'
+        # Also try to get from user record if available
+        if 'user_id' in session:
+            try:
+                db = Database()
+                user = db.get_user(session['user_id'])
+                if user and user.get('timezone'):
+                    user_tz_str = user['timezone']
+            except Exception:
+                pass
+        user_tz = pytz.timezone(user_tz_str)
+        dt_utc = utc.localize(dt)
+        dt_local = dt_utc.astimezone(user_tz)
+    except Exception:
+        dt_local = dt
+
+    hour = dt_local.hour % 12
+    if hour == 0:
+        hour = 12
+    period = 'AM' if dt_local.hour < 12 else 'PM'
+    return f"{dt_local.strftime('%B')} {dt_local.day}, {dt_local.year} at {hour}:{dt_local.minute:02d} {period}"
 
 
 # ============ AUTHENTICATION ROUTES ============
