@@ -77,6 +77,8 @@ def _start_scheduler():
         # Another worker already has the lock
         print("[Scheduler] Scheduler already running in another worker")
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         print(f"[Scheduler] Failed to start: {e}")
 
 _start_scheduler()
