@@ -34,6 +34,7 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str) -> str
         subscription_data={
             'trial_period_days': 14,
         },
+        allow_promotion_codes=True,
         client_reference_id=str(user_id),
         customer_email=user_email,
         success_url=f'{base_url}billing/success?session_id={{CHECKOUT_SESSION_ID}}',
