@@ -43,6 +43,7 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
 # Allow OAuth over http behind proxy
 os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 
 # Start the multi-user digest scheduler in the background
 def _start_scheduler():
@@ -216,7 +217,7 @@ def auth_callback():
         traceback.print_exc()
         error_msg = str(e) if str(e) else type(e).__name__
         app.logger.error(f'OAuth callback failed: {error_msg}')
-        flash(f'Login failed: {error_msg}', 'error')
+        flash('Login failed. Please try again.', 'error')
         return redirect(url_for('auth_login'))
 
 
