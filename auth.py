@@ -141,7 +141,6 @@ def get_authorization_url() -> tuple:
 
     auth_params = {
         'access_type': 'offline',
-        'include_granted_scopes': 'true',
         'state': state,
     }
     if not has_authed_before:
@@ -175,8 +174,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
 
     flow = create_oauth_flow()
 
-    # Exchange authorization code for tokens using the code directly,
-    # avoiding any http/https scheme issues with request.url behind a proxy
+    # Exchange authorization code for tokens
     flow.fetch_token(code=code)
     credentials = flow.credentials
 

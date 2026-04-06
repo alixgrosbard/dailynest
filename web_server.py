@@ -1384,6 +1384,12 @@ def health():
     return checks, status_code
 
 
+@app.route('/debug/last-error')
+def debug_last_error():
+    """Show the last server error for debugging. No auth required temporarily."""
+    return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
+
+
 @app.route('/admin/reset-account', methods=['POST'])
 @login_required
 def admin_reset_account():
