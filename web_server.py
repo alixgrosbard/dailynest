@@ -152,24 +152,22 @@ def format_datetime_filter(value):
         return val
 
     # Convert from UTC to user's timezone
+    dt_local = dt
     try:
         import pytz
-        utc = pytz.utc
-        user_tz_str = session.get('timezone') or 'America/New_York'
-        # Also try to get from user record if available
+        user_tz_str = 'America/New_York'
         if 'user_id' in session:
             try:
                 db = Database()
-                user = db.get_user(session['user_id'])
-                if user and user.get('timezone'):
-                    user_tz_str = user['timezone']
+                u = db.get_user(session['user_id'])
+                if u and u.get('timezone'):
+                    user_tz_str = u['timezone']
             except Exception:
                 pass
         user_tz = pytz.timezone(user_tz_str)
-        dt_utc = utc.localize(dt)
-        dt_local = dt_utc.astimezone(user_tz)
+        dt_local = pytz.utc.localize(dt).astimezone(user_tz)
     except Exception:
-        dt_local = dt
+        pass
 
     hour = dt_local.hour % 12
     if hour == 0:
@@ -532,28 +530,24 @@ def dashboard():
     }
 
     # Fetch the most recent scan results for "What We Scanned" transparency
-    latest_scan = db.get_latest_scan_results(user_id)
     scan_senders = []
-    if latest_scan and latest_scan.get('results'):
-        results = latest_scan['results']
-        # Extract sender names from the scan results categories
-        seen = set()
-        if isinstance(results, dict):
-            for category_data in results.values():
-                if isinstance(category_data, list):
-                    for item in category_data:
-                        sender = item.get('sender') or item.get('from') or item.get('sender_name')
-                        if sender and sender not in seen:
-                            seen.add(sender)
-                            scan_senders.append(sender)
-                elif isinstance(category_data, dict):
-                    for item_list in category_data.values():
-                        if isinstance(item_list, list):
-                            for item in item_list:
-                                sender = item.get('sender') or item.get('from') or item.get('sender_name')
-                                if sender and sender not in seen:
-                                    seen.add(sender)
-                                    scan_senders.append(sender)
+    try:
+        latest_scan = db.get_latest_scan_results(user_id)
+        if latest_scan and latest_scan.get('results'):
+            results = latest_scan['results']
+            seen = set()
+            if isinstance(results, dict):
+                # Handle categories list format: {categories: [{name, count, senders}]}
+                categories = results.get('categories', [])
+                if isinstance(categories, list):
+                    for cat in categories:
+                        if isinstance(cat, dict):
+                            for s in cat.get('senders', []):
+                                if s and s not in seen:
+                                    seen.add(s)
+                                    scan_senders.append(s)
+    except Exception as e:
+        print(f"[Dashboard] Error loading scan results: {e}")
 
     return render_template('dashboard.html',
                           user=user,
