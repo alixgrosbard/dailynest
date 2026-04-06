@@ -375,8 +375,17 @@ def onboard_schedule():
         )
         thread.start()
 
-        flash('Setup complete! Your first digest is being generated. Check your email in a minute or two.', 'success')
-        return redirect(url_for('dashboard'))
+        # Redirect to Stripe checkout to collect payment info (14-day free trial)
+        try:
+            from billing import create_checkout_session
+            user = db.get_user(user_id)
+            checkout_url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
+            flash('Almost done! Enter your payment info to start your 14-day free trial. You won\'t be charged until day 15.', 'success')
+            return redirect(checkout_url)
+        except Exception as e:
+            print(f"[Onboarding] Stripe checkout failed, skipping to dashboard: {e}")
+            flash('Setup complete! Your first digest is being generated.', 'success')
+            return redirect(url_for('dashboard'))
 
     user = db.get_user(user_id)
     return render_template('onboard/schedule.html', user=user)
@@ -874,8 +883,23 @@ def billing_checkout():
 @app.route('/billing/success')
 @onboarding_required
 def billing_success():
-    """Handle successful checkout return."""
-    flash('Subscription activated! Thank you for subscribing to DailyNest.', 'success')
+    """Handle successful checkout return. Trigger first digest."""
+    user_id = session['user_id']
+
+    # Send first digest in background
+    def send_first(app_context, uid):
+        with app_context:
+            try:
+                from main import run_digest_for_user
+                run_digest_for_user(uid)
+                print(f"[Billing] First digest sent for user {uid}")
+            except Exception as e:
+                print(f"[Billing] First digest failed: {e}")
+
+    thread = threading.Thread(target=send_first, args=(app.app_context(), user_id), daemon=True)
+    thread.start()
+
+    flash('You\'re all set! Your first digest is on its way. Check your email in a minute or two.', 'success')
     return redirect(url_for('dashboard'))
 
 
