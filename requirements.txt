@@ -31,6 +31,9 @@ html2text==2024.2.26
 # Environment variables (optional, for production)
 python-dotenv==1.0.0
 
+# HTTP requests (for direct OAuth token exchange)
+requests>=2.31.0
+
 # Token encryption (for multi-user OAuth tokens)
 cryptography==42.0.0
 

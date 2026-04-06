@@ -908,6 +908,7 @@ def billing_webhook():
 def trigger_digest():
     """Manually trigger a digest in the background (avoids timeout)."""
     user_id = session['user_id']
+    db = Database()
 
     # Rate limit: no more than one digest every 5 minutes
     recent = db.get_user_digest_history(user_id, limit=1)
