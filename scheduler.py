@@ -49,12 +49,21 @@ class MultiUserScheduler:
         users = self.db.get_active_users()
         scheduled_count = 0
 
+        print(f"[Scheduler] Found {len(users)} active users")
         for user in users:
-            if user.get('onboarding_complete'):
-                self.schedule_user_digest(user)
-                scheduled_count += 1
+            onboarded = user.get('onboarding_complete')
+            print(f"[Scheduler] User {user.get('email')}: onboarding_complete={onboarded}, digest_time={user.get('digest_time')}")
+            if onboarded:
+                try:
+                    self.schedule_user_digest(user)
+                    scheduled_count += 1
+                    print(f"[Scheduler] Scheduled digest for {user.get('email')}")
+                except Exception as e:
+                    print(f"[Scheduler] FAILED to schedule for {user.get('email')}: {e}")
+                    import traceback
+                    traceback.print_exc()
 
-        print(f"Scheduled digests for {scheduled_count} users")
+        print(f"[Scheduler] Scheduled digests for {scheduled_count} users")
 
     def schedule_user_digest(self, user: dict):
         """Schedule a digest job for a specific user."""
@@ -62,7 +71,7 @@ class MultiUserScheduler:
         digest_time = user.get('digest_time', '19:00')
         timezone_str = user.get('timezone', 'America/New_York')
         digest_frequency = user.get('digest_frequency', 'daily')
-        digest_days = user.get('digest_days', 'weekdays')
+        digest_days = user.get('digest_days', 'everyday')
 
         try:
             tz = pytz.timezone(timezone_str)

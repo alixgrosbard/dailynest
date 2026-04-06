@@ -57,6 +57,8 @@ def _start_scheduler():
         from scheduler import MultiUserScheduler
         scheduler = MultiUserScheduler()
         scheduler.start()
+        # Store reference globally so debug endpoint can inspect it
+        app._scheduler = scheduler
         print("[Scheduler] Multi-user digest scheduler started")
 
         # Add drip email processing to the scheduler (check every 15 minutes)
@@ -1421,18 +1423,23 @@ def debug_scheduler():
     except Exception as e:
         info['error'] = str(e)
 
-    # Scheduler jobs
+    # Scheduler jobs from the actual running scheduler
     try:
-        from scheduler import get_scheduler
-        sched = get_scheduler()
-        jobs = sched.scheduler.get_jobs()
-        info['scheduled_jobs'] = len(jobs)
-        info['jobs'] = [{'id': j.id, 'name': j.name, 'next_run': str(j.next_run_time)} for j in jobs]
+        sched = getattr(app, '_scheduler', None)
+        if sched:
+            jobs = sched.scheduler.get_jobs()
+            info['scheduled_jobs'] = len(jobs)
+            info['jobs'] = [{'id': j.id, 'name': j.name, 'next_run': str(j.next_run_time)} for j in jobs]
+            info['scheduler_running'] = sched._running
+        else:
+            info['scheduled_jobs'] = 0
+            info['jobs'] = []
+            info['scheduler_running'] = False
+            info['scheduler_note'] = 'No scheduler reference found on app. Lock may have failed.'
     except Exception as e:
         info['scheduler_error'] = str(e)
 
-    # Last scheduler startup log
-    info['scheduler_started'] = getattr(_start_scheduler, '_lock_fd', None) is not None
+    info['scheduler_lock'] = getattr(_start_scheduler, '_lock_fd', None) is not None
 
     return info
 
