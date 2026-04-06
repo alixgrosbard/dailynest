@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DailyNest - V3 Option 2: Sky Blue + Lavender + Peach</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Plus Jakarta Sans', sans-serif; color: #1E293B; background: #FEFEFE; }
+    .label { position: fixed; top: 0; left: 0; right: 0; background: #3B82F6; color: #fff; padding: 12px 20px; font-size: 13px; font-weight: 700; z-index: 100; text-align: center; }
+    .label span { color: rgba(255,255,255,0.7); font-weight: 400; margin-left: 12px; }
+
+    nav { display: flex; justify-content: space-between; align-items: center; padding: 16px 48px; margin-top: 44px; background: #fff; }
+    .nav-logo { font-size: 24px; font-weight: 800; color: #3B82F6; letter-spacing: -0.5px; }
+    .nav-logo span { color: #F59E0B; }
+    .nav-links { display: flex; align-items: center; gap: 24px; }
+    .nav-links a { font-size: 14px; font-weight: 500; color: #94A3B8; text-decoration: none; }
+    .nav-cta { font-size: 14px; font-weight: 700; color: #fff; background: #3B82F6; padding: 10px 22px; border-radius: 10px; text-decoration: none; }
+
+    .hero { padding: 80px 48px 60px; text-align: center; background: linear-gradient(135deg, #EEF2FF 0%, #FDF2F8 50%, #FEF3C7 100%); border-bottom: 1px solid #E2E8F0; }
+    .hero-pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #6366F1; background: #fff; border: 1px solid #E0E7FF; padding: 7px 16px; border-radius: 100px; margin-bottom: 28px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    .hero h1 { font-size: 58px; font-weight: 800; line-height: 1.08; color: #1E293B; max-width: 700px; margin: 0 auto 20px; letter-spacing: -2px; }
+    .hero h1 .blue { color: #3B82F6; }
+    .hero h1 .warm { color: #F59E0B; }
+    .hero p { font-size: 18px; line-height: 1.7; color: #64748B; max-width: 500px; margin: 0 auto 36px; font-weight: 500; }
+    .hero-actions { display: flex; gap: 12px; justify-content: center; }
+    .hero-cta { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: #fff; background: #3B82F6; padding: 16px 32px; border-radius: 12px; text-decoration: none; box-shadow: 0 4px 14px rgba(59, 130, 246, 0.3); }
+    .hero-cta-ghost { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; color: #64748B; padding: 16px 24px; text-decoration: none; }
+    .hero-sub { font-size: 13px; color: #94A3B8; margin-top: 16px; font-weight: 500; }
+
+    .section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
+    .section h2 { font-size: 38px; font-weight: 800; text-align: center; margin-bottom: 48px; color: #1E293B; letter-spacing: -1px; }
+    .cards { display: flex; gap: 16px; }
+    .card { flex: 1; padding: 28px; border-radius: 18px; border: 1px solid #F1F5F9; background: #fff; transition: box-shadow 0.2s; }
+    .card:hover { box-shadow: 0 8px 24px rgba(0,0,0,0.04); }
+    .card-top { height: 4px; border-radius: 2px; margin-bottom: 20px; }
+    .card-top.blue { background: #3B82F6; }
+    .card-top.purple { background: #8B5CF6; }
+    .card-top.amber { background: #F59E0B; }
+    .card h3 { font-size: 17px; font-weight: 700; margin-bottom: 8px; color: #1E293B; }
+    .card p { font-size: 14px; line-height: 1.65; color: #64748B; font-weight: 500; }
+
+    .social { padding: 60px 48px; background: #F8FAFC; text-align: center; }
+    .social h3 { font-size: 14px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #94A3B8; margin-bottom: 24px; }
+    .social-cards { display: flex; gap: 16px; max-width: 800px; margin: 0 auto; }
+    .social-card { flex: 1; background: #fff; border: 1px solid #F1F5F9; border-radius: 14px; padding: 20px; text-align: left; }
+    .social-card .emoji { font-size: 20px; margin-bottom: 10px; }
+    .social-card .text { font-size: 15px; line-height: 1.5; color: #334155; font-weight: 500; margin-bottom: 8px; }
+    .social-card .author { font-size: 12px; color: #94A3B8; font-weight: 600; }
+
+    .pricing { padding: 80px 48px; text-align: center; }
+    .pricing h2 { font-size: 38px; font-weight: 800; color: #1E293B; margin-bottom: 32px; letter-spacing: -1px; }
+    .price-card { max-width: 400px; margin: 0 auto; background: linear-gradient(135deg, #EEF2FF, #FDF2F8); border: 2px solid #3B82F6; border-radius: 20px; padding: 36px; }
+    .price-badge { display: inline-block; background: #3B82F6; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; padding: 5px 14px; border-radius: 6px; margin-bottom: 16px; }
+    .price-amount { font-size: 52px; font-weight: 800; color: #1E293B; letter-spacing: -2px; }
+    .price-amount span { font-size: 18px; color: #94A3B8; font-weight: 500; letter-spacing: 0; }
+    .price-period { font-size: 14px; color: #64748B; margin-bottom: 24px; }
+    .price-features { text-align: left; font-size: 15px; line-height: 2; color: #64748B; font-weight: 500; margin-bottom: 24px; }
+    .price-features .check { color: #3B82F6; margin-right: 6px; }
+    .price-cta { display: block; font-size: 16px; font-weight: 700; color: #fff; background: #3B82F6; padding: 16px; border-radius: 12px; text-decoration: none; }
+    .price-terms { font-size: 13px; color: #94A3B8; margin-top: 16px; font-weight: 500; }
+
+    .cta-section { padding: 80px 48px; background: linear-gradient(135deg, #3B82F6, #6366F1); text-align: center; }
+    .cta-section h2 { font-size: 38px; font-weight: 800; color: #fff; margin-bottom: 12px; letter-spacing: -1px; }
+    .cta-section p { font-size: 16px; color: rgba(255,255,255,0.7); margin-bottom: 32px; }
+    .cta-section a { display: inline-block; font-size: 16px; font-weight: 700; color: #3B82F6; background: #fff; padding: 16px 40px; border-radius: 12px; text-decoration: none; }
+
+    footer { padding: 32px 48px; display: flex; justify-content: space-between; align-items: center; }
+    footer .brand { font-size: 20px; font-weight: 800; color: #3B82F6; }
+    footer .brand span { color: #F59E0B; }
+    footer .links { font-size: 13px; color: #94A3B8; }
+    footer .links a { color: #94A3B8; text-decoration: none; margin-left: 16px; }
+</style>
+</head>
+<body>
+<div class="label">V3 Option 2: Sky Blue + Amber + Pastel Gradient <span>Plus Jakarta Sans. Bright, modern, playful. Google-style multicolor energy.</span></div>
+
+<nav>
+    <div class="nav-logo">Daily<span>Nest</span></div>
+    <div class="nav-links">
+        <a href="#">About</a>
+        <a href="#">FAQ</a>
+        <a href="#">Blog</a>
+        <a href="#" class="nav-cta">Get Started</a>
+    </div>
+</nav>
+
+<section class="hero">
+    <div class="hero-pill">&#x2728; Built by a parent, for parents</div>
+    <h1>One email.<br>Zero missed <span class="warm">moments.</span></h1>
+    <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
+    <div class="hero-actions">
+        <a href="#" class="hero-cta">Start free trial &#x2192;</a>
+        <a href="#" class="hero-cta-ghost">See a sample &rarr;</a>
+    </div>
+    <div class="hero-sub">14-day trial. Credit card required, not charged until day 15.</div>
+</section>
+
+<section class="section">
+    <h2>How it actually works</h2>
+    <div class="cards">
+        <div class="card">
+            <div class="card-top blue"></div>
+            <h3>Connect Gmail</h3>
+            <p>One click. We only scan school and activity emails. Your personal inbox stays completely private.</p>
+        </div>
+        <div class="card">
+            <div class="card-top purple"></div>
+            <h3>AI reads everything</h3>
+            <p>Deadlines, forms, schedule changes, things to buy. Sorted by child, ranked by what matters most.</p>
+        </div>
+        <div class="card">
+            <div class="card-top amber"></div>
+            <h3>One daily email</h3>
+            <p>Every morning at the time you choose. Events, to-dos, and one-tap calendar adds. 90 seconds and done.</p>
+        </div>
+    </div>
+</section>
+
+<section class="social">
+    <h3>What parents are saying</h3>
+    <div class="social-cards">
+        <div class="social-card">
+            <div class="emoji">&#x1F64F;</div>
+            <div class="text">"I stopped missing school deadlines. This caught a permission slip I never would have seen."</div>
+            <div class="author">A.M., Westchester</div>
+        </div>
+        <div class="social-card">
+            <div class="emoji">&#x1F389;</div>
+            <div class="text">"Picture day, spirit week, early dismissal. I actually know what's happening now."</div>
+            <div class="author">R.K., Bethesda</div>
+        </div>
+        <div class="social-card">
+            <div class="emoji">&#x2615;</div>
+            <div class="text">"One digest every morning. Total peace of mind. I tell every parent I know."</div>
+            <div class="author">P.S., Pasadena</div>
+        </div>
+    </div>
+</section>
+
+<section class="pricing">
+    <h2>Never miss another thing.</h2>
+    <div class="price-card">
+        <div class="price-badge">Founding Family Rate</div>
+        <div class="price-amount">$149 <span>/year</span></div>
+        <div class="price-period">$12.42/month, locked in for life</div>
+        <div class="price-features">
+            <span class="check">&#x2713;</span> Daily email digest<br>
+            <span class="check">&#x2713;</span> AI email scanning<br>
+            <span class="check">&#x2713;</span> One-click calendar sync<br>
+            <span class="check">&#x2713;</span> Share with co-parent or caregiver<br>
+            <span class="check">&#x2713;</span> Twice-daily digest option<br>
+            <span class="check">&#x2713;</span> Priority support
+        </div>
+        <a href="#" class="price-cta">Start your 14-day free trial</a>
+        <div class="price-terms">Credit card required. Not charged until day 15. Cancel anytime.</div>
+    </div>
+</section>
+
+<section class="cta-section">
+    <h2>Stop drowning in kid emails.</h2>
+    <p>Your first digest arrives tomorrow morning.</p>
+    <a href="#">Get started</a>
+</section>
+
+<footer>
+    <div class="brand">Daily<span>Nest</span></div>
+    <div class="links">
+        <a href="#">About</a>
+        <a href="#">FAQ</a>
+        <a href="#">Blog</a>
+        <a href="#">Privacy</a>
+        <a href="#">Terms</a>
+        <a href="#">hi@dailynest.io</a>
+    </div>
+</footer>
+</body>
+</html>
