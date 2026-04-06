@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DailyNest - V2 Option 1</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; color: #1E293B; background: #FFFFFE; }
+    .label { position: fixed; top: 0; left: 0; right: 0; background: #1E293B; color: #FFD166; padding: 12px 20px; font-size: 13px; font-weight: 600; z-index: 100; text-align: center; letter-spacing: 0.5px; }
+    .label span { color: #94A3B8; font-weight: 400; margin-left: 12px; }
+
+    nav { display: flex; justify-content: space-between; align-items: center; padding: 20px 48px; margin-top: 44px; }
+    .nav-logo { font-family: 'DM Serif Display', serif; font-size: 24px; color: #1E293B; }
+    .nav-logo span { color: #FFD166; }
+    .nav-links { display: flex; align-items: center; gap: 28px; }
+    .nav-links a { font-size: 14px; font-weight: 500; color: #64748B; text-decoration: none; }
+    .nav-cta { font-size: 14px; font-weight: 600; color: #1E293B; background: #FFD166; padding: 10px 24px; border-radius: 100px; text-decoration: none; }
+
+    .hero { padding: 80px 48px 60px; text-align: center; }
+    .hero-eyebrow { font-size: 13px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: #FFD166; margin-bottom: 20px; }
+    .hero h1 { font-family: 'DM Serif Display', serif; font-size: 60px; font-weight: 400; line-height: 1.1; color: #1E293B; max-width: 700px; margin: 0 auto 24px; }
+    .hero h1 .accent { color: #FFD166; font-style: italic; }
+    .hero p { font-size: 18px; line-height: 1.7; color: #64748B; max-width: 520px; margin: 0 auto 40px; }
+    .hero-cta { display: inline-block; font-size: 16px; font-weight: 600; color: #1E293B; background: #FFD166; padding: 16px 40px; border-radius: 100px; text-decoration: none; transition: transform 0.15s; }
+    .hero-cta:hover { transform: translateY(-2px); }
+    .hero-sub { font-size: 13px; color: #94A3B8; margin-top: 16px; }
+    .hero-trust { display: flex; gap: 32px; justify-content: center; margin-top: 48px; }
+    .hero-trust div { font-size: 13px; color: #94A3B8; }
+    .hero-trust strong { color: #1E293B; font-weight: 600; display: block; font-size: 24px; margin-bottom: 2px; }
+
+    .divider { height: 1px; background: #F1F5F9; max-width: 800px; margin: 0 auto; }
+
+    .section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
+    .section-label { font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #FFD166; text-align: center; margin-bottom: 12px; }
+    .section h2 { font-family: 'DM Serif Display', serif; font-size: 40px; text-align: center; margin-bottom: 48px; color: #1E293B; }
+    .cards { display: flex; gap: 24px; }
+    .card { flex: 1; padding: 32px; border-radius: 16px; background: #F8FAFC; border: 1px solid #F1F5F9; }
+    .card-num { font-family: 'DM Serif Display', serif; font-size: 32px; color: #FFD166; margin-bottom: 12px; }
+    .card h3 { font-size: 17px; font-weight: 700; margin-bottom: 8px; color: #1E293B; }
+    .card p { font-size: 14px; line-height: 1.65; color: #64748B; }
+
+    .quote { padding: 60px 48px; text-align: center; background: #F8FAFC; }
+    .quote blockquote { font-family: 'DM Serif Display', serif; font-size: 28px; font-style: italic; color: #1E293B; max-width: 600px; margin: 0 auto 16px; line-height: 1.4; }
+    .quote cite { font-family: 'Inter', sans-serif; font-size: 14px; color: #94A3B8; font-style: normal; }
+
+    .pricing { padding: 80px 48px; text-align: center; }
+    .pricing h2 { font-family: 'DM Serif Display', serif; font-size: 40px; color: #1E293B; margin-bottom: 32px; }
+    .price-card { max-width: 420px; margin: 0 auto; border: 2px solid #1E293B; border-radius: 20px; padding: 40px; text-align: center; position: relative; }
+    .price-badge { position: absolute; top: -14px; left: 50%; transform: translateX(-50%); background: #FFD166; color: #1E293B; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; padding: 5px 16px; border-radius: 100px; }
+    .price-amount { font-family: 'DM Serif Display', serif; font-size: 56px; color: #1E293B; margin: 16px 0 4px; }
+    .price-period { font-size: 15px; color: #94A3B8; margin-bottom: 24px; }
+    .price-features { text-align: left; font-size: 15px; line-height: 2; color: #64748B; margin-bottom: 28px; }
+    .price-cta { display: block; font-size: 16px; font-weight: 600; color: #1E293B; background: #FFD166; padding: 16px; border-radius: 100px; text-decoration: none; }
+
+    .cta-section { padding: 80px 48px; background: #1E293B; text-align: center; }
+    .cta-section h2 { font-family: 'DM Serif Display', serif; font-size: 40px; color: #fff; margin-bottom: 12px; }
+    .cta-section p { font-size: 16px; color: #94A3B8; margin-bottom: 32px; }
+    .cta-section a { display: inline-block; font-size: 16px; font-weight: 600; color: #1E293B; background: #FFD166; padding: 16px 40px; border-radius: 100px; text-decoration: none; }
+
+    footer { padding: 32px 48px; background: #1E293B; border-top: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; }
+    footer .brand { font-family: 'DM Serif Display', serif; font-size: 18px; color: #FFD166; }
+    footer .links { font-size: 12px; color: #64748B; }
+    footer .links a { color: #64748B; text-decoration: none; margin-left: 16px; }
+</style>
+</head>
+<body>
+<div class="label">Option 1: Sophisticated Serif + Sunflower Yellow <span>DM Serif Display + Inter. Navy + yellow. Editorial warmth meets parenting playfulness.</span></div>
+
+<nav>
+    <div class="nav-logo">Daily<span>Nest</span></div>
+    <div class="nav-links">
+        <a href="#">About</a>
+        <a href="#">FAQ</a>
+        <a href="#">Blog</a>
+        <a href="#" class="nav-cta">Get Started</a>
+    </div>
+</nav>
+
+<section class="hero">
+    <div class="hero-eyebrow">For parents who refuse to miss things</div>
+    <h1>One email. Zero missed <span class="accent">moments.</span></h1>
+    <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
+    <a href="#" class="hero-cta">Start your 14-day free trial</a>
+    <div class="hero-sub">Credit card required. Not charged until day 15.</div>
+    <div class="hero-trust">
+        <div><strong>47</strong>avg school emails/week</div>
+        <div><strong>90s</strong>to read your digest</div>
+        <div><strong>0</strong>missed permission slips</div>
+    </div>
+</section>
+
+<div class="divider"></div>
+
+<section class="quote">
+    <blockquote>"Three kids, four school newsletters, and somehow I still forgot picture day. Then I found this."</blockquote>
+    <cite>Sound familiar?</cite>
+</section>
+
+<section class="section">
+    <div class="section-label">How it works</div>
+    <h2>Simple as checking your email</h2>
+    <div class="cards">
+        <div class="card">
+            <div class="card-num">1</div>
+            <h3>Connect Gmail</h3>
+            <p>One click. We only look at school and activity emails. Your work inbox, banking, and personal messages are ignored.</p>
+        </div>
+        <div class="card">
+            <div class="card-num">2</div>
+            <h3>AI reads everything</h3>
+            <p>Deadlines, forms to sign, schedule changes, supplies to buy. We pull it all out and organize it by child.</p>
+        </div>
+        <div class="card">
+            <div class="card-num">3</div>
+            <h3>One daily email</h3>
+            <p>Every morning at the time you choose. Events, to-dos, and one-click calendar adds. Read it in 90 seconds.</p>
+        </div>
+    </div>
+</section>
+
+<section class="pricing">
+    <h2>Never miss another thing.</h2>
+    <div class="price-card">
+        <div class="price-badge">Founding Family Rate</div>
+        <div class="price-amount">$149</div>
+        <div class="price-period">per year (just $12.42/month, locked in for life)</div>
+        <div class="price-features">
+            Daily email digest<br>
+            AI email scanning<br>
+            One-click calendar sync<br>
+            Add co-parent, caregiver, grandparent<br>
+            Twice-daily digest option<br>
+            Priority support
+        </div>
+        <a href="#" class="price-cta">Start your 14-day free trial</a>
+    </div>
+</section>
+
+<section class="cta-section">
+    <h2>Stop drowning in kid emails.</h2>
+    <p>Start your 14-day free trial today.</p>
+    <a href="#">Get started</a>
+</section>
+
+<footer>
+    <div class="brand">DailyNest</div>
+    <div class="links">
+        <a href="#">About</a>
+        <a href="#">FAQ</a>
+        <a href="#">Blog</a>
+        <a href="#">Privacy</a>
+        <a href="#">Terms</a>
+    </div>
+</footer>
+</body>
+</html>
