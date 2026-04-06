@@ -172,11 +172,41 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if not expected_state or not callback_state or callback_state != expected_state:
         raise ValueError("Session expired. Please try logging in again.")
 
-    flow = create_oauth_flow()
+    # Exchange authorization code for tokens directly via HTTP
+    # (bypasses oauthlib's scope validation which crashes on scope mismatches)
+    import requests as http_requests
+    client_config = get_google_client_config()
+    web_config = client_config.get('web', client_config.get('installed', {}))
 
-    # Exchange authorization code for tokens
-    flow.fetch_token(code=code)
-    credentials = flow.credentials
+    token_response = http_requests.post('https://oauth2.googleapis.com/token', data={
+        'code': code,
+        'client_id': web_config['client_id'],
+        'client_secret': web_config['client_secret'],
+        'redirect_uri': os.environ.get('OAUTH_REDIRECT_URI', 'http://localhost:5050/auth/callback'),
+        'grant_type': 'authorization_code',
+    })
+
+    if token_response.status_code != 200:
+        raise ValueError(f"Token exchange failed: {token_response.text}")
+
+    token_data = token_response.json()
+    access_token = token_data.get('access_token')
+    refresh_token = token_data.get('refresh_token')
+    expires_in = token_data.get('expires_in', 3600)
+
+    if not access_token:
+        raise ValueError("No access token received from Google.")
+
+    from datetime import timedelta as _td
+    credentials = Credentials(
+        token=access_token,
+        refresh_token=refresh_token,
+        token_uri='https://oauth2.googleapis.com/token',
+        client_id=web_config['client_id'],
+        client_secret=web_config['client_secret'],
+        scopes=SCOPES,
+        expiry=datetime.utcnow() + _td(seconds=expires_in),
+    )
 
     # Get user info from Google
     user_info_service = build('oauth2', 'v2', credentials=credentials)
