@@ -1391,6 +1391,41 @@ def debug_last_error():
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
+@app.route('/debug/check')
+def debug_check():
+    """Check if key dependencies are available."""
+    checks = {}
+    try:
+        import requests
+        checks['requests'] = requests.__version__
+    except ImportError:
+        checks['requests'] = 'NOT INSTALLED'
+    try:
+        import oauthlib
+        checks['oauthlib'] = oauthlib.__version__
+    except Exception:
+        checks['oauthlib'] = 'unknown'
+    try:
+        import google_auth_oauthlib
+        checks['google_auth_oauthlib'] = getattr(google_auth_oauthlib, '__version__', 'installed')
+    except Exception:
+        checks['google_auth_oauthlib'] = 'unknown'
+    # Check auth.py token exchange method
+    try:
+        from auth import handle_oauth_callback
+        import inspect
+        source = inspect.getsource(handle_oauth_callback)
+        if 'http_requests.post' in source:
+            checks['token_exchange'] = 'direct HTTP (bypasses oauthlib)'
+        elif 'flow.fetch_token' in source:
+            checks['token_exchange'] = 'oauthlib flow (may crash)'
+        else:
+            checks['token_exchange'] = 'unknown'
+    except Exception as e:
+        checks['token_exchange'] = str(e)
+    return checks
+
+
 @app.route('/admin/reset-account', methods=['POST'])
 @login_required
 def admin_reset_account():
