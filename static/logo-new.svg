@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100" width="400" height="100">
+  <!-- Abstract: Three concentric arcs suggesting a nest, with a single circle (egg) -->
+  <g transform="translate(15, 10)">
+    <path d="M8 62 Q8 28 38 18 Q58 12 68 28" fill="none" stroke="#4A7AE5" stroke-width="4" stroke-linecap="round"/>
+    <path d="M16 62 Q18 36 40 28 Q54 22 60 34" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.6"/>
+    <path d="M24 60 Q27 44 40 38 Q50 34 54 42" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
+    <path d="M4 62 Q38 76 72 62" fill="none" stroke="#4A7AE5" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="38" cy="54" r="7" fill="#E8726A" opacity="0.8"/>
+  </g>
+  <text x="100" y="62" font-family="'Nunito', 'Helvetica Neue', sans-serif" font-size="38" font-weight="800" letter-spacing="-0.5">
+    <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A">Nest</tspan>
+  </text>
+</svg>
