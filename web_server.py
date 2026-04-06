@@ -238,9 +238,13 @@ def auth_callback():
 
     except Exception as e:
         import traceback
-        traceback.print_exc()
+        import traceback as _tb
+        _tb.print_exc()
+        tb_str = _tb.format_exc()
         error_msg = str(e) if str(e) else type(e).__name__
         app.logger.error(f'OAuth callback failed: {error_msg}')
+        # Store full traceback for remote debugging
+        app._last_error = tb_str
         flash(f'Login failed: {error_msg}', 'error')
         return redirect(url_for('auth_login'))
 

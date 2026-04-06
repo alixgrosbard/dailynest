@@ -209,8 +209,10 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     )
 
     # Get user info from Google
+    print("[Auth] Fetching user info from Google...")
     user_info_service = build('oauth2', 'v2', credentials=credentials)
     user_info = user_info_service.userinfo().get().execute()
+    print(f"[Auth] Got user info: {user_info.get('email')}")
 
     # Store or update user in database
     db = Database()
@@ -222,36 +224,34 @@ def handle_oauth_callback(callback_args: dict) -> dict:
 
     # Check if user exists
     existing_user = db.get_user_by_google_id(google_id)
+    print(f"[Auth] Existing user: {existing_user is not None}")
 
     if existing_user:
-        # Update existing user
         user_id = existing_user['id']
         db.update_user(user_id, last_login=datetime.now())
+        print(f"[Auth] Updated existing user {user_id}")
     else:
-        # Create new user with 14-day trial
+        print("[Auth] Creating new user...")
         user_id = db.create_user(
             email=email,
             google_id=google_id,
             display_name=display_name
         )
+        print(f"[Auth] Created user {user_id}")
         from datetime import timedelta as _td
         trial_end = datetime.now() + _td(days=14)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
+        print("[Auth] Set trial end date")
 
-        # Schedule drip nurture emails for the trial period
         try:
             db.schedule_user_drips(user_id, signup_date=datetime.now())
+            print("[Auth] Scheduled drip emails")
         except Exception as e:
-            print(f"[Auth] Failed to schedule drip emails for {email}: {e}")
+            print(f"[Auth] Failed to schedule drip emails: {e}")
 
-    # Store OAuth tokens (refresh_token may be None for returning users)
-    # For returning users, the DB COALESCE keeps the existing refresh token
-    # For new users without a refresh token, we need to force re-consent
-    if not existing_user and not credentials.refresh_token:
-        # New user but no refresh token. This shouldn't happen with prompt=consent
-        # but as a safety net, store what we have and the user can re-auth later
-        pass
+    print("[Auth] Storing OAuth tokens...")
     token_manager.store_tokens(user_id, credentials)
+    print("[Auth] Tokens stored")
 
     # Log referral if this is a new user who came via a referral link
     if not existing_user:
