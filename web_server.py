@@ -1479,6 +1479,37 @@ def debug_check():
     return checks
 
 
+@app.route('/admin/send-digest/<email>')
+def admin_send_digest(email):
+    """Trigger a digest for any user by email. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    user_id = user['id']
+
+    def run_bg(app_context, uid):
+        with app_context:
+            try:
+                from main import run_digest_for_user
+                run_digest_for_user(uid)
+                print(f"[Admin] Digest sent for {email}")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[Admin] Digest failed for {email}: {e}")
+
+    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id), daemon=True)
+    thread.start()
+
+    return {'status': 'sending', 'email': email, 'user_id': user_id}
+
+
 @app.route('/admin/reset-account', methods=['POST'])
 @login_required
 def admin_reset_account():

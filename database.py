@@ -319,6 +319,15 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email(self, email: str) -> Optional[Dict]:
+        """Get a user by email address."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_google_id(self, google_id: str) -> Optional[Dict]:
         """Get a user by Google ID."""
         with self._connection() as conn:
