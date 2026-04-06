@@ -32,13 +32,13 @@ class Database:
 
     def _get_connection(self):
         """Get a database connection. Always use inside a `with` block to ensure it is closed."""
-        conn = sqlite3.connect(self.db_path, timeout=10, detect_types=sqlite3.PARSE_DECLTYPES)
+        conn = sqlite3.connect(self.db_path, timeout=10)
         return conn
 
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
-        conn = sqlite3.connect(self.db_path, timeout=10, detect_types=sqlite3.PARSE_DECLTYPES)
+        conn = sqlite3.connect(self.db_path, timeout=10)
         try:
             yield conn
             conn.commit()
