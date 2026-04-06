@@ -1395,6 +1395,48 @@ def debug_last_error():
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
+@app.route('/debug/scheduler')
+def debug_scheduler():
+    """Show scheduler state and user digest schedules."""
+    db = Database()
+    info = {}
+
+    # All active users with onboarding complete
+    try:
+        users = db.get_active_users()
+        onboarded = [u for u in users if u.get('onboarding_complete')]
+        info['total_users'] = len(users)
+        info['onboarded_users'] = len(onboarded)
+        info['users'] = []
+        for u in onboarded:
+            info['users'].append({
+                'email': u.get('email'),
+                'digest_time': u.get('digest_time'),
+                'timezone': u.get('timezone'),
+                'frequency': u.get('digest_frequency'),
+                'is_active': u.get('is_active'),
+                'onboarding_complete': u.get('onboarding_complete'),
+                'has_tokens': bool(db.get_user_tokens(u['id'])),
+            })
+    except Exception as e:
+        info['error'] = str(e)
+
+    # Scheduler jobs
+    try:
+        from scheduler import get_scheduler
+        sched = get_scheduler()
+        jobs = sched.scheduler.get_jobs()
+        info['scheduled_jobs'] = len(jobs)
+        info['jobs'] = [{'id': j.id, 'name': j.name, 'next_run': str(j.next_run_time)} for j in jobs]
+    except Exception as e:
+        info['scheduler_error'] = str(e)
+
+    # Last scheduler startup log
+    info['scheduler_started'] = getattr(_start_scheduler, '_lock_fd', None) is not None
+
+    return info
+
+
 @app.route('/debug/check')
 def debug_check():
     """Check if key dependencies are available."""
