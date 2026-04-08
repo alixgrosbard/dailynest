@@ -101,8 +101,10 @@ class TokenManager:
         if not access_token and not refresh_token:
             raise ValueError(f"No valid tokens found for user {user_id}. Please re-authenticate.")
 
-        # Parse scopes
-        scopes = json.loads(token_data['scopes']) if token_data.get('scopes') else self.SCOPES
+        # Always use canonical app scopes for refreshing (Google may return
+        # slightly different scope URIs during authorization, and sending those
+        # back during refresh causes 'invalid_scope' errors).
+        scopes = self.SCOPES
 
         # Parse token expiry from database (may be stored as string)
         expiry = None
@@ -135,8 +137,10 @@ class TokenManager:
                 self.store_tokens(user_id, creds)  # Save refreshed tokens
             except Exception as e:
                 print(f"Error refreshing token for user {user_id}: {e}")
-                # Only delete tokens if the grant was revoked; transient errors should not wipe credentials
-                if 'invalid_grant' in str(e):
+                # Delete tokens if the grant was revoked or scopes are invalid;
+                # transient errors should not wipe credentials
+                error_str = str(e).lower()
+                if 'invalid_grant' in error_str or 'invalid_scope' in error_str:
                     self.db.delete_user_tokens(user_id)
                 raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
 
