@@ -1524,7 +1524,8 @@ def debug_check():
 
 @app.route('/admin/send-digest/<email>')
 def admin_send_digest(email):
-    """Trigger a digest for any user by email. Requires admin key."""
+    """Trigger a digest for any user by email. Requires admin key.
+    Add ?sync=1 to run synchronously and see errors inline."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
         return {'error': 'unauthorized'}, 403
@@ -1536,6 +1537,18 @@ def admin_send_digest(email):
 
     user_id = user['id']
 
+    # Sync mode: run in the request thread so errors are returned
+    if request.args.get('sync'):
+        try:
+            from main import run_digest_for_user
+            run_digest_for_user(user_id)
+            return {'status': 'sent', 'email': email, 'user_id': user_id}
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            app._last_error = tb
+            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb}, 500
+
     def run_bg(app_context, uid):
         with app_context:
             try:
@@ -1545,6 +1558,7 @@ def admin_send_digest(email):
             except Exception as e:
                 import traceback
                 traceback.print_exc()
+                app._last_error = traceback.format_exc()
                 print(f"[Admin] Digest failed for {email}: {e}")
 
     thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id), daemon=True)
