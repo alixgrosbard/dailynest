@@ -133,18 +133,14 @@ def get_authorization_url() -> tuple:
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
 
-    # Check if this browser has authenticated before (cookie-based)
-    # First-time users: force consent to get refresh token
-    # Returning users: skip consent for smooth login (use stored refresh token)
-    from flask import request as _request
-    has_authed_before = _request.cookies.get('dn_authed') == '1'
-
+    # Always prompt consent to guarantee we get a refresh token.
+    # Without a refresh token, digests stop working after ~1 hour
+    # when the access token expires.
     auth_params = {
         'access_type': 'offline',
+        'prompt': 'consent',
         'state': state,
     }
-    if not has_authed_before:
-        auth_params['prompt'] = 'consent'
 
     authorization_url, _ = flow.authorization_url(**auth_params)
 

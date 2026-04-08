@@ -257,7 +257,10 @@ def auth_logout():
     except Exception:
         # If anything fails during logout, just redirect home
         pass
-    return redirect(url_for('index'))
+    resp = redirect(url_for('index'))
+    # Clear the dn_authed cookie so next login prompts consent and gets a refresh token
+    resp.delete_cookie('dn_authed')
+    return resp
 
 
 @app.route('/auth/test-flash')
