@@ -1522,6 +1522,77 @@ def debug_check():
     return checks
 
 
+@app.route('/admin/customer/<email>')
+def admin_customer(email):
+    """View a customer's account status, digest history, and config. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    user_id = user['id']
+
+    # Account info
+    account = {
+        'email': user.get('email'),
+        'name': user.get('display_name'),
+        'signed_up': user.get('created_at'),
+        'last_login': user.get('last_login'),
+        'onboarding_complete': bool(user.get('onboarding_complete')),
+        'is_active': bool(user.get('is_active')),
+    }
+
+    # Digest settings
+    settings = {
+        'digest_time': user.get('digest_time'),
+        'timezone': user.get('timezone'),
+        'frequency': user.get('digest_frequency'),
+        'days': user.get('digest_days'),
+    }
+
+    # Billing
+    from billing import get_subscription_status
+    billing = get_subscription_status(user_id)
+
+    # Token health
+    try:
+        token_manager = TokenManager(db)
+        token_manager.get_credentials(user_id)
+        token_status = 'valid'
+    except Exception as e:
+        token_status = f'broken: {e}'
+
+    # Children
+    children = [{'name': c['name'], 'school': c.get('school')} for c in db.get_user_children(user_id)]
+
+    # Recipients
+    recipients = [{'email': r['email'], 'name': r.get('name')} for r in db.get_user_recipients(user_id)]
+
+    # Recent digests
+    digests = db.get_user_digest_history(user_id, limit=10)
+    digest_history = []
+    for d in digests:
+        digest_history.append({
+            'sent_at': d.get('sent_at'),
+            'emails_scanned': d.get('email_count'),
+            'items_found': d.get('items_extracted'),
+        })
+
+    return {
+        'account': account,
+        'settings': settings,
+        'billing': billing,
+        'token_status': token_status,
+        'children': children,
+        'recipients': recipients,
+        'digest_history': digest_history,
+    }
+
+
 @app.route('/admin/send-digest/<email>')
 def admin_send_digest(email):
     """Trigger a digest for any user by email. Requires admin key.
