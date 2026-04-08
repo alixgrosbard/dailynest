@@ -272,6 +272,20 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_drips_pending ON user_drips(status, scheduled_at)")
 
+            # Digest jobs table (tracks manual + scheduled digest attempts)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS digest_jobs (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    status TEXT NOT NULL DEFAULT 'running',
+                    trigger_source TEXT DEFAULT 'manual',
+                    error TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    completed_at TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_jobs_user ON digest_jobs(user_id, created_at)")
+
             # Referrals table
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS referrals (
@@ -836,6 +850,49 @@ class Database:
             )
             return cursor.fetchone()[0]
 
+    # ============ DIGEST JOBS (error tracking) ============
+
+    def create_digest_job(self, user_id: str, trigger_source: str = 'manual') -> str:
+        """Create a digest job to track a digest attempt. Returns the job ID."""
+        job_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO digest_jobs (id, user_id, status, trigger_source) VALUES (?, ?, 'running', ?)",
+                (job_id, user_id, trigger_source)
+            )
+        return job_id
+
+    def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
+        """Mark a digest job as completed (success or failed)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_jobs SET status = ?, error = ?, completed_at = ? WHERE id = ?",
+                (status, error, datetime.now(), job_id)
+            )
+
+    def get_digest_job(self, job_id: str) -> Optional[Dict]:
+        """Get a digest job by ID."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM digest_jobs WHERE id = ?", (job_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
+        """Get the most recent digest job for a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def cleanup_old_records(self, days: int = 30, user_id: str = None):
         """Remove records older than specified days."""
         with self._connection() as conn:
@@ -856,6 +913,11 @@ class Database:
                        WHERE sent_at < datetime('now', ?) AND user_id = ?""",
                     (f'-{days} days', user_id)
                 )
+                cursor.execute(
+                    """DELETE FROM digest_jobs
+                       WHERE created_at < datetime('now', ?) AND user_id = ?""",
+                    (f'-{days} days', user_id)
+                )
             else:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -870,6 +932,11 @@ class Database:
                 cursor.execute(
                     """DELETE FROM digest_history
                        WHERE sent_at < datetime('now', ?)""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM digest_jobs
+                       WHERE created_at < datetime('now', ?)""",
                     (f'-{days} days',)
                 )
             conn.commit()

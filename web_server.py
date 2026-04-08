@@ -356,18 +356,19 @@ def onboard_schedule():
             return redirect(url_for('onboard_schedule'))
 
         # Auto-send first digest immediately so user sees value right away
-        def send_first_digest(app_context, uid):
+        onboard_job_id = db.create_digest_job(user_id, trigger_source='onboarding')
+
+        def send_first_digest(app_context, uid, jid):
             with app_context:
                 try:
                     from main import run_digest_for_user
-                    run_digest_for_user(uid)
-                    print(f"[Onboarding] First digest sent for user {uid}")
-                except Exception as e:
-                    print(f"[Onboarding] First digest failed for user {uid}: {e}")
+                    run_digest_for_user(uid, job_id=jid)
+                except Exception:
+                    pass  # Error already logged to digest_jobs
 
         thread = threading.Thread(
             target=send_first_digest,
-            args=(app.app_context(), user_id),
+            args=(app.app_context(), user_id, onboard_job_id),
             daemon=True
         )
         thread.start()
@@ -574,12 +575,22 @@ def dashboard():
     except Exception as e:
         print(f"[Dashboard] Error loading scan results: {e}")
 
+    # Get latest digest job status for error display
+    latest_digest_job = db.get_latest_digest_job(user_id)
+    # If a specific job was requested (from trigger-digest redirect), use that
+    requested_job_id = request.args.get('digest_job')
+    if requested_job_id:
+        requested_job = db.get_digest_job(requested_job_id)
+        if requested_job and requested_job.get('user_id') == user_id:
+            latest_digest_job = requested_job
+
     return render_template('dashboard.html',
                           user=user,
                           digests=digests,
                           recipients=recipients,
                           stats=stats,
-                          scan_senders=scan_senders)
+                          scan_senders=scan_senders,
+                          digest_job=latest_digest_job)
 
 
 @app.route('/settings')
@@ -896,17 +907,19 @@ def billing_success():
     """Handle successful checkout return. Trigger first digest."""
     user_id = session['user_id']
 
-    # Send first digest in background
-    def send_first(app_context, uid):
+    # Send first digest in background with job tracking
+    db = Database()
+    billing_job_id = db.create_digest_job(user_id, trigger_source='billing_success')
+
+    def send_first(app_context, uid, jid):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid)
-                print(f"[Billing] First digest sent for user {uid}")
-            except Exception as e:
-                print(f"[Billing] First digest failed: {e}")
+                run_digest_for_user(uid, job_id=jid)
+            except Exception:
+                pass  # Error already logged to digest_jobs
 
-    thread = threading.Thread(target=send_first, args=(app.app_context(), user_id), daemon=True)
+    thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
     thread.start()
 
     flash('You\'re all set! Your first digest is on its way. Check your email in a minute or two.', 'success')
@@ -946,7 +959,7 @@ def billing_webhook():
 @app.route('/trigger-digest', methods=['POST'])
 @onboarding_required
 def trigger_digest():
-    """Manually trigger a digest in the background (avoids timeout)."""
+    """Manually trigger a digest in the background with job tracking."""
     user_id = session['user_id']
     db = Database()
 
@@ -962,26 +975,55 @@ def trigger_digest():
                 flash('A digest was recently sent. Please wait a few minutes.', 'warning')
                 return redirect(url_for('dashboard'))
 
-    def run_in_background(app_context, uid):
+    # Check for already-running job
+    latest_job = db.get_latest_digest_job(user_id)
+    if latest_job and latest_job.get('status') == 'running':
+        created = latest_job.get('created_at')
+        if created:
+            if isinstance(created, str):
+                created = datetime.fromisoformat(created)
+            age = (datetime.now() - created).total_seconds()
+            if age < 180:  # Less than 3 minutes old
+                flash('A digest is already being generated. Please wait.', 'warning')
+                return redirect(url_for('dashboard'))
+
+    # Create a tracked job
+    job_id = db.create_digest_job(user_id, trigger_source='manual')
+
+    def run_in_background(app_context, uid, jid):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid)
-                print(f"[Digest] Successfully sent for user {uid}")
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                print(f"[Digest] Failed for user {uid}: {e}")
+                run_digest_for_user(uid, job_id=jid)
+            except Exception:
+                pass  # Error already logged to digest_jobs by run_digest_for_user
 
     thread = threading.Thread(
         target=run_in_background,
-        args=(app.app_context(), user_id),
+        args=(app.app_context(), user_id, job_id),
         daemon=True
     )
     thread.start()
 
-    flash('Digest is being generated. Check your email in a minute or two.', 'success')
-    return redirect(url_for('dashboard'))
+    flash('Digest is being generated. This page will update when it\'s ready.', 'success')
+    return redirect(url_for('dashboard', digest_job=job_id))
+
+
+@app.route('/api/digest-job/<job_id>')
+@onboarding_required
+def digest_job_status(job_id):
+    """Poll for digest job status (used by dashboard to show results)."""
+    db = Database()
+    user_id = session['user_id']
+    job = db.get_digest_job(job_id)
+    if not job or job.get('user_id') != user_id:
+        return jsonify({'status': 'not_found'}), 404
+    return jsonify({
+        'status': job['status'],
+        'error': job.get('error'),
+        'created_at': job.get('created_at'),
+        'completed_at': job.get('completed_at'),
+    })
 
 
 # ============ CALENDAR CONFIRMATION ROUTES ============
@@ -1582,6 +1624,16 @@ def admin_customer(email):
             'items_found': d.get('items_extracted'),
         })
 
+    # Recent digest jobs (success and failures)
+    with db._connection() as conn:
+        conn.row_factory = __import__('sqlite3').Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 10",
+            (user_id,)
+        )
+        digest_jobs = [dict(row) for row in cursor.fetchall()]
+
     return {
         'account': account,
         'settings': settings,
@@ -1590,6 +1642,7 @@ def admin_customer(email):
         'children': children,
         'recipients': recipients,
         'digest_history': digest_history,
+        'digest_jobs': digest_jobs,
     }
 
 
@@ -1607,35 +1660,57 @@ def admin_send_digest(email):
         return {'error': f'User {email} not found'}, 404
 
     user_id = user['id']
+    job_id = db.create_digest_job(user_id, trigger_source='admin')
 
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id)
-            return {'status': 'sent', 'email': email, 'user_id': user_id}
+            run_digest_for_user(user_id, job_id=job_id)
+            return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id}
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
             app._last_error = tb
-            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb}, 500
+            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
 
-    def run_bg(app_context, uid):
+    def run_bg(app_context, uid, jid):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid)
-                print(f"[Admin] Digest sent for {email}")
+                run_digest_for_user(uid, job_id=jid)
             except Exception as e:
                 import traceback
-                traceback.print_exc()
                 app._last_error = traceback.format_exc()
-                print(f"[Admin] Digest failed for {email}: {e}")
 
-    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id), daemon=True)
+    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id), daemon=True)
     thread.start()
 
-    return {'status': 'sending', 'email': email, 'user_id': user_id}
+    return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id}
+
+
+@app.route('/admin/digest-errors')
+def admin_digest_errors():
+    """View recent digest errors across all users. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    limit = int(request.args.get('limit', 20))
+    with db._connection() as conn:
+        conn.row_factory = __import__('sqlite3').Row
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT dj.*, u.email as user_email
+            FROM digest_jobs dj
+            LEFT JOIN users u ON dj.user_id = u.id
+            ORDER BY dj.created_at DESC
+            LIMIT ?
+        """, (limit,))
+        jobs = [dict(row) for row in cursor.fetchall()]
+
+    return jsonify(jobs)
 
 
 @app.route('/admin/reset-account', methods=['POST'])
@@ -1656,6 +1731,7 @@ def admin_reset_account():
         cursor.execute("DELETE FROM pending_events WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM digest_history WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM scan_jobs WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM digest_jobs WHERE user_id = ?", (user_id,))
         cursor.execute("UPDATE users SET onboarding_complete = 0 WHERE id = ?", (user_id,))
         conn.commit()
     session.clear()

@@ -168,10 +168,12 @@ def run_digest(config: dict, use_test_emails: bool = False, smart_mode: bool = T
     return parsed_data
 
 
-def run_digest_for_user(user_id: str, recipient_emails: list = None):
+def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
+
+    If job_id is provided, updates the digest_jobs table with success/failure status.
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -179,66 +181,82 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None):
     config = load_config()
     db = Database()
 
-    user = db.get_user(user_id)
-    if not user:
-        raise ValueError(f"User {user_id} not found")
+    # If no job_id provided, create one so errors are always tracked
+    if not job_id:
+        job_id = db.create_digest_job(user_id, trigger_source='direct')
 
-    # Build recipient list
-    if not recipient_emails:
-        recipients = db.get_user_recipients(user_id)
-        recipient_emails = [r['email'] for r in recipients]
-        user_email = user.get('email')
-        if user_email and user_email not in recipient_emails:
-            recipient_emails.insert(0, user_email)
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            raise ValueError(f"User {user_id} not found")
 
-    if not recipient_emails:
-        raise ValueError("No recipients configured")
+        # Build recipient list
+        if not recipient_emails:
+            recipients = db.get_user_recipients(user_id)
+            recipient_emails = [r['email'] for r in recipients]
+            user_email = user.get('email')
+            if user_email and user_email not in recipient_emails:
+                recipient_emails.insert(0, user_email)
 
-    # Get user's Gmail client with their OAuth credentials
-    creds = get_user_credentials(user_id)
-    if not creds:
-        raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
+        if not recipient_emails:
+            raise ValueError("No recipients configured")
 
-    from googleapiclient.discovery import build
-    from gmail_client import GmailClient
+        # Get user's Gmail client with their OAuth credentials
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
 
-    # Build a GmailClient without running __init__ (which tries file-based auth).
-    # Set every attribute that __init__ normally sets so downstream code never
-    # hits an AttributeError.
-    gmail_client = GmailClient.__new__(GmailClient)
-    gmail_client.credentials_dir = None
-    gmail_client.creds = creds
-    gmail_client.service = build('gmail', 'v1', credentials=creds)
+        from googleapiclient.discovery import build
+        from gmail_client import GmailClient
 
-    # Smart scan
-    scanner = SmartScanner(
-        gmail_client=gmail_client,
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
-    )
-    emails = scanner.scan(hours_back=config.get('scan_hours', 24))
-    print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
+        # Build a GmailClient without running __init__ (which tries file-based auth).
+        gmail_client = GmailClient.__new__(GmailClient)
+        gmail_client.credentials_dir = None
+        gmail_client.creds = creds
+        gmail_client.service = build('gmail', 'v1', credentials=creds)
 
-    if not emails:
-        parsed_data = {
-            'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
-            'summary': 'No school emails in the past 24 hours. Enjoy the quiet!'
-        }
-    else:
-        user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
-        parser = ClaudeParser(
-            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
-            user_name=user_name
+        # Smart scan
+        scanner = SmartScanner(
+            gmail_client=gmail_client,
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
         )
-        parsed_data = parser.parse_emails(emails)
+        emails = scanner.scan(hours_back=config.get('scan_hours', 24))
+        print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
-    # Send digest
-    base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
-    sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
-    sender.generate_and_send(recipient_emails, parsed_data, len(emails))
+        if not emails:
+            parsed_data = {
+                'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+                'summary': 'No school emails in the past 24 hours. Enjoy the quiet!'
+            }
+        else:
+            user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+            parser = ClaudeParser(
+                model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                user_name=user_name
+            )
+            parsed_data = parser.parse_emails(emails)
 
-    print(f"Digest sent to {recipient_emails}")
-    db.cleanup_old_records(days=30)
-    return parsed_data
+        # Send digest
+        base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+        sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
+
+        if not success:
+            raise ValueError(f"Failed to send digest email to any recipient ({recipient_emails})")
+
+        print(f"Digest sent to {recipient_emails}")
+        db.complete_digest_job(job_id, status='success')
+        db.cleanup_old_records(days=30)
+        return parsed_data
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{type(e).__name__}: {e}"
+        full_tb = traceback.format_exc()
+        print(f"[Digest] FAILED for user {user_id}: {error_msg}")
+        print(full_tb)
+        db.complete_digest_job(job_id, status='failed', error=error_msg)
+        raise
 
 
 def run_scheduler(config: dict):

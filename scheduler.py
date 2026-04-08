@@ -159,9 +159,12 @@ class MultiUserScheduler:
                 print(f"[Scheduler] No recipients for user {user_id}, skipping digest")
                 return
 
+            # Create a tracked job for the scheduled digest
+            job_id = self.db.create_digest_job(user_id, trigger_source='scheduled')
+
             # Import here to avoid circular dependency
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=recipient_emails)
+            run_digest_for_user(user_id, recipient_emails=recipient_emails, job_id=job_id)
 
         except Exception as e:
             print(f"[Scheduler] Error running digest for user {user_id}: {e}")
