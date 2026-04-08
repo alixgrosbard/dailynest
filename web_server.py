@@ -239,15 +239,12 @@ def auth_callback():
         return resp
 
     except Exception as e:
-        import traceback
         import traceback as _tb
         _tb.print_exc()
-        tb_str = _tb.format_exc()
-        error_msg = str(e) if str(e) else type(e).__name__
-        app.logger.error(f'OAuth callback failed: {error_msg}')
-        # Store full traceback for remote debugging
-        app._last_error = tb_str
-        flash(f'Login failed: {error_msg}', 'error')
+        app.logger.error(f'OAuth callback failed: {e}')
+        # Store full traceback for admin debugging only (not shown to users)
+        app._last_error = _tb.format_exc()
+        flash('Login failed. Please try again.', 'error')
         return redirect(url_for('auth_login'))
 
 
@@ -408,6 +405,19 @@ def api_scan_start():
     """Start a background inbox scan and return the job ID."""
     db = Database()
     user_id = session['user_id']
+
+    # Rate limit: max 5 scans per day per user
+    import sqlite3 as _sqlite3_rl
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3_rl.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM scan_jobs WHERE user_id = ? AND created_at > datetime('now', '-1 day')",
+            (user_id,)
+        )
+        row = cursor.fetchone()
+        if row and row['cnt'] >= 5:
+            return jsonify({'error': 'Scan limit reached. Please try again tomorrow.'}), 429
 
     # Clean up old scan jobs first
     db.cleanup_scan_jobs(hours=24)
@@ -661,7 +671,7 @@ def delete_child(child_id):
     db = Database()
     if not db.verify_ownership('children', child_id, session['user_id']):
         flash('Not authorized.', 'error')
-        flash('Not authorized.', 'error'); return redirect(url_for('settings_children'))
+        return redirect(url_for('settings_children'))
     db.delete_child(child_id)
     flash('Child removed.', 'success')
 
@@ -677,7 +687,7 @@ def delete_sender(sender_id):
     db = Database()
     if not db.verify_ownership('watched_senders', sender_id, session['user_id']):
         flash('Not authorized.', 'error')
-        flash('Not authorized.', 'error'); return redirect(url_for('settings_senders'))
+        return redirect(url_for('settings_senders'))
     db.delete_watched_sender(sender_id)
     flash('Sender removed.', 'success')
 
@@ -695,8 +705,8 @@ def delete_recipient(recipient_id):
             flash('Not authorized.', 'error')
             referrer = request.referrer or ''
             if 'onboard' in referrer:
-                flash('Not authorized.', 'error'); return redirect(url_for('onboard_recipients'))
-            flash('Not authorized.', 'error'); return redirect(url_for('settings_recipients'))
+                return redirect(url_for('onboard_recipients'))
+            return redirect(url_for('settings_recipients'))
         db.delete_recipient(recipient_id)
         flash('Recipient removed.', 'success')
     except Exception as e:
@@ -1417,13 +1427,19 @@ def health():
 
 @app.route('/debug/last-error')
 def debug_last_error():
-    """Show the last server error for debugging. No auth required temporarily."""
+    """Show the last server error for debugging. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
 @app.route('/debug/scheduler')
 def debug_scheduler():
-    """Show scheduler state and user digest schedules."""
+    """Show scheduler state and user digest schedules. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
     db = Database()
     info = {}
 
@@ -1470,7 +1486,10 @@ def debug_scheduler():
 
 @app.route('/debug/check')
 def debug_check():
-    """Check if key dependencies are available."""
+    """Check if key dependencies are available. Requires admin key."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
     checks = {}
     try:
         import requests
@@ -1540,7 +1559,7 @@ def admin_reset_account():
     """Reset the current user's onboarding state for testing. Wipes all user data."""
     if not (os.environ.get('ENABLE_ADMIN_RESET') or app.debug):
         flash('This endpoint is disabled.', 'error')
-        flash('This endpoint is disabled.', 'error'); return redirect(url_for('dashboard'))
+        return redirect(url_for('dashboard'))
     db = Database()
     user_id = session['user_id']
     with db._connection() as conn:
@@ -1587,6 +1606,12 @@ def about():
 def for_busy_parents():
     """SEO landing page for busy parents."""
     return render_template('for_parents.html')
+
+
+@app.route('/v2')
+def v2_preview():
+    """Design mockup for feedback — not a working page."""
+    return app.send_static_file('design-final-1.html')
 
 
 @app.route('/sample-digest')

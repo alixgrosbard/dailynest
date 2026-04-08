@@ -8,10 +8,7 @@
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: 'Nunito', sans-serif; color: #2D3748; background: #FAFBFF; }
-    .label { position: fixed; top: 0; left: 0; right: 0; background: #4A7AE5; color: #fff; padding: 12px 20px; font-size: 13px; font-weight: 700; z-index: 100; text-align: center; }
-    .label span { color: rgba(255,255,255,0.7); font-weight: 400; margin-left: 12px; }
-
-    nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 48px; margin-top: 44px; border-bottom: 1px solid #EDF2F7; background: #fff; }
+    nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 48px; border-bottom: 1px solid #EDF2F7; background: #fff; }
     .nav-logo { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; }
     .nav-logo .d { color: #4A7AE5; }
     .nav-logo .n { color: #E8726A; }
@@ -24,7 +21,8 @@
     .hero-text { flex: 1; }
     .hero-eyebrow { font-size: 13px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #E8726A; margin-bottom: 16px; }
     .hero h1 { font-family: 'Fraunces', serif; font-size: 48px; font-weight: 700; line-height: 1.15; color: #1A202C; margin-bottom: 20px; }
-    .hero h1 em { font-weight: 400; color: #4A7AE5; }
+    .hero h1 em { font-style: normal; font-weight: 700; color: #4A7AE5; }
+    .hero h1 .highlight { color: #E8726A; font-weight: 700; }
     .hero p { font-size: 18px; line-height: 1.7; color: #718096; margin-bottom: 32px; font-weight: 500; }
     .hero-cta { display: inline-block; font-size: 16px; font-weight: 700; color: #fff; background: #4A7AE5; padding: 16px 36px; border-radius: 10px; text-decoration: none; box-shadow: 0 4px 14px rgba(74,122,229,0.25); }
     .hero-sub { font-size: 13px; color: #A0AEC0; margin-top: 14px; font-weight: 500; }
@@ -33,13 +31,13 @@
     .hero-digest { flex: 1; max-width: 380px; }
     .digest-frame { background: #F2F2F7; border-radius: 18px; padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
     .digest-inner { background: #fff; border-radius: 12px; overflow: hidden; }
-    .digest-bar { height: 4px; background: #E8726A; }
+    .digest-bar { height: 4px; background: #4A7AE5; }
     .digest-header { padding: 16px 18px 12px; }
     .digest-brand { font-size: 18px; font-weight: 800; }
     .digest-brand .d { color: #4A7AE5; }
     .digest-brand .n { color: #E8726A; }
-    .digest-summary { margin: 0 14px 12px; background: #fff; border-top: 3px solid #E8726A; border-radius: 10px; padding: 14px 16px; }
-    .digest-date { font-size: 13px; font-weight: 700; color: #E8726A; margin-bottom: 6px; }
+    .digest-summary { margin: 0 14px 12px; background: #fff; border-top: 3px solid #EDF2F7; border-radius: 10px; padding: 14px 16px; }
+    .digest-date { font-size: 13px; font-weight: 700; color: #4A7AE5; margin-bottom: 6px; }
     .digest-text { font-size: 12px; line-height: 1.5; color: #4A5568; }
 
     .digest-section-title { font-size: 10px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; padding: 8px 18px 4px; }
@@ -104,6 +102,8 @@
     .cta-section p { font-size: 16px; color: rgba(255,255,255,0.7); margin-bottom: 32px; font-weight: 500; }
     .cta-section a { display: inline-block; font-size: 16px; font-weight: 700; color: #4A7AE5; background: #fff; padding: 16px 40px; border-radius: 10px; text-decoration: none; }
 
+    /* Bottom CTA - new headline since hero uses the drowning line now */
+
     footer { padding: 32px 48px; display: flex; justify-content: space-between; align-items: center; }
     footer .brand { font-size: 20px; font-weight: 800; }
     footer .brand .d { color: #4A7AE5; }
@@ -113,7 +113,6 @@
 </style>
 </head>
 <body>
-<div class="label">Final 1: Cornflower Blue + Coral <span>V2-2 layout with blue/coral palette, Fraunces + Nunito. Digest preview matches actual email format.</span></div>
 
 <nav>
     <div class="nav-logo"><img src="/static/logo-new.svg" alt="" style="height: 32px; vertical-align: middle; margin-right: 6px;"><span class="d">Daily</span><span class="n">Nest</span></div>
@@ -127,8 +126,8 @@
 
 <section class="hero">
     <div class="hero-text">
-        <div class="hero-eyebrow">For parents who refuse to miss things</div>
-        <h1>One email.<br>Zero missed <em>moments.</em></h1>
+        <div class="hero-eyebrow">Stop drowning in kid emails.</div>
+        <h1>One email.<br><span class="highlight">Zero missed</span> <em>moments.</em></h1>
         <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
         <a href="#" class="hero-cta">Start your 14-day free trial</a>
         <div class="hero-sub">Credit card required. Not charged until day 15.</div>
@@ -234,7 +233,7 @@
 </section>
 
 <section class="cta-section">
-    <h2>Stop drowning in kid emails.</h2>
+    <h2>Your mornings are about to get easier.</h2>
     <p>Your first digest arrives tomorrow morning.</p>
     <a href="#">Get started</a>
 </section>
