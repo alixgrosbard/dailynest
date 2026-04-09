@@ -1872,6 +1872,12 @@ def v2_preview():
     return app.send_static_file('design-final-1.html')
 
 
+@app.route('/v2b')
+def v2b_preview():
+    """Alt headline version for comparison."""
+    return app.send_static_file('design-final-2.html')
+
+
 @app.route('/sample-digest')
 def sample_digest():
     """Sample digest preview page."""
