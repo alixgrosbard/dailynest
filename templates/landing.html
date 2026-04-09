@@ -16,8 +16,9 @@
 {% block container_class %}landing-container{% endblock %}
 
 {% block full_width %}
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-    body { background: #FFFDF9; }
+    body { font-family: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif; color: #2D3748; background: #FAFBFF; }
     .landing-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
     .landing-container .alert { margin-top: 16px; }
 
@@ -26,434 +27,187 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 20px 48px;
-        background: #FFFDF9;
-        border-bottom: 1px solid #EBE8E4;
+        padding: 18px 48px;
+        background: #fff;
+        border-bottom: 1px solid #EDF2F7;
     }
-    .landing-nav .logo {
-        font-size: 22px;
+    .landing-nav .nav-logo {
+        font-size: 26px;
         font-weight: 800;
-        color: #4A2C5E;
-        letter-spacing: -0.5px;
+        letter-spacing: -1px;
         text-decoration: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
     }
-    .landing-nav .nav-cta {
+    .landing-nav .nav-logo .d { color: #4A7AE5; }
+    .landing-nav .nav-logo .n { color: #E8726A; }
+    .landing-nav .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+    }
+    .landing-nav .nav-links a {
         font-size: 14px;
         font-weight: 600;
-        color: #fff;
-        background: #4A2C5E;
+        color: #718096;
+        text-decoration: none;
+    }
+    .landing-nav .nav-links a:hover { color: #4A7AE5; }
+    .landing-nav .nav-cta {
+        font-size: 14px;
+        font-weight: 700;
+        color: #fff !important;
+        background: #4A7AE5;
         padding: 10px 24px;
-        border-radius: 8px;
+        border-radius: 10px;
         text-decoration: none;
         transition: background 0.15s;
     }
-    .landing-nav .nav-cta:hover { background: #3A1F4E; }
+    .landing-nav .nav-cta:hover { background: #3B6BD4; }
 
-    /* Hero */
+    /* HERO */
     .hero {
-        padding: 100px 48px 110px;
-        text-align: center;
-        background: #FFFDF9;
+        padding: 80px 48px;
+        max-width: 1100px;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 64px;
     }
-    .hero-pill {
-        display: inline-block;
-        font-size: 12px;
+    .hero-text { flex: 1; }
+    .hero-eyebrow {
+        font-size: 16px;
         font-weight: 700;
-        letter-spacing: 1px;
+        letter-spacing: 1.5px;
         text-transform: uppercase;
-        color: #4A2C5E;
-        background: #FFF1E8;
-        padding: 6px 16px;
-        border-radius: 20px;
-        margin-bottom: 28px;
+        color: #E8726A;
+        margin-bottom: 16px;
     }
     .hero h1 {
-        font-size: 54px;
-        font-weight: 800;
-        line-height: 1.1;
-        color: #4A2C5E;
-        max-width: 700px;
-        margin: 0 auto 20px;
-        letter-spacing: -1.5px;
+        font-family: 'Fraunces', serif;
+        font-size: 48px;
+        font-weight: 700;
+        line-height: 1.15;
+        color: #1A202C;
+        margin-bottom: 20px;
     }
-    .hero h1 span { color: #F4A77A; }
+    .hero h1 em { font-style: normal; font-weight: 700; color: #4A7AE5; }
     .hero p {
         font-size: 18px;
-        line-height: 1.6;
-        color: #7C7C8A;
-        max-width: 500px;
-        margin: 0 auto 36px;
+        line-height: 1.7;
+        color: #718096;
+        margin-bottom: 32px;
+        font-weight: 500;
     }
     .hero-cta {
         display: inline-block;
         font-size: 16px;
         font-weight: 700;
         color: #fff;
-        background: #4A2C5E;
-        padding: 16px 40px;
-        border-radius: 12px;
-        text-decoration: none;
-        transition: transform 0.15s, box-shadow 0.15s;
-        box-shadow: 0 4px 16px rgba(74, 44, 94, 0.2);
-    }
-    .hero-cta:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(74, 44, 94, 0.25); }
-    .hero-sub {
-        font-size: 13px;
-        color: #7C7C8A;
-        margin-top: 14px;
-    }
-
-    /* Section utils */
-    .section-label {
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 2px;
-        text-transform: uppercase;
-        color: #F4A77A;
-        text-align: center;
-        margin-bottom: 12px;
-    }
-
-    /* Value prop (serif italic section from parentos.io) */
-    .value-prop {
-        padding: 80px 48px;
-        background: #FFFDF9;
-        text-align: center;
-    }
-    .value-prop h2 {
-        font-family: 'Georgia', 'Times New Roman', serif;
-        font-size: 42px;
-        font-weight: 400;
-        font-style: italic;
-        line-height: 1.25;
-        color: #2B2B35;
-        max-width: 640px;
-        margin: 0 auto 20px;
-        letter-spacing: -0.3px;
-    }
-    .value-prop .vp-sub {
-        font-size: 16px;
-        line-height: 1.6;
-        color: #7C7C8A;
-        max-width: 520px;
-        margin: 0 auto 56px;
-    }
-    .vp-cards {
-        display: flex;
-        gap: 20px;
-        max-width: 920px;
-        margin: 0 auto;
-    }
-    .vp-card {
-        flex: 1;
-        padding: 32px 28px;
-        background: #fff;
-        border-radius: 16px;
-        border: 1px solid #EBE8E4;
-        text-align: left;
-    }
-    .vp-card-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 44px;
-        height: 44px;
-        border-radius: 12px;
-        font-size: 20px;
-        margin-bottom: 18px;
-    }
-    .vp-card-icon.peach { background: #FFF1E8; }
-    .vp-card-icon.plum { background: #F0E6F6; }
-    .vp-card h3 {
-        font-size: 17px;
-        font-weight: 700;
-        color: #2B2B35;
-        margin-bottom: 8px;
-    }
-    .vp-card p {
-        font-size: 14px;
-        line-height: 1.6;
-        color: #7C7C8A;
-    }
-
-    /* Demo / See it in action */
-    .demo {
-        padding: 80px 48px;
-        background: #fff;
-    }
-    .demo h2 {
-        font-size: 36px;
-        font-weight: 800;
-        text-align: center;
-        margin-bottom: 12px;
-        letter-spacing: -0.8px;
-        color: #4A2C5E;
-    }
-    .demo .demo-sub {
-        text-align: center;
-        font-size: 16px;
-        color: #7C7C8A;
-        margin-bottom: 48px;
-    }
-    .email-frame {
-        max-width: 580px;
-        margin: 0 auto;
-        border-radius: 16px;
-        border: 1px solid #E0E0E0;
-        overflow: hidden;
-        box-shadow: 0 8px 40px rgba(0,0,0,0.08);
-    }
-    .email-chrome {
-        background: #F7F7F7;
-        padding: 14px 20px;
-        border-bottom: 1px solid #E0E0E0;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-    }
-    .email-dots {
-        display: flex;
-        gap: 6px;
-    }
-    .email-dots span {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: #D5D5D5;
-    }
-    .email-subject {
-        font-size: 13px;
-        font-weight: 600;
-        color: #555;
-        flex: 1;
-        text-align: center;
-    }
-    .email-body {
-        background: #F2F2F7;
-        padding: 24px 20px;
-    }
-    /* Inline digest preview styles */
-    .dp-card {
-        background: #fff;
-        border-radius: 14px;
-        margin-bottom: 16px;
-    }
-    .dp-header {
-        padding: 20px 24px 16px;
-    }
-    .dp-brand {
-        font-size: 22px;
-        font-weight: 700;
-        color: #4A2C5E;
-        margin-bottom: 12px;
-    }
-    .dp-summary {
-        background: #fff;
-        border-radius: 14px;
-        padding: 20px 24px;
-        border-top: 3px solid #E8726A;
-        margin-bottom: 16px;
-    }
-    .dp-date {
-        font-size: 15px;
-        font-weight: 600;
-        color: #E8726A;
-        margin-bottom: 8px;
-    }
-    .dp-text {
-        font-size: 14px;
-        line-height: 1.55;
-        color: #3A3A3C;
-    }
-    .dp-section-title {
-        font-size: 16px;
-        font-weight: 700;
-        color: #1C1C1E;
-        padding: 4px 4px 10px;
-    }
-    .dp-event-card {
-        background: #fff;
-        border-radius: 14px;
-        margin-bottom: 2px;
-    }
-    .dp-event-row {
-        padding: 14px 20px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-    }
-    .dp-event-row + .dp-event-row {
-        border-top: 1px solid #F0F0F0;
-    }
-    .dp-pill {
-        display: inline-block;
-        font-size: 9px;
-        font-weight: 700;
-        letter-spacing: 0.5px;
-        padding: 2px 7px;
-        border-radius: 4px;
-        text-transform: uppercase;
-        margin-bottom: 3px;
-    }
-    .dp-pill-medical { background: #FDECEA; color: #C0392B; }
-    .dp-pill-social { background: #F4ECF7; color: #8E44AD; }
-    .dp-pill-school { background: #EBF5FB; color: #2471A3; }
-    .dp-event-title {
-        font-size: 13px;
-        font-weight: 600;
-        color: #1C1C1E;
-        line-height: 1.3;
-    }
-    .dp-event-meta {
-        font-size: 11px;
-        color: #8E8E93;
-        margin-top: 2px;
-    }
-    .dp-cal-btn {
-        display: inline-block;
-        background: #FFF0EF;
-        color: #E8726A;
-        font-size: 11px;
-        font-weight: 600;
-        padding: 6px 10px;
-        border-radius: 6px;
-        text-decoration: none;
-        white-space: nowrap;
-        flex-shrink: 0;
-        margin-left: 12px;
-    }
-    .dp-todo-row {
-        padding: 12px 20px;
-        display: flex;
-        align-items: flex-start;
-        gap: 12px;
-    }
-    .dp-todo-row + .dp-todo-row {
-        border-top: 1px solid #F0F0F0;
-    }
-    .dp-checkbox {
-        width: 18px;
-        height: 18px;
-        min-width: 18px;
-        border-radius: 5px;
-        border: 2px solid #D1D1D6;
-        margin-top: 1px;
-    }
-    .dp-footer {
-        padding: 16px 20px;
-        text-align: left;
-    }
-    .dp-footer-msg {
-        font-size: 13px;
-        color: #3A3A3C;
-        margin-bottom: 8px;
-    }
-    .dp-footer-brand {
-        font-size: 12px;
-        font-weight: 600;
-        color: #E8726A;
-    }
-    .dp-footer-brand span {
-        color: #AEAEB2;
-        font-weight: 400;
-    }
-
-    /* Features */
-    .features {
-        padding: 80px 48px;
-        background: #FFFDF9;
-    }
-    .features h2 {
-        font-size: 36px;
-        font-weight: 800;
-        text-align: center;
-        margin-bottom: 56px;
-        letter-spacing: -0.8px;
-        color: #4A2C5E;
-    }
-    .feature-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 20px;
-        max-width: 900px;
-        margin: 0 auto;
-    }
-    .feature-card {
-        padding: 28px;
-        background: #fff;
-        border-radius: 14px;
-        border: 1px solid #EBE8E4;
-    }
-    .feature-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 40px;
-        height: 40px;
+        background: #4A7AE5;
+        padding: 16px 36px;
         border-radius: 10px;
-        background: #FFF1E8;
-        font-size: 18px;
-        margin-bottom: 14px;
+        text-decoration: none;
+        box-shadow: 0 4px 14px rgba(74,122,229,0.25);
+        transition: transform 0.15s, box-shadow 0.15s;
     }
-    .feature-card h3 {
-        font-size: 15px;
-        font-weight: 700;
-        margin-bottom: 8px;
-        color: #4A2C5E;
-    }
-    .feature-card p {
-        font-size: 14px;
-        line-height: 1.55;
-        color: #7C7C8A;
-    }
+    .hero-cta:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(74,122,229,0.3); }
 
-    /* Platforms */
-    .platforms {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        margin-top: 48px;
-        justify-content: center;
-        max-width: 900px;
-        margin-left: auto;
-        margin-right: auto;
-    }
-    .platform-tag {
-        font-size: 13px;
-        font-weight: 500;
-        color: #4A2C5E;
-        background: #FFF1E8;
-        padding: 6px 16px;
-        border-radius: 8px;
-    }
+    /* Trust line under CTA */
+    .hero-trust { display: flex; align-items: center; gap: 6px; margin-top: 16px; }
+    .hero-trust svg { flex-shrink: 0; }
+    .hero-trust p { font-size: 13px; color: #A0AEC0; font-weight: 500; }
+
+    /* Digest preview */
+    .hero-digest { flex: 1; max-width: 380px; min-width: 0; }
+    .digest-frame { background: #F2F2F7; border-radius: 18px; padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+    .digest-inner { background: #fff; border-radius: 12px; overflow: hidden; }
+    .digest-bar { height: 4px; background: #4A7AE5; }
+    .digest-header { padding: 16px 18px 12px; }
+    .digest-brand { font-size: 18px; font-weight: 800; }
+    .digest-brand .d { color: #4A7AE5; }
+    .digest-brand .n { color: #E8726A; }
+    .digest-summary { margin: 0 14px 12px; background: #fff; border-top: 3px solid #EDF2F7; border-radius: 10px; padding: 14px 16px; }
+    .digest-date { font-size: 13px; font-weight: 700; color: #4A7AE5; margin-bottom: 6px; }
+    .digest-text { font-size: 12px; line-height: 1.5; color: #4A5568; }
+    .digest-section-title { font-size: 10px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; padding: 8px 18px 4px; }
+    .digest-section-title.urgent { color: #E8726A; }
+    .digest-section-title.todo { color: #F5A623; }
+    .digest-section-title.events { color: #4A7AE5; }
+    .digest-child { padding: 4px 18px 2px; font-size: 12px; font-weight: 700; }
+    .digest-child .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+    .digest-child .dot.blue { background: #4A7AE5; }
+    .digest-child .dot.orange { background: #F5A623; }
+    .digest-item { padding: 6px 18px; font-size: 11px; color: #4A5568; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F7FAFC; }
+    .digest-item:last-child { border: none; }
+    .digest-item .cal { font-size: 10px; font-weight: 700; color: #E8726A; background: #FFF0EF; padding: 3px 8px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+    .digest-item .meta { font-size: 10px; color: #A0AEC0; }
+    .digest-footer { padding: 12px 18px; border-top: 1px solid #EDF2F7; }
+    .digest-footer-text { font-size: 11px; color: #A0AEC0; }
+    .digest-footer-brand { font-size: 10px; margin-top: 4px; }
+    .digest-footer-brand .d { color: #4A7AE5; font-weight: 700; }
+    .digest-footer-brand .n { color: #E8726A; font-weight: 700; }
+    .digest-footer-brand span { color: #CBD5E0; }
+
+    /* Mobile: cropped digest */
+    .digest-mobile-fade { display: none; }
+
+    /* How it works */
+    .hiw-section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
+    .section-label { font-size: 12px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; color: #E8726A; text-align: center; margin-bottom: 12px; }
+    .hiw-section h2 { font-family: 'Fraunces', serif; font-size: 38px; text-align: center; margin-bottom: 48px; color: #1A202C; }
+    .hiw-cards { display: flex; gap: 20px; }
+    .hiw-card { flex: 1; text-align: center; padding: 32px 24px; }
+    .hiw-card-icon { font-size: 36px; margin-bottom: 14px; display: block; }
+    .hiw-card h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; color: #2D3748; }
+    .hiw-card p { font-size: 14px; line-height: 1.65; color: #718096; font-weight: 500; }
+
+    /* Social proof — metric-based */
+    .social { padding: 60px 48px; background: #EBF0FF; }
+    .social-inner { max-width: 800px; margin: 0 auto; text-align: center; }
+    .social-headline { font-family: 'Fraunces', serif; font-size: 28px; color: #1A202C; margin-bottom: 12px; }
+    .social-sub { font-size: 16px; color: #718096; font-weight: 500; margin-bottom: 36px; line-height: 1.6; }
+    .social-stats { display: flex; gap: 32px; justify-content: center; }
+    .social-stat { flex: 1; max-width: 220px; }
+    .social-stat .num { font-family: 'Fraunces', serif; font-size: 36px; font-weight: 700; color: #4A7AE5; }
+    .social-stat .label { font-size: 14px; color: #718096; font-weight: 500; margin-top: 4px; }
+
+    /* Pricing */
+    .pricing-section { padding: 80px 48px; text-align: center; }
+    .pricing-section h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #1A202C; margin-bottom: 32px; }
+    .price-cards { display: flex; gap: 20px; max-width: 700px; margin: 0 auto; }
+    .price-card { flex: 1; background: #fff; border: 1px solid #EDF2F7; border-radius: 18px; padding: 32px; text-align: left; }
+    .price-card.featured { border: 2px solid #4A7AE5; position: relative; }
+    .price-card .badge { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: #4A7AE5; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; padding: 4px 14px; border-radius: 100px; white-space: nowrap; }
+    .price-card .plan-name { font-size: 14px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px; }
+    .price-card .amount { font-family: 'Fraunces', serif; font-size: 44px; font-weight: 700; color: #1A202C; }
+    .price-card .amount span { font-size: 16px; color: #A0AEC0; font-family: 'Nunito', sans-serif; font-weight: 500; }
+    .price-card .period { font-size: 13px; color: #A0AEC0; margin-bottom: 20px; }
+    .price-card .features { font-size: 14px; line-height: 2; color: #718096; margin-bottom: 24px; font-weight: 500; }
+    .price-card .cta { display: block; text-align: center; font-size: 15px; font-weight: 700; padding: 14px; border-radius: 10px; text-decoration: none; transition: opacity 0.15s; }
+    .price-card .cta.primary { color: #fff; background: #4A7AE5; }
+    .price-card .cta.primary:hover { background: #3B6BD4; }
+    .price-card .cta.secondary { color: #4A7AE5; border: 2px solid #D6E0F5; }
+    .price-card .cta.secondary:hover { background: #F0F5FF; }
+    .price-terms { font-size: 13px; color: #A0AEC0; margin-top: 20px; font-weight: 500; }
 
     /* Bottom CTA */
     .bottom-cta {
         padding: 80px 48px;
-        background: #4A2C5E;
+        background: #4A7AE5;
         text-align: center;
     }
-    .bottom-cta h2 {
-        font-size: 38px;
-        font-weight: 800;
-        color: #fff;
-        margin-bottom: 12px;
-        letter-spacing: -0.8px;
-    }
-    .bottom-cta h2 span { color: #F4A77A; }
-    .bottom-cta p {
-        font-size: 16px;
-        color: rgba(255,255,255,0.6);
-        margin-bottom: 32px;
-    }
+    .bottom-cta h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #fff; margin-bottom: 12px; }
+    .bottom-cta p { font-size: 16px; color: rgba(255,255,255,0.7); margin-bottom: 32px; font-weight: 500; }
     .bottom-cta a {
         display: inline-block;
         font-size: 16px;
         font-weight: 700;
-        color: #4A2C5E;
-        background: #F4A77A;
+        color: #4A7AE5;
+        background: #fff;
         padding: 16px 40px;
-        border-radius: 12px;
+        border-radius: 10px;
         text-decoration: none;
         transition: opacity 0.15s;
     }
@@ -461,329 +215,235 @@
 
     /* Footer */
     .landing-footer {
-        padding: 28px 48px;
-        background: #3A1F4E;
+        padding: 32px 48px;
         display: flex;
         justify-content: space-between;
         align-items: center;
+        background: #FAFBFF;
+        flex-wrap: wrap;
+        gap: 16px;
     }
-    .landing-footer .foot-logo {
-        font-size: 15px;
-        font-weight: 800;
-        color: #F4A77A;
-    }
-    .landing-footer .foot-note {
-        font-size: 12px;
-        color: rgba(255,255,255,0.4);
-    }
-
-    /* Pricing section */
-    .pricing-section {
-        padding: 80px 48px;
-        background: #FFFDF9;
-    }
-    .pricing-section h2 {
-        word-wrap: break-word;
-        overflow-wrap: break-word;
-    }
-    .pricing-cards {
-        display: flex;
-        gap: 24px;
-        max-width: 720px;
-        margin: 0 auto;
-    }
+    .landing-footer .foot-brand { font-size: 20px; font-weight: 800; text-decoration: none; display: flex; align-items: center; gap: 6px; }
+    .landing-footer .foot-brand .d { color: #4A7AE5; }
+    .landing-footer .foot-brand .n { color: #E8726A; }
+    .landing-footer .foot-links { font-size: 13px; font-weight: 600; }
+    .landing-footer .foot-links a { color: #A0AEC0; text-decoration: none; margin-left: 16px; }
+    .landing-footer .foot-links a:hover { color: #4A7AE5; }
 
     /* Responsive */
     @media (max-width: 768px) {
-        .hero { padding: 80px 20px 60px; }
-        .hero h1 { font-size: 36px; }
-        .hero p { font-size: 16px; }
-        .value-prop { padding: 60px 20px; }
-        .value-prop h2 { font-size: 28px; }
-        .vp-cards { flex-direction: column; }
-        .demo { padding: 60px 12px; }
-        .feature-grid { grid-template-columns: 1fr; }
-        .features { padding: 60px 20px; }
-        .landing-nav { padding: 16px 20px; flex-wrap: wrap; gap: 12px; }
-        .landing-nav .logo { flex-shrink: 0; }
-        .bottom-cta { padding: 60px 20px; }
-        .bottom-cta h2 { font-size: 28px; word-wrap: break-word; }
-        .landing-footer { flex-direction: column; gap: 8px; text-align: center; padding: 24px 20px; }
-        .pricing-section { padding: 60px 20px; }
-        .pricing-section h2 { font-size: 28px; }
-        .pricing-cards { flex-direction: column; }
-        .pull-quote-section { padding: 32px 20px 0 !important; }
+        .landing-nav { padding: 14px 20px; }
+        .landing-nav .nav-links a:not(.nav-cta) { display: none; }
 
-        .email-frame {
-            max-width: 100%;
-            border-radius: 10px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+        .hero {
+            flex-direction: column;
+            padding: 48px 20px 40px;
+            gap: 36px;
         }
-        .email-chrome {
-            display: none;
+        .hero-eyebrow { font-size: 14px; }
+        .hero h1 { font-size: 34px; }
+        .hero p { font-size: 16px; margin-bottom: 24px; }
+        .hero-cta { font-size: 15px; padding: 14px 28px; width: 100%; text-align: center; }
+        .hero-trust { max-width: 100%; }
+
+        /* Digest preview: cropped on mobile */
+        .hero-digest { max-width: 100%; width: 100%; }
+        .digest-frame { padding: 12px; }
+        .digest-child.mobile-hide,
+        .digest-section-title.mobile-hide,
+        .digest-item.mobile-hide,
+        .digest-footer.mobile-hide { display: none; }
+        .digest-mobile-fade {
+            display: block;
+            text-align: center;
+            padding: 12px 18px 16px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #4A7AE5;
         }
-        .email-body {
-            padding: 16px 10px;
+
+        .hiw-section { padding: 48px 20px; }
+        .hiw-section h2 { font-size: 28px; margin-bottom: 32px; }
+        .hiw-cards { flex-direction: column; gap: 8px; }
+        .hiw-card { padding: 24px 16px; }
+
+        .social { padding: 48px 20px; }
+        .social-headline { font-size: 24px; }
+        .social-stats { flex-direction: column; align-items: center; gap: 20px; }
+
+        .pricing-section { padding: 48px 20px; }
+        .pricing-section h2 { font-size: 28px; }
+        .price-cards { flex-direction: column; }
+        .price-card .amount { font-size: 36px; }
+
+        .bottom-cta { padding: 48px 20px; }
+        .bottom-cta h2 { font-size: 28px; }
+        .bottom-cta a { width: 100%; text-align: center; padding: 14px 24px; }
+
+        .landing-footer {
+            flex-direction: column;
+            text-align: center;
+            padding: 24px 20px;
         }
-        .dp-header {
-            padding: 14px 16px 10px;
-        }
-        .dp-summary {
-            padding: 16px;
-        }
-        .dp-event-row {
-            padding: 12px 14px;
-        }
-        .dp-todo-row {
-            padding: 10px 14px;
-        }
-        .dp-cal-btn {
-            font-size: 10px;
-            padding: 5px 8px;
-            margin-left: 8px;
-        }
+        .landing-footer .foot-links a { margin: 0 8px; }
     }
 </style>
 
 <!-- Nav -->
 <div class="landing-nav">
-    <a href="/" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 32px;"></a>
-    <div style="display: flex; align-items: center; gap: 20px;">
-        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">About</a>
-        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">FAQ</a>
-        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Blog</a>
-        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Sign in</a>
+    <a href="/" class="nav-logo">
+        <img src="/static/logo-new.svg" alt="" style="height: 32px; vertical-align: middle;">
+        <span><span class="d">Daily</span><span class="n">Nest</span></span>
+    </a>
+    <div class="nav-links">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}" class="nav-cta">Get Started</a>
     </div>
 </div>
 
 <!-- HERO -->
 <section class="hero">
-    <div class="hero-pill">Drowning in kid emails?</div>
-    <h1>One email.<br>Zero dropped <span>balls.</span></h1>
-    <p>We scan your inbox for every school update, activity, and appointment and send you one clean daily briefing so nothing slips through.</p>
-    <p style="font-size: 15px; color: #4A2C5E; font-weight: 600; margin-top: -12px; margin-bottom: 36px;">No setup. No configuration.</p>
-    <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your 14-day free trial</a>
-    <div style="font-size: 13px; color: #7C7C8A; margin-top: 16px;">We never store your emails. We read, extract, and delete.</div>
-    <div style="font-size: 13px; color: #7C7C8A; margin-top: 8px;">Works with Gmail and Google Workspace. Outlook and Yahoo coming soon.</div>
+    <div class="hero-text">
+        <div class="hero-eyebrow">One daily email. Every kid update.</div>
+        <h1>Stop forgetting<br><em>picture day.</em></h1>
+        <p>DailyNest scans your inbox and sends one daily briefing with every school event, deadline, and to-do — organized by child.</p>
+        <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your 14-day free trial</a>
+        <div class="hero-trust">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" fill="#A0AEC0" opacity="0.3"/><path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#A0AEC0" stroke-width="1.5" fill="none"/><path d="M7 10l2 2 4-4" stroke="#A0AEC0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <p>Read-only access. We never store your emails.</p>
+        </div>
+    </div>
+    <div class="hero-digest">
+        <div class="digest-frame">
+            <div class="digest-inner">
+                <div class="digest-bar"></div>
+                <div class="digest-header">
+                    <div class="digest-brand"><img src="/static/logo-new.svg" alt="" style="height: 20px; vertical-align: middle; margin-right: 4px;"><span class="d">Daily</span><span class="n">Nest</span></div>
+                </div>
+                <div class="digest-summary">
+                    <div class="digest-date">Saturday, April 5th</div>
+                    <div class="digest-text">Hi Sarah! Busy weekend ahead with Ethan's dental appointment Monday and Lily's school balance due Tuesday. Don't forget the nut-free snack for Wednesday.</div>
+                </div>
 
-    <!-- Trust quotes -->
-    <div style="display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; margin-top: 56px; max-width: 700px; margin-left: auto; margin-right: auto;">
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "Stop missing school deadlines."
-            <div style="font-size: 12px; color: #AEAEB2; margin-top: 4px; font-style: normal;">- A.M., Westchester</div>
-        </div>
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "Never forget picture day again."
-            <div style="font-size: 12px; color: #AEAEB2; margin-top: 4px; font-style: normal;">- R.K., Bethesda</div>
-        </div>
-        <div style="font-size: 13px; color: #7C7C8A; line-height: 1.5; flex: 1; min-width: 180px; font-style: italic;">
-            <span style="color: #F4A77A;">&#x2B50;</span> "One digest. Total peace of mind."
-            <div style="font-size: 12px; color: #AEAEB2; margin-top: 4px; font-style: normal;">- P.S., Pasadena</div>
+                <div class="digest-child"><span class="dot blue"></span> Ethan</div>
+                <div class="digest-section-title todo">TO DO</div>
+                <div class="digest-item">&#x1F4DD; Review insurance pre-treatment estimate</div>
+                <div class="digest-section-title events">UPCOMING EVENTS</div>
+                <div class="digest-item">&#x1F4C5; Dental treatment with Dr. Patel <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Monday, April 7 &middot; 11:45 AM</span></div>
+                <div class="digest-item">&#x1F4C5; Spring Pictures Day <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Wednesday, April 9</span></div>
+
+                <div class="digest-child mobile-hide"><span class="dot orange"></span> Lily</div>
+                <div class="digest-section-title urgent mobile-hide">URGENT</div>
+                <div class="digest-item mobile-hide">&#x26A1; School account balance due <span class="meta">Tue, Apr 8</span></div>
+                <div class="digest-section-title todo mobile-hide">TO DO</div>
+                <div class="digest-item mobile-hide">&#x1F392; Bring nut-free snack for class party</div>
+                <div class="digest-section-title events mobile-hide">UPCOMING EVENTS</div>
+                <div class="digest-item mobile-hide">&#x1F4C5; Maya's birthday party <span class="cal">+ Calendar</span></div>
+                <div class="digest-item mobile-hide"><span class="meta">Saturday, April 12 &middot; 2 PM</span></div>
+
+                <div class="digest-mobile-fade">+ Lily's section, calendar buttons &amp; more</div>
+
+                <div class="digest-footer mobile-hide">
+                    <div class="digest-footer-text">You're on top of it. Enjoy your evening. &#x1F49B;</div>
+                    <div class="digest-footer-brand"><span class="d">Daily</span><span class="n">Nest</span> <span>&middot; Your daily parent briefing</span></div>
+                </div>
+            </div>
         </div>
     </div>
 </section>
 
-<!-- SEE IT IN ACTION -->
-<section class="demo">
-    <h2>This is what lands in your inbox.</h2>
-
-    <div class="email-frame">
-        <div class="email-chrome">
-            <div class="email-dots"><span></span><span></span><span></span></div>
-            <div class="email-subject">DailyNest | Mar 28</div>
-            <div style="width: 30px;"></div>
+<!-- HOW IT WORKS -->
+<section class="hiw-section">
+    <div class="section-label">How it works</div>
+    <h2>Three steps. Ninety seconds a day.</h2>
+    <div class="hiw-cards">
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x1F4E7;</div>
+            <h3>Connect Gmail</h3>
+            <p>One click. We only scan school and activity emails. Everything personal stays private.</p>
         </div>
-        <div class="email-body">
-
-            <!-- Brand -->
-            <div class="dp-header">
-                <div class="dp-brand"><img src="/static/logo.svg" alt="DailyNest" style="height: 26px;"></div>
-            </div>
-
-            <!-- Summary -->
-            <div class="dp-summary">
-                <div class="dp-date">Saturday, March 28th</div>
-                <div class="dp-text">Happy Saturday, Sarah! It's a quiet spring break weekend, no school emails for Ethan or Lily today. Coming up fast: Ethan has his dental treatment Monday morning, and Lily's school account balance is due by Tuesday.</div>
-            </div>
-
-            <!-- Events -->
-            <div class="dp-section-title">Upcoming Events</div>
-            <div class="dp-event-card">
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-medical">MEDICAL</div>
-                        <div class="dp-event-title">Ethan, dental treatment with Dr. Patel</div>
-                        <div class="dp-event-meta">Monday, March 30 &middot; 11:45 AM &middot; 150 E 58th St</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
-                </div>
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-social">SOCIAL</div>
-                        <div class="dp-event-title">Maya's birthday party (Lily invited)</div>
-                        <div class="dp-event-meta">Friday, April 3 &middot; 2:00 PM &middot; Play Street</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
-                </div>
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-school">SCHOOL</div>
-                        <div class="dp-event-title">Spring Pictures Day</div>
-                        <div class="dp-event-meta">Monday, April 6</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
-                </div>
-            </div>
-
-            <!-- To Do List -->
-            <div class="dp-section-title" style="margin-top: 12px;">To Do List</div>
-            <div class="dp-event-card">
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Pay school account balance</div>
-                        <div class="dp-event-meta">Due Tuesday, March 31 &middot; Lily</div>
-                    </div>
-                </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Review insurance pre-treatment estimate</div>
-                        <div class="dp-event-meta">Ethan &middot; dental treatment Monday</div>
-                    </div>
-                </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Bring nut-free snack for class party</div>
-                        <div class="dp-event-meta">Due Wednesday, April 1 &middot; Lily</div>
-                    </div>
-                </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">RSVP to Maya's birthday party</div>
-                        <div class="dp-event-meta">Lily &middot; April 3 at Play Street</div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Footer -->
-            <div class="dp-footer">
-                <div class="dp-footer-msg">You're on top of it. Go enjoy your evening. &#x1F49B;</div>
-                <div style="height: 1px; background: #D1D1D6; margin: 10px 0;"></div>
-                <div class="dp-footer-brand">DailyNest <span>&middot; Your daily parent briefing</span></div>
-            </div>
-
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x2728;</div>
+            <h3>AI does the work</h3>
+            <p>Deadlines, schedule changes, forms, things to buy. Organized by child, sorted by urgency.</p>
+        </div>
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x2615;</div>
+            <h3>Read with your coffee</h3>
+            <p>One email, every morning at the time you choose. Events, to-dos, calendar buttons. Done.</p>
         </div>
     </div>
 </section>
 
-<!-- VALUE PROP (inspired by parentos.io) -->
-<section class="value-prop">
-    <h2>Here's how it works.</h2>
-    <div class="vp-cards">
-        <div class="vp-card">
-            <div class="vp-card-icon peach">&#x2709;&#xFE0F;</div>
-            <h3>Scans Your Inbox</h3>
-            <p>We securely connect to Gmail and scan every incoming email for school updates, sports schedules, doctor confirmations, and activity reminders. The spam never makes it through.</p>
+<!-- SOCIAL PROOF -->
+<section class="social">
+    <div class="social-inner">
+        <div class="social-headline">Built by a parent, for parents.</div>
+        <div class="social-sub">DailyNest was born from a missed permission slip and the realization that no parent should have to dig through 47 school emails to find picture day. We built the tool we wished existed.</div>
+        <div class="social-stats">
+            <div class="social-stat">
+                <div class="num">5 min</div>
+                <div class="label">to set up</div>
+            </div>
+            <div class="social-stat">
+                <div class="num">90 sec</div>
+                <div class="label">to read your daily digest</div>
+            </div>
+            <div class="social-stat">
+                <div class="num">0</div>
+                <div class="label">missed permission slips</div>
+            </div>
         </div>
-        <div class="vp-card">
-            <div class="vp-card-icon plum">&#x2728;</div>
-            <h3>Extracts What Matters</h3>
-            <p>AI identifies deadlines, forms to sign, and supplies to buy, turning messy text into clear tasks.</p>
-        </div>
-        <div class="vp-card">
-            <div class="vp-card-icon peach">&#x1F4C5;</div>
-            <h3>Syncs to Calendar</h3>
-            <p>Events like "Early Dismissal" or "Winter Concert" are added to your family calendar in one click.</p>
-        </div>
-    </div>
-    <div style="font-size: 15px; color: #7C7C8A; max-width: 600px; margin: 32px auto 0; line-height: 1.6;">Your digest arrives every morning at the time you choose. Set it for 7am before the school run, or 9pm after bedtime. Your call.</div>
-</section>
-
-<!-- PULL QUOTE -->
-<section class="pull-quote-section" style="padding: 48px 48px 0; text-align: center; background: #fff;">
-    <div style="max-width: 560px; margin: 0 auto; font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-size: 20px; line-height: 1.5; color: #2B2B35;">
-        "Three kids, four school newsletters, and somehow you still forgot picture day. Sound familiar?"
     </div>
 </section>
 
 <!-- PRICING -->
 <section class="pricing-section">
-    <div class="section-label">Pricing</div>
-    <h2 style="font-size: 34px; font-weight: 800; text-align: center; margin-bottom: 40px; letter-spacing: -0.8px; color: #4A2C5E; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.2;">Never disappoint your kid again</h2>
-
-    <div class="pricing-cards">
-        <!-- LEFT: Standard Plan -->
-        <div style="flex: 1; border: 2px solid #EBE8E4; border-radius: 16px; background: #fff; padding: 36px 32px; text-align: center;">
-            <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #7C7C8A; margin-bottom: 12px;">DailyNest</div>
-            <div style="margin-bottom: 4px;">
-                <span style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$240</span>
-                <span style="font-size: 16px; color: #7C7C8A;">/year</span>
-            </div>
-            <div style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;">$20/month</div>
-            <div style="font-size: 15px; color: #2B2B35; line-height: 1.8; margin-bottom: 28px; text-align: left;">
-                Daily email digest<br>
-                AI email scanning<br>
-                One-click calendar sync<br>
-                Add recipients (co-parent, caregiver, grandparent)<br>
-                Twice-daily digest option<br>
-                Priority support
-            </div>
-            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 14px; background: #fff; border: 2px solid #4A2C5E; border-radius: 10px; color: #4A2C5E; font-weight: 700; font-size: 16px; text-decoration: none;">Start your 14-day free trial</a>
+    <h2>Never miss another thing.</h2>
+    <div class="price-cards">
+        <div class="price-card">
+            <div class="plan-name">Standard</div>
+            <div class="amount">$240 <span>/yr</span></div>
+            <div class="period">$20/month billed annually</div>
+            <div class="features">Daily digest<br>AI scanning<br>Calendar sync<br>1 recipient</div>
+            <a href="{{ url_for('auth_login') }}" class="cta secondary">Start free trial</a>
         </div>
-
-        <!-- RIGHT: Founding Family Plan -->
-        <div style="flex: 1; border: 2px solid #4A2C5E; border-radius: 16px; background: #fff; padding: 36px 32px; text-align: center; position: relative;">
-            <div style="position: absolute; top: -13px; left: 50%; transform: translateX(-50%); background: #E67E22; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; padding: 4px 14px; border-radius: 20px;">Limited</div>
-            <div style="font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #F4A77A; margin-bottom: 12px;">Founding Family</div>
-            <div style="margin-bottom: 4px;">
-                <span style="font-size: 20px; color: #AEAEB2; text-decoration: line-through; margin-right: 8px;">$240</span>
-                <span style="font-size: 48px; font-weight: 800; color: #4A2C5E;">$149</span>
-                <span style="font-size: 16px; color: #7C7C8A;">/year</span>
-            </div>
-            <div style="font-size: 14px; color: #E67E22; font-weight: 600; margin-bottom: 24px;">$12.42/month, locked in forever</div>
-            <div style="font-size: 15px; color: #2B2B35; line-height: 1.8; margin-bottom: 28px; text-align: left;">
-                Daily email digest<br>
-                AI email scanning<br>
-                One-click calendar sync<br>
-                Add recipients (co-parent, caregiver, grandparent)<br>
-                Twice-daily digest option<br>
-                Priority support<br>
-                <strong>Locked in for life</strong><br>
-                <span style="display: inline-block; background: #FFF1E8; color: #E67E22; font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 6px; margin-top: 4px;">Only 50 spots</span>
-            </div>
-            <a href="{{ url_for('auth_login') }}" style="display: block; text-align: center; padding: 14px; background: #4A2C5E; border: 2px solid #4A2C5E; border-radius: 10px; color: #fff; font-weight: 700; font-size: 16px; text-decoration: none;">Start your 14-day free trial</a>
+        <div class="price-card featured">
+            <div class="badge">Best Value</div>
+            <div class="plan-name">Founding Family</div>
+            <div class="amount">$149 <span>/yr</span></div>
+            <div class="period">$12.42/month, locked in for life</div>
+            <div class="features">Everything above, plus:<br>Unlimited recipients<br>Twice-daily digest<br>Priority support</div>
+            <a href="{{ url_for('auth_login') }}" class="cta primary">Claim your spot</a>
         </div>
     </div>
-
-    <div style="text-align: center; font-size: 13px; color: #7C7C8A; margin-top: 24px; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.5;">
-        Credit card required to start your trial. You won't be charged until day 15. Cancel anytime before then.
-    </div>
+    <div class="price-terms">No credit card required for trial. Cancel anytime.</div>
 </section>
+
 <!-- BOTTOM CTA -->
 <section class="bottom-cta">
-    <h2>Stop drowning in <span>kid emails.</span></h2>
-    <p>Start your 14-day free trial today.</p>
-    <a href="{{ url_for('auth_login') }}">Get started</a>
+    <h2>Your mornings are about to get easier.</h2>
+    <p>Set up in 5 minutes. Your first digest arrives today.</p>
+    <a href="{{ url_for('auth_login') }}">Start your free trial</a>
 </section>
 
 <!-- FOOTER -->
 <div class="landing-footer">
-    <div class="foot-logo"><img src="/static/icon-plum-notext.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #F4A77A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
-    <div class="foot-note">
-        <a href="{{ url_for('about') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">About</a>
-        <span style="margin: 0 8px;">|</span>
-        <a href="{{ url_for('faq') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">FAQ</a>
-        <span style="margin: 0 8px;">|</span>
-        <a href="{{ url_for('blog_index') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Blog</a>
-        <span style="margin: 0 8px;">|</span>
-        <a href="{{ url_for('privacy') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Privacy</a>
-        <span style="margin: 0 8px;">|</span>
-        <a href="{{ url_for('terms') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">Terms</a>
+    <a href="/" class="foot-brand">
+        <img src="/static/logo-new.svg" alt="" style="height: 24px; vertical-align: middle;">
+        <span><span class="d">Daily</span><span class="n">Nest</span></span>
+    </a>
+    <div class="foot-links">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('privacy') }}">Privacy</a>
+        <a href="{{ url_for('terms') }}">Terms</a>
+        <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
     </div>
-    <div style="font-size: 11px; color: rgba(255,255,255,0.3); margin-top: 12px;">&copy; 2026 DailyNest &middot; hi@dailynest.io</div>
 </div>
 {% endblock %}

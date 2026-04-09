@@ -34,20 +34,20 @@
 
 {% block full_width %}
 <style>
-    body { background: #FFFDF9; }
+    body { background: #FAFBFF; }
     .fbp-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
 
     /* Hero */
     .fbp-hero {
         padding: 80px 48px 60px;
         text-align: center;
-        background: #FFFDF9;
+        background: #FAFBFF;
     }
     .fbp-hero h1 {
         font-size: 40px;
         font-weight: 800;
         line-height: 1.15;
-        color: #4A2C5E;
+        color: #4A7AE5;
         max-width: 660px;
         margin: 0 auto 24px;
         letter-spacing: -1px;
@@ -70,7 +70,7 @@
     .fbp-section h2 {
         font-size: 28px;
         font-weight: 800;
-        color: #4A2C5E;
+        color: #4A7AE5;
         margin-bottom: 24px;
         letter-spacing: -0.5px;
     }
@@ -100,7 +100,7 @@
         height: 40px;
         min-width: 40px;
         border-radius: 10px;
-        background: #FFF1E8;
+        background: #FFF0EF;
         font-size: 18px;
     }
     .email-source-title {
@@ -125,15 +125,15 @@
     .ba-card {
         padding: 28px;
         border-radius: 14px;
-        border: 1px solid #EBE8E4;
+        border: 1px solid #EDF2F7;
     }
     .ba-card.before {
         background: #FEF2F2;
         border-color: #FECACA;
     }
     .ba-card.after {
-        background: #FFF1E8;
-        border-color: #F4A77A;
+        background: #FFF0EF;
+        border-color: #E8726A;
     }
     .ba-card h3 {
         font-size: 14px;
@@ -143,7 +143,7 @@
         margin-bottom: 16px;
     }
     .ba-card.before h3 { color: #991B1B; }
-    .ba-card.after h3 { color: #4A2C5E; }
+    .ba-card.after h3 { color: #4A7AE5; }
     .ba-card p {
         font-size: 14px;
         line-height: 1.6;
@@ -169,7 +169,7 @@
         height: 40px;
         min-width: 40px;
         border-radius: 50%;
-        background: #4A2C5E;
+        background: #4A7AE5;
         color: #fff;
         font-size: 16px;
         font-weight: 700;
@@ -190,7 +190,7 @@
     /* CTA */
     .fbp-cta {
         padding: 80px 48px;
-        background: #4A2C5E;
+        background: #4A7AE5;
         text-align: center;
     }
     .fbp-cta h2 {
@@ -209,8 +209,8 @@
         display: inline-block;
         font-size: 16px;
         font-weight: 700;
-        color: #4A2C5E;
-        background: #F4A77A;
+        color: #4A7AE5;
+        background: #E8726A;
         padding: 16px 40px;
         border-radius: 12px;
         text-decoration: none;
@@ -226,7 +226,7 @@
     /* Footer */
     .fbp-footer {
         padding: 28px 48px;
-        background: #3A1F4E;
+        background: #3565C7;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -234,7 +234,7 @@
     .fbp-footer .foot-logo {
         font-size: 15px;
         font-weight: 800;
-        color: #F4A77A;
+        color: #E8726A;
     }
     .fbp-footer .foot-note {
         font-size: 12px;
@@ -253,13 +253,13 @@
 </style>
 
 <!-- Nav (logged-out) -->
-<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4;">
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7;">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
     <div style="display: flex; align-items: center; gap: 20px;">
-        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">About</a>
-        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">FAQ</a>
-        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Blog</a>
-        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A2C5E; text-decoration: none;">Sign in</a>
+        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">About</a>
+        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">FAQ</a>
+        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Blog</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Sign in</a>
     </div>
 </div>
 
@@ -372,7 +372,7 @@
 
 <!-- Footer -->
 <div class="fbp-footer">
-    <div class="foot-logo"><img src="/static/icon-plum-notext.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #F4A77A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
+    <div class="foot-logo"><img src="/static/logo-new.svg" alt="DailyNest" style="height: 28px; vertical-align: middle; margin-right: 8px;"><span style="color: #E8726A; font-size: 15px; font-weight: 800; vertical-align: middle;">DailyNest</span></div>
     <div class="foot-note">
         <a href="{{ url_for('about') }}" style="color: rgba(255,255,255,0.5); text-decoration: none;">About</a>
         <span style="margin: 0 8px;">|</span>
