@@ -1595,6 +1595,72 @@ def debug_check():
     return checks
 
 
+@app.route('/admin')
+def admin_dashboard():
+    """Clean admin dashboard showing all customers at a glance."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    from billing import get_subscription_status
+
+    # Get all users
+    with db._connection() as conn:
+        import sqlite3
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users ORDER BY created_at DESC")
+        users = [dict(row) for row in cursor.fetchall()]
+
+    customers = []
+    for user in users:
+        user_id = user['id']
+
+        # Billing status
+        billing = get_subscription_status(user_id)
+
+        # Token health
+        try:
+            token_manager = TokenManager(db)
+            token_manager.get_credentials(user_id)
+            token_ok = True
+            token_error = None
+        except Exception as e:
+            token_ok = False
+            token_error = str(e)
+
+        # Children
+        children = [c['name'] for c in db.get_user_children(user_id)]
+
+        # Last digest
+        digests = db.get_user_digest_history(user_id, limit=1)
+        last_digest = digests[0] if digests else None
+
+        # Last digest job (includes failures)
+        with db._connection() as conn2:
+            conn2.row_factory = sqlite3.Row
+            c2 = conn2.cursor()
+            c2.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                (user_id,)
+            )
+            row = c2.fetchone()
+            last_job = dict(row) if row else None
+
+        customers.append({
+            'user': user,
+            'billing': billing,
+            'token_ok': token_ok,
+            'token_error': token_error,
+            'children': children,
+            'last_digest': last_digest,
+            'last_job': last_job,
+        })
+
+    return render_template('admin_dashboard.html', customers=customers, admin_key=admin_key)
+
+
 @app.route('/admin/customer/<email>')
 def admin_customer(email):
     """View a customer's account status, digest history, and config. Requires admin key."""

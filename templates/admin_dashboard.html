@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DailyNest Admin</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #F5F5F7; color: #1C1C1E; }
+        .top-bar { background: #fff; border-bottom: 1px solid #E5E5EA; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+        .top-bar h1 { font-size: 20px; font-weight: 700; color: #E8726A; }
+        .top-bar .count { font-size: 14px; color: #8E8E93; }
+        .container { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+
+        .customer-card {
+            background: #fff;
+            border-radius: 12px;
+            margin-bottom: 16px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+            overflow: hidden;
+        }
+        .card-header {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            padding: 18px 22px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .card-header:hover { background: #FAFAFA; }
+
+        .avatar {
+            width: 40px; height: 40px;
+            border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font-weight: 700; font-size: 16px; color: #fff;
+            flex-shrink: 0;
+        }
+
+        .card-name { font-size: 16px; font-weight: 600; flex: 1; }
+        .card-email { font-size: 13px; color: #8E8E93; }
+
+        .badges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .badge {
+            font-size: 11px; font-weight: 600;
+            padding: 3px 10px;
+            border-radius: 20px;
+            white-space: nowrap;
+        }
+        .badge-green { background: #E8F5E9; color: #2E7D32; }
+        .badge-yellow { background: #FFF8E1; color: #F57F17; }
+        .badge-red { background: #FFEBEE; color: #C62828; }
+        .badge-gray { background: #F5F5F5; color: #757575; }
+        .badge-blue { background: #E3F2FD; color: #1565C0; }
+
+        .card-details {
+            display: none;
+            padding: 0 22px 20px;
+            border-top: 1px solid #F0F0F0;
+        }
+        .card-details.open { display: block; }
+
+        .detail-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 16px;
+            margin-top: 16px;
+        }
+        .detail-box h3 {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #8E8E93;
+            margin-bottom: 6px;
+        }
+        .detail-box p {
+            font-size: 14px;
+            line-height: 1.5;
+            color: #1C1C1E;
+        }
+        .detail-box p.error { color: #C62828; font-size: 12px; word-break: break-word; }
+
+        .actions { margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; }
+        .btn {
+            display: inline-block;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 8px 16px;
+            border-radius: 8px;
+            text-decoration: none;
+            border: none;
+            cursor: pointer;
+        }
+        .btn-coral { background: #E8726A; color: #fff; }
+        .btn-coral:hover { background: #d4635b; }
+        .btn-outline { background: #fff; color: #E8726A; border: 1px solid #E8726A; }
+        .btn-outline:hover { background: #FFF0EF; }
+
+        .digest-history { margin-top: 16px; }
+        .digest-history h3 {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #8E8E93;
+            margin-bottom: 8px;
+        }
+        .digest-row {
+            display: flex;
+            gap: 16px;
+            align-items: center;
+            padding: 8px 0;
+            border-bottom: 1px solid #F5F5F5;
+            font-size: 13px;
+        }
+        .digest-row:last-child { border-bottom: none; }
+
+        .expand-icon {
+            font-size: 12px;
+            color: #C7C7CC;
+            transition: transform 0.2s;
+            flex-shrink: 0;
+        }
+        .expand-icon.open { transform: rotate(90deg); }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <h1>DailyNest Admin</h1>
+        <span class="count">{{ customers|length }} customer{{ 's' if customers|length != 1 }}</span>
+    </div>
+
+    <div class="container">
+        {% for c in customers %}
+        {% set user = c.user %}
+        {% set billing = c.billing %}
+        {% set initials = (user.display_name or user.email)[0:1]|upper %}
+        {% set colors = ['#E8726A','#3478F6','#E67E22','#27AE60','#8E44AD','#2C3E50'] %}
+        {% set color = colors[loop.index0 % 6] %}
+
+        <div class="customer-card">
+            <div class="card-header" onclick="toggleCard(this)">
+                <div class="avatar" style="background:{{ color }}">{{ initials }}</div>
+                <div style="flex:1; min-width:0;">
+                    <div class="card-name">{{ user.display_name or 'No name' }}</div>
+                    <div class="card-email">{{ user.email }}</div>
+                </div>
+                <div class="badges">
+                    {# Subscription badge #}
+                    {% if billing.status == 'active' %}
+                        <span class="badge badge-green">Subscribed</span>
+                    {% elif billing.status == 'trial' %}
+                        <span class="badge badge-yellow">Trial ({{ billing.days_left }}d left)</span>
+                    {% elif billing.status == 'trial_expired' %}
+                        <span class="badge badge-red">Trial Expired</span>
+                    {% else %}
+                        <span class="badge badge-gray">{{ billing.status or 'Unknown' }}</span>
+                    {% endif %}
+
+                    {# Token health #}
+                    {% if c.token_ok %}
+                        <span class="badge badge-green">Token OK</span>
+                    {% else %}
+                        <span class="badge badge-red">Token Broken</span>
+                    {% endif %}
+
+                    {# Last digest status #}
+                    {% if c.last_job %}
+                        {% if c.last_job.status == 'success' %}
+                            <span class="badge badge-blue">Last Digest OK</span>
+                        {% elif c.last_job.status == 'failed' %}
+                            <span class="badge badge-red">Last Digest Failed</span>
+                        {% elif c.last_job.status == 'running' %}
+                            <span class="badge badge-yellow">Digest Running</span>
+                        {% endif %}
+                    {% else %}
+                        <span class="badge badge-gray">No Digests</span>
+                    {% endif %}
+                </div>
+                <span class="expand-icon">&#9654;</span>
+            </div>
+
+            <div class="card-details">
+                <div class="detail-grid">
+                    <div class="detail-box">
+                        <h3>Signed Up</h3>
+                        <p>{{ user.created_at[:10] if user.created_at else 'Unknown' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Last Login</h3>
+                        <p>{{ user.last_login[:16]|replace('T',' ') if user.last_login else 'Never' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Digest Schedule</h3>
+                        <p>{{ user.digest_time or '19:00' }} {{ user.timezone or 'America/New_York' }}<br>
+                           {{ user.digest_frequency or 'daily' }} &middot; {{ user.digest_days or 'everyday' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Children</h3>
+                        <p>{{ c.children|join(', ') if c.children else 'None added' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Onboarding</h3>
+                        <p>{{ 'Complete' if user.onboarding_complete else 'Not complete' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Billing</h3>
+                        <p>{{ billing.plan or 'No plan' }}{% if billing.trial_end %}<br>Trial ends: {{ billing.trial_end[:10] }}{% endif %}</p>
+                    </div>
+                    {% if not c.token_ok %}
+                    <div class="detail-box">
+                        <h3>Token Error</h3>
+                        <p class="error">{{ c.token_error }}</p>
+                    </div>
+                    {% endif %}
+                </div>
+
+                {% if c.last_job %}
+                <div class="digest-history">
+                    <h3>Last Digest Job</h3>
+                    <div class="digest-row">
+                        <span>{{ c.last_job.created_at[:16]|replace('T',' ') if c.last_job.created_at else '' }}</span>
+                        <span class="badge {{ 'badge-green' if c.last_job.status == 'success' else 'badge-red' if c.last_job.status == 'failed' else 'badge-yellow' }}">{{ c.last_job.status }}</span>
+                        <span>{{ c.last_job.trigger_source or '' }}</span>
+                        {% if c.last_job.error %}
+                        <span style="color:#C62828; font-size:12px; word-break:break-all;">{{ c.last_job.error[:120] }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if c.last_digest %}
+                <div class="digest-history">
+                    <h3>Last Successful Digest</h3>
+                    <div class="digest-row">
+                        <span>{{ c.last_digest.sent_at[:16]|replace('T',' ') if c.last_digest.sent_at else '' }}</span>
+                        <span>{{ c.last_digest.email_count or 0 }} emails scanned</span>
+                        <span>{{ c.last_digest.items_extracted or 0 }} items found</span>
+                    </div>
+                </div>
+                {% endif %}
+
+                <div class="actions">
+                    <a class="btn btn-coral" href="/admin/send-digest/{{ user.email }}?key={{ admin_key }}">Send Digest Now</a>
+                    <a class="btn btn-outline" href="/admin/customer/{{ user.email }}?key={{ admin_key }}" target="_blank">Full JSON</a>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <script>
+    function toggleCard(header) {
+        const details = header.nextElementSibling;
+        const icon = header.querySelector('.expand-icon');
+        details.classList.toggle('open');
+        icon.classList.toggle('open');
+    }
+    </script>
+</body>
+</html>
