@@ -68,7 +68,7 @@
 
     /* HERO */
     .hero {
-        padding: 80px 48px;
+        padding: 56px 48px;
         max-width: 1100px;
         margin: 0 auto;
         display: flex;
@@ -230,14 +230,53 @@
     .landing-footer .foot-links a { color: #A0AEC0; text-decoration: none; margin-left: 16px; }
     .landing-footer .foot-links a:hover { color: #4A7AE5; }
 
+    /* Hamburger menu */
+    .hamburger {
+        display: none;
+        background: none;
+        border: none;
+        cursor: pointer;
+        padding: 4px;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .hamburger span {
+        display: block;
+        width: 22px;
+        height: 2px;
+        background: #2D3748;
+        border-radius: 2px;
+        transition: transform 0.2s, opacity 0.2s;
+    }
+    .hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+    .hamburger.open span:nth-child(2) { opacity: 0; }
+    .hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
     /* Responsive */
     @media (max-width: 768px) {
         .landing-nav { padding: 14px 20px; }
-        .landing-nav .nav-links a:not(.nav-cta) { display: none; }
+        .hamburger { display: flex; }
+        .landing-nav .nav-links {
+            display: none;
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            background: #fff;
+            flex-direction: column;
+            padding: 16px 20px;
+            gap: 12px;
+            border-bottom: 1px solid #EDF2F7;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.06);
+            z-index: 100;
+        }
+        .landing-nav .nav-links.open { display: flex; }
+        .landing-nav .nav-links a { font-size: 15px; }
+        .landing-nav .nav-cta { text-align: center; }
 
         .hero {
             flex-direction: column;
-            padding: 48px 20px 40px;
+            padding: 36px 20px 40px;
             gap: 36px;
         }
         .hero-eyebrow { font-size: 14px; }
@@ -290,15 +329,19 @@
 </style>
 
 <!-- Nav -->
-<div class="landing-nav">
+<div class="landing-nav" style="position: relative;">
     <a href="/" class="nav-logo">
         <img src="/static/logo-new.svg" alt="" style="height: 32px; vertical-align: middle;">
         <span><span class="d">Daily</span><span class="n">Nest</span></span>
     </a>
-    <div class="nav-links">
+    <button class="hamburger" onclick="this.classList.toggle('open');document.getElementById('nav-menu').classList.toggle('open');" aria-label="Menu">
+        <span></span><span></span><span></span>
+    </button>
+    <div class="nav-links" id="nav-menu">
         <a href="{{ url_for('about') }}">About</a>
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('auth_login') }}">Sign in</a>
         <a href="{{ url_for('auth_login') }}" class="nav-cta">Get Started</a>
     </div>
 </div>
@@ -421,7 +464,7 @@
             <a href="{{ url_for('auth_login') }}" class="cta primary">Claim your spot</a>
         </div>
     </div>
-    <div class="price-terms">No credit card required for trial. Cancel anytime.</div>
+    <div class="price-terms">Credit card required to start trial. Cancel anytime.</div>
 </section>
 
 <!-- BOTTOM CTA -->

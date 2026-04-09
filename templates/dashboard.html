@@ -5,7 +5,7 @@
 {% block content %}
 <style>
     .dash-hero {
-        background: linear-gradient(135deg, var(--plum) 0%, var(--plum-deep) 100%);
+        background: linear-gradient(135deg, var(--blue) 0%, var(--blue-deep) 100%);
         border-radius: 14px;
         padding: 32px 28px;
         margin-bottom: 24px;
@@ -37,8 +37,8 @@
         margin-top: 12px;
     }
     .dash-hero .status-active {
-        background: rgba(232,114,106,0.25);
-        color: var(--peach);
+        background: rgba(255,255,255,0.2);
+        color: #fff;
     }
     .dash-hero .status-paused {
         background: rgba(255,255,255,0.15);
@@ -65,7 +65,7 @@
     .stat-card .stat-number {
         font-size: 30px;
         font-weight: 700;
-        color: var(--plum);
+        color: var(--blue);
         display: block;
     }
     .stat-card .stat-label {
@@ -96,7 +96,7 @@
         transition: border-color 0.15s, box-shadow 0.15s;
     }
     .digest-card:hover {
-        border-color: var(--peach);
+        border-color: var(--coral);
         box-shadow: 0 2px 8px rgba(74,122,229,0.06);
     }
     .digest-card .digest-date {
@@ -110,15 +110,15 @@
         margin-top: 3px;
     }
     .digest-card .digest-view {
-        color: var(--plum);
+        color: var(--blue);
         font-size: 13px;
         font-weight: 600;
         white-space: nowrap;
     }
     .next-digest-card {
-        background: var(--peach-light);
+        background: var(--coral-light);
         border-radius: 14px;
-        border: 1px solid var(--peach);
+        border: 1px solid var(--coral);
         padding: 20px 22px;
         margin-bottom: 24px;
         display: flex;
@@ -134,13 +134,13 @@
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 1.2px;
-        color: var(--plum);
+        color: var(--blue);
         opacity: 0.7;
     }
     .next-digest-card .next-time {
         font-size: 18px;
         font-weight: 700;
-        color: var(--plum);
+        color: var(--blue);
         margin-top: 2px;
     }
     .action-card {
@@ -179,13 +179,13 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        background: var(--peach-light);
-        border: 1px solid var(--peach);
+        background: var(--coral-light);
+        border: 1px solid var(--coral);
         border-radius: 20px;
         padding: 5px 14px;
         font-size: 13px;
         font-weight: 500;
-        color: var(--plum);
+        color: var(--blue);
     }
 </style>
 
@@ -322,7 +322,7 @@
 </div>
 
 <!-- Inbox Coverage -->
-<div class="card" style="border-left: 3px solid var(--peach);">
+<div class="card" style="border-left: 3px solid var(--coral);">
     <h2 style="margin-bottom: 8px;">Inbox Coverage</h2>
     <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
         DailyNest uses AI to automatically detect kid-related emails. You can review what we're picking up and add any senders or keywords we might be missing.
@@ -338,7 +338,7 @@
 
 <!-- What We Scanned -->
 {% if scan_senders %}
-<div style="background: var(--peach-light); border-radius: 10px; padding: 14px 18px; margin-top: -8px; margin-bottom: 24px; border: 1px solid var(--border);">
+<div style="background: var(--coral-light); border-radius: 10px; padding: 14px 18px; margin-top: -8px; margin-bottom: 24px; border: 1px solid var(--border);">
     <p style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.6;">
         <span style="font-weight: 600; color: var(--text);">Last scan detected emails from:</span>
         {{ scan_senders | join(', ') }}

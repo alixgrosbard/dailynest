@@ -45,11 +45,11 @@
     {% endblock %}
     <style>
         :root {
-            --plum: #4A7AE5;
-            --plum-deep: #3565C7;
-            --peach: #E8726A;
-            --peach-light: #FFF0EF;
-            --cream: #FAFBFF;
+            --blue: #4A7AE5;
+            --blue-deep: #3565C7;
+            --coral: #E8726A;
+            --coral-light: #FFF0EF;
+            --bg: #FAFBFF;
             --white: #FFFFFF;
             --text: #2B2B35;
             --text-secondary: #6B6B7B;
@@ -67,7 +67,7 @@
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
             color: var(--text);
-            background: var(--cream);
+            background: var(--bg);
         }
         .container {
             max-width: 720px;
@@ -75,7 +75,7 @@
             padding: 20px;
         }
         nav {
-            background: var(--cream);
+            background: var(--bg);
             padding: 14px 24px;
             border-bottom: 1px solid var(--border);
             display: flex;
@@ -90,16 +90,16 @@
             margin-right: 20px;
         }
         nav a:hover {
-            color: var(--plum);
+            color: var(--blue);
         }
         nav .nav-brand {
             font-weight: 800;
-            color: var(--plum);
+            color: var(--blue);
             font-size: 18px;
             letter-spacing: -0.3px;
         }
         nav .nav-brand:hover {
-            color: var(--plum-deep);
+            color: var(--blue-deep);
         }
         .nav-links {
             display: flex;
@@ -139,7 +139,7 @@
             color: var(--text);
             letter-spacing: -0.3px;
         }
-        h1 { font-size: 28px; font-weight: 800; color: var(--plum); }
+        h1 { font-size: 28px; font-weight: 800; color: var(--blue); }
         h2 { font-size: 20px; font-weight: 700; }
         h3 { font-size: 16px; font-weight: 700; }
         .card {
@@ -161,14 +161,14 @@
             transition: all 0.15s ease;
         }
         .btn-primary {
-            background: var(--plum);
+            background: var(--blue);
             color: white;
         }
         .btn-primary:hover {
-            background: var(--plum-deep);
+            background: var(--blue-deep);
         }
         .btn-success {
-            background: var(--plum);
+            background: var(--blue);
             color: white;
         }
         .btn-danger {
@@ -188,7 +188,7 @@
             border: 1px solid var(--border);
         }
         .btn-secondary:hover {
-            background: var(--cream);
+            background: var(--bg);
         }
         .btn-google {
             background: white;
@@ -200,7 +200,7 @@
             font-weight: 600;
         }
         .btn-google:hover {
-            background: var(--cream);
+            background: var(--bg);
             border-color: #d1d5db;
         }
         input, select, textarea {
@@ -215,7 +215,7 @@
         }
         input:focus, select:focus, textarea:focus {
             outline: none;
-            border-color: var(--plum);
+            border-color: var(--blue);
             box-shadow: 0 0 0 3px rgba(74, 122, 229, 0.08);
         }
         label {
@@ -235,9 +235,9 @@
             font-size: 14px;
         }
         .alert-success {
-            background: var(--peach-light);
-            color: var(--plum);
-            border: 1px solid var(--peach);
+            background: var(--coral-light);
+            color: var(--blue);
+            border: 1px solid var(--coral);
         }
         .alert-error {
             background: var(--danger-bg);
@@ -245,9 +245,9 @@
             border: 1px solid #fca5a5;
         }
         .alert-info {
-            background: var(--peach-light);
-            color: var(--plum);
-            border: 1px solid var(--peach);
+            background: var(--coral-light);
+            color: var(--blue);
+            border: 1px solid var(--coral);
         }
         .text-center { text-align: center; }
         .text-muted { color: var(--text-secondary); }
@@ -272,23 +272,23 @@
             font-weight: 600;
         }
         .badge-success {
-            background: var(--peach-light);
-            color: var(--plum);
+            background: var(--coral-light);
+            color: var(--blue);
         }
         .badge-warning {
             background: #fffbeb;
             color: #92400e;
         }
         .badge-teal {
-            background: var(--peach-light);
-            color: var(--plum);
+            background: var(--coral-light);
+            color: var(--blue);
         }
         .step-indicator {
             font-size: 12px;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 2px;
-            color: var(--peach);
+            color: var(--coral);
             margin-bottom: 8px;
         }
         .checkbox-group {
@@ -308,12 +308,12 @@
             transition: border-color 0.15s;
         }
         .checkbox-item:hover {
-            border-color: var(--plum);
+            border-color: var(--blue);
         }
         .checkbox-item input[type="checkbox"] {
             width: auto;
             margin: 2px 0 0 0;
-            accent-color: var(--plum);
+            accent-color: var(--blue);
         }
         .checkbox-item .checkbox-label {
             font-weight: 600;
@@ -332,9 +332,9 @@
             margin-bottom: 20px;
         }
         .quick-add button, .quick-add .btn-quick {
-            background: var(--peach-light);
-            color: var(--plum);
-            border: 1px solid var(--peach);
+            background: var(--coral-light);
+            color: var(--blue);
+            border: 1px solid var(--coral);
             padding: 6px 14px;
             border-radius: 8px;
             font-size: 13px;
@@ -342,7 +342,7 @@
             cursor: pointer;
         }
         .quick-add button:hover, .quick-add .btn-quick:hover {
-            background: var(--peach);
+            background: var(--coral);
             color: var(--white);
         }
         .page-header {
@@ -370,6 +370,15 @@
         <div class="nav-right">
             <span>{{ session.display_name or session.email }}</span>
             <a href="{{ url_for('auth_logout') }}">Log out</a>
+        </div>
+    </nav>
+    {% else %}
+    <nav>
+        <div class="nav-links">
+            <a href="/" class="nav-brand"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px; vertical-align: middle;"></a>
+        </div>
+        <div class="nav-right">
+            <a href="{{ url_for('auth_login') }}" class="btn btn-primary" style="padding: 8px 18px; font-size: 13px;">Log in</a>
         </div>
     </nav>
     {% endif %}

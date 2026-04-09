@@ -34,13 +34,28 @@
 
 {% block full_width %}
 {% if not session.user_id %}
-<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7;">
+<style>
+    .blog-nav-hamburger { display: none; background: none; border: none; cursor: pointer; padding: 4px; flex-direction: column; gap: 5px; }
+    .blog-nav-hamburger span { display: block; width: 22px; height: 2px; background: #2D3748; border-radius: 2px; transition: transform 0.2s, opacity 0.2s; }
+    .blog-nav-hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+    .blog-nav-hamburger.open span:nth-child(2) { opacity: 0; }
+    .blog-nav-hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+    @media (max-width: 768px) {
+        .blog-nav-hamburger { display: flex; }
+        .blog-nav-links { display: none !important; position: absolute; top: 100%; left: 0; right: 0; background: #fff; flex-direction: column; padding: 16px 20px; gap: 12px; border-bottom: 1px solid #EDF2F7; box-shadow: 0 4px 12px rgba(0,0,0,0.06); z-index: 100; }
+        .blog-nav-links.open { display: flex !important; }
+    }
+</style>
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7; position: relative;">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <div style="display: flex; align-items: center; gap: 20px;">
+    <button class="blog-nav-hamburger" onclick="this.classList.toggle('open');document.getElementById('blog-nav-menu').classList.toggle('open');" aria-label="Menu">
+        <span></span><span></span><span></span>
+    </button>
+    <div class="blog-nav-links" id="blog-nav-menu" style="display: flex; align-items: center; gap: 20px;">
         <a href="/about" style="font-size: 14px; font-weight: 500; color: #6B6B7B; text-decoration: none;">About</a>
         <a href="/faq" style="font-size: 14px; font-weight: 500; color: #6B6B7B; text-decoration: none;">FAQ</a>
         <a href="/blog" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Blog</a>
-        <a href="/" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Sign up</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 700; color: #fff; background: #4A7AE5; padding: 8px 18px; border-radius: 10px; text-decoration: none;">Get Started</a>
     </div>
 </div>
 {% endif %}
@@ -79,7 +94,7 @@
     <div style="margin-top: 40px; background: #EDF2F7; border-radius: 14px; padding: 32px; text-align: center;">
         <p style="font-size: 18px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px;">Stop drowning in school emails.</p>
         <p style="font-size: 15px; color: #6B6B7B; margin-bottom: 20px;">One daily digest with everything you need to know. Nothing you don't.</p>
-        <a href="/" style="display: inline-block; background: #4A7AE5; color: white; padding: 12px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px;">Start your 14-day free trial</a>
+        <a href="{{ url_for('auth_login') }}" style="display: inline-block; background: #4A7AE5; color: white; padding: 12px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px;">Start your 14-day free trial</a>
     </div>
 
 </div>
