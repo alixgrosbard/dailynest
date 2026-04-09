@@ -14,13 +14,14 @@ from database import Database
 
 
 # Brand
+BLUE = '#4A7AE5'
 CORAL = '#E8726A'
 CORAL_LIGHT = '#FFF0EF'
 
 # Child colors (assigned in order)
 CHILD_COLORS = [
-    {'emoji': '&#x1F535;', 'color': '#3478F6', 'bg': '#EBF2FF'},   # blue
-    {'emoji': '&#x1F7E0;', 'color': '#E67E22', 'bg': '#FFF3E6'},   # orange
+    {'emoji': '&#x1F535;', 'color': '#4A7AE5', 'bg': '#EBF2FF'},   # blue
+    {'emoji': '&#x1F7E0;', 'color': '#F5A623', 'bg': '#FFF8E6'},   # orange
     {'emoji': '&#x1F7E2;', 'color': '#27AE60', 'bg': '#EAFAF1'},   # green
     {'emoji': '&#x1F7E3;', 'color': '#8E44AD', 'bg': '#F4ECF7'},   # purple
 ]
@@ -281,19 +282,19 @@ class DigestSender:
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
 
 <!-- Brand bar -->
-<tr><td style="height: 4px; background-color: {CORAL}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 4px; background-color: {BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
 <tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
 
 <!-- Header -->
 <tr><td style="padding: 0 20px 16px 20px;">
-    <span style="font-size: 22px; font-weight: 700; color: {CORAL};">DailyNest</span>
+    <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
 </td></tr>
 
 <!-- Summary -->
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
-    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 20px 22px;">
-        <div style="font-size: 15px; font-weight: 600; color: {CORAL}; margin-bottom: 8px;">{today_pretty}</div>
+    <tr><td style="border-top: 3px solid #EDF2F7; border-radius: 14px; padding: 20px 22px;">
+        <div style="font-size: 15px; font-weight: 600; color: {BLUE}; margin-bottom: 8px;">{today_pretty}</div>
         <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C;">{summary_text}</div>
     </td></tr>
     </table>
@@ -335,7 +336,7 @@ class DigestSender:
 
             # Sub-section: Upcoming Events
             if sections['events']:
-                html += self._sub_section_header('Upcoming Events', '#3478F6', row_idx > 0)
+                html += self._sub_section_header('Upcoming Events', BLUE, row_idx > 0)
                 row_idx += 1
                 for item in sections['events']:
                     html += self._render_item(item, '#1C1C1E', '400', True)
@@ -388,7 +389,7 @@ class DigestSender:
 </td></tr>
 
 <tr><td style="padding: 12px 20px 8px 20px;">
-    <span style="font-size: 12px; font-weight: 600; color: {CORAL};">DailyNest</span>
+    <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
     <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
     <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
 </td></tr>
