@@ -73,17 +73,9 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         print(f"[Drip] No template for drip {drip_number}, skipping")
         return False
 
-    # Get user's Gmail credentials to send from their account
-    token_manager = TokenManager(db)
-    credentials = token_manager.get_credentials(user_id)
-
-    if not credentials:
-        print(f"[Drip] No credentials for user {user_id}, skipping drip {drip_number}")
-        return False
-
     try:
-        gmail = GmailClient(credentials=credentials)
-        gmail.send_email(
+        from email_service import send_email as sendgrid_send
+        sendgrid_send(
             to=user['email'],
             subject=email['subject'],
             html_body=email['html_body'],

@@ -22,7 +22,6 @@ from token_manager import TokenManager
 # OAuth scopes
 SCOPES = [
     'https://www.googleapis.com/auth/gmail.readonly',
-    'https://www.googleapis.com/auth/gmail.send',
     'https://www.googleapis.com/auth/calendar',
     'https://www.googleapis.com/auth/userinfo.email',
     'https://www.googleapis.com/auth/userinfo.profile',
@@ -193,13 +192,12 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if not access_token:
         raise ValueError("No access token received from Google.")
 
-    # Verify we got the scopes we need (especially gmail.send)
+    # Verify we got the scopes we need
     granted_scopes = token_data.get('scope', '').split()
-    required = {'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/gmail.readonly'}
+    required = {'https://www.googleapis.com/auth/gmail.readonly'}
     missing = required - set(granted_scopes)
     if missing:
         print(f"[Auth] WARNING: Missing scopes: {missing}. Granted: {granted_scopes}")
-        # Revoke the partial token so next attempt forces full consent
         try:
             import requests as _req
             _req.post('https://oauth2.googleapis.com/revoke', params={'token': access_token})

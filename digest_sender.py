@@ -87,7 +87,7 @@ CLOSERS_EVENING = [
 
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
-        self.gmail = gmail_client
+        self.gmail = gmail_client  # Still used for calendar events, not for sending
         self.base_url = base_url.rstrip('/')
         self.db = database
         self.user_id = user_id
@@ -101,11 +101,13 @@ class DigestSender:
         text_content = self._generate_text(parsed_data, email_count)
         subject = self._generate_subject(parsed_data)
 
+        from email_service import send_email as sendgrid_send
+
         send_count = 0
         last_error = None
         for recipient_email in to_emails:
             try:
-                self.gmail.send_email(
+                sendgrid_send(
                     to=recipient_email,
                     subject=subject,
                     html_body=html_content,
