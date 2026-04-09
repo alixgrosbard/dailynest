@@ -1,19 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100" width="400" height="100">
-  <!-- Nest icon: concentric arcs with egg -->
-  <g transform="translate(15, 12)">
-    <!-- Outer nest curve -->
-    <path d="M10 58 Q10 26, 36 16 Q54 10, 65 26" fill="none" stroke="#4A7AE5" stroke-width="4" stroke-linecap="round"/>
-    <!-- Middle nest curve -->
-    <path d="M17 58 Q17 34, 38 26 Q52 20, 58 32" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.6"/>
-    <!-- Inner nest curve (coral) -->
-    <path d="M24 56 Q25 42, 38 36 Q48 32, 52 40" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
-    <!-- Nest base -->
-    <path d="M6 58 Q37 72, 68 58" fill="none" stroke="#4A7AE5" stroke-width="4" stroke-linecap="round"/>
-    <!-- Egg -->
-    <circle cx="36" cy="50" r="7" fill="#E8726A" opacity="0.8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 100" width="380" height="100">
+  <!-- Nest icon -->
+  <g transform="translate(12, 14) scale(0.9)">
+    <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
+    <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
+    <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+    <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
+    <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
   </g>
-  <!-- Wordmark -->
-  <text x="105" y="64" font-family="'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-0.5">
-    <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A">Nest</tspan>
+  <!-- Wordmark - no space between Daily and Nest -->
+  <text x="82" y="64" font-family="'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
+    <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
   </text>
 </svg>
