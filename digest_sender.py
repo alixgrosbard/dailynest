@@ -422,8 +422,8 @@ class DigestSender:
         text_content = f'{item["emoji"]} {item["text"]}'
 
         if gmail_id:
-            # Primary: inline view on dailynest.io (fetches email via API)
-            source_url = f'{self.base_url}/email/{gmail_id}'
+            # Link directly to the message in Gmail
+            source_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a>'
         elif source_subject:
             # Fallback: Gmail search by subject
