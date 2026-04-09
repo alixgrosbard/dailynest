@@ -102,6 +102,7 @@ class DigestSender:
         subject = self._generate_subject(parsed_data)
 
         send_count = 0
+        last_error = None
         for recipient_email in to_emails:
             try:
                 self.gmail.send_email(
@@ -116,12 +117,15 @@ class DigestSender:
                 )
                 send_count += 1
             except Exception as e:
+                last_error = e
                 print(f"Failed to send digest to {recipient_email}: {e}")
+                import traceback
+                traceback.print_exc()
                 continue
 
         if send_count == 0:
-            print(f"All sends failed ({len(to_emails)} recipients). Not logging digest.")
-            return False
+            error_detail = f": {last_error}" if last_error else ""
+            raise RuntimeError(f"Failed to send digest email to any recipient ({to_emails}){error_detail}")
 
         items_count = (
             len(parsed_data.get('events', [])) +
