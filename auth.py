@@ -193,6 +193,23 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if not access_token:
         raise ValueError("No access token received from Google.")
 
+    # Verify we got the scopes we need (especially gmail.send)
+    granted_scopes = token_data.get('scope', '').split()
+    required = {'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/gmail.readonly'}
+    missing = required - set(granted_scopes)
+    if missing:
+        print(f"[Auth] WARNING: Missing scopes: {missing}. Granted: {granted_scopes}")
+        # Revoke the partial token so next attempt forces full consent
+        try:
+            import requests as _req
+            _req.post('https://oauth2.googleapis.com/revoke', params={'token': access_token})
+        except Exception:
+            pass
+        raise ValueError(
+            "Google didn't grant all required permissions. "
+            "Please try again and make sure to click 'Allow' on all permissions."
+        )
+
     from datetime import timedelta as _td
     credentials = Credentials(
         token=access_token,

@@ -218,6 +218,34 @@ def auth_google():
     return redirect(authorization_url)
 
 
+@app.route('/fix-account')
+def fix_account():
+    """One-click account fix: revokes Google access and sends user through fresh OAuth.
+    Can be shared as a link with users who have permission issues."""
+    user_id = session.get('user_id')
+    if user_id:
+        # Try to revoke the existing token with Google
+        try:
+            db = Database()
+            token_manager = TokenManager(db)
+            creds = token_manager.get_credentials(user_id)
+            if creds and creds.token:
+                import requests as _req
+                _req.post('https://oauth2.googleapis.com/revoke', params={'token': creds.token})
+                print(f"[FixAccount] Revoked Google token for user {user_id}")
+            # Delete tokens from our DB
+            token_manager.delete_tokens(user_id)
+        except Exception as e:
+            print(f"[FixAccount] Revoke/delete error (continuing): {e}")
+        # Clear session
+        session.clear()
+
+    # Redirect straight to Google OAuth (consent will be forced)
+    resp = redirect(url_for('auth_google'))
+    resp.delete_cookie('dn_authed')
+    return resp
+
+
 @app.route('/auth/callback')
 def auth_callback():
     """Handle Google OAuth callback."""
