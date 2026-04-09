@@ -819,20 +819,20 @@ def view_digest(digest_id):
         '  justify-content: space-between;'
         '  align-items: center;'
         '  padding: 14px 24px;'
-        '  background: #FFFDF9;'
-        '  border-bottom: 1px solid #EBE8E4;'
+        '  background: #FAFBFF;'
+        '  border-bottom: 1px solid #EDF2F7;'
         '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;'
         '}'
         '.digest-nav a {'
         '  text-decoration: none;'
         '  font-size: 14px;'
         '  font-weight: 600;'
-        '  color: #4A2C5E;'
+        '  color: #4A7AE5;'
         '}'
         '.digest-nav .logo {'
         '  font-size: 18px;'
         '  font-weight: 800;'
-        '  color: #4A2C5E;'
+        '  color: #4A7AE5;'
         '}'
         '</style>'
         '</head>'
@@ -1076,23 +1076,23 @@ CONFIRM_TEMPLATE = """
             max-width: 500px;
             margin: 0 auto;
             padding: 20px;
-            background-color: #FFFDF9;
+            background-color: #FAFBFF;
         }
         .container {
             background-color: #fff;
             border-radius: 14px;
             padding: 28px;
-            border: 1px solid #EBE8E4;
+            border: 1px solid #EDF2F7;
         }
         .header { text-align: center; margin-bottom: 24px; }
-        .header h1 { margin: 0; color: #4A2C5E; font-size: 22px; font-weight: 800; }
+        .header h1 { margin: 0; color: #4A7AE5; font-size: 22px; font-weight: 800; }
         .event-card {
-            background-color: #FFFDF9;
+            background-color: #FAFBFF;
             border-radius: 10px;
             padding: 18px;
             margin-bottom: 20px;
-            border: 1px solid #EBE8E4;
-            border-left: 4px solid #4A2C5E;
+            border: 1px solid #EDF2F7;
+            border-left: 4px solid #4A7AE5;
         }
         .event-title { font-size: 18px; font-weight: 700; color: #2B2B35; margin-bottom: 8px; }
         .event-detail { font-size: 14px; color: #7C7C8A; margin-bottom: 4px; }
@@ -1103,7 +1103,7 @@ CONFIRM_TEMPLATE = """
             font-size: 11px;
             font-weight: 700;
             background-color: #F0E6F6;
-            color: #4A2C5E;
+            color: #4A7AE5;
             margin-bottom: 8px;
         }
         .buttons { display: flex; gap: 12px; justify-content: center; }
@@ -1117,10 +1117,10 @@ CONFIRM_TEMPLATE = """
             border: none;
             transition: all 0.15s ease;
         }
-        .btn-primary { background-color: #4A2C5E; color: #fff; }
-        .btn-primary:hover { background-color: #3A1F4E; }
-        .btn-secondary { background-color: #fff; color: #2B2B35; border: 1px solid #EBE8E4; }
-        .btn-secondary:hover { background-color: #FFFDF9; }
+        .btn-primary { background-color: #4A7AE5; color: #fff; }
+        .btn-primary:hover { background-color: #3565C7; }
+        .btn-secondary { background-color: #fff; color: #2B2B35; border: 1px solid #EDF2F7; }
+        .btn-secondary:hover { background-color: #FAFBFF; }
     </style>
 </head>
 <body>
@@ -1157,7 +1157,7 @@ SUCCESS_TEMPLATE = """
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             text-align: center;
             padding: 50px 20px;
-            background-color: #FFFDF9;
+            background-color: #FAFBFF;
         }
         .container {
             background: #fff;
@@ -1165,10 +1165,10 @@ SUCCESS_TEMPLATE = """
             margin: 0 auto;
             padding: 40px;
             border-radius: 14px;
-            border: 1px solid #EBE8E4;
+            border: 1px solid #EDF2F7;
         }
         .checkmark { font-size: 64px; }
-        h1 { color: #4A2C5E; font-size: 22px; font-weight: 800; }
+        h1 { color: #4A7AE5; font-size: 22px; font-weight: 800; }
         p { color: #2B2B35; font-size: 15px; }
     </style>
 </head>
@@ -1226,7 +1226,7 @@ ERROR_TEMPLATE = """
             font-family: -apple-system, sans-serif;
             text-align: center;
             padding: 50px 20px;
-            background-color: #FFFDF9;
+            background-color: #FAFBFF;
         }
         .container {
             background: white;
@@ -1234,11 +1234,11 @@ ERROR_TEMPLATE = """
             margin: 0 auto;
             padding: 40px;
             border-radius: 12px;
-            border: 1px solid #EBE8E4;
+            border: 1px solid #EDF2F7;
         }
-        h1 { color: #4A2C5E; font-size: 22px; }
+        h1 { color: #4A7AE5; font-size: 22px; }
         p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
-        a { display: inline-block; margin-top: 16px; background: #4A2C5E; color: #fff;
+        a { display: inline-block; margin-top: 16px; background: #4A7AE5; color: #fff;
             padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; }
     </style>
 </head>
@@ -1414,11 +1414,11 @@ def view_email(message_id):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ subject }} - DailyNest</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; background: #FFFDF9; color: #2B2B35; }
-        .nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #FFFDF9; border-bottom: 1px solid #EBE8E4; }
-        .nav a { text-decoration: none; font-size: 14px; font-weight: 600; color: #4A2C5E; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; background: #FAFBFF; color: #2B2B35; }
+        .nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7; }
+        .nav a { text-decoration: none; font-size: 14px; font-weight: 600; color: #4A7AE5; }
         .nav img { height: 28px; }
-        .header { padding: 20px 20px 16px; border-bottom: 1px solid #EBE8E4; }
+        .header { padding: 20px 20px 16px; border-bottom: 1px solid #EDF2F7; }
         .subject { font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 8px; }
         .meta { font-size: 13px; color: #8E8E93; line-height: 1.5; }
         .meta strong { color: #2B2B35; }
@@ -1439,7 +1439,7 @@ def view_email(message_id):
     </div>
     {% if has_html %}
     <div style="padding: 12px 20px 0; font-size: 13px; color: #8E8E93;">
-        Some images may not display. <a href="https://mail.google.com/mail/u/0/#search/rfc822msgid:{{ message_id }}" target="_blank" style="color: #4A2C5E; font-weight: 500;">View the original email in Gmail</a> for the full version.
+        Some images may not display. <a href="https://mail.google.com/mail/u/0/#search/rfc822msgid:{{ message_id }}" target="_blank" style="color: #4A7AE5; font-weight: 500;">View the original email in Gmail</a> for the full version.
     </div>
     <div class="body-frame">
         <iframe srcdoc="{{ content_escaped }}" sandbox="" style="height:80vh"></iframe>
@@ -1926,7 +1926,7 @@ def internal_error(e):
     <style>
         body {
             font-family: -apple-system, sans-serif;
-            background: #FFFDF9;
+            background: #FAFBFF;
             color: #2B2B35;
             display: flex;
             align-items: center;
@@ -1935,9 +1935,9 @@ def internal_error(e):
             margin: 0;
         }
         .container { text-align: center; padding: 40px; max-width: 400px; }
-        h1 { font-size: 28px; font-weight: 800; color: #4A2C5E; margin-bottom: 8px; }
+        h1 { font-size: 28px; font-weight: 800; color: #4A7AE5; margin-bottom: 8px; }
         p { font-size: 16px; color: #7C7C8A; margin: 12px 0 24px; }
-        .btn { display: inline-block; background: #4A2C5E; color: #fff;
+        .btn { display: inline-block; background: #4A7AE5; color: #fff;
             padding: 12px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; }
         .logout-link { display: block; margin-top: 16px; font-size: 14px; color: #7C7C8A; text-decoration: underline; }
     </style>
@@ -1966,7 +1966,7 @@ def page_not_found(e):
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: #FFFDF9;
+            background: #FAFBFF;
             color: #2B2B35;
             display: flex;
             align-items: center;
@@ -1975,11 +1975,11 @@ def page_not_found(e):
             margin: 0;
         }
         .container { text-align: center; padding: 40px; }
-        h1 { font-size: 72px; font-weight: 800; color: #4A2C5E; margin: 0; }
+        h1 { font-size: 72px; font-weight: 800; color: #4A7AE5; margin: 0; }
         p { font-size: 18px; color: #7C7C8A; margin: 16px 0 32px; }
         a {
             display: inline-block;
-            background: #4A2C5E;
+            background: #4A7AE5;
             color: #fff;
             padding: 12px 32px;
             border-radius: 10px;
@@ -1987,7 +1987,7 @@ def page_not_found(e):
             font-weight: 600;
             font-size: 15px;
         }
-        a:hover { background: #3A1F4E; }
+        a:hover { background: #3565C7; }
     </style>
 </head>
 <body>
