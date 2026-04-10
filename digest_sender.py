@@ -241,31 +241,40 @@ class DigestSender:
 
         # Events go into events
         for event in parsed_data.get('events', []):
-            event_id = str(uuid.uuid4())
-            self.db.add_pending_event(
-                event_id=event_id,
-                title=event.get('title', 'Event'),
-                start_time=event.get('date', ''),
-                end_time=event.get('end_date'),
-                description=event.get('description', ''),
-                all_day=event.get('all_day', True),
-                child_name=event.get('child'),
-                source_email_id=event.get('gmail_id', ''),
-                user_id=self.user_id
-            )
-            confirm_url = f"{self.base_url}/confirm/{event_id}"
-            location = event.get('location', '')
-            meta = self._format_date(event.get('date', ''))
-            if location:
-                meta += f' &middot; {location}'
+            try:
+                # Skip events the AI couldn't extract a date for — they'd fail the NOT NULL constraint
+                event_date = event.get('date') or ''
+                if not event_date.strip():
+                    continue
+                event_id = str(uuid.uuid4())
+                self.db.add_pending_event(
+                    event_id=event_id,
+                    title=event.get('title', 'Event'),
+                    start_time=event_date,
+                    end_time=event.get('end_date'),
+                    description=event.get('description', ''),
+                    all_day=event.get('all_day', True),
+                    child_name=event.get('child'),
+                    source_email_id=event.get('gmail_id', ''),
+                    user_id=self.user_id
+                )
+                confirm_url = f"{self.base_url}/confirm/{event_id}"
+                location = event.get('location', '')
+                meta = self._format_date(event_date)
+                if location:
+                    meta += f' &middot; {location}'
 
-            by_child[event.get('child', 'Family')]['events'].append({
-                'emoji': EMOJI['event'],
-                'text': event.get('title', 'Event'),
-                'meta': meta,
-                'confirm_url': confirm_url,
-                'gmail_id': event.get('gmail_id', ''), 'source_subject_full': event.get('source_subject_full', ''),
-            })
+                by_child[event.get('child', 'Family')]['events'].append({
+                    'emoji': EMOJI['event'],
+                    'text': event.get('title', 'Event'),
+                    'meta': meta,
+                    'confirm_url': confirm_url,
+                    'gmail_id': event.get('gmail_id', ''), 'source_subject_full': event.get('source_subject_full', ''),
+                })
+            except Exception as e:
+                # Don't let one bad event crash the whole digest
+                print(f"[digest] Skipping event due to error: {e} | event={event}")
+                continue
 
         # Build HTML
         html = f"""<!DOCTYPE html>
