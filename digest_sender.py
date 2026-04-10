@@ -242,25 +242,30 @@ class DigestSender:
         # Events go into events
         for event in parsed_data.get('events', []):
             try:
-                # Skip events the AI couldn't extract a date for — they'd fail the NOT NULL constraint
-                event_date = event.get('date') or ''
-                if not event_date.strip():
-                    continue
-                event_id = str(uuid.uuid4())
-                self.db.add_pending_event(
-                    event_id=event_id,
-                    title=event.get('title', 'Event'),
-                    start_time=event_date,
-                    end_time=event.get('end_date'),
-                    description=event.get('description', ''),
-                    all_day=event.get('all_day', True),
-                    child_name=event.get('child'),
-                    source_email_id=event.get('gmail_id', ''),
-                    user_id=self.user_id
-                )
-                confirm_url = f"{self.base_url}/confirm/{event_id}"
+                event_date = (event.get('date') or '').strip()
                 location = event.get('location', '')
-                meta = self._format_date(event_date)
+                confirm_url = None
+
+                if event_date:
+                    # Has a date — save to pending_events so user can add to calendar
+                    event_id = str(uuid.uuid4())
+                    self.db.add_pending_event(
+                        event_id=event_id,
+                        title=event.get('title', 'Event'),
+                        start_time=event_date,
+                        end_time=event.get('end_date'),
+                        description=event.get('description', ''),
+                        all_day=event.get('all_day', True),
+                        child_name=event.get('child'),
+                        source_email_id=event.get('gmail_id', ''),
+                        user_id=self.user_id
+                    )
+                    confirm_url = f"{self.base_url}/confirm/{event_id}"
+                    meta = self._format_date(event_date)
+                else:
+                    # No date — still include the event, but no calendar button
+                    meta = 'Date TBD'
+
                 if location:
                     meta += f' &middot; {location}'
 
