@@ -1860,6 +1860,13 @@ def about():
     return render_template('about.html')
 
 
+@app.route('/brand')
+def brand_kit():
+    """Brand kit page — logos, colors, typography, voice guidelines."""
+    from flask import send_from_directory
+    return send_from_directory('static/brand', 'index.html')
+
+
 @app.route('/for-busy-parents')
 def for_busy_parents():
     """SEO landing page for busy parents."""
