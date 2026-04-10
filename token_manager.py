@@ -100,11 +100,6 @@ class TokenManager:
         if not access_token and not refresh_token:
             raise ValueError(f"No valid tokens found for user {user_id}. Please re-authenticate.")
 
-        # Always use canonical app scopes for refreshing (Google may return
-        # slightly different scope URIs during authorization, and sending those
-        # back during refresh causes 'invalid_scope' errors).
-        scopes = self.SCOPES
-
         # Parse token expiry from database (may be stored as string)
         expiry = None
         if token_data.get('token_expiry'):
@@ -117,14 +112,21 @@ class TokenManager:
             elif isinstance(raw_expiry, datetime):
                 expiry = raw_expiry
 
-        # Build credentials object
+        # Build credentials object WITHOUT passing scopes. Google's OAuth
+        # refresh endpoint rejects the request with 'invalid_scope' when the
+        # scope list sent doesn't match the one originally granted (Google
+        # normalizes 'https://www.googleapis.com/auth/userinfo.email' to
+        # 'email' internally, so the canonical URIs never match). Omitting
+        # scopes tells google-auth not to include a scope parameter in the
+        # refresh request, which makes Google use the originally-granted
+        # scopes — exactly what we want.
         creds = Credentials(
             token=access_token,
             refresh_token=refresh_token,
             token_uri='https://oauth2.googleapis.com/token',
             client_id=self._client_id,
             client_secret=self._client_secret,
-            scopes=scopes,
+            scopes=None,
             expiry=expiry
         )
 
