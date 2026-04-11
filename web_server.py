@@ -1507,6 +1507,94 @@ def debug_last_error():
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
+@app.route('/admin/preview-drips')
+def admin_preview_drips():
+    """Trigger all 5 drip emails to a specified address for preview.
+    Does not touch the user_drips table or honor 'already sent' flags.
+    Usage: /admin/preview-drips?key=...&email=you@example.com
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    from drip_emails import get_drip_email
+    from drip_scheduler import _get_user_stats
+    from email_service import send_email
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+
+    if user:
+        user_stats = _get_user_stats(user['id'], db)
+        user_name = user.get('display_name', 'there')
+    else:
+        user_stats = {
+            'emails_processed': 24,
+            'events_found': 12,
+            'action_items': 5,
+            'digests_sent': 7,
+        }
+        user_name = 'there'
+
+    results = []
+    for drip_number in range(1, 6):
+        try:
+            email_content = get_drip_email(
+                drip_number=drip_number,
+                user_stats=user_stats,
+                user_name=user_name,
+            )
+            if not email_content:
+                results.append({'drip': drip_number, 'status': 'no template'})
+                continue
+
+            send_email(
+                to=email_target,
+                subject=f"[PREVIEW {drip_number}/5] {email_content['subject']}",
+                html_body=email_content['html_body'],
+                text_body=email_content.get('text_body'),
+            )
+            results.append({
+                'drip': drip_number,
+                'subject': email_content['subject'],
+                'status': 'sent',
+            })
+        except Exception as e:
+            results.append({'drip': drip_number, 'status': f'error: {e}'})
+
+    return {'target': email_target, 'results': results}
+
+
+@app.route('/admin/user-drips')
+def admin_user_drips():
+    """Show all rows in the user_drips table with user email attached.
+    Usage: /admin/user-drips?key=...
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    import sqlite3
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT d.user_id, u.email, u.display_name, d.drip_number,
+                   d.scheduled_at, d.sent_at, d.status
+            FROM user_drips d
+            LEFT JOIN users u ON u.id = d.user_id
+            ORDER BY u.email, d.drip_number
+        """)
+        rows = [dict(row) for row in cursor.fetchall()]
+
+    return {'count': len(rows), 'drips': rows}
+
+
 @app.route('/debug/scheduler')
 def debug_scheduler():
     """Show scheduler state and user digest schedules. Requires admin key."""
