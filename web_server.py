@@ -1509,7 +1509,7 @@ def debug_last_error():
 
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
-    """Trigger all 5 drip emails to a specified address for preview.
+    """Trigger all 4 drip emails to a specified address for preview.
     Does not touch the user_drips table or honor 'already sent' flags.
     Usage: /admin/preview-drips?key=...&email=you@example.com
     """
@@ -1541,7 +1541,7 @@ def admin_preview_drips():
         user_name = 'there'
 
     results = []
-    for drip_number in range(1, 6):
+    for drip_number in range(1, 5):
         try:
             email_content = get_drip_email(
                 drip_number=drip_number,
@@ -1554,7 +1554,7 @@ def admin_preview_drips():
 
             send_email(
                 to=email_target,
-                subject=f"[PREVIEW {drip_number}/5] {email_content['subject']}",
+                subject=f"[PREVIEW {drip_number}/4] {email_content['subject']}",
                 html_body=email_content['html_body'],
                 text_body=email_content.get('text_body'),
             )

@@ -959,7 +959,7 @@ class Database:
     # ============ DRIP EMAIL MANAGEMENT ============
 
     def schedule_user_drips(self, user_id: str, signup_date: datetime = None):
-        """Schedule all 5 drip emails for a new trial user."""
+        """Schedule all drip emails for a new trial user."""
         from drip_emails import DRIP_SCHEDULE
         if signup_date is None:
             signup_date = datetime.now()

@@ -14,7 +14,7 @@ from gmail_client import GmailClient
 
 def schedule_drip_emails(user_id: str, signup_date: datetime = None, db: Database = None):
     """
-    Schedule all 5 drip emails for a new trial user.
+    Schedule all drip emails for a new trial user.
     Called once when a user first signs up.
     """
     db = db or Database()

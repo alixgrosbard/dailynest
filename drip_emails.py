@@ -1,6 +1,6 @@
 """
 Drip email templates for the DailyNest trial nurture sequence.
-5 emails over 14 days, designed to reinforce value and drive conversion.
+4 emails over 10 days, designed to reinforce value and drive conversion.
 All emails come from "Alix at DailyNest" with a warm, personal tone.
 """
 
@@ -10,7 +10,6 @@ DRIP_SCHEDULE = {
     2: {'day_offset': 3, 'hour_offset': 0},
     3: {'day_offset': 7, 'hour_offset': 0},
     4: {'day_offset': 10, 'hour_offset': 0},
-    5: {'day_offset': 13, 'hour_offset': 0},
 }
 
 
@@ -40,7 +39,6 @@ def get_drip_email(drip_number: int, user_stats: dict = None, user_name: str = N
         2: _drip_2(greeting, emails_processed, action_items),
         3: _drip_3(greeting, emails_processed, events_found, action_items),
         4: _drip_4(greeting, emails_processed, events_found, action_items),
-        5: _drip_5(greeting),
     }
 
     return templates.get(drip_number)
@@ -149,30 +147,6 @@ https://dailynest.io/settings - Manage preferences"""
 
     return {
         'subject': 'A tip most parents miss',
-        'text_body': body,
-        'html_body': _plain_html(body),
-    }
-
-
-def _drip_5(greeting: str) -> dict:
-    body = f"""{greeting}
-
-One thing I hear from parents after a couple weeks: "I didn't realize how much I was carrying until I stopped carrying it."
-
-The permission slips, the schedule changes, the forms buried in email chains. DailyNest handles all of it so your brain doesn't have to.
-
-If you know another parent who's drowning in school emails, you can share your referral link from any digest. They get a free month, and honestly, they'll thank you for it.
-
-Glad you're here.
-
-Alix
-
---
-Alix at DailyNest
-https://dailynest.io/settings - Manage preferences"""
-
-    return {
-        'subject': 'The thing parents notice after 2 weeks',
         'text_body': body,
         'html_body': _plain_html(body),
     }
