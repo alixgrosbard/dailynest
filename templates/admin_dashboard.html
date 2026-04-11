@@ -188,7 +188,7 @@
                     </div>
                     <div class="detail-box">
                         <h3>Last Login</h3>
-                        <p>{{ user.last_login[:16]|replace('T',' ') if user.last_login else 'Never' }}</p>
+                        <p>{{ user.last_login|user_time(user.timezone) if user.last_login else 'Never' }}</p>
                     </div>
                     <div class="detail-box">
                         <h3>Digest Schedule</h3>
@@ -219,7 +219,7 @@
                 <div class="digest-history">
                     <h3>Last Digest Job</h3>
                     <div class="digest-row">
-                        <span>{{ c.last_job.created_at[:16]|replace('T',' ') if c.last_job.created_at else '' }}</span>
+                        <span>{{ c.last_job.created_at|user_time(user.timezone) if c.last_job.created_at else '' }}</span>
                         <span class="badge {{ 'badge-green' if c.last_job.status == 'success' else 'badge-red' if c.last_job.status == 'failed' else 'badge-yellow' }}">{{ c.last_job.status }}</span>
                         <span>{{ c.last_job.trigger_source or '' }}</span>
                         {% if c.last_job.error %}
@@ -233,7 +233,7 @@
                 <div class="digest-history">
                     <h3>Last Successful Digest</h3>
                     <div class="digest-row">
-                        <span>{{ c.last_digest.sent_at[:16]|replace('T',' ') if c.last_digest.sent_at else '' }}</span>
+                        <span>{{ c.last_digest.sent_at|user_time(user.timezone) if c.last_digest.sent_at else '' }}</span>
                         <span>{{ c.last_digest.email_count or 0 }} emails scanned</span>
                         <span>{{ c.last_digest.items_extracted or 0 }} items found</span>
                     </div>

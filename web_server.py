@@ -137,6 +137,41 @@ def format_timezone_filter(value):
     return TIMEZONE_DISPLAY.get(str(value), str(value).replace('_', ' ').split('/')[-1])
 
 
+@app.template_filter('user_time')
+def user_time_filter(value, tz_str='America/New_York'):
+    """Convert a UTC timestamp string to the given timezone, formatted as 'YYYY-MM-DD HH:MM'.
+
+    Used on the admin dashboard so each customer's timestamps display in their own timezone.
+    """
+    if not value:
+        return value
+    val = str(value)
+    dt = None
+    # Try ISO formats and the variants SQLite typically produces
+    for fmt in (
+        '%Y-%m-%dT%H:%M:%S.%f',
+        '%Y-%m-%dT%H:%M:%S',
+        '%Y-%m-%d %H:%M:%S.%f',
+        '%Y-%m-%d %H:%M:%S',
+    ):
+        try:
+            dt = datetime.strptime(val.split('+')[0].split('Z')[0], fmt)
+            break
+        except ValueError:
+            continue
+    if not dt:
+        # Fall back to the raw (truncated) value
+        return val[:16].replace('T', ' ')
+
+    try:
+        import pytz
+        user_tz = pytz.timezone(tz_str or 'America/New_York')
+        dt_local = pytz.utc.localize(dt).astimezone(user_tz)
+        return dt_local.strftime('%Y-%m-%d %H:%M')
+    except Exception:
+        return val[:16].replace('T', ' ')
+
+
 @app.template_filter('format_datetime')
 def format_datetime_filter(value):
     """Convert UTC timestamp to user's timezone and format nicely."""
@@ -656,9 +691,33 @@ def settings_digest():
 
     digest_time = request.form.get('digest_time', '19:00')
     timezone = request.form.get('timezone', 'America/New_York')
-    digest_frequency = request.form.get('digest_frequency', 'daily')
+    freq_value = request.form.get('digest_frequency', 'daily')
 
-    db.update_user(user_id, digest_time=digest_time, timezone=timezone, digest_frequency=digest_frequency)
+    # Map the single form value to the two underlying DB fields.
+    if freq_value == 'weekdays':
+        digest_frequency, digest_days = 'daily', 'weekdays'
+    elif freq_value == 'twice_daily':
+        digest_frequency, digest_days = 'twice_daily', 'everyday'
+    elif freq_value == 'weekly':
+        digest_frequency, digest_days = 'weekly', 'everyday'
+    else:
+        digest_frequency, digest_days = 'daily', 'everyday'
+
+    db.update_user(
+        user_id,
+        digest_time=digest_time,
+        timezone=timezone,
+        digest_frequency=digest_frequency,
+        digest_days=digest_days,
+    )
+
+    # Refresh the in-memory cron job for this user so the new schedule takes effect immediately.
+    try:
+        if hasattr(app, '_scheduler') and app._scheduler:
+            app._scheduler.update_user_schedule(user_id)
+    except Exception as e:
+        print(f"[settings_digest] Failed to refresh scheduler for {user_id}: {e}")
+
     flash('Digest preferences saved!', 'success')
     return redirect(url_for('settings'))
 
@@ -1567,6 +1626,57 @@ def admin_preview_drips():
             results.append({'drip': drip_number, 'status': f'error: {e}'})
 
     return {'target': email_target, 'results': results}
+
+
+@app.route('/admin/set-frequency')
+def admin_set_frequency():
+    """Retroactively change a user's digest frequency / days.
+    Usage: /admin/set-frequency?key=...&email=you@example.com&frequency=daily
+    Valid frequency values: daily, weekdays, twice_daily, weekly
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    email_target = request.args.get('email', '').strip()
+    freq_value = request.args.get('frequency', '').strip()
+
+    if not email_target or not freq_value:
+        return {'error': "missing 'email' or 'frequency' query parameter"}, 400
+
+    if freq_value == 'weekdays':
+        digest_frequency, digest_days = 'daily', 'weekdays'
+    elif freq_value == 'twice_daily':
+        digest_frequency, digest_days = 'twice_daily', 'everyday'
+    elif freq_value == 'weekly':
+        digest_frequency, digest_days = 'weekly', 'everyday'
+    elif freq_value == 'daily':
+        digest_frequency, digest_days = 'daily', 'everyday'
+    else:
+        return {'error': f"invalid frequency '{freq_value}'. Use: daily, weekdays, twice_daily, weekly"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f"no user found for {email_target}"}, 404
+
+    db.update_user(
+        user['id'],
+        digest_frequency=digest_frequency,
+        digest_days=digest_days,
+    )
+
+    # Refresh the scheduler so the new job takes effect immediately
+    try:
+        if hasattr(app, '_scheduler') and app._scheduler:
+            app._scheduler.update_user_schedule(user['id'])
+    except Exception as e:
+        print(f"[admin_set_frequency] Failed to refresh scheduler: {e}")
+
+    return {
+        'email': email_target,
+        'updated': {'digest_frequency': digest_frequency, 'digest_days': digest_days},
+    }
 
 
 @app.route('/admin/user-drips')

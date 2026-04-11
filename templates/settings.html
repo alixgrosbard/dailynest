@@ -94,9 +94,24 @@
         <span class="pref-label">Timezone</span>
         <span class="pref-value">{{ user.timezone|format_timezone }}</span>
     </div>
+    {% set _freq = user.digest_frequency or 'daily' %}
+    {% set _days = user.digest_days or 'everyday' %}
+    {% if _freq == 'daily' and _days == 'weekdays' %}
+        {% set current_freq = 'weekdays' %}
+        {% set freq_label = 'Weekdays only' %}
+    {% elif _freq == 'twice_daily' %}
+        {% set current_freq = 'twice_daily' %}
+        {% set freq_label = 'Twice daily' %}
+    {% elif _freq == 'weekly' %}
+        {% set current_freq = 'weekly' %}
+        {% set freq_label = 'Weekly summary' %}
+    {% else %}
+        {% set current_freq = 'daily' %}
+        {% set freq_label = 'Daily' %}
+    {% endif %}
     <div class="pref-row">
         <span class="pref-label">Frequency</span>
-        <span class="pref-value">{{ (user.digest_frequency or 'daily')|capitalize }}</span>
+        <span class="pref-value">{{ freq_label }}</span>
     </div>
 
     <div id="edit-prefs" class="edit-form-area">
@@ -131,9 +146,10 @@
             <div class="form-group">
                 <label for="digest_frequency">Frequency</label>
                 <select id="digest_frequency" name="digest_frequency">
-                    <option value="daily" {% if (user.digest_frequency or 'daily') == 'daily' %}selected{% endif %}>Daily</option>
-                    <option value="twice_daily" {% if user.digest_frequency == 'twice_daily' %}selected{% endif %}>Twice daily</option>
-                    <option value="weekly" {% if user.digest_frequency == 'weekly' %}selected{% endif %}>Weekly summary</option>
+                    <option value="daily" {% if current_freq == 'daily' %}selected{% endif %}>Daily (every day)</option>
+                    <option value="weekdays" {% if current_freq == 'weekdays' %}selected{% endif %}>Weekdays only (Mon–Fri)</option>
+                    <option value="twice_daily" {% if current_freq == 'twice_daily' %}selected{% endif %}>Twice daily</option>
+                    <option value="weekly" {% if current_freq == 'weekly' %}selected{% endif %}>Weekly summary</option>
                 </select>
             </div>
 
