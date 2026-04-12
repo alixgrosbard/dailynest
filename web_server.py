@@ -2032,71 +2032,71 @@ def admin_health():
         issues.append('GOOGLE_CLIENT_SECRET is not set')
 
     # 4. Per-user health check
+    import sqlite3
     with db._connection() as conn:
-        import sqlite3
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE is_active = 1 ORDER BY created_at DESC")
         users = [dict(row) for row in cursor.fetchall()]
 
-    token_manager = TokenManager(db)
-    for user in users:
-        user_id = user['id']
-        email = user.get('email', '?')
-        user_issues = []
+        token_manager = TokenManager(db)
+        for user in users:
+            user_id = user['id']
+            email = user.get('email', '?')
+            user_issues = []
 
-        # Token check
-        try:
-            token_manager.get_credentials(user_id)
-            token_status = 'ok'
-        except Exception as e:
-            token_status = str(e)[:100]
-            user_issues.append(f'Token: {token_status}')
+            # Token check
+            try:
+                token_manager.get_credentials(user_id)
+                token_status = 'ok'
+            except Exception as e:
+                token_status = str(e)[:100]
+                user_issues.append(f'Token: {token_status}')
 
-        # Schedule check
-        freq = user.get('digest_frequency', 'daily')
-        days = user.get('digest_days', 'everyday')
-        digest_time = user.get('digest_time', '?')
-        tz = user.get('timezone', '?')
-        onboarded = bool(user.get('onboarding_complete'))
+            # Schedule check
+            freq = user.get('digest_frequency', 'daily')
+            days = user.get('digest_days', 'everyday')
+            digest_time = user.get('digest_time', '?')
+            tz = user.get('timezone', '?')
+            onboarded = bool(user.get('onboarding_complete'))
 
-        if not onboarded:
-            user_issues.append('Onboarding not complete')
+            if not onboarded:
+                user_issues.append('Onboarding not complete')
 
-        # Check if this user has a scheduled job
-        has_job = any(user_id in j.get('id', '') for j in scheduled_jobs)
-        if onboarded and not has_job:
-            user_issues.append('No scheduled job found in scheduler')
+            # Check if this user has a scheduled job
+            has_job = any(user_id in j.get('id', '') for j in scheduled_jobs)
+            if onboarded and not has_job:
+                user_issues.append('No scheduled job found in scheduler')
 
-        # Last digest check
-        cursor2 = conn.cursor()
-        cursor2.execute(
-            "SELECT created_at, status, error FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
-            (user_id,)
-        )
-        last_job_row = cursor2.fetchone()
-        last_job = dict(last_job_row) if last_job_row else None
+            # Last digest check
+            cursor2 = conn.cursor()
+            cursor2.execute(
+                "SELECT created_at, status, error FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                (user_id,)
+            )
+            last_job_row = cursor2.fetchone()
+            last_job = dict(last_job_row) if last_job_row else None
 
-        if last_job and last_job.get('status') == 'failed':
-            user_issues.append(f"Last digest failed: {(last_job.get('error') or '')[:80]}")
+            if last_job and last_job.get('status') == 'failed':
+                user_issues.append(f"Last digest failed: {(last_job.get('error') or '')[:80]}")
 
-        status = {
-            'email': email,
-            'token': token_status,
-            'schedule': f"{digest_time} {tz} | {freq} · {days}",
-            'onboarded': onboarded,
-            'has_scheduler_job': has_job,
-            'last_job': {
-                'time': last_job.get('created_at', '') if last_job else 'never',
-                'status': last_job.get('status', '') if last_job else 'none',
-            },
-            'issues': user_issues,
-        }
-        user_statuses.append(status)
+            status = {
+                'email': email,
+                'token': token_status,
+                'schedule': f"{digest_time} {tz} | {freq} · {days}",
+                'onboarded': onboarded,
+                'has_scheduler_job': has_job,
+                'last_job': {
+                    'time': last_job.get('created_at', '') if last_job else 'never',
+                    'status': last_job.get('status', '') if last_job else 'none',
+                },
+                'issues': user_issues,
+            }
+            user_statuses.append(status)
 
-        if user_issues:
-            for issue in user_issues:
-                issues.append(f"{email}: {issue}")
+            if user_issues:
+                for issue in user_issues:
+                    issues.append(f"{email}: {issue}")
 
     return jsonify({
         'healthy': len(issues) == 0,
