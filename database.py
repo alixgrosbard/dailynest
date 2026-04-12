@@ -221,9 +221,15 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
             try:
-                cursor.execute("ALTER TABLE users ADD COLUMN digest_days TEXT DEFAULT 'weekdays'")
+                cursor.execute("ALTER TABLE users ADD COLUMN digest_days TEXT DEFAULT 'everyday'")
             except sqlite3.OperationalError:
                 pass  # Column already exists
+
+            # Fix any users with bad digest_days values (should be 'everyday' or 'weekdays')
+            cursor.execute("""
+                UPDATE users SET digest_days = 'everyday'
+                WHERE digest_days IS NULL OR digest_days NOT IN ('everyday', 'weekdays')
+            """)
 
             # Scan jobs table (for inbox scan preview)
             cursor.execute("""

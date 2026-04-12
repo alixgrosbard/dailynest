@@ -119,10 +119,9 @@ class MultiUserScheduler:
             day_of_week = 'mon'
         elif digest_days == 'weekdays':
             day_of_week = 'mon-fri'
-        elif digest_days == 'everyday':
-            day_of_week = '*'
         else:
-            day_of_week = 'mon-fri'
+            # Default to every day — 'everyday', unset, or any unexpected value
+            day_of_week = '*'
 
         # Schedule primary job with first time
         hour, minute = parsed_times[0]
