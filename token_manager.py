@@ -143,6 +143,8 @@ class TokenManager:
                 error_str = str(e).lower()
                 if 'invalid_grant' in error_str or 'invalid_scope' in error_str:
                     self.db.delete_user_tokens(user_id)
+                    # Notify the user so they know their digests have stopped
+                    self._notify_broken_tokens(user_id)
                 raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
 
         return creds
@@ -154,6 +156,37 @@ class TokenManager:
             return creds is not None and creds.valid
         except Exception:
             return False
+
+    def _notify_broken_tokens(self, user_id: str):
+        """Send the user an email letting them know their Google connection broke."""
+        try:
+            user = self.db.get_user(user_id)
+            if not user or not user.get('email'):
+                return
+            from email_service import send_email
+            email = user['email']
+            name = (user.get('display_name') or '').split()[0] or 'there'
+            send_email(
+                to=email,
+                subject='Action needed: reconnect your Gmail to DailyNest',
+                html_body=f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
+Hi {name},<br><br>
+Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
+This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
+To fix it, just sign in again:<br>
+<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
+Once you sign in, your digests will resume automatically.<br><br>
+Alix<br><br>
+--<br>
+Alix at DailyNest
+</body></html>""",
+                text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
+            )
+            print(f"[TokenManager] Sent broken-token notification to {email}")
+        except Exception as notify_err:
+            print(f"[TokenManager] Failed to send broken-token notification for {user_id}: {notify_err}")
 
     def delete_tokens(self, user_id: str):
         """Delete tokens for a user (e.g., on logout or revocation)."""

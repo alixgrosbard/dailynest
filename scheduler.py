@@ -156,6 +156,15 @@ class MultiUserScheduler:
         try:
             print(f"\n[Scheduler] Running digest for user {user_id}")
 
+            # Check billing status — skip digest if trial expired and no subscription
+            from billing import get_subscription_status
+            billing = get_subscription_status(user_id)
+            status = billing.get('status', '')
+            if status in ('trial_expired', 'canceled', 'past_due'):
+                user = self.db.get_user(user_id)
+                print(f"[Scheduler] Skipping digest for {user.get('email', user_id)}: billing status is '{status}'")
+                return
+
             # Get all active recipients for this user
             recipients = self.db.get_user_recipients(user_id)
             recipient_emails = [r['email'] for r in recipients]

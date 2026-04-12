@@ -401,12 +401,19 @@ def onboard_schedule():
         else:
             digest_time = request.form.get('digest_time', '19:00')
 
-        digest_days = request.form.get('digest_day')
+        # Map frequency to the digest_days field the scheduler understands.
+        # The form's 'digest_day' field sends numeric day-of-week values for
+        # weekly mode, but the scheduler expects 'everyday' or 'weekdays'.
+        if digest_frequency == 'weekly':
+            digest_days = 'everyday'  # weekly uses day_of_week='mon' in scheduler
+        elif digest_frequency in ('daily', 'twice_daily'):
+            digest_days = 'everyday'
+        else:
+            digest_days = 'everyday'
 
         update_kwargs = dict(digest_time=digest_time, timezone=timezone,
-                             digest_frequency=digest_frequency, onboarding_complete=1)
-        if digest_days is not None:
-            update_kwargs['digest_days'] = digest_days
+                             digest_frequency=digest_frequency,
+                             digest_days=digest_days, onboarding_complete=1)
 
         updated = db.update_user(user_id, **update_kwargs)
         if not updated:
