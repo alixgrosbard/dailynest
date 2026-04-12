@@ -1997,9 +1997,6 @@ def admin_health():
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
         return {'error': 'unauthorized'}, 403
 
-    import pytz
-    from email_service import RESEND_API_KEY
-
     db = Database()
     issues = []
     user_statuses = []
@@ -2016,7 +2013,7 @@ def admin_health():
         issues.append('Scheduler is NOT running on this worker')
 
     # 2. Check Resend API key is set
-    resend_ok = bool(RESEND_API_KEY)
+    resend_ok = bool(os.environ.get('RESEND_API_KEY'))
     if not resend_ok:
         issues.append('RESEND_API_KEY is not set')
 
