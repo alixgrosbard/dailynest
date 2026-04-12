@@ -35,6 +35,19 @@ class MultiUserScheduler:
         self.scheduler.start()
         self._running = True
         self._load_user_jobs()
+
+        # Re-read user schedules from the database every 30 minutes so that
+        # changes made via Settings or admin endpoints are picked up even if
+        # the in-memory refresh failed (e.g. request hit a different worker).
+        from apscheduler.triggers.interval import IntervalTrigger
+        self.scheduler.add_job(
+            func=self._load_user_jobs,
+            trigger=IntervalTrigger(minutes=30),
+            id='reload_user_schedules',
+            name='Reload user schedules from DB',
+            replace_existing=True,
+        )
+
         print("Multi-user scheduler started!")
 
     def stop(self):
