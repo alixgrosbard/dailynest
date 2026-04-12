@@ -401,13 +401,10 @@ def onboard_schedule():
         else:
             digest_time = request.form.get('digest_time', '19:00')
 
-        # Map frequency to the digest_days field the scheduler understands.
-        # The form's 'digest_day' field sends numeric day-of-week values for
-        # weekly mode, but the scheduler expects 'everyday' or 'weekdays'.
-        if digest_frequency == 'weekly':
-            digest_days = 'everyday'  # weekly uses day_of_week='mon' in scheduler
-        elif digest_frequency in ('daily', 'twice_daily'):
-            digest_days = 'everyday'
+        # Map the form value to digest_frequency + digest_days (same logic as settings_digest)
+        if digest_frequency == 'weekdays':
+            digest_frequency = 'daily'
+            digest_days = 'weekdays'
         else:
             digest_days = 'everyday'
 

@@ -15,6 +15,7 @@
             <label for="digest_frequency">Frequency</label>
             <select id="digest_frequency" name="digest_frequency" onchange="toggleTimeFields()">
                 <option value="daily" selected>Daily (recommended)</option>
+                <option value="weekdays">Weekdays only (Mon–Fri)</option>
                 <option value="twice_daily">Twice daily</option>
                 <option value="weekly">Weekly summary</option>
             </select>
@@ -88,7 +89,7 @@
 <script>
 function toggleTimeFields() {
     var freq = document.getElementById('digest_frequency').value;
-    document.getElementById('single-time').style.display = freq === 'daily' ? '' : 'none';
+    document.getElementById('single-time').style.display = (freq === 'daily' || freq === 'weekdays') ? '' : 'none';
     document.getElementById('twice-time').style.display = freq === 'twice_daily' ? '' : 'none';
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
 }
