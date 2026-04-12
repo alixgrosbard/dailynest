@@ -53,6 +53,16 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         db.mark_drip_sent(user_id, drip_number)
         return False
 
+    # Don't send drips to users who haven't completed onboarding or received a digest
+    if not user.get('onboarding_complete'):
+        print(f"[Drip] User {user_id} hasn't completed onboarding, skipping drip {drip_number}")
+        return False  # Don't mark sent — retry later when they finish onboarding
+
+    user_stats = _get_user_stats(user_id, db)
+    if user_stats['digests_sent'] == 0 and drip_number > 1:
+        print(f"[Drip] User {user_id} has received 0 digests, skipping drip {drip_number}")
+        return False  # Don't mark sent — retry later when they get a digest
+
     # Check if user already has a paid subscription (skip drip if so)
     if user.get('stripe_subscription_id'):
         print(f"[Drip] User {user_id} already subscribed, skipping drip {drip_number}")
