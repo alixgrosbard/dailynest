@@ -1632,6 +1632,48 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/send-reconnect')
+def admin_send_reconnect():
+    """Send a 'reconnect your Gmail' email to a user.
+    Usage: /admin/send-reconnect?key=...&email=user@example.com
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f"no user found for {email_target}"}, 404
+
+    name = (user.get('display_name') or '').split()[0] or 'there'
+    from email_service import send_email
+    send_email(
+        to=email_target,
+        subject='Action needed: reconnect your Gmail to DailyNest',
+        html_body=f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
+Hi {name},<br><br>
+Your Google connection to DailyNest has expired, so your daily digest is currently paused.<br><br>
+This usually happens when Google revokes access after a period of inactivity, or if you recently changed your Google password.<br><br>
+To fix it, just sign in again:<br>
+<a href="https://dailynest.io" style="color:#E8726A;">https://dailynest.io</a><br><br>
+Once you sign in, your digests will resume automatically.<br><br>
+Alix<br><br>
+--<br>
+Alix at DailyNest
+</body></html>""",
+        text_body=f"Hi {name},\n\nYour Google connection to DailyNest has expired, so your daily digest is currently paused.\n\nTo fix it, just sign in again at https://dailynest.io\n\nOnce you sign in, your digests will resume automatically.\n\nAlix\n\n--\nAlix at DailyNest",
+    )
+
+    return {'status': 'sent', 'to': email_target}
+
+
 @app.route('/admin/set-frequency')
 def admin_set_frequency():
     """Retroactively change a user's digest frequency / days.
