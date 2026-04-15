@@ -46,6 +46,41 @@
     <p style="color: var(--text-secondary); font-size: 15px;">Your digest goes to you automatically. Add others who should get a copy.</p>
 </div>
 
+<!-- Share with Partner CTA -->
+<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF; margin-bottom: 24px;">
+    <div style="display: flex; align-items: flex-start; gap: 14px;">
+        <div style="font-size: 28px; flex-shrink: 0; line-height: 1;">&#x1F46B;</div>
+        <div>
+            <h2 style="font-size: 17px; font-weight: 700; color: #1C1C1E; margin-bottom: 6px;">Share with your co-parent</h2>
+            <p style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-bottom: 16px;">They'll get the same daily digest so you're both in the loop. No more "did you see that email?"</p>
+            <form action="{{ url_for('settings_recipients') }}" method="POST">
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;">
+                    <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 160px;">
+                        <label for="partner-name" style="font-size: 13px;">Their name</label>
+                        <input type="text" id="partner-name" name="name" placeholder="e.g., Jordan" style="font-size: 14px;">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0; flex: 1.5; min-width: 200px;">
+                        <label for="partner-email" style="font-size: 13px;">Their email</label>
+                        <input type="email" id="partner-email" name="email" required placeholder="e.g., jordan@email.com" style="font-size: 14px;">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0; min-width: 140px;">
+                        <label for="partner-relationship" style="font-size: 13px;">Relationship</label>
+                        <select id="partner-relationship" name="relationship" style="font-size: 14px;">
+                            <option value="Co-parent">Co-parent</option>
+                            <option value="Nanny">Nanny</option>
+                            <option value="Grandparent">Grandparent</option>
+                            <option value="Spouse/Partner">Spouse/Partner</option>
+                            <option value="Caregiver">Caregiver</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary" style="margin-top: 14px;">Send Invite</button>
+            </form>
+        </div>
+    </div>
+</div>
+
 <!-- Current Recipients -->
 <div class="section-label">Current Recipients</div>
 <div class="card">
@@ -77,7 +112,7 @@
     {% endif %}
 </div>
 
-<!-- Add recipient -->
+<!-- Add recipient (simple fallback form) -->
 <div class="section-label">Add a Recipient</div>
 <div class="card">
     <form action="{{ url_for('settings_recipients') }}" method="POST">
@@ -97,6 +132,7 @@
                 <option value="Co-parent">Co-parent</option>
                 <option value="Spouse/Partner">Spouse/Partner</option>
                 <option value="Caregiver">Caregiver</option>
+                <option value="Nanny">Nanny</option>
                 <option value="Grandparent">Grandparent</option>
                 <option value="Other">Other</option>
             </select>

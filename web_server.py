@@ -900,6 +900,20 @@ def settings_recipients():
                     db.add_recipient(user_id, email, name or None, relationship or None)
                     flash(f'Added {email}!', 'success')
 
+                    # Send welcome/invite email to the new recipient
+                    try:
+                        from email_service import send_partner_invite
+                        user = db.get_user(user_id)
+                        inviter_name = (user or {}).get('display_name', '')
+                        inviter_email = (user or {}).get('email', session.get('email', ''))
+                        send_partner_invite(email, inviter_name, inviter_email)
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        print(f"[Recipients] Failed to send invite email to {email}: {e}")
+                        # Don't flash an error — the recipient was added successfully,
+                        # the invite email is a nice-to-have
+
         return redirect(url_for('settings_recipients'))
 
     recipients = db.get_user_recipients(user_id)

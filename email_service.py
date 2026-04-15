@@ -55,3 +55,123 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
         )
 
     print(f"Email sent to {to} via Resend (subject: {subject[:50]})")
+
+
+def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
+    """Send a welcome email to a new digest recipient (co-parent, nanny, etc.).
+
+    Explains what DailyNest is and that their partner added them.
+    """
+    BLUE = '#4A7AE5'
+    CORAL = '#E8726A'
+
+    # Use the inviter's name if available, otherwise fall back to their email
+    display_name = inviter_name or inviter_email
+
+    subject = f"{display_name} added you to their DailyNest digest"
+
+    html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin: 0; padding: 0; background-color: #F2F2F7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F2F2F7;">
+<tr><td align="center" style="padding: 0;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
+
+<!-- Brand bar -->
+<tr><td style="height: 4px; background-color: {BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
+
+<!-- Header -->
+<tr><td style="padding: 0 20px 16px 20px;">
+    <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
+</td></tr>
+
+<!-- Main content -->
+<tr><td style="padding: 0 16px 24px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
+    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 28px 24px;">
+
+        <div style="font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 16px;">
+            {display_name} added you to their DailyNest digest
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
+            Great news — you're now in the loop. {display_name} uses DailyNest to automatically scan their family's school emails, activity updates, and calendar invites, and turn them into one simple daily summary.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
+            Starting now, you'll get the same daily digest they do — so you'll both know what's happening with the kids without having to ask "did you see that email?"
+        </div>
+
+        <div style="background-color: #F8F9FC; border-radius: 10px; padding: 18px 20px; margin-bottom: 20px;">
+            <div style="font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: {BLUE}; margin-bottom: 10px;">What you'll get</div>
+            <div style="font-size: 14px; line-height: 1.8; color: #3A3A3C;">
+                &#x1F4CB; Action items and to-dos<br>
+                &#x1F4C5; Upcoming events and schedule changes<br>
+                &#x1F392; Things to pack or bring<br>
+                &#x26A0;&#xFE0F; Urgent updates that need attention
+            </div>
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 24px;">
+            No account needed on your end — the digest will arrive in your inbox automatically.
+        </div>
+
+        <div style="text-align: center; margin-bottom: 8px;">
+            <a href="https://dailynest.io" style="display: inline-block; background-color: {BLUE}; color: #FFFFFF; font-size: 15px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">Learn more about DailyNest</a>
+        </div>
+
+    </td></tr>
+    </table>
+</td></tr>
+
+<!-- Footer -->
+<tr><td style="padding: 4px 20px 0 20px;">
+    <div style="height: 1px; background-color: #D1D1D6;"></div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 8px 20px;">
+    <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+
+</body>
+</html>"""
+
+    text_body = (
+        f"{display_name} added you to their DailyNest digest\n\n"
+        f"Great news — you're now in the loop. {display_name} uses DailyNest to "
+        "automatically scan their family's school emails, activity updates, and "
+        "calendar invites, and turn them into one simple daily summary.\n\n"
+        "Starting now, you'll get the same daily digest they do — so you'll both "
+        "know what's happening with the kids without having to ask \"did you see that email?\"\n\n"
+        "What you'll get:\n"
+        "- Action items and to-dos\n"
+        "- Upcoming events and schedule changes\n"
+        "- Things to pack or bring\n"
+        "- Urgent updates that need attention\n\n"
+        "No account needed on your end — the digest will arrive in your inbox automatically.\n\n"
+        "Learn more: https://dailynest.io\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+    )
+    print(f"[Invite] Partner invite sent to {to_email} (invited by {inviter_email})")

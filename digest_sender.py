@@ -436,6 +436,7 @@ class DigestSender:
     <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
     <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
     <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 4px;">Forward-proof your family: <a href="https://dailynest.io/settings/recipients" style="color: {CORAL}; text-decoration: underline;">Add your co-parent</a></div>
 </td></tr>
 
 </table>
@@ -559,6 +560,8 @@ class DigestSender:
         lines.append("")
         lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
         lines.append(f"Give them a free month: {referral_url}")
+        lines.append("")
+        lines.append("Forward-proof your family — add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -812,6 +815,7 @@ class DigestSender:
     <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
     <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your weekly parent briefing</span>
     <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 4px;">Forward-proof your family: <a href="https://dailynest.io/settings/recipients" style="color: {CORAL}; text-decoration: underline;">Add your co-parent</a></div>
 </td></tr>
 
 </table>
@@ -866,6 +870,8 @@ class DigestSender:
         total_items = len(events) + len(action_items)
         lines.append(f"You've got {total_items} thing{'s' if total_items != 1 else ''} on the radar this week.")
         lines.append(f"Know a parent who needs this? Give them a free month: {referral_url}")
+        lines.append("")
+        lines.append("Forward-proof your family — add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
