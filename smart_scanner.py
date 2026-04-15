@@ -23,7 +23,7 @@ class SmartScanner:
     def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-20250514"):
         self.gmail = gmail_client
         self.service = gmail_client.service
-        self.client = anthropic.Anthropic()
+        self.client = anthropic.Anthropic(timeout=120.0)
         self.model = model
         self.batch_size = 50  # Emails to classify at once
 

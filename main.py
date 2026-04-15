@@ -213,7 +213,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         gmail_client = GmailClient.__new__(GmailClient)
         gmail_client.credentials_dir = None
         gmail_client.creds = creds
-        gmail_client.service = build('gmail', 'v1', credentials=creds)
+        import httplib2
+        http = httplib2.Http(timeout=60)
+        gmail_client.service = build('gmail', 'v1', credentials=creds, http=creds.authorize(http))
 
         # Smart scan
         scanner = SmartScanner(
@@ -256,6 +258,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         print(f"[Digest] FAILED for user {user_id}: {error_msg}")
         print(full_tb)
         db.complete_digest_job(job_id, status='failed', error=error_msg)
+
+        # Alert admin about the failure
+        try:
+            user_email = user.get('email', user_id) if user else user_id
+            from web_server import _send_admin_alert
+            _send_admin_alert(
+                f"Digest failed for {user_email}",
+                f"User: {user_email}\nJob ID: {job_id}\n\n{full_tb}"
+            )
+        except Exception:
+            pass  # Don't let alert failure mask the original error
+
         raise
 
 

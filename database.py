@@ -880,6 +880,7 @@ class Database:
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
+        self.expire_stale_digest_jobs()
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -887,8 +888,40 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def expire_stale_digest_jobs(self, max_age_minutes: int = 10):
+        """Mark digest jobs stuck in 'running' for too long as failed."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            # Find stale jobs before updating so we can alert
+            cursor.execute(
+                """SELECT dj.id, dj.user_id, u.email FROM digest_jobs dj
+                   LEFT JOIN users u ON u.id = dj.user_id
+                   WHERE dj.status = 'running'
+                   AND dj.created_at < datetime('now', '-{} minutes')""".format(max_age_minutes)
+            )
+            stale_jobs = cursor.fetchall()
+
+            if stale_jobs:
+                cursor.execute(
+                    """UPDATE digest_jobs SET status = 'failed', error = 'Timed out (exceeded {} minutes)', completed_at = ?
+                       WHERE status = 'running'
+                       AND created_at < datetime('now', '-{} minutes')""".format(max_age_minutes, max_age_minutes),
+                    (datetime.now(),)
+                )
+                # Alert admin about timed-out jobs
+                try:
+                    from web_server import _send_admin_alert
+                    for job in stale_jobs:
+                        _send_admin_alert(
+                            f"Digest timed out for {job[2] or job[1]}",
+                            f"Job {job[0]} was stuck in 'running' for over {max_age_minutes} minutes and has been marked as failed."
+                        )
+                except Exception:
+                    pass  # Don't crash if alert fails
+
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
+        self.expire_stale_digest_jobs()
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()

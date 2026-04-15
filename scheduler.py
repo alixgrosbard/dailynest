@@ -78,6 +78,67 @@ class MultiUserScheduler:
 
         print(f"[Scheduler] Scheduled digests for {scheduled_count} users")
 
+        # Catch up on any missed digests (e.g. after restart or downtime)
+        self._catch_up_missed_digests(users)
+
+    def _catch_up_missed_digests(self, users: list):
+        """Check each user and fire digest immediately if they missed their last one."""
+        for user in users:
+            if not user.get('onboarding_complete'):
+                continue
+            try:
+                user_id = user['id']
+                email = user.get('email', user_id)
+
+                # Check billing — skip if not active
+                from billing import get_subscription_status
+                billing = get_subscription_status(user_id)
+                if billing.get('status', '') in ('trial_expired', 'canceled', 'past_due'):
+                    continue
+
+                # Get their last successful digest
+                last_job = self.db.get_latest_digest_job(user_id)
+                if last_job and last_job.get('status') == 'running':
+                    continue  # Already in progress
+
+                # Figure out when they should have last received a digest
+                digest_time = user.get('digest_time', '19:00').split(',')[0].strip()
+                timezone_str = user.get('timezone', 'America/New_York')
+                tz = pytz.timezone(timezone_str)
+                now_user = datetime.now(tz)
+
+                h, m = map(int, digest_time.split(':'))
+                scheduled_today = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
+
+                # If scheduled time hasn't passed yet today, check yesterday
+                if now_user < scheduled_today:
+                    expected_last = scheduled_today - timedelta(days=1)
+                else:
+                    expected_last = scheduled_today
+
+                # Check if they got a successful digest since then
+                if last_job:
+                    last_time = last_job.get('created_at')
+                    if isinstance(last_time, str):
+                        last_time = datetime.fromisoformat(last_time)
+                    # Make timezone-aware for comparison
+                    if last_time.tzinfo is None:
+                        last_time = tz.localize(last_time)
+                    if last_job.get('status') == 'success' and last_time >= expected_last:
+                        continue  # They're up to date
+
+                # They missed a digest — catch up
+                print(f"[Scheduler] Catching up missed digest for {email}")
+                job_id = self.db.create_digest_job(user_id, trigger_source='catch_up')
+                from main import run_digest_for_user
+                run_digest_for_user(user_id, job_id=job_id)
+                print(f"[Scheduler] Catch-up digest sent for {email}")
+
+            except Exception as e:
+                print(f"[Scheduler] Catch-up failed for {user.get('email', '?')}: {e}")
+                import traceback
+                traceback.print_exc()
+
     def schedule_user_digest(self, user: dict):
         """Schedule a digest job for a specific user."""
         user_id = user['id']
@@ -124,6 +185,8 @@ class MultiUserScheduler:
             day_of_week = '*'
 
         # Schedule primary job with first time
+        # misfire_grace_time: if the scheduler was down when the job should have
+        # fired, run it anyway as long as we're within 60 minutes of the scheduled time.
         hour, minute = parsed_times[0]
         self.scheduler.add_job(
             func=self._run_user_digest,
@@ -131,7 +194,8 @@ class MultiUserScheduler:
             args=[user_id],
             id=job_id,
             name=f"Digest for {user.get('email', user_id)}",
-            replace_existing=True
+            replace_existing=True,
+            misfire_grace_time=3600,
         )
 
         # For twice_daily, schedule second job with second time (or +8 hours fallback)
@@ -146,7 +210,8 @@ class MultiUserScheduler:
                 args=[user_id],
                 id=job_id_2,
                 name=f"Digest (2nd) for {user.get('email', user_id)}",
-                replace_existing=True
+                replace_existing=True,
+                misfire_grace_time=3600,
             )
 
         print(f"Scheduled digest for {user.get('email', user_id)} at {digest_time} {timezone_str} ({digest_frequency}, {digest_days})")

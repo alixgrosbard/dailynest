@@ -14,7 +14,7 @@ import anthropic
 
 class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None):
-        self.client = anthropic.Anthropic()  # Uses ANTHROPIC_API_KEY env var
+        self.client = anthropic.Anthropic(timeout=120.0)  # Uses ANTHROPIC_API_KEY env var
         self.model = model
         self.user_name = user_name
         self.max_body_length = 3000  # Truncate long emails
@@ -103,11 +103,11 @@ class ClaudeParser:
         today = datetime.now().strftime('%Y-%m-%d')
         all_results['events'] = [
             e for e in all_results['events']
-            if not e.get('date') or e.get('date', '')[:10] >= today
+            if not e.get('date') or (e.get('date') or '')[:10] >= today
         ]
         all_results['schedule_changes'] = [
             s for s in all_results['schedule_changes']
-            if not s.get('date') or s.get('date', '')[:10] >= today
+            if not s.get('date') or (s.get('date') or '')[:10] >= today
         ]
 
         # Generate conversational summary
@@ -355,7 +355,9 @@ The tone should be warm and personal, like a helpful friend giving a quick heads
         seen = set()
         unique = []
         for event in events:
-            key = (event.get('title', '').lower(), event.get('date', ''))
+            title = (event.get('title') or '').lower()
+            date = event.get('date') or ''
+            key = (title, date)
             if key not in seen:
                 seen.add(key)
                 unique.append(event)
@@ -366,7 +368,7 @@ The tone should be warm and personal, like a helpful friend giving a quick heads
         seen = set()
         unique = []
         for item in items:
-            val = item.get(key, '').lower()
+            val = (item.get(key) or '').lower()
             if val not in seen:
                 seen.add(val)
                 unique.append(item)

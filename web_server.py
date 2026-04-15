@@ -45,6 +45,29 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 
+ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+
+
+def _send_admin_alert(subject: str, details: str):
+    """Send an alert email to the admin when something breaks."""
+    try:
+        from email_service import send_email
+        send_email(
+            to=ADMIN_ALERT_EMAIL,
+            subject=f"[DailyNest Alert] {subject}",
+            html_body=f"""<div style="font-family: sans-serif; padding: 20px;">
+                <h2 style="color: #E8726A;">DailyNest Alert</h2>
+                <p><strong>{subject}</strong></p>
+                <pre style="background: #f5f5f5; padding: 12px; border-radius: 6px; white-space: pre-wrap;">{details}</pre>
+                <p style="color: #888; font-size: 12px;">Sent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
+            </div>""",
+            text_body=f"DailyNest Alert: {subject}\n\n{details}",
+        )
+        print(f"[Alert] Sent admin alert: {subject}")
+    except Exception as e:
+        print(f"[Alert] Failed to send admin alert: {e}")
+
+
 # Start the multi-user digest scheduler in the background
 def _start_scheduler():
     # Only start scheduler in the first worker (use a lock file)
@@ -53,6 +76,13 @@ def _start_scheduler():
     try:
         _lock_fd = open(lock_file, 'w')
         fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # Write our PID so other workers can detect stale locks
+        _lock_fd.truncate(0)
+        _lock_fd.seek(0)
+        _lock_fd.write(str(os.getpid()))
+        _lock_fd.flush()
+
         # Got the lock, this worker runs the scheduler
         from scheduler import MultiUserScheduler
         scheduler = MultiUserScheduler()
@@ -76,12 +106,32 @@ def _start_scheduler():
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
-        # Another worker already has the lock
-        print("[Scheduler] Scheduler already running in another worker")
+        # Another worker already has the lock — check if it's stale
+        try:
+            with open(lock_file, 'r') as f:
+                pid_str = f.read().strip()
+            if pid_str and pid_str.isdigit():
+                pid = int(pid_str)
+                # Check if the process is still alive
+                os.kill(pid, 0)  # Doesn't kill — just checks existence
+                print("[Scheduler] Scheduler already running in another worker")
+            else:
+                raise OSError("No PID in lock file")
+        except (OSError, ProcessLookupError):
+            # Lock holder is dead — remove stale lock and retry
+            print("[Scheduler] Stale lock detected, taking over scheduler")
+            try:
+                os.remove(lock_file)
+                _start_scheduler()  # Retry
+            except Exception as e2:
+                print(f"[Scheduler] Failed to recover from stale lock: {e2}")
+                _send_admin_alert("Scheduler failed to start",
+                                  f"Stale lock recovery failed: {e2}")
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"[Scheduler] Failed to start: {e}")
+        _send_admin_alert("Scheduler failed to start", str(e))
 
 _start_scheduler()
 
