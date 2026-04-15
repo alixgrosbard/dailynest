@@ -93,7 +93,7 @@ def _start_scheduler():
         print("[Scheduler] Multi-user digest scheduler started")
 
         # Add drip email processing to the scheduler (check every 15 minutes)
-        from drip_scheduler import process_pending_drips
+        from drip_scheduler import process_pending_drips, process_coparent_reminders
         from apscheduler.triggers.interval import IntervalTrigger
         scheduler.scheduler.add_job(
             func=process_pending_drips,
@@ -103,6 +103,16 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Drip email processor started (every 15 min)")
+
+        # Add co-parent reminder processing (check once per hour)
+        scheduler.scheduler.add_job(
+            func=process_coparent_reminders,
+            trigger=IntervalTrigger(hours=1),
+            id='coparent_reminder_processor',
+            name='Co-parent reminder processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Co-parent reminder processor started (every 1 hour)")
 
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd

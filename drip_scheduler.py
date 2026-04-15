@@ -119,6 +119,39 @@ def process_pending_drips(db: Database = None):
         send_drip(drip['user_id'], drip['drip_number'], db=db)
 
 
+def process_coparent_reminders(db: Database = None):
+    """
+    Check for and send co-parent reminder emails to eligible users.
+    Sends once to users who signed up 5+ days ago, have completed onboarding,
+    have received at least 1 digest, and have 0 digest recipients.
+    Called periodically by the scheduler alongside drip processing.
+    """
+    db = db or Database()
+
+    try:
+        eligible_users = db.get_coparent_reminder_eligible_users()
+    except Exception as e:
+        print(f"[CoparentReminder] Error querying eligible users: {e}")
+        return
+
+    if not eligible_users:
+        return
+
+    print(f"[CoparentReminder] Found {len(eligible_users)} eligible user(s)")
+
+    from email_service import send_coparent_reminder
+
+    for user in eligible_users:
+        try:
+            send_coparent_reminder(
+                to_email=user['email'],
+                user_name=user.get('display_name', '')
+            )
+            db.mark_coparent_reminder_sent(user['id'])
+        except Exception as e:
+            print(f"[CoparentReminder] Failed to send to {user['email']}: {e}")
+
+
 def _get_user_stats(user_id: str, db: Database) -> dict:
     """Pull real user stats from the database for drip email personalization."""
     stats = {

@@ -1246,3 +1246,44 @@ class Database:
                    WHERE user_id = ? AND drip_number = ?""",
                 (datetime.now(), user_id, drip_number)
             )
+
+    def get_coparent_reminder_eligible_users(self) -> List[Dict]:
+        """Find users eligible for the co-parent reminder email.
+
+        Criteria:
+        - Signed up 5+ days ago
+        - Onboarding complete
+        - At least 1 successful digest sent
+        - 0 active digest recipients
+        - Not already sent (drip_number 99 not in user_drips)
+        - Account is active
+        """
+        cutoff = (datetime.now() - timedelta(days=5)).isoformat()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT u.id, u.email, u.display_name
+                FROM users u
+                WHERE u.is_active = 1
+                  AND u.onboarding_complete = 1
+                  AND u.created_at <= ?
+                  AND (SELECT COUNT(*) FROM digest_history dh WHERE dh.user_id = u.id) >= 1
+                  AND (SELECT COUNT(*) FROM digest_recipients dr WHERE dr.user_id = u.id AND dr.is_active = 1) = 0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM user_drips ud
+                      WHERE ud.user_id = u.id AND ud.drip_number = 99
+                  )
+            """, (cutoff,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_coparent_reminder_sent(self, user_id: str):
+        """Record that the co-parent reminder was sent (drip_number 99)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT OR IGNORE INTO user_drips
+                   (user_id, drip_number, scheduled_at, sent_at, status)
+                   VALUES (?, 99, ?, ?, 'sent')""",
+                (user_id, datetime.now(), datetime.now())
+            )

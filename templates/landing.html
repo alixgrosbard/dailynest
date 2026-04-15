@@ -173,6 +173,58 @@
     .social-stat .num { font-family: 'Fraunces', serif; font-size: 36px; font-weight: 700; color: #4A7AE5; }
     .social-stat .label { font-size: 14px; color: #718096; font-weight: 500; margin-top: 4px; }
 
+    /* Coming Soon */
+    .coming-soon {
+        padding: 80px 48px;
+        max-width: 720px;
+        margin: 0 auto;
+        text-align: center;
+    }
+    .coming-soon-inner {
+        background: #fff;
+        border: 2px dashed #D6E0F5;
+        border-radius: 18px;
+        padding: 48px 40px;
+    }
+    .coming-soon-badge {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        color: #E8726A;
+        background: #FFF0EF;
+        padding: 6px 16px;
+        border-radius: 100px;
+        margin-bottom: 20px;
+    }
+    .coming-soon h2 {
+        font-family: 'Fraunces', serif;
+        font-size: 30px;
+        color: #1A202C;
+        margin-bottom: 14px;
+    }
+    .coming-soon p {
+        font-size: 16px;
+        line-height: 1.7;
+        color: #718096;
+        font-weight: 500;
+        max-width: 520px;
+        margin: 0 auto 28px;
+    }
+    .coming-soon-cta {
+        display: inline-block;
+        font-size: 14px;
+        font-weight: 700;
+        color: #4A7AE5;
+        border: 2px solid #D6E0F5;
+        padding: 12px 28px;
+        border-radius: 10px;
+        text-decoration: none;
+        transition: background 0.15s;
+    }
+    .coming-soon-cta:hover { background: #F0F5FF; }
+
     /* Pricing */
     .pricing-section { padding: 80px 48px; text-align: center; }
     .pricing-section h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #1A202C; margin-bottom: 32px; }
@@ -310,6 +362,10 @@
         .social-headline { font-size: 24px; }
         .social-stats { flex-direction: column; align-items: center; gap: 20px; }
 
+        .coming-soon { padding: 48px 20px; }
+        .coming-soon-inner { padding: 36px 24px; }
+        .coming-soon h2 { font-size: 24px; }
+
         .pricing-section { padding: 48px 20px; }
         .pricing-section h2 { font-size: 28px; }
         .price-cards { flex-direction: column; }
@@ -366,8 +422,8 @@
                     <div class="digest-brand"><img src="/static/logo-new.svg" alt="" style="height: 20px; vertical-align: middle; margin-right: 4px;"><span class="d">Daily</span><span class="n">Nest</span></div>
                 </div>
                 <div class="digest-summary">
-                    <div class="digest-date">Saturday, April 5th</div>
-                    <div class="digest-text">Hi Sarah! Busy weekend ahead with Ethan's dental appointment Monday and Lily's school balance due Tuesday. Don't forget the nut-free snack for Wednesday.</div>
+                    <div class="digest-date">Sunday, April 5th</div>
+                    <div class="digest-text">Hi Sarah! Busy week ahead with Ethan's dental appointment Monday and Lily's school balance due Tuesday. Don't forget the nut-free snack for Wednesday.</div>
                 </div>
 
                 <div class="digest-child"><span class="dot blue"></span> Ethan</div>
@@ -375,18 +431,18 @@
                 <div class="digest-item">&#x1F4DD; Review insurance pre-treatment estimate</div>
                 <div class="digest-section-title events">UPCOMING EVENTS</div>
                 <div class="digest-item">&#x1F4C5; Dental treatment with Dr. Patel <span class="cal">+ Calendar</span></div>
-                <div class="digest-item"><span class="meta">Monday, April 7 &middot; 11:45 AM</span></div>
+                <div class="digest-item"><span class="meta">Monday, April 6 &middot; 11:45 AM</span></div>
                 <div class="digest-item">&#x1F4C5; Spring Pictures Day <span class="cal">+ Calendar</span></div>
-                <div class="digest-item"><span class="meta">Wednesday, April 9</span></div>
+                <div class="digest-item"><span class="meta">Wednesday, April 8</span></div>
 
                 <div class="digest-child mobile-hide"><span class="dot orange"></span> Lily</div>
                 <div class="digest-section-title urgent mobile-hide">URGENT</div>
-                <div class="digest-item mobile-hide">&#x26A1; School account balance due <span class="meta">Tue, Apr 8</span></div>
+                <div class="digest-item mobile-hide">&#x26A1; School account balance due <span class="meta">Tue, Apr 7</span></div>
                 <div class="digest-section-title todo mobile-hide">TO DO</div>
-                <div class="digest-item mobile-hide">&#x1F392; Bring nut-free snack for class party</div>
+                <div class="digest-item mobile-hide">&#x1F392; Bring nut-free snack for class party <span class="meta">Needed Wednesday, April 8</span></div>
                 <div class="digest-section-title events mobile-hide">UPCOMING EVENTS</div>
                 <div class="digest-item mobile-hide">&#x1F4C5; Maya's birthday party <span class="cal">+ Calendar</span></div>
-                <div class="digest-item mobile-hide"><span class="meta">Saturday, April 12 &middot; 2 PM</span></div>
+                <div class="digest-item mobile-hide"><span class="meta">Saturday, April 11 &middot; 2 PM</span></div>
 
                 <div class="digest-mobile-fade">+ Lily's section, calendar buttons &amp; more</div>
 
@@ -441,6 +497,16 @@
                 <div class="label">missed permission slips</div>
             </div>
         </div>
+    </div>
+</section>
+
+<!-- COMING SOON -->
+<section class="coming-soon">
+    <div class="coming-soon-inner">
+        <div class="coming-soon-badge">Coming Soon</div>
+        <h2>Text Message Scanning</h2>
+        <p>Coaches text. Team parents text. Activity leaders text. Soon, DailyNest will give you a dedicated phone number to add to group chats — and those messages will flow right into your daily digest.</p>
+        <a href="mailto:hi@dailynest.io?subject=Notify%20me%20about%20text%20message%20scanning" class="coming-soon-cta">Get notified when it launches</a>
     </div>
 </section>
 
