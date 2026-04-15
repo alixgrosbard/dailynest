@@ -147,9 +147,11 @@
                 </div>
                 <div class="badges">
                     {# Subscription badge #}
-                    {% if billing.status == 'active' %}
+                    {% if user.grandfathered %}
+                        <span class="badge badge-green">Free (Early Supporter)</span>
+                    {% elif billing.status == 'active' %}
                         <span class="badge badge-green">Subscribed</span>
-                    {% elif billing.status == 'trial' %}
+                    {% elif billing.status == 'trialing' %}
                         <span class="badge badge-yellow">Trial ({{ billing.days_left }}d left)</span>
                     {% elif billing.status == 'trial_expired' %}
                         <span class="badge badge-red">Trial Expired</span>

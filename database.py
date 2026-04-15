@@ -225,6 +225,18 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Add grandfathered column
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN grandfathered INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # Grandfather all users who signed up before April 29, 2026
+            cursor.execute("""
+                UPDATE users SET grandfathered = 1
+                WHERE created_at < '2026-04-29' AND grandfathered = 0
+            """)
+
             # Fix any users with bad digest_days values (should be 'everyday' or 'weekdays')
             cursor.execute("""
                 UPDATE users SET digest_days = 'everyday'

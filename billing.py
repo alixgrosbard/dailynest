@@ -69,6 +69,14 @@ def get_subscription_status(user_id: str) -> dict:
     stripe_subscription_id = user.get('stripe_subscription_id')
     trial_ends_at = user.get('trial_ends_at')
 
+    # Grandfathered users get permanent free access
+    if user.get('grandfathered'):
+        return {
+            'status': 'active',
+            'plan': 'DailyNest (Free — Early Supporter)',
+            'customer_id': stripe_customer_id,
+        }
+
     # Check if still in free trial (no Stripe subscription yet)
     if not stripe_subscription_id:
         if trial_ends_at:
