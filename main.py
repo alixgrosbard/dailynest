@@ -213,9 +213,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         gmail_client = GmailClient.__new__(GmailClient)
         gmail_client.credentials_dir = None
         gmail_client.creds = creds
-        import httplib2
-        http = httplib2.Http(timeout=60)
-        gmail_client.service = build('gmail', 'v1', credentials=creds, http=creds.authorize(http))
+        from google.auth.transport.requests import Request as AuthRequest
+        import google_auth_httplib2, httplib2
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
+        gmail_client.service = build('gmail', 'v1', http=http)
 
         # Smart scan
         scanner = SmartScanner(
@@ -326,8 +327,8 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                 gmail_client = GmailClient.__new__(GmailClient)
                 gmail_client.credentials_dir = None
                 gmail_client.creds = creds
-                http = httplib2.Http(timeout=60)
-                gmail_client.service = build('gmail', 'v1', credentials=creds, http=creds.authorize(http))
+                http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
+                gmail_client.service = build('gmail', 'v1', http=http)
 
                 scanner = SmartScanner(
                     gmail_client=gmail_client,
