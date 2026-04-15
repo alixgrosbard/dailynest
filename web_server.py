@@ -32,6 +32,7 @@ if not os.environ.get('SECRET_KEY') and not app.debug:
     import warnings
     warnings.warn("SECRET_KEY not set! Sessions will not persist across restarts.")
 from datetime import timedelta
+import pytz
 app.permanent_session_lifetime = timedelta(days=30)
 app.config['SESSION_COOKIE_SECURE'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
@@ -1942,6 +1943,46 @@ def admin_dashboard():
             row = c2.fetchone()
             last_job = dict(row) if row else None
 
+        # Check if last digest was on time
+        digest_timing = None
+        try:
+            digest_time_str = user.get('digest_time', '19:00').split(',')[0].strip()
+            tz_str = user.get('timezone', 'America/New_York')
+            tz = pytz.timezone(tz_str)
+            now_user = datetime.now(tz)
+            h, m = map(int, digest_time_str.split(':'))
+            scheduled_today = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
+
+            # Determine expected last digest time
+            if now_user < scheduled_today:
+                expected = scheduled_today - timedelta(days=1)
+            else:
+                expected = scheduled_today
+
+            if last_job and last_job.get('status') == 'success' and last_job.get('created_at'):
+                job_time = last_job['created_at']
+                if isinstance(job_time, str):
+                    job_time_dt = datetime.fromisoformat(job_time)
+                else:
+                    job_time_dt = job_time
+                if job_time_dt.tzinfo is None:
+                    job_time_dt = tz.localize(job_time_dt)
+                if job_time_dt >= expected:
+                    # How many minutes after scheduled time did it actually send?
+                    delay = (job_time_dt - expected).total_seconds() / 60
+                    if delay <= 5:
+                        digest_timing = {'status': 'on_time', 'label': 'On Time'}
+                    elif delay <= 60:
+                        digest_timing = {'status': 'late', 'label': f'{int(delay)}min Late'}
+                    else:
+                        digest_timing = {'status': 'late', 'label': f'{int(delay/60)}h Late'}
+                else:
+                    digest_timing = {'status': 'missed', 'label': 'Missed'}
+            elif user.get('onboarding_complete'):
+                digest_timing = {'status': 'missed', 'label': 'Missed'}
+        except Exception:
+            pass
+
         customers.append({
             'user': user,
             'billing': billing,
@@ -1950,6 +1991,7 @@ def admin_dashboard():
             'children': children,
             'last_digest': last_digest,
             'last_job': last_job,
+            'digest_timing': digest_timing,
         })
 
     return render_template('admin_dashboard.html', customers=customers, admin_key=admin_key)
@@ -2035,6 +2077,50 @@ def admin_customer(email):
         'digest_history': digest_history,
         'digest_jobs': digest_jobs,
     }
+
+
+@app.route('/admin/delete-user/<email>')
+def admin_delete_user(email):
+    """Permanently delete a user and all their data. Requires admin key.
+    Add ?confirm=yes to actually delete (without it, shows what would be deleted)."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    user_id = user['id']
+
+    if request.args.get('confirm') != 'yes':
+        return {
+            'warning': f'This will permanently delete {email} and all their data.',
+            'confirm_url': f'/admin/delete-user/{email}?key={admin_key}&confirm=yes',
+        }
+
+    # Remove from scheduler
+    if hasattr(app, '_scheduler') and app._scheduler:
+        app._scheduler.remove_user_schedule(user_id)
+
+    # Delete all user data
+    import sqlite3
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        for table in [
+            'digest_recipients', 'watched_senders', 'children',
+            'processed_emails', 'pending_events', 'digest_history',
+            'scan_jobs', 'digest_jobs', 'oauth_tokens', 'drip_log',
+        ]:
+            try:
+                cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            except sqlite3.OperationalError:
+                pass  # Table may not exist
+        cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.commit()
+
+    return {'status': 'deleted', 'email': email, 'user_id': user_id}
 
 
 @app.route('/admin/send-digest/<email>')

@@ -176,6 +176,17 @@
                     {% else %}
                         <span class="badge badge-gray">No Digests</span>
                     {% endif %}
+
+                    {# Digest timing #}
+                    {% if c.digest_timing %}
+                        {% if c.digest_timing.status == 'on_time' %}
+                            <span class="badge badge-green">{{ c.digest_timing.label }}</span>
+                        {% elif c.digest_timing.status == 'late' %}
+                            <span class="badge badge-yellow">{{ c.digest_timing.label }}</span>
+                        {% elif c.digest_timing.status == 'missed' %}
+                            <span class="badge badge-red">{{ c.digest_timing.label }}</span>
+                        {% endif %}
+                    {% endif %}
                 </div>
                 <span class="expand-icon">&#9654;</span>
             </div>
@@ -242,6 +253,9 @@
 
                 <div class="actions">
                     <a class="btn btn-coral" href="/admin/send-digest/{{ user.email }}?key={{ admin_key }}">Send Digest Now</a>
+                    <a class="btn btn-outline" href="/admin/customer/{{ user.email }}?key={{ admin_key }}">View Details</a>
+                    <a class="btn btn-outline" style="color:#C62828; border-color:#C62828;" href="#"
+                       onclick="if(confirm('Permanently delete {{ user.email }}? This cannot be undone.')){window.location='/admin/delete-user/{{ user.email }}?key={{ admin_key }}&confirm=yes'}; return false;">Delete User</a>
                 </div>
             </div>
         </div>
