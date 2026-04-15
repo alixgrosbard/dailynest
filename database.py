@@ -317,6 +317,22 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals(referred_user_id)")
 
+            # Child history timeline (permanent — not cleaned up)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS child_history (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    child_name TEXT,
+                    item_type TEXT,
+                    title TEXT NOT NULL,
+                    detail TEXT,
+                    item_date TEXT,
+                    source_email_id TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_child_history_user_child ON child_history(user_id, child_name)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -616,6 +632,21 @@ class Database:
                    AND start_time >= date('now')
                    ORDER BY start_time ASC LIMIT ?""",
                 (user_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_week_ahead_events(self, user_id: str) -> list:
+        """Get all pending events for the next 7 days for a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = ?
+                   AND start_time >= date('now')
+                   AND start_time < date('now', '+8 days')
+                   ORDER BY start_time ASC""",
+                (user_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -944,6 +975,146 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    # ============ CHILD HISTORY TIMELINE ============
+
+    def save_history_items(self, user_id: str, parsed_data: dict):
+        """Save parsed digest items to child_history for the timeline.
+
+        Deduplicates by (user_id, title, item_date) so re-running a digest
+        won't create duplicate rows.
+        """
+        items_to_insert = []
+
+        # Events → type 'event'
+        for event in parsed_data.get('events', []):
+            items_to_insert.append({
+                'child_name': event.get('child', 'Family'),
+                'item_type': 'event',
+                'title': event.get('title', event.get('event', '')),
+                'detail': event.get('description', ''),
+                'item_date': event.get('date', ''),
+                'source_email_id': event.get('gmail_id', ''),
+            })
+
+        # Action items → type 'action'
+        for item in parsed_data.get('action_items', []):
+            items_to_insert.append({
+                'child_name': item.get('child', 'Family'),
+                'item_type': 'action',
+                'title': item.get('task', ''),
+                'detail': item.get('details', ''),
+                'item_date': item.get('deadline', ''),
+                'source_email_id': item.get('gmail_id', ''),
+            })
+
+        # Schedule changes → type 'change'
+        for change in parsed_data.get('schedule_changes', []):
+            items_to_insert.append({
+                'child_name': change.get('child', 'Family'),
+                'item_type': 'change',
+                'title': change.get('change', ''),
+                'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else '',
+                'item_date': change.get('date', ''),
+                'source_email_id': change.get('gmail_id', ''),
+            })
+
+        # Items to bring → type 'bring'
+        for item in parsed_data.get('items_to_bring', []):
+            items_to_insert.append({
+                'child_name': item.get('child', 'Family'),
+                'item_type': 'bring',
+                'title': item.get('item', ''),
+                'detail': '',
+                'item_date': item.get('date_needed', ''),
+                'source_email_id': item.get('gmail_id', ''),
+            })
+
+        if not items_to_insert:
+            return
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            inserted = 0
+            for item in items_to_insert:
+                if not item['title']:
+                    continue
+                # Deduplicate: skip if same user + title + item_date already exists
+                cursor.execute(
+                    """SELECT 1 FROM child_history
+                       WHERE user_id = ? AND title = ? AND item_date = ?
+                       LIMIT 1""",
+                    (user_id, item['title'], item['item_date'])
+                )
+                if cursor.fetchone():
+                    continue
+                cursor.execute(
+                    """INSERT INTO child_history
+                       (id, user_id, child_name, item_type, title, detail, item_date, source_email_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        item['child_name'],
+                        item['item_type'],
+                        item['title'],
+                        item['detail'],
+                        item['item_date'],
+                        item['source_email_id'],
+                    )
+                )
+                inserted += 1
+            conn.commit()
+            if inserted:
+                print(f"[History] Saved {inserted} new items for user {user_id}")
+
+    def get_child_history(self, user_id: str, child_name: str = None,
+                          search: str = None, limit: int = 50, offset: int = 0) -> List[Dict]:
+        """Return child history items, newest first.
+
+        Filters by child_name and/or search term (LIKE match on title and detail).
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            query = "SELECT * FROM child_history WHERE user_id = ?"
+            params: list = [user_id]
+
+            if child_name:
+                query += " AND child_name = ?"
+                params.append(child_name)
+
+            if search:
+                query += " AND (title LIKE ? OR detail LIKE ?)"
+                like = f"%{search}%"
+                params.extend([like, like])
+
+            query += " ORDER BY COALESCE(item_date, created_at) DESC LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_history_stats(self, user_id: str) -> Dict:
+        """Return counts per child and per item type for the history timeline."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute(
+                "SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = ? GROUP BY child_name ORDER BY cnt DESC",
+                (user_id,)
+            )
+            by_child = {row[0]: row[1] for row in cursor.fetchall()}
+
+            cursor.execute(
+                "SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = ? GROUP BY item_type ORDER BY cnt DESC",
+                (user_id,)
+            )
+            by_type = {row[0]: row[1] for row in cursor.fetchall()}
+
+            total = sum(by_child.values())
+
+            return {'by_child': by_child, 'by_type': by_type, 'total': total}
+
     def cleanup_old_records(self, days: int = 30, user_id: str = None):
         """Remove records older than specified days."""
         with self._connection() as conn:
@@ -1043,6 +1214,25 @@ class Database:
                    AND scheduled_at <= ?
                    ORDER BY scheduled_at ASC""",
                 (current_time.isoformat(),)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_all_user_events(self, user_id: str, days_back: int = 90, days_forward: int = 90) -> List[Dict]:
+        """Get all pending_events for a user within a date range (for calendar feed).
+        Returns both confirmed and unconfirmed events."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            now = datetime.now()
+            start_date = (now - timedelta(days=days_back)).strftime('%Y-%m-%d')
+            end_date = (now + timedelta(days=days_forward)).strftime('%Y-%m-%d')
+            cursor.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = ?
+                   AND start_time >= ?
+                   AND start_time <= ?
+                   ORDER BY start_time ASC""",
+                (user_id, start_date, end_date)
             )
             return [dict(row) for row in cursor.fetchall()]
 

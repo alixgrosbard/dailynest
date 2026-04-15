@@ -5,7 +5,7 @@ Simple, scannable daily email grouped by child with emoji markers.
 
 import hashlib
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Any
 from collections import defaultdict
 from urllib.parse import quote as url_quote
@@ -183,7 +183,7 @@ class DigestSender:
             suffix = ["st", "nd", "rd"][day % 10 - 1]
         today_pretty = datetime.now().strftime('%A, %B %-d') + suffix
 
-        summary_text = parsed_data.get('summary', 'No updates today.')
+        summary_text = parsed_data.get('summary') or 'No updates today.'
 
         # Collect all children mentioned, assign colors
         child_map = {}
@@ -204,46 +204,75 @@ class DigestSender:
 
         # Schedule changes go into urgent
         for change in parsed_data.get('schedule_changes', []):
-            by_child[change.get('child', 'Family')]['urgent'].append({
-                'emoji': EMOJI['change'],
-                'text': change.get('change', ''),
-                'meta': self._format_date(change.get('date', '')),
-                'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
-                'gmail_id': change.get('gmail_id', ''), 'source_subject_full': change.get('source_subject_full', ''),
-            })
+            try:
+                child = change.get('child') or 'Family'
+                text = (change.get('change') or '').strip()
+                if not text:
+                    continue
+                by_child[child]['urgent'].append({
+                    'emoji': EMOJI['change'],
+                    'text': text,
+                    'meta': self._format_date(change.get('date') or ''),
+                    'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
+                    'gmail_id': change.get('gmail_id') or '',
+                    'source_subject_full': change.get('source_subject_full') or '',
+                })
+            except Exception as e:
+                print(f"[digest] Skipping schedule change due to error: {e} | change={change}")
+                continue
 
         # High-urgency action items go into urgent, rest into action
         for item in parsed_data.get('action_items', []):
-            urgency = item.get('urgency', 'low')
-            meta_parts = []
-            if item.get('deadline'):
-                meta_parts.append(f"Due {self._format_date(item['deadline'])}")
-            entry = {
-                'emoji': EMOJI['urgent'] if urgency == 'high' else EMOJI['action'],
-                'text': item.get('task', ''),
-                'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
-                'gmail_id': item.get('gmail_id', ''), 'source_subject_full': item.get('source_subject_full', ''),
-            }
-            if urgency == 'high':
-                by_child[item.get('child', 'Family')]['urgent'].append(entry)
-            else:
-                by_child[item.get('child', 'Family')]['action'].append(entry)
+            try:
+                urgency = item.get('urgency') or 'low'
+                text = (item.get('task') or '').strip()
+                if not text:
+                    continue
+                child = item.get('child') or 'Family'
+                meta_parts = []
+                if item.get('deadline'):
+                    meta_parts.append(f"Due {self._format_date(item['deadline'])}")
+                entry = {
+                    'emoji': EMOJI['urgent'] if urgency == 'high' else EMOJI['action'],
+                    'text': text,
+                    'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
+                    'gmail_id': item.get('gmail_id') or '',
+                    'source_subject_full': item.get('source_subject_full') or '',
+                }
+                if urgency == 'high':
+                    by_child[child]['urgent'].append(entry)
+                else:
+                    by_child[child]['action'].append(entry)
+            except Exception as e:
+                print(f"[digest] Skipping action item due to error: {e} | item={item}")
+                continue
 
         # Items to bring go into action/to-do
         for item in parsed_data.get('items_to_bring', []):
-            meta = f"Needed {self._format_date(item['date_needed'])}" if item.get('date_needed') else ''
-            by_child[item.get('child', 'Family')]['action'].append({
-                'emoji': EMOJI['bring'],
-                'text': item.get('item', ''),
-                'meta': meta,
-                'gmail_id': item.get('gmail_id', ''), 'source_subject_full': item.get('source_subject_full', ''),
-            })
+            try:
+                text = (item.get('item') or '').strip()
+                if not text:
+                    continue
+                child = item.get('child') or 'Family'
+                meta = f"Needed {self._format_date(item['date_needed'])}" if item.get('date_needed') else ''
+                by_child[child]['action'].append({
+                    'emoji': EMOJI['bring'],
+                    'text': text,
+                    'meta': meta,
+                    'gmail_id': item.get('gmail_id') or '',
+                    'source_subject_full': item.get('source_subject_full') or '',
+                })
+            except Exception as e:
+                print(f"[digest] Skipping bring item due to error: {e} | item={item}")
+                continue
 
         # Events go into events
         for event in parsed_data.get('events', []):
             try:
                 event_date = (event.get('date') or '').strip()
-                location = event.get('location', '')
+                location = event.get('location') or ''
+                title = (event.get('title') or '').strip() or 'Event'
+                child = event.get('child') or 'Family'
                 confirm_url = None
 
                 if event_date:
@@ -251,13 +280,13 @@ class DigestSender:
                     event_id = str(uuid.uuid4())
                     self.db.add_pending_event(
                         event_id=event_id,
-                        title=event.get('title', 'Event'),
+                        title=title,
                         start_time=event_date,
                         end_time=event.get('end_date'),
-                        description=event.get('description', ''),
+                        description=event.get('description') or '',
                         all_day=event.get('all_day', True),
                         child_name=event.get('child'),
-                        source_email_id=event.get('gmail_id', ''),
+                        source_email_id=event.get('gmail_id') or '',
                         user_id=self.user_id
                     )
                     confirm_url = f"{self.base_url}/confirm/{event_id}"
@@ -269,12 +298,13 @@ class DigestSender:
                 if location:
                     meta += f' &middot; {location}'
 
-                by_child[event.get('child', 'Family')]['events'].append({
+                by_child[child]['events'].append({
                     'emoji': EMOJI['event'],
-                    'text': event.get('title', 'Event'),
+                    'text': title,
                     'meta': meta,
                     'confirm_url': confirm_url,
-                    'gmail_id': event.get('gmail_id', ''), 'source_subject_full': event.get('source_subject_full', ''),
+                    'gmail_id': event.get('gmail_id') or '',
+                    'source_subject_full': event.get('source_subject_full') or '',
                 })
             except Exception as e:
                 # Don't let one bad event crash the whole digest
@@ -529,6 +559,313 @@ class DigestSender:
         lines.append("")
         lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
         lines.append(f"Give them a free month: {referral_url}")
+        lines.append("")
+        lines.append("--")
+        lines.append("DailyNest")
+        return '\n'.join(lines)
+
+    # ------------------------------------------------------------------ #
+    #  Week Ahead email
+    # ------------------------------------------------------------------ #
+
+    def send_week_ahead(self, to_emails, events: list, action_items: list,
+                        test_mode: bool = False) -> bool:
+        """Generate and send the Week Ahead digest email."""
+        if isinstance(to_emails, str):
+            to_emails = [to_emails]
+
+        html_content = self.generate_week_ahead_html(events, action_items)
+        text_content = self._generate_week_ahead_text(events, action_items)
+
+        today = datetime.now()
+        end_date = today + timedelta(days=6)
+        date_range = f"{today.strftime('%b %-d')} - {end_date.strftime('%b %-d')}"
+        subject = f"DailyNest | Week Ahead | {date_range}"
+        if test_mode:
+            subject = "TEST " + subject
+
+        from email_service import send_email as sendgrid_send
+
+        send_count = 0
+        last_error = None
+        for recipient_email in to_emails:
+            try:
+                sendgrid_send(
+                    to=recipient_email,
+                    subject=subject,
+                    html_body=html_content,
+                    text_body=text_content,
+                    extra_headers={
+                        'List-Unsubscribe': '<https://dailynest.io/settings>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    }
+                )
+                send_count += 1
+            except Exception as e:
+                last_error = e
+                print(f"Failed to send week ahead to {recipient_email}: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+
+        if send_count == 0:
+            error_detail = f": {last_error}" if last_error else ""
+            raise RuntimeError(f"Failed to send week ahead email to any recipient ({to_emails}){error_detail}")
+
+        return True
+
+    def generate_week_ahead_html(self, events: list, action_items: list) -> str:
+        """Generate the HTML for the Week Ahead email."""
+        from collections import defaultdict
+
+        today = datetime.now()
+        end_date = today + timedelta(days=6)
+        date_range = f"{today.strftime('%B %-d')} - {end_date.strftime('%B %-d')}"
+
+        # Assign child colors
+        child_map = {}
+        for item in events + action_items:
+            child = item.get('child_name') or item.get('child') or ''
+            if child and child.lower() not in ('family', 'both', 'unknown', ''):
+                self._get_child_style(child, child_map)
+
+        # Group events by day
+        events_by_day = defaultdict(list)
+        for event in events:
+            start = event.get('start_time', '')
+            try:
+                if ' ' in start and ':' in start:
+                    dt = datetime.strptime(start.strip(), '%Y-%m-%d %H:%M')
+                else:
+                    dt = datetime.strptime(start.strip()[:10], '%Y-%m-%d')
+                day_label = dt.strftime('%A, %B %-d')
+                events_by_day[day_label].append({
+                    'event': event,
+                    'dt': dt,
+                })
+            except (ValueError, IndexError):
+                events_by_day['Date TBD'].append({
+                    'event': event,
+                    'dt': None,
+                })
+
+        # Sort days chronologically
+        def day_sort_key(day_label):
+            items = events_by_day[day_label]
+            first_dt = next((i['dt'] for i in items if i['dt']), None)
+            return first_dt or datetime.max
+        sorted_days = sorted(events_by_day.keys(), key=day_sort_key)
+
+        # Build HTML
+        html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin: 0; padding: 0; background-color: #F2F2F7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F2F2F7;">
+<tr><td align="center" style="padding: 0;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
+
+<!-- Brand bar -->
+<tr><td style="height: 4px; background-color: {BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
+
+<!-- Header -->
+<tr><td style="padding: 0 20px 16px 20px;">
+    <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
+</td></tr>
+
+<!-- Week Ahead title -->
+<tr><td style="padding: 0 16px 24px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
+    <tr><td style="border-top: 3px solid {BLUE}; border-radius: 14px; padding: 20px 22px;">
+        <div style="font-size: 18px; font-weight: 700; color: {BLUE}; margin-bottom: 4px;">&#x1F4C6; Your Week Ahead</div>
+        <div style="font-size: 14px; color: #8E8E93;">{date_range}</div>
+    </td></tr>
+    </table>
+</td></tr>
+"""
+
+        # Render events grouped by day
+        if sorted_days:
+            for day_label in sorted_days:
+                day_events = events_by_day[day_label]
+
+                html += f"""
+<tr><td style="padding: 0 16px 4px 20px;">
+    <div style="font-size: 13px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: {BLUE};">{day_label}</div>
+</td></tr>
+<tr><td style="padding: 0 16px 16px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
+"""
+                for idx, entry in enumerate(day_events):
+                    event = entry['event']
+                    dt = entry['dt']
+                    child = event.get('child_name') or 'Family'
+                    style = self._get_child_style(child, child_map)
+                    title = event.get('title') or 'Event'
+                    divider = 'border-top: 1px solid #F7F7F7;' if idx > 0 else ''
+
+                    # Time display
+                    time_str = ''
+                    if dt and dt.hour != 0:
+                        time_str = dt.strftime('%-I:%M %p')
+                    elif event.get('all_day'):
+                        time_str = 'All day'
+
+                    # Calendar button
+                    confirm_html = ''
+                    event_id = event.get('event_id')
+                    if event_id and not event.get('confirmed'):
+                        confirm_url = f"{self.base_url}/confirm/{event_id}"
+                        confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{confirm_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
+
+                    html += f"""
+    <tr><td style="padding: 10px 18px; {divider}">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: top;">
+                <div style="font-size: 14px; font-weight: 500; line-height: 1.4;">{EMOJI['event']} {title}</div>
+                <div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">
+                    <span style="color: {style['color']}; font-weight: 600;">{child}</span>
+                    {f' &middot; {time_str}' if time_str else ''}
+                    {f" &middot; {event.get('description')}" if event.get('description') else ''}
+                </div>
+            </td>
+            {confirm_html}
+        </tr>
+        </table>
+    </td></tr>
+"""
+                html += '</table></td></tr>'
+        else:
+            html += """
+<tr><td style="padding: 0 16px 16px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
+    <tr><td style="padding: 24px; text-align: center;">
+        <div style="font-size: 14px; color: #8E8E93;">No upcoming events this week. Enjoy the downtime!</div>
+    </td></tr>
+    </table>
+</td></tr>
+"""
+
+        # Action items section
+        if action_items:
+            html += f"""
+<tr><td style="padding: 12px 16px 4px 20px;">
+    <div style="font-size: 13px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: {CORAL};">Pending Action Items</div>
+</td></tr>
+<tr><td style="padding: 0 16px 16px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
+"""
+            for idx, item in enumerate(action_items):
+                child = item.get('child') or 'Family'
+                style = self._get_child_style(child, child_map)
+                task = item.get('task') or ''
+                deadline = item.get('deadline') or ''
+                urgency = item.get('urgency', 'low')
+                divider = 'border-top: 1px solid #F7F7F7;' if idx > 0 else ''
+                emoji = EMOJI['urgent'] if urgency == 'high' else EMOJI['action']
+                weight = '600' if urgency == 'high' else '400'
+
+                meta_parts = []
+                if deadline:
+                    meta_parts.append(f"Due {self._format_date(deadline)}")
+
+                html += f"""
+    <tr><td style="padding: 10px 18px; {divider}">
+        <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{emoji} {task}</div>
+        <div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">
+            <span style="color: {style['color']}; font-weight: 600;">{child}</span>
+            {f" &middot; {' &middot; '.join(meta_parts)}" if meta_parts else ''}
+        </div>
+    </td></tr>
+"""
+            html += '</table></td></tr>'
+
+        # Footer
+        referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
+        total_items = len(events) + len(action_items)
+
+        html += f"""
+<tr><td style="padding: 16px 20px 0 20px;">
+    <div style="height: 1px; background-color: #D1D1D6;"></div>
+</td></tr>
+
+<tr><td style="padding: 16px 20px 8px 20px;">
+    <div style="font-size: 14px; color: #3A3A3C; line-height: 1.5;">You've got {total_items} thing{'s' if total_items != 1 else ''} on the radar this week. You're ahead of the game. &#x1F49B;</div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 16px 20px;">
+    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">Know a parent who needs this? <a href="{referral_url}" style="color: {CORAL}; text-decoration: underline;">Give them a free month</a></div>
+</td></tr>
+
+<tr><td style="padding: 4px 20px 0 20px;">
+    <div style="height: 1px; background-color: #D1D1D6;"></div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 8px 20px;">
+    <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your weekly parent briefing</span>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+
+</body>
+</html>"""
+
+        return html
+
+    def _generate_week_ahead_text(self, events: list, action_items: list) -> str:
+        """Generate plain text version of the Week Ahead email."""
+        today = datetime.now()
+        end_date = today + timedelta(days=6)
+        date_range = f"{today.strftime('%B %-d')} - {end_date.strftime('%B %-d')}"
+
+        lines = [
+            "DAILYNEST - WEEK AHEAD",
+            date_range,
+            "",
+        ]
+
+        if events:
+            lines.append("UPCOMING EVENTS")
+            lines.append("-" * 30)
+            for event in events:
+                child = event.get('child_name') or 'Family'
+                title = event.get('title') or 'Event'
+                start = event.get('start_time', 'TBD')
+                lines.append(f"  {child} | {title}")
+                lines.append(f"    {start}")
+            lines.append("")
+
+        if action_items:
+            lines.append("PENDING ACTION ITEMS")
+            lines.append("-" * 30)
+            for item in action_items:
+                child = item.get('child') or 'Family'
+                task = item.get('task') or ''
+                urgency = '[!]' if item.get('urgency') == 'high' else ''
+                lines.append(f"  {child} | {urgency} {task}")
+                if item.get('deadline'):
+                    lines.append(f"    Due: {item['deadline']}")
+            lines.append("")
+
+        if not events and not action_items:
+            lines.append("No upcoming events or action items this week. Enjoy the downtime!")
+            lines.append("")
+
+        referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
+        total_items = len(events) + len(action_items)
+        lines.append(f"You've got {total_items} thing{'s' if total_items != 1 else ''} on the radar this week.")
+        lines.append(f"Know a parent who needs this? Give them a free month: {referral_url}")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")

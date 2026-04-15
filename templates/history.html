@@ -1,0 +1,380 @@
+{% extends "base.html" %}
+
+{% block title %}History - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .page-header { margin-bottom: 24px; }
+    .page-header h1 { margin-bottom: 4px; }
+    .page-header p { color: var(--text-secondary); font-size: 15px; }
+
+    .history-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 20px;
+        align-items: center;
+    }
+    .history-search {
+        flex: 1;
+        min-width: 200px;
+        margin-bottom: 0;
+    }
+    .filter-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 20px;
+    }
+    .filter-chip {
+        display: inline-block;
+        padding: 6px 16px;
+        border-radius: 20px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--white);
+        color: var(--text);
+        text-decoration: none;
+        transition: all 0.15s;
+    }
+    .filter-chip:hover {
+        border-color: var(--blue);
+        color: var(--blue);
+    }
+    .filter-chip.active {
+        background: var(--blue);
+        color: white;
+        border-color: var(--blue);
+    }
+    .filter-chip .chip-count {
+        display: inline-block;
+        background: rgba(0,0,0,0.1);
+        border-radius: 10px;
+        padding: 1px 7px;
+        font-size: 11px;
+        margin-left: 4px;
+    }
+    .filter-chip.active .chip-count {
+        background: rgba(255,255,255,0.25);
+    }
+
+    .history-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .history-item {
+        background: white;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        padding: 16px 20px;
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+        transition: border-color 0.15s;
+    }
+    .history-item:hover {
+        border-color: var(--coral);
+    }
+    .history-emoji {
+        font-size: 20px;
+        flex-shrink: 0;
+        width: 28px;
+        text-align: center;
+        margin-top: 1px;
+    }
+    .history-content {
+        flex: 1;
+        min-width: 0;
+    }
+    .history-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+        line-height: 1.4;
+    }
+    .history-detail {
+        font-size: 13px;
+        color: var(--text-secondary);
+        margin-top: 3px;
+        line-height: 1.4;
+    }
+    .history-meta {
+        display: flex;
+        gap: 10px;
+        margin-top: 6px;
+        flex-wrap: wrap;
+    }
+    .history-meta span {
+        font-size: 12px;
+        color: var(--text-secondary);
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+    }
+    .history-child-badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--coral-light);
+        color: var(--blue);
+    }
+    .history-type-badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        background: #EBF2FF;
+        color: var(--blue);
+    }
+
+    .load-more-wrap {
+        text-align: center;
+        margin-top: 20px;
+        margin-bottom: 20px;
+    }
+    .empty-state {
+        text-align: center;
+        padding: 48px 24px;
+        color: var(--text-secondary);
+    }
+    .empty-state .empty-icon {
+        font-size: 40px;
+        margin-bottom: 12px;
+    }
+    .stats-row {
+        display: flex;
+        gap: 14px;
+        margin-bottom: 20px;
+        flex-wrap: wrap;
+    }
+    .stats-row .stat-mini {
+        background: white;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        padding: 14px 18px;
+        text-align: center;
+        flex: 1;
+        min-width: 100px;
+    }
+    .stat-mini .stat-number {
+        font-size: 24px;
+        font-weight: 700;
+        color: var(--blue);
+        display: block;
+    }
+    .stat-mini .stat-label {
+        font-size: 12px;
+        color: var(--text-secondary);
+        margin-top: 2px;
+    }
+    #loading-indicator {
+        display: none;
+        text-align: center;
+        padding: 20px;
+        color: var(--text-secondary);
+        font-size: 14px;
+    }
+</style>
+
+<div class="page-header">
+    <h1>History</h1>
+    <p>Everything DailyNest has found for your family, all in one place.</p>
+</div>
+
+<!-- Stats -->
+{% if stats.total > 0 %}
+<div class="stats-row">
+    <div class="stat-mini">
+        <span class="stat-number">{{ stats.total }}</span>
+        <span class="stat-label">Total Items</span>
+    </div>
+    {% for type_name, count in stats.by_type.items() %}
+    <div class="stat-mini">
+        <span class="stat-number">{{ count }}</span>
+        <span class="stat-label">{{ type_name|capitalize }}s</span>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
+<!-- Search + Filter -->
+<div class="history-controls">
+    <input type="text" id="history-search" class="history-search" placeholder="Search events, actions, notices...">
+</div>
+
+<div class="filter-chips">
+    <a href="#" class="filter-chip active" data-child="">
+        All
+        <span class="chip-count">{{ stats.total }}</span>
+    </a>
+    {% for child_name, count in stats.by_child.items() %}
+    <a href="#" class="filter-chip" data-child="{{ child_name }}">
+        {{ child_name }}
+        <span class="chip-count">{{ count }}</span>
+    </a>
+    {% endfor %}
+</div>
+
+<!-- Item list -->
+<div id="history-list" class="history-list"></div>
+<div id="loading-indicator">Loading...</div>
+<div id="empty-state" class="empty-state" style="display:none;">
+    <div class="empty-icon">&#x1F50D;</div>
+    <p>No items found. History builds up as DailyNest sends your digests.</p>
+</div>
+<div class="load-more-wrap">
+    <button id="load-more-btn" class="btn btn-secondary" style="display:none;">Load more</button>
+</div>
+
+<script>
+(function() {
+    var currentChild = '';
+    var currentSearch = '';
+    var currentPage = 1;
+    var loading = false;
+
+    var TYPE_EMOJI = {
+        'event': '\uD83D\uDCC5',
+        'action': '\uD83D\uDCDD',
+        'change': '\uD83D\uDEA8',
+        'bring': '\uD83C\uDF92'
+    };
+
+    var TYPE_LABEL = {
+        'event': 'Event',
+        'action': 'Action',
+        'change': 'Change',
+        'bring': 'Bring'
+    };
+
+    function escapeHtml(text) {
+        if (!text) return '';
+        var div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    function formatDate(dateStr) {
+        if (!dateStr) return '';
+        try {
+            // Handle YYYY-MM-DD format
+            var parts = dateStr.split('-');
+            if (parts.length === 3) {
+                var d = new Date(parts[0], parts[1] - 1, parts[2]);
+                return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            }
+            return dateStr;
+        } catch(e) {
+            return dateStr;
+        }
+    }
+
+    function renderItem(item) {
+        var emoji = TYPE_EMOJI[item.item_type] || '\uD83D\uDCCB';
+        var typeLabel = TYPE_LABEL[item.item_type] || item.item_type || '';
+        var dateStr = formatDate(item.item_date);
+        var detail = item.detail ? '<div class="history-detail">' + escapeHtml(item.detail) + '</div>' : '';
+
+        return '<div class="history-item">' +
+            '<div class="history-emoji">' + emoji + '</div>' +
+            '<div class="history-content">' +
+                '<div class="history-title">' + escapeHtml(item.title) + '</div>' +
+                detail +
+                '<div class="history-meta">' +
+                    (item.child_name ? '<span class="history-child-badge">' + escapeHtml(item.child_name) + '</span>' : '') +
+                    '<span class="history-type-badge">' + escapeHtml(typeLabel) + '</span>' +
+                    (dateStr ? '<span>' + dateStr + '</span>' : '') +
+                '</div>' +
+            '</div>' +
+        '</div>';
+    }
+
+    function loadItems(append) {
+        if (loading) return;
+        loading = true;
+
+        var list = document.getElementById('history-list');
+        var loadBtn = document.getElementById('load-more-btn');
+        var emptyState = document.getElementById('empty-state');
+        var indicator = document.getElementById('loading-indicator');
+
+        indicator.style.display = 'block';
+
+        var params = new URLSearchParams();
+        if (currentChild) params.set('child', currentChild);
+        if (currentSearch) params.set('search', currentSearch);
+        params.set('page', currentPage);
+
+        fetch('/api/history?' + params.toString())
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                indicator.style.display = 'none';
+                loading = false;
+
+                if (!append) {
+                    list.innerHTML = '';
+                }
+
+                if (data.items.length === 0 && !append) {
+                    emptyState.style.display = 'block';
+                    loadBtn.style.display = 'none';
+                    return;
+                }
+
+                emptyState.style.display = 'none';
+
+                var html = '';
+                for (var i = 0; i < data.items.length; i++) {
+                    html += renderItem(data.items[i]);
+                }
+                list.insertAdjacentHTML('beforeend', html);
+
+                loadBtn.style.display = data.has_more ? 'inline-block' : 'none';
+            })
+            .catch(function() {
+                indicator.style.display = 'none';
+                loading = false;
+            });
+    }
+
+    // Filter chips
+    document.querySelectorAll('.filter-chip').forEach(function(chip) {
+        chip.addEventListener('click', function(e) {
+            e.preventDefault();
+            document.querySelectorAll('.filter-chip').forEach(function(c) { c.classList.remove('active'); });
+            chip.classList.add('active');
+            currentChild = chip.getAttribute('data-child');
+            currentPage = 1;
+            loadItems(false);
+        });
+    });
+
+    // Search
+    var searchTimer;
+    document.getElementById('history-search').addEventListener('input', function() {
+        clearTimeout(searchTimer);
+        var val = this.value;
+        searchTimer = setTimeout(function() {
+            currentSearch = val;
+            currentPage = 1;
+            loadItems(false);
+        }, 300);
+    });
+
+    // Load more
+    document.getElementById('load-more-btn').addEventListener('click', function() {
+        currentPage++;
+        loadItems(true);
+    });
+
+    // Initial load
+    loadItems(false);
+})();
+</script>
+{% endblock %}

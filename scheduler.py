@@ -214,6 +214,21 @@ class MultiUserScheduler:
                 misfire_grace_time=3600,
             )
 
+        # Schedule Week Ahead email every Sunday at 6 PM in the user's timezone
+        week_ahead_job_id = f'week_ahead_{user_id}'
+        if self.scheduler.get_job(week_ahead_job_id):
+            self.scheduler.remove_job(week_ahead_job_id)
+
+        self.scheduler.add_job(
+            func=self._run_week_ahead,
+            trigger=CronTrigger(hour=18, minute=0, day_of_week='sun', timezone=tz),
+            args=[user_id],
+            id=week_ahead_job_id,
+            name=f"Week Ahead for {user.get('email', user_id)}",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         print(f"Scheduled digest for {user.get('email', user_id)} at {digest_time} {timezone_str} ({digest_frequency}, {digest_days})")
 
     def _run_user_digest(self, user_id: str):
@@ -257,6 +272,28 @@ class MultiUserScheduler:
             import traceback
             traceback.print_exc()
 
+    def _run_week_ahead(self, user_id: str):
+        """Run the Week Ahead email for a specific user."""
+        try:
+            print(f"\n[Scheduler] Running Week Ahead for user {user_id}")
+
+            # Check billing status
+            from billing import get_subscription_status
+            billing = get_subscription_status(user_id)
+            status = billing.get('status', '')
+            if status in ('trial_expired', 'canceled', 'past_due'):
+                user = self.db.get_user(user_id)
+                print(f"[Scheduler] Skipping Week Ahead for {user.get('email', user_id)}: billing status is '{status}'")
+                return
+
+            from main import run_week_ahead_for_user
+            run_week_ahead_for_user(user_id)
+
+        except Exception as e:
+            print(f"[Scheduler] Error running Week Ahead for user {user_id}: {e}")
+            import traceback
+            traceback.print_exc()
+
     def update_user_schedule(self, user_id: str):
         """Called when user updates their digest time."""
         user = self.db.get_user(user_id)
@@ -265,10 +302,15 @@ class MultiUserScheduler:
 
     def remove_user_schedule(self, user_id: str):
         """Called when user is deactivated or deleted."""
-        job_id = f'digest_{user_id}'
-        if self.scheduler.get_job(job_id):
-            self.scheduler.remove_job(job_id)
-            print(f"Removed schedule for user {user_id}")
+        for prefix in ['digest_', 'week_ahead_']:
+            job_id = f'{prefix}{user_id}'
+            if self.scheduler.get_job(job_id):
+                self.scheduler.remove_job(job_id)
+        # Also remove secondary digest job
+        job_id_2 = f'digest_{user_id}_2'
+        if self.scheduler.get_job(job_id_2):
+            self.scheduler.remove_job(job_id_2)
+        print(f"Removed schedule for user {user_id}")
 
     def get_scheduled_jobs(self) -> list:
         """Get list of all scheduled jobs."""

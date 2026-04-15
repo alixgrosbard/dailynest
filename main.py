@@ -247,6 +247,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             raise ValueError(f"Failed to send digest email to any recipient ({recipient_emails})")
 
         print(f"Digest sent to {recipient_emails}")
+
+        # Save parsed items to child history timeline
+        try:
+            db.save_history_items(user_id, parsed_data)
+        except Exception as e:
+            print(f"[History] Warning: failed to save history items: {e}")
+
         db.complete_digest_job(job_id, status='success')
         db.cleanup_old_records(days=30)
         return parsed_data
@@ -269,6 +276,106 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
         except Exception:
             pass  # Don't let alert failure mask the original error
+
+        raise
+
+
+def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = False):
+    """
+    Run the Week Ahead workflow for a specific user.
+    Pulls upcoming events from the pending_events table for the next 7 days,
+    and re-scans recent emails for action items, then sends a Week Ahead email.
+    """
+    from auth import get_user_credentials
+
+    config = load_config()
+    db = Database()
+
+    if not job_id:
+        job_id = db.create_digest_job(user_id, trigger_source='week_ahead')
+
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            raise ValueError(f"User {user_id} not found")
+
+        # Build recipient list
+        recipients = db.get_user_recipients(user_id)
+        recipient_emails = [r['email'] for r in recipients]
+        user_email = user.get('email')
+        if user_email and user_email not in recipient_emails:
+            recipient_emails.insert(0, user_email)
+
+        if not recipient_emails:
+            raise ValueError("No recipients configured")
+
+        # Get upcoming events from the database (next 7 days)
+        events = db.get_week_ahead_events(user_id)
+        print(f"[WeekAhead] Found {len(events)} upcoming events for user {user.get('email')}")
+
+        # Re-scan recent emails to find action items with upcoming deadlines
+        action_items = []
+        gmail_client = None
+        try:
+            creds = get_user_credentials(user_id)
+            if creds:
+                from googleapiclient.discovery import build
+                from gmail_client import GmailClient
+                import httplib2
+
+                gmail_client = GmailClient.__new__(GmailClient)
+                gmail_client.credentials_dir = None
+                gmail_client.creds = creds
+                http = httplib2.Http(timeout=60)
+                gmail_client.service = build('gmail', 'v1', credentials=creds, http=creds.authorize(http))
+
+                scanner = SmartScanner(
+                    gmail_client=gmail_client,
+                    model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+                )
+                emails = scanner.scan(hours_back=168)  # 7 days back
+
+                if emails:
+                    user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+                    parser = ClaudeParser(
+                        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                        user_name=user_name
+                    )
+                    parsed_data = parser.parse_emails(emails)
+                    action_items = parsed_data.get('action_items', [])
+                    print(f"[WeekAhead] Found {len(action_items)} action items from email scan")
+        except Exception as e:
+            print(f"[WeekAhead] Email scan for action items failed (continuing with events only): {e}")
+
+        # Send the Week Ahead email
+        base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+        sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        success = sender.send_week_ahead(recipient_emails, events, action_items, test_mode=test_mode)
+
+        if not success:
+            raise ValueError(f"Failed to send week ahead email to any recipient ({recipient_emails})")
+
+        print(f"[WeekAhead] Sent to {recipient_emails}")
+        db.complete_digest_job(job_id, status='success')
+        return {'events': events, 'action_items': action_items}
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{type(e).__name__}: {e}"
+        full_tb = traceback.format_exc()
+        print(f"[WeekAhead] FAILED for user {user_id}: {error_msg}")
+        print(full_tb)
+        db.complete_digest_job(job_id, status='failed', error=error_msg)
+
+        try:
+            user_email = user.get('email', user_id) if user else user_id
+            from web_server import _send_admin_alert
+            _send_admin_alert(
+                f"Week Ahead failed for {user_email}",
+                f"User: {user_email}\nJob ID: {job_id}\n\n{full_tb}"
+            )
+        except Exception:
+            pass
 
         raise
 

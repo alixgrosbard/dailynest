@@ -2167,6 +2167,50 @@ def admin_send_digest(email):
     return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id}
 
 
+@app.route('/admin/send-week-ahead/<email>')
+def admin_send_week_ahead(email):
+    """Trigger a Week Ahead email for any user by email. Requires admin key.
+    Add ?test=1 to prepend TEST to subject line.
+    Add ?sync=1 to run synchronously and see errors inline."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    user_id = user['id']
+    test_mode = request.args.get('test') == '1'
+    job_id = db.create_digest_job(user_id, trigger_source='admin_week_ahead')
+
+    if request.args.get('sync'):
+        try:
+            from main import run_week_ahead_for_user
+            run_week_ahead_for_user(user_id, job_id=job_id, test_mode=test_mode)
+            return {'status': 'sent', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            app._last_error = tb
+            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
+
+    def run_bg(app_context, uid, jid, test):
+        with app_context:
+            try:
+                from main import run_week_ahead_for_user
+                run_week_ahead_for_user(uid, job_id=jid, test_mode=test)
+            except Exception as e:
+                import traceback
+                app._last_error = traceback.format_exc()
+
+    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id, test_mode), daemon=True)
+    thread.start()
+
+    return {'status': 'sending', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
+
+
 @app.route('/admin/health')
 def admin_health():
     """One-page health check: scheduler, tokens, API keys, and per-user status.
@@ -2457,6 +2501,49 @@ def internal_error(e):
 """), 500
 
 
+# ============ CHILD HISTORY TIMELINE ============
+
+@app.route('/history')
+@onboarding_required
+def history():
+    """Child history timeline page."""
+    db = Database()
+    user_id = session['user_id']
+    stats = db.get_history_stats(user_id)
+    return render_template('history.html', stats=stats)
+
+
+@app.route('/api/history')
+@login_required
+def api_history():
+    """JSON API for child history data."""
+    db = Database()
+    user_id = session['user_id']
+
+    child = request.args.get('child', None)
+    search = request.args.get('search', None)
+    page = request.args.get('page', 1, type=int)
+    per_page = 50
+    offset = (page - 1) * per_page
+
+    # Treat empty string as None
+    if child == '':
+        child = None
+    if search == '':
+        search = None
+
+    items = db.get_child_history(user_id, child_name=child, search=search, limit=per_page + 1, offset=offset)
+
+    has_more = len(items) > per_page
+    items = items[:per_page]
+
+    return jsonify({
+        'items': items,
+        'page': page,
+        'has_more': has_more,
+    })
+
+
 @app.errorhandler(404)
 def page_not_found(e):
     """Branded 404 page."""
@@ -2502,6 +2589,162 @@ def page_not_found(e):
 </body>
 </html>
 """), 404
+
+
+# ============ Calendar Feed (.ics) ============
+
+def _ics_escape(text: str) -> str:
+    """Escape text for iCalendar format (fold lines, escape special chars)."""
+    if not text:
+        return ''
+    text = text.replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
+    return text
+
+
+def _format_ics_datetime(dt_str: str, all_day: bool = False) -> str:
+    """Convert a stored date/datetime string to iCalendar format.
+    Returns VALUE=DATE:YYYYMMDD for all-day, or YYYYMMDDTHHMMSS for timed events."""
+    if not dt_str:
+        return ''
+    dt_str = dt_str.strip()
+    # Try datetime with time first
+    for fmt in ('%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%dT%H:%M'):
+        try:
+            dt = datetime.strptime(dt_str, fmt)
+            if all_day:
+                return dt.strftime('%Y%m%d')
+            return dt.strftime('%Y%m%dT%H%M%S')
+        except ValueError:
+            continue
+    # Date only
+    try:
+        dt = datetime.strptime(dt_str[:10], '%Y-%m-%d')
+        return dt.strftime('%Y%m%d')
+    except ValueError:
+        return dt_str.replace('-', '').replace(':', '').replace(' ', 'T')
+
+
+def _is_date_only(dt_str: str) -> bool:
+    """Check if a datetime string is date-only (no time component)."""
+    if not dt_str:
+        return True
+    dt_str = dt_str.strip()
+    # If it's 10 chars like "2026-04-15", it's date-only
+    return len(dt_str) <= 10
+
+
+@app.route('/calendar/<user_id>/feed.ics')
+def calendar_feed(user_id):
+    """Generate an iCalendar (.ics) feed for a user's events.
+    No login required — the user_id (UUID) acts as a secret token.
+    Calendar apps can subscribe to this URL to auto-sync events."""
+    db = Database()
+
+    # Verify the user exists
+    user = db.get_user(user_id)
+    if not user:
+        return Response('Not found', status=404, content_type='text/plain')
+
+    events = db.get_all_user_events(user_id)
+    display_name = user.get('display_name', 'Family')
+
+    # Build the .ics file
+    lines = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//DailyNest//Family Calendar//EN',
+        f'X-WR-CALNAME:{_ics_escape(display_name)}\'s DailyNest',
+        'CALSCALE:GREGORIAN',
+        'METHOD:PUBLISH',
+    ]
+
+    for event in events:
+        title = event.get('title', 'Event')
+        child_name = event.get('child_name')
+        if child_name and child_name not in title:
+            summary = f'[{child_name}] {title}'
+        else:
+            summary = title
+
+        start_str = event.get('start_time', '')
+        end_str = event.get('end_time', '')
+        all_day = bool(event.get('all_day')) or _is_date_only(start_str)
+
+        lines.append('BEGIN:VEVENT')
+        lines.append(f'UID:{event["event_id"]}@dailynest.com')
+
+        if all_day:
+            dtstart = _format_ics_datetime(start_str, all_day=True)
+            lines.append(f'DTSTART;VALUE=DATE:{dtstart}')
+            if end_str:
+                dtend = _format_ics_datetime(end_str, all_day=True)
+                lines.append(f'DTEND;VALUE=DATE:{dtend}')
+            else:
+                # All-day events need next day as DTEND (iCal spec: end is exclusive)
+                try:
+                    from datetime import timedelta as _td
+                    dt = datetime.strptime(dtstart, '%Y%m%d')
+                    next_day = (dt + _td(days=1)).strftime('%Y%m%d')
+                    lines.append(f'DTEND;VALUE=DATE:{next_day}')
+                except Exception:
+                    lines.append('DURATION:P1D')
+        else:
+            dtstart = _format_ics_datetime(start_str)
+            lines.append(f'DTSTART:{dtstart}')
+            if end_str:
+                dtend = _format_ics_datetime(end_str)
+                lines.append(f'DTEND:{dtend}')
+            else:
+                lines.append('DURATION:PT1H')
+
+        lines.append(f'SUMMARY:{_ics_escape(summary)}')
+        description = event.get('description', '')
+        if description:
+            lines.append(f'DESCRIPTION:{_ics_escape(description)}')
+
+        # Add created timestamp
+        created_at = event.get('created_at', '')
+        if created_at:
+            try:
+                created_dt = datetime.strptime(created_at[:19], '%Y-%m-%d %H:%M:%S')
+                lines.append(f'DTSTAMP:{created_dt.strftime("%Y%m%dT%H%M%S")}Z')
+            except (ValueError, TypeError):
+                lines.append(f'DTSTAMP:{datetime.utcnow().strftime("%Y%m%dT%H%M%S")}Z')
+        else:
+            lines.append(f'DTSTAMP:{datetime.utcnow().strftime("%Y%m%dT%H%M%S")}Z')
+
+        # Mark confirmed status
+        if event.get('confirmed'):
+            lines.append('STATUS:CONFIRMED')
+        else:
+            lines.append('STATUS:TENTATIVE')
+
+        lines.append('END:VEVENT')
+
+    lines.append('END:VCALENDAR')
+
+    ics_content = '\r\n'.join(lines) + '\r\n'
+    return Response(
+        ics_content,
+        content_type='text/calendar; charset=utf-8',
+        headers={
+            'Content-Disposition': 'inline; filename="dailynest.ics"',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+        }
+    )
+
+
+@app.route('/api/calendar-feed-url')
+@login_required
+def calendar_feed_url():
+    """Return the calendar feed URL for the logged-in user."""
+    user_id = get_current_user_id()
+    feed_path = f'/calendar/{user_id}/feed.ics'
+    feed_url = request.host_url.rstrip('/') + feed_path
+    return jsonify({
+        'url': feed_url,
+        'instructions': 'Copy this URL and add it as a calendar subscription in Google Calendar, Apple Calendar, or Outlook.'
+    })
 
 
 def run_server(host='0.0.0.0', port=5000, debug=False):
