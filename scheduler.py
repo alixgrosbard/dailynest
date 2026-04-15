@@ -121,9 +121,9 @@ class MultiUserScheduler:
                     last_time = last_job.get('created_at')
                     if isinstance(last_time, str):
                         last_time = datetime.fromisoformat(last_time)
-                    # Make timezone-aware for comparison
+                    # DB timestamps are UTC — convert to user's timezone
                     if last_time.tzinfo is None:
-                        last_time = tz.localize(last_time)
+                        last_time = pytz.utc.localize(last_time).astimezone(tz)
                     if last_job.get('status') == 'success' and last_time >= expected_last:
                         continue  # They're up to date
 

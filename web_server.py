@@ -1965,8 +1965,9 @@ def admin_dashboard():
                     job_time_dt = datetime.fromisoformat(job_time)
                 else:
                     job_time_dt = job_time
+                # DB timestamps are UTC — convert to user's timezone
                 if job_time_dt.tzinfo is None:
-                    job_time_dt = tz.localize(job_time_dt)
+                    job_time_dt = pytz.utc.localize(job_time_dt).astimezone(tz)
                 if job_time_dt >= expected:
                     # How many minutes after scheduled time did it actually send?
                     delay = (job_time_dt - expected).total_seconds() / 60
