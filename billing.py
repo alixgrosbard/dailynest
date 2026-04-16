@@ -75,6 +75,7 @@ def get_subscription_status(user_id: str) -> dict:
             'status': 'active',
             'plan': 'DailyNest (Free — Early Supporter)',
             'customer_id': stripe_customer_id,
+            'grandfathered': True,
         }
 
     # Check if still in free trial (no Stripe subscription yet)
