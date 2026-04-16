@@ -145,7 +145,7 @@
 
             <div class="form-group">
                 <label for="digest_frequency">Frequency</label>
-                <select id="digest_frequency" name="digest_frequency">
+                <select id="digest_frequency" name="digest_frequency" onchange="toggleWeeklyDay()">
                     <option value="daily" {% if current_freq == 'daily' %}selected{% endif %}>Daily (every day)</option>
                     <option value="weekdays" {% if current_freq == 'weekdays' %}selected{% endif %}>Weekdays only (Mon–Fri)</option>
                     <option value="twice_daily" {% if current_freq == 'twice_daily' %}selected{% endif %}>Twice daily</option>
@@ -153,10 +153,32 @@
                 </select>
             </div>
 
+            {# Default to 'sun' for legacy weekly users whose digest_days is 'everyday' #}
+            {% set _current_day = _days if _days in ['mon','tue','wed','thu','fri','sat','sun'] else 'sun' %}
+            <div id="weekly-day" class="form-group" style="display: {% if current_freq == 'weekly' %}{% else %}none{% endif %};">
+                <label for="digest_day">Day of week</label>
+                <select id="digest_day" name="digest_day">
+                    <option value="mon" {% if _current_day == 'mon' %}selected{% endif %}>Monday</option>
+                    <option value="tue" {% if _current_day == 'tue' %}selected{% endif %}>Tuesday</option>
+                    <option value="wed" {% if _current_day == 'wed' %}selected{% endif %}>Wednesday</option>
+                    <option value="thu" {% if _current_day == 'thu' %}selected{% endif %}>Thursday</option>
+                    <option value="fri" {% if _current_day == 'fri' %}selected{% endif %}>Friday</option>
+                    <option value="sat" {% if _current_day == 'sat' %}selected{% endif %}>Saturday</option>
+                    <option value="sun" {% if _current_day == 'sun' %}selected{% endif %}>Sunday</option>
+                </select>
+            </div>
+
             <button type="submit" class="btn btn-primary">Save Preferences</button>
         </form>
     </div>
 </div>
+
+<script>
+function toggleWeeklyDay() {
+    var freq = document.getElementById('digest_frequency').value;
+    document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
+}
+</script>
 
 <!-- Children -->
 <div class="section-label">Your Family</div>

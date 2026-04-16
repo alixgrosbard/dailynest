@@ -538,6 +538,9 @@ def onboard_schedule():
         if digest_frequency == 'weekdays':
             digest_frequency = 'daily'
             digest_days = 'weekdays'
+        elif digest_frequency == 'weekly':
+            # Save the user's chosen day (mon/tue/.../sun); scheduler reads digest_days
+            digest_days = request.form.get('digest_day', 'sun')
         else:
             digest_days = 'everyday'
 
@@ -844,7 +847,9 @@ def settings_digest():
     elif freq_value == 'twice_daily':
         digest_frequency, digest_days = 'twice_daily', 'everyday'
     elif freq_value == 'weekly':
-        digest_frequency, digest_days = 'weekly', 'everyday'
+        # Save the user's chosen day (mon/tue/.../sun); scheduler reads digest_days
+        digest_frequency = 'weekly'
+        digest_days = request.form.get('digest_day', 'sun')
     else:
         digest_frequency, digest_days = 'daily', 'everyday'
 

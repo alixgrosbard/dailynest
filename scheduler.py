@@ -177,7 +177,10 @@ class MultiUserScheduler:
 
         # Determine day_of_week for the cron trigger
         if digest_frequency == 'weekly':
-            day_of_week = 'mon'
+            # Use the user's chosen day from digest_days; fall back to Monday for
+            # legacy weekly users whose digest_days is 'everyday' or unset.
+            valid_days = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
+            day_of_week = digest_days if digest_days in valid_days else 'mon'
         elif digest_days == 'weekdays':
             day_of_week = 'mon-fri'
         else:
