@@ -35,6 +35,9 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str) -> str
             'trial_period_days': 14,
         },
         allow_promotion_codes=True,
+        # Lets reviewers (and friends with 100%-off promos) skip card entry
+        # entirely. Stripe still collects a card for normal subscribers.
+        payment_method_collection='if_required',
         client_reference_id=str(user_id),
         customer_email=user_email,
         success_url=f'{base_url}billing/success?session_id={{CHECKOUT_SESSION_ID}}',
