@@ -228,16 +228,20 @@
     /* Pricing */
     .pricing-section { padding: 80px 48px; text-align: center; }
     .pricing-section h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #1A202C; margin-bottom: 32px; }
-    .price-cards { display: flex; gap: 20px; max-width: 700px; margin: 0 auto; }
-    .price-card { flex: 1; background: #fff; border: 1px solid #EDF2F7; border-radius: 18px; padding: 32px; text-align: left; }
+    .price-cards { display: flex; justify-content: center; gap: 20px; max-width: 700px; margin: 0 auto; }
+    .price-card { flex: 0 1 400px; background: #fff; border: 1px solid #EDF2F7; border-radius: 20px; padding: 40px; text-align: left; box-shadow: 0 16px 48px rgba(74, 122, 229, 0.1); }
     .price-card.featured { border: 2px solid #4A7AE5; position: relative; }
     .price-card .badge { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: #4A7AE5; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; padding: 4px 14px; border-radius: 100px; white-space: nowrap; }
-    .price-card .plan-name { font-size: 14px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px; }
-    .price-card .amount { font-family: 'Fraunces', serif; font-size: 44px; font-weight: 700; color: #1A202C; }
-    .price-card .amount span { font-size: 16px; color: #A0AEC0; font-family: 'Nunito', sans-serif; font-weight: 500; }
-    .price-card .period { font-size: 13px; color: #A0AEC0; margin-bottom: 20px; }
-    .price-card .features { font-size: 14px; line-height: 2; color: #718096; margin-bottom: 24px; font-weight: 500; }
-    .price-card .cta { display: block; text-align: center; font-size: 15px; font-weight: 700; padding: 14px; border-radius: 10px; text-decoration: none; transition: opacity 0.15s; }
+    .price-card .plan-name { font-size: 12px; font-weight: 800; color: #4A7AE5; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: 14px; }
+    .price-card .amount { font-family: 'Fraunces', serif; font-size: 56px; font-weight: 700; color: #1A202C; line-height: 1; }
+    .price-card .amount span { font-size: 18px; color: #A0AEC0; font-family: 'Nunito', sans-serif; font-weight: 500; margin-left: 2px; }
+    .price-card .period { font-size: 14px; color: #718096; margin-top: 10px; margin-bottom: 28px; font-weight: 500; }
+    .price-card .divider { height: 1px; background: #EDF2F7; margin-bottom: 24px; }
+    .price-card .features { list-style: none; padding: 0; margin: 0 0 32px 0; font-size: 15px; color: #2D3748; font-weight: 500; }
+    .price-card .features li { padding-left: 28px; position: relative; line-height: 1.5; margin-bottom: 14px; }
+    .price-card .features li:last-child { margin-bottom: 0; }
+    .price-card .features li::before { content: '✓'; position: absolute; left: 0; top: 0; color: #4A7AE5; font-weight: 800; font-size: 16px; line-height: 1.5; }
+    .price-card .cta { display: block; text-align: center; font-size: 15px; font-weight: 700; padding: 16px; border-radius: 12px; text-decoration: none; transition: opacity 0.15s, transform 0.15s; }
     .price-card .cta.primary { color: #fff; background: #4A7AE5; }
     .price-card .cta.primary:hover { background: #3B6BD4; }
     .price-card .cta.secondary { color: #4A7AE5; border: 2px solid #D6E0F5; }
@@ -369,7 +373,8 @@
         .pricing-section { padding: 48px 20px; }
         .pricing-section h2 { font-size: 28px; }
         .price-cards { flex-direction: column; }
-        .price-card .amount { font-size: 36px; }
+        .price-card { padding: 32px; }
+        .price-card .amount { font-size: 44px; }
 
         .bottom-cta { padding: 48px 20px; }
         .bottom-cta h2 { font-size: 28px; }
@@ -516,9 +521,16 @@
     <div class="price-cards">
         <div class="price-card">
             <div class="plan-name">Pro</div>
-            <div class="amount">$20 <span>/Month</span></div>
+            <div class="amount">$20<span>/Month</span></div>
             <div class="period">$240/yr billed annually</div>
-            <div class="features">Daily digest<br>Week Ahead digest<br>AI scanning<br>Calendar sync<br>Multiple recipients</div>
+            <div class="divider"></div>
+            <ul class="features">
+                <li>Daily digest</li>
+                <li>Week Ahead digest</li>
+                <li>AI scanning</li>
+                <li>Calendar sync</li>
+                <li>Multiple recipients</li>
+            </ul>
             <a href="{{ url_for('auth_login') }}" class="cta primary">Start free trial</a>
         </div>
     </div>
