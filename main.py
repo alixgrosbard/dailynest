@@ -233,9 +233,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             }
         else:
             user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+            prefs = db.get_user_priorities(user_id)
+            known_children = [c['name'] for c in db.get_user_children(user_id) if c.get('name')]
             parser = ClaudeParser(
                 model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
-                user_name=user_name
+                user_name=user_name,
+                priorities=prefs.get('priorities'),
+                watch_keywords=prefs.get('watch_keywords'),
+                skip_topics=prefs.get('skip_topics'),
+                known_children=known_children,
             )
             parsed_data = parser.parse_emails(emails)
 
@@ -338,15 +344,36 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
 
                 if emails:
                     user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+                    prefs = db.get_user_priorities(user_id)
+                    known_children_names = [c['name'] for c in db.get_user_children(user_id) if c.get('name')]
                     parser = ClaudeParser(
                         model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
-                        user_name=user_name
+                        user_name=user_name,
+                        priorities=prefs.get('priorities'),
+                        watch_keywords=prefs.get('watch_keywords'),
+                        skip_topics=prefs.get('skip_topics'),
+                        known_children=known_children_names,
                     )
                     parsed_data = parser.parse_emails(emails)
                     action_items = parsed_data.get('action_items', [])
                     print(f"[WeekAhead] Found {len(action_items)} action items from email scan")
         except Exception as e:
             print(f"[WeekAhead] Email scan for action items failed (continuing with events only): {e}")
+
+        # Filter action items by user's known children (if any added)
+        known_children = db.get_user_children(user_id)
+        if known_children and action_items:
+            known_names = {c['name'].strip().lower() for c in known_children if c.get('name')}
+
+            def action_matches_user_kids(item):
+                child = (item.get('child') or '').strip().lower()
+                if not child or child in ('family', 'both', 'unknown'):
+                    return True
+                return child in known_names
+
+            before_count = len(action_items)
+            action_items = [a for a in action_items if action_matches_user_kids(a)]
+            print(f"[WeekAhead] Filtered action items to known kids: {before_count} -> {len(action_items)}")
 
         # Send the Week Ahead email
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')

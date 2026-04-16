@@ -152,6 +152,39 @@ def process_coparent_reminders(db: Database = None):
             print(f"[CoparentReminder] Failed to send to {user['email']}: {e}")
 
 
+def process_customization_nudges(db: Database = None):
+    """Check for and send 'Make DailyNest Yours' customization nudges.
+
+    Sends once to users who signed up 3+ days ago, completed onboarding,
+    received at least 1 digest, and haven't added kids or priorities yet.
+    Called periodically by the scheduler.
+    """
+    db = db or Database()
+
+    try:
+        eligible_users = db.get_customization_nudge_eligible_users()
+    except Exception as e:
+        print(f"[CustomizationNudge] Error querying eligible users: {e}")
+        return
+
+    if not eligible_users:
+        return
+
+    print(f"[CustomizationNudge] Found {len(eligible_users)} eligible user(s)")
+
+    from email_service import send_customization_nudge
+
+    for user in eligible_users:
+        try:
+            send_customization_nudge(
+                to_email=user['email'],
+                user_name=user.get('display_name', '')
+            )
+            db.mark_customization_nudge_sent(user['id'])
+        except Exception as e:
+            print(f"[CustomizationNudge] Failed to send to {user['email']}: {e}")
+
+
 def _get_user_stats(user_id: str, db: Database) -> dict:
     """Pull real user stats from the database for drip email personalization."""
     stats = {

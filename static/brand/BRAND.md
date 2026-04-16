@@ -101,7 +101,7 @@ Used for body text, UI, buttons, navigation.
 
 ## Voice & tone
 
-DailyNest sounds like a **calm, capable friend who gets it.** Not a product manager, not a nanny, not a corporation.
+DailyNest sounds like a **calm, capable friend who gets it.** Not a product manager, not a caretaker, not a corporation.
 
 ### Do
 

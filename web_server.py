@@ -93,7 +93,7 @@ def _start_scheduler():
         print("[Scheduler] Multi-user digest scheduler started")
 
         # Add drip email processing to the scheduler (check every 15 minutes)
-        from drip_scheduler import process_pending_drips, process_coparent_reminders
+        from drip_scheduler import process_pending_drips, process_coparent_reminders, process_customization_nudges
         from apscheduler.triggers.interval import IntervalTrigger
         scheduler.scheduler.add_job(
             func=process_pending_drips,
@@ -113,6 +113,16 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Co-parent reminder processor started (every 1 hour)")
+
+        # Add customization nudge processing (check once per hour)
+        scheduler.scheduler.add_job(
+            func=process_customization_nudges,
+            trigger=IntervalTrigger(hours=1),
+            id='customization_nudge_processor',
+            name='Customization nudge processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Customization nudge processor started (every 1 hour)")
 
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
@@ -411,10 +421,72 @@ def onboard():
     return render_template('onboard/start.html')
 
 
+@app.route('/onboard/children', methods=['GET', 'POST'])
+@login_required
+def onboard_children():
+    """Onboarding step 1: Optionally add kids' names."""
+    db = Database()
+    user_id = session['user_id']
+
+    if request.method == 'POST':
+        name = request.form.get('name', '').strip()
+        school = request.form.get('school', '').strip()
+        class_identifier = request.form.get('class_identifier', '').strip()
+
+        if name:
+            db.add_child(user_id, name, school or None, class_identifier or None)
+            flash(f'Added {name}!', 'success')
+
+        return redirect(url_for('onboard_children'))
+
+    children = db.get_user_children(user_id)
+    return render_template('onboard/children.html', children=children)
+
+
+@app.route('/onboard/priorities', methods=['GET', 'POST'])
+@login_required
+def onboard_priorities():
+    """Onboarding step 2: Optionally tell us what to flag / watch / skip."""
+    db = Database()
+    user_id = session['user_id']
+
+    if request.method == 'POST':
+        def _parse_list(raw: str):
+            if not raw:
+                return []
+            parts = []
+            for chunk in raw.replace('\n', ',').split(','):
+                chunk = chunk.strip()
+                if chunk:
+                    parts.append(chunk)
+            return parts
+
+        priorities = _parse_list(request.form.get('priorities', ''))
+        watch_keywords = _parse_list(request.form.get('watch_keywords', ''))
+        skip_topics = _parse_list(request.form.get('skip_topics', ''))
+
+        db.set_user_priorities(
+            user_id,
+            priorities=priorities,
+            watch_keywords=watch_keywords,
+            skip_topics=skip_topics,
+        )
+        return redirect(url_for('onboard_recipients'))
+
+    prefs = db.get_user_priorities(user_id)
+    return render_template(
+        'settings_priorities.html',
+        priorities=prefs.get('priorities', []),
+        watch_keywords=prefs.get('watch_keywords', []),
+        skip_topics=prefs.get('skip_topics', []),
+        is_onboarding=True,
+    )
+
+
 @app.route('/onboard/recipients', methods=['GET', 'POST'])
 @login_required
 def onboard_recipients():
-    """Onboarding step 1: Add digest recipients."""
+    """Onboarding step 3: Add digest recipients."""
     db = Database()
     user_id = session['user_id']
 
@@ -735,6 +807,7 @@ def settings():
     children = db.get_user_children(user_id)
     senders = db.get_user_watched_senders(user_id)
     recipients = db.get_user_recipients(user_id)
+    user_priorities = db.get_user_priorities(user_id)
 
     from billing import get_subscription_status
     billing = get_subscription_status(user_id)
@@ -744,6 +817,7 @@ def settings():
                           children=children,
                           senders=senders,
                           recipients=recipients,
+                          user_priorities=user_priorities,
                           billing=billing)
 
 
@@ -807,6 +881,48 @@ def settings_children():
 
     children = db.get_user_children(user_id)
     return render_template('settings_children.html', children=children)
+
+
+@app.route('/settings/priorities', methods=['GET', 'POST'])
+@onboarding_required
+def settings_priorities():
+    """Manage personalization: priorities, watch keywords, skip topics."""
+    db = Database()
+    user_id = session['user_id']
+
+    if request.method == 'POST':
+        def _parse_list(raw: str):
+            """Split a comma- or newline-separated input into a clean list."""
+            if not raw:
+                return []
+            parts = []
+            for chunk in raw.replace('\n', ',').split(','):
+                chunk = chunk.strip()
+                if chunk:
+                    parts.append(chunk)
+            return parts
+
+        priorities = _parse_list(request.form.get('priorities', ''))
+        watch_keywords = _parse_list(request.form.get('watch_keywords', ''))
+        skip_topics = _parse_list(request.form.get('skip_topics', ''))
+
+        db.set_user_priorities(
+            user_id,
+            priorities=priorities,
+            watch_keywords=watch_keywords,
+            skip_topics=skip_topics,
+        )
+        flash('Saved your priorities!', 'success')
+        return redirect(url_for('settings_priorities'))
+
+    prefs = db.get_user_priorities(user_id)
+    return render_template(
+        'settings_priorities.html',
+        priorities=prefs.get('priorities', []),
+        watch_keywords=prefs.get('watch_keywords', []),
+        skip_topics=prefs.get('skip_topics', []),
+        is_onboarding=False,
+    )
 
 
 @app.route('/settings/senders', methods=['GET', 'POST'])

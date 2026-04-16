@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+
+{% block title %}{% if is_onboarding %}Priorities{% else %}Your Priorities - DailyNest{% endif %}{% endblock %}
+
+{% block content %}
+<style>
+    .back-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text-secondary);
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 500;
+        margin-bottom: 16px;
+        padding-top: 8px;
+    }
+    .back-link:hover {
+        color: var(--blue);
+    }
+    .chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+    .chip-suggestion {
+        display: inline-flex;
+        align-items: center;
+        background: var(--white);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 6px 14px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text);
+        cursor: pointer;
+        transition: all 0.12s;
+        user-select: none;
+    }
+    .chip-suggestion:hover {
+        border-color: var(--blue);
+        color: var(--blue);
+    }
+    .chip-suggestion.active {
+        background: var(--blue);
+        color: white;
+        border-color: var(--blue);
+    }
+    .pref-field {
+        margin-bottom: 20px;
+    }
+    .pref-field label {
+        font-weight: 600;
+        color: var(--text);
+        display: block;
+        margin-bottom: 4px;
+    }
+    .pref-field .pref-hint {
+        font-size: 13px;
+        color: var(--text-secondary);
+        margin-bottom: 10px;
+        line-height: 1.5;
+    }
+    .pref-field textarea {
+        font-family: inherit;
+        font-size: 14px;
+        padding: 10px 12px;
+        min-height: 70px;
+        resize: vertical;
+    }
+    .intro-card {
+        background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%);
+        border: 1px solid #D6DFFF;
+        margin-bottom: 20px;
+    }
+</style>
+
+{% if not is_onboarding %}
+<a href="{{ url_for('settings') }}" class="back-link">&larr; Back to Settings</a>
+{% endif %}
+
+<div class="page-header">
+    {% if is_onboarding %}
+    <div class="step-indicator">Step 2 of 4</div>
+    <h1>What should we watch for?</h1>
+    <p style="color: var(--text-secondary); font-size: 15px;">Tell DailyNest what matters most — we'll highlight anything matching in every digest.</p>
+    {% else %}
+    <h1>Your priorities</h1>
+    <p style="color: var(--text-secondary); font-size: 15px;">Tell DailyNest what to flag, always include, or skip. Updated every digest.</p>
+    {% endif %}
+</div>
+
+<div class="card intro-card">
+    <div style="display: flex; gap: 12px; align-items: flex-start;">
+        <div style="font-size: 22px; line-height: 1; flex-shrink: 0;">&#x2728;</div>
+        <div style="font-size: 14px; line-height: 1.5; color: #3A3A3C;">
+            <strong>How this works:</strong> Your preferences are sent to our AI each time we scan your inbox. Anything matching gets pushed to the top of your digest with a highlight.
+        </div>
+    </div>
+</div>
+
+<form action="{% if is_onboarding %}{{ url_for('onboard_priorities') }}{% else %}{{ url_for('settings_priorities') }}{% endif %}" method="POST">
+    <div class="card">
+        <div class="pref-field">
+            <label for="priorities">Always flag emails about…</label>
+            <p class="pref-hint">What do you want surfaced first? Tap a suggestion or type your own (comma-separated).</p>
+            <div class="chip-row" id="priority-chips">
+                {% set suggestions = ['Food allergies', 'Early dismissal', 'Permission slips', 'Payments due', 'Medical forms', 'Snow days', 'School closures', 'Field trips', 'Report cards'] %}
+                {% for s in suggestions %}
+                <span class="chip-suggestion" data-target="priorities" data-value="{{ s }}">+ {{ s }}</span>
+                {% endfor %}
+            </div>
+            <textarea id="priorities" name="priorities" placeholder="e.g., Food allergies, Early dismissal, Permission slips">{{ priorities | join(', ') }}</textarea>
+        </div>
+
+        <div class="pref-field">
+            <label for="watch_keywords">Always include emails mentioning…</label>
+            <p class="pref-hint">Specific names, topics, or keywords we should never miss — even if they'd normally get filtered out.</p>
+            <textarea id="watch_keywords" name="watch_keywords" placeholder="e.g., Coach Miller, EpiPen, speech therapy, science fair">{{ watch_keywords | join(', ') }}</textarea>
+        </div>
+
+        <div class="pref-field">
+            <label for="skip_topics">Skip emails about…</label>
+            <p class="pref-hint">Stuff you don't want in your digest. Fundraisers? PTA newsletters? Set it and forget it.</p>
+            <textarea id="skip_topics" name="skip_topics" placeholder="e.g., Fundraisers, PTA newsletters, marketing promos">{{ skip_topics | join(', ') }}</textarea>
+        </div>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 12px;">
+        {% if is_onboarding %}
+        <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <a href="{{ url_for('onboard_recipients') }}" style="color: var(--text-secondary); font-size: 14px; text-decoration: underline;">Skip for now</a>
+            <button type="submit" class="btn btn-primary">Save & Continue</button>
+        </div>
+        {% else %}
+        <a href="{{ url_for('settings') }}" class="btn btn-secondary">Cancel</a>
+        <button type="submit" class="btn btn-primary">Save Priorities</button>
+        {% endif %}
+    </div>
+</form>
+
+<script>
+(function() {
+    // Click a suggestion chip to add/remove it from the matching textarea
+    document.querySelectorAll('.chip-suggestion').forEach(function(chip) {
+        var targetId = chip.getAttribute('data-target');
+        var value = chip.getAttribute('data-value');
+        var textarea = document.getElementById(targetId);
+        if (!textarea) return;
+
+        function syncState() {
+            var current = textarea.value.toLowerCase();
+            chip.classList.toggle('active', current.indexOf(value.toLowerCase()) !== -1);
+        }
+
+        chip.addEventListener('click', function() {
+            var items = textarea.value.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+            var idx = items.map(function(s) { return s.toLowerCase(); }).indexOf(value.toLowerCase());
+            if (idx === -1) {
+                items.push(value);
+            } else {
+                items.splice(idx, 1);
+            }
+            textarea.value = items.join(', ');
+            syncState();
+        });
+
+        textarea.addEventListener('input', syncState);
+        syncState();
+    });
+})();
+</script>
+{% endblock %}

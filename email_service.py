@@ -58,7 +58,7 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
 
 
 def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
-    """Send a welcome email to a new digest recipient (co-parent, nanny, etc.).
+    """Send a welcome email to a new digest recipient (co-parent, caretaker, etc.).
 
     Explains what DailyNest is and that their partner added them.
     """
@@ -220,7 +220,7 @@ def send_coparent_reminder(to_email: str, user_name: str):
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
-            You've been using DailyNest for a few days now — love it! Did you know you can share your daily digest with your co-parent, nanny, or anyone who helps with the kids?
+            You've been using DailyNest for a few days now — love it! Did you know you can share your daily digest with your co-parent, caretaker, or anyone who helps with the kids?
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
@@ -261,7 +261,7 @@ def send_coparent_reminder(to_email: str, user_name: str):
         f"Hey {display_name}, quick idea for you\n\n"
         "You've been using DailyNest for a few days now — love it! "
         "Did you know you can share your daily digest with your co-parent, "
-        "nanny, or anyone who helps with the kids?\n\n"
+        "caretaker, or anyone who helps with the kids?\n\n"
         "They'll get the same organized summary you do, so you're both in the loop. "
         "No more \"did you see that email from the school?\"\n\n"
         "It takes about 10 seconds — just add their email address and "
@@ -283,3 +283,130 @@ def send_coparent_reminder(to_email: str, user_name: str):
         }
     )
     print(f"[CoparentReminder] Reminder sent to {to_email}")
+
+
+def send_customization_nudge(to_email: str, user_name: str):
+    """Send the 'Make DailyNest Yours' customization nudge.
+
+    Sent once, 3+ days after signup, to users who haven't added kids or priorities.
+    """
+    BLUE = '#4A7AE5'
+    CORAL = '#E8726A'
+
+    display_name = (user_name or '').split()[0] if user_name else 'there'
+    subject = "Make DailyNest yours (takes 30 seconds each)"
+
+    html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin: 0; padding: 0; background-color: #F2F2F7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F2F2F7;">
+<tr><td align="center" style="padding: 0;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
+
+<!-- Brand bar -->
+<tr><td style="height: 4px; background-color: {BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
+
+<!-- Header -->
+<tr><td style="padding: 0 20px 16px 20px;">
+    <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
+</td></tr>
+
+<!-- Main content -->
+<tr><td style="padding: 0 16px 24px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
+    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 28px 24px;">
+
+        <div style="font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 16px;">
+            Hey {display_name},
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 16px;">
+            You've gotten a few digests now. Want to make them even sharper?
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 16px;">
+            Three things most parents customize in the first week:
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 12px;">
+            <strong style="color: {BLUE};">1. Add your kids' names</strong> &rarr; we'll skip other families' kids that show up in class emails.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 12px;">
+            <strong style="color: {BLUE};">2. Tell us what to watch for</strong> &rarr; food allergies, permission slips, Coach Miller's emails, whatever matters to you.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
+            <strong style="color: {BLUE};">3. Loop in your co-parent or caretaker</strong> &rarr; they get the same digest.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 24px;">
+            Each one takes about 30 seconds. If the digest already feels right, ignore this email.
+        </div>
+
+        <div style="text-align: center; margin-bottom: 8px;">
+            <a href="https://dailynest.io/settings" style="display: inline-block; background-color: {BLUE}; color: #FFFFFF; font-size: 15px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">Open Settings</a>
+        </div>
+
+        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-top: 24px;">
+            &mdash; Alix, founder of DailyNest
+        </div>
+
+    </td></tr>
+    </table>
+</td></tr>
+
+<!-- Footer -->
+<tr><td style="padding: 4px 20px 0 20px;">
+    <div style="height: 1px; background-color: #D1D1D6;"></div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 8px 20px;">
+    <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+
+</body>
+</html>"""
+
+    text_body = (
+        f"Hey {display_name},\n\n"
+        "You've gotten a few digests now. Want to make them even sharper?\n\n"
+        "Three things most parents customize in the first week:\n\n"
+        "1. Add your kids' names -> we'll skip other families' kids that show up "
+        "in class emails.\n\n"
+        "2. Tell us what to watch for -> food allergies, permission slips, "
+        "Coach Miller's emails, whatever matters to you.\n\n"
+        "3. Loop in your co-parent or caretaker -> they get the same digest.\n\n"
+        "Each one takes about 30 seconds. If the digest already feels right, "
+        "ignore this email.\n\n"
+        "Open Settings: https://dailynest.io/settings\n\n"
+        "-- Alix, founder of DailyNest\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[CustomizationNudge] Nudge sent to {to_email}")

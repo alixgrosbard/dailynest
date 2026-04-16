@@ -5,6 +5,7 @@ Uses SQLite for simplicity - no external database needed.
 """
 
 import os
+import re
 import sqlite3
 import json
 import uuid
@@ -12,6 +13,25 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Optional
+
+
+def _normalize_event_title(title: str) -> str:
+    """
+    Normalize an event title for deduplication.
+    Strips common prefixes (e.g. "EC --", "Jack --"), lowercases,
+    collapses whitespace, and removes trailing punctuation.
+    """
+    if not title:
+        return ''
+    t = title.strip().lower()
+    # Remove leading "word -- " prefix (e.g. "EC -- Friday Play Club" or "Jack -- Baseball")
+    t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+    # Remove trailing "start date" — many events repeat as "X start date" + "X"
+    t = re.sub(r'\s+start\s+date$', '', t)
+    # Collapse whitespace and strip punctuation
+    t = re.sub(r'[^\w\s]', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t
 
 
 class Database:
@@ -230,6 +250,20 @@ class Database:
                 cursor.execute("ALTER TABLE users ADD COLUMN grandfathered INTEGER DEFAULT 0")
             except sqlite3.OperationalError:
                 pass  # Column already exists
+
+            # Priority preferences (user-defined things to flag/skip in digests)
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN priorities TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN watch_keywords TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN skip_topics TEXT")
+            except sqlite3.OperationalError:
+                pass
 
             # Grandfather all users who signed up before April 29, 2026
             cursor.execute("""
@@ -593,7 +627,38 @@ class Database:
                           end_time: str = None, description: str = None,
                           all_day: bool = False, child_name: str = None,
                           source_email_id: str = None, user_id: str = None) -> str:
-        """Add a calendar event pending user confirmation."""
+        """
+        Add a calendar event pending user confirmation.
+        Skips inserting if a similar event (same user, same date, similar title)
+        already exists — prevents duplicates when the same event is mentioned
+        in multiple emails.
+        """
+        # Dedupe: check if this user already has a similar event on the same date
+        date_part = (start_time or '')[:10]
+        if user_id and date_part:
+            normalized_new = _normalize_event_title(title)
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT event_id, title, description FROM pending_events
+                       WHERE user_id = ? AND substr(start_time, 1, 10) = ?""",
+                    (user_id, date_part)
+                )
+                for row in cursor.fetchall():
+                    if _normalize_event_title(row['title']) == normalized_new:
+                        # Duplicate found — if the new version has a longer/better description,
+                        # update the existing row instead of inserting a new one
+                        existing_desc = row['description'] or ''
+                        new_desc = description or ''
+                        if len(new_desc) > len(existing_desc):
+                            cursor.execute(
+                                "UPDATE pending_events SET description = ? WHERE event_id = ?",
+                                (new_desc, row['event_id'])
+                            )
+                            conn.commit()
+                        return row['event_id']
+
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -636,7 +701,12 @@ class Database:
             return [dict(row) for row in cursor.fetchall()]
 
     def get_week_ahead_events(self, user_id: str) -> list:
-        """Get all pending events for the next 7 days for a user."""
+        """
+        Get all pending events for the next 7 days for a user.
+        Deduplicates events with similar titles on the same date, and filters
+        out events for children the user has not added (unless they've added
+        no children at all, in which case everything is kept).
+        """
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -648,7 +718,40 @@ class Database:
                    ORDER BY start_time ASC""",
                 (user_id,)
             )
-            return [dict(row) for row in cursor.fetchall()]
+            rows = [dict(row) for row in cursor.fetchall()]
+
+        # Dedupe by (date, normalized_title) — keep the row with the longest description
+        grouped = {}
+        for row in rows:
+            date_part = (row.get('start_time') or '')[:10]
+            key = (date_part, _normalize_event_title(row.get('title', '')))
+            existing = grouped.get(key)
+            if existing is None:
+                grouped[key] = row
+            else:
+                existing_desc_len = len(existing.get('description') or '')
+                new_desc_len = len(row.get('description') or '')
+                if new_desc_len > existing_desc_len:
+                    grouped[key] = row
+
+        deduped = sorted(grouped.values(), key=lambda r: r.get('start_time') or '')
+
+        # Filter by user's known children (if any). If the user hasn't added any
+        # children yet, don't filter — show everything.
+        known_children = self.get_user_children(user_id)
+        if known_children:
+            known_names = {c['name'].strip().lower() for c in known_children if c.get('name')}
+
+            def keep_event(event):
+                child = (event.get('child_name') or '').strip().lower()
+                # Keep if no child specified, "family", or matches a known child
+                if not child or child in ('family', 'both', 'unknown'):
+                    return True
+                return child in known_names
+
+            deduped = [e for e in deduped if keep_event(e)]
+
+        return deduped
 
     def confirm_event(self, event_id: str, calendar_event_id: str):
         """Mark an event as confirmed and store the Google Calendar event ID."""
@@ -698,6 +801,57 @@ class Database:
                 (user_id, limit)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    # ============ USER PRIORITIES ============
+
+    def get_user_priorities(self, user_id: str) -> Dict[str, List[str]]:
+        """
+        Get a user's personalization settings: priorities (things to flag),
+        watch keywords (always include), and skip topics.
+        Returns dict with keys 'priorities', 'watch_keywords', 'skip_topics'
+        — each a list of strings.
+        """
+        user = self.get_user(user_id)
+        if not user:
+            return {'priorities': [], 'watch_keywords': [], 'skip_topics': []}
+
+        def _parse(val):
+            if not val:
+                return []
+            try:
+                parsed = json.loads(val)
+                return parsed if isinstance(parsed, list) else []
+            except (json.JSONDecodeError, TypeError):
+                return []
+
+        return {
+            'priorities': _parse(user.get('priorities')),
+            'watch_keywords': _parse(user.get('watch_keywords')),
+            'skip_topics': _parse(user.get('skip_topics')),
+        }
+
+    def set_user_priorities(self, user_id: str, priorities: List[str] = None,
+                             watch_keywords: List[str] = None,
+                             skip_topics: List[str] = None):
+        """Update a user's priority settings. Pass None to skip updating a field."""
+        updates = {}
+        if priorities is not None:
+            updates['priorities'] = json.dumps([p.strip() for p in priorities if p and p.strip()])
+        if watch_keywords is not None:
+            updates['watch_keywords'] = json.dumps([k.strip() for k in watch_keywords if k and k.strip()])
+        if skip_topics is not None:
+            updates['skip_topics'] = json.dumps([t.strip() for t in skip_topics if t and t.strip()])
+
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+        values = list(updates.values()) + [user_id]
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+            conn.commit()
 
     # ============ DIGEST RECIPIENTS MANAGEMENT ============
 
@@ -1285,5 +1439,78 @@ class Database:
                 """INSERT OR IGNORE INTO user_drips
                    (user_id, drip_number, scheduled_at, sent_at, status)
                    VALUES (?, 99, ?, ?, 'sent')""",
+                (user_id, datetime.now(), datetime.now())
+            )
+
+    def get_customization_nudge_eligible_users(self) -> List[Dict]:
+        """Find users eligible for the 'Make DailyNest Yours' customization nudge.
+
+        Criteria:
+        - Signed up 3+ days ago
+        - Onboarding complete
+        - Account is active
+        - At least 1 successful digest sent
+        - Has NOT customized (no kids added, OR no priorities/watch_keywords set)
+        - Not already sent this nudge (drip_number 98)
+        """
+        cutoff = (datetime.now() - timedelta(days=3)).isoformat()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT u.id, u.email, u.display_name,
+                       COALESCE(u.priorities, '') AS priorities,
+                       COALESCE(u.watch_keywords, '') AS watch_keywords
+                FROM users u
+                WHERE u.is_active = 1
+                  AND u.onboarding_complete = 1
+                  AND u.created_at <= ?
+                  AND (SELECT COUNT(*) FROM digest_history dh WHERE dh.user_id = u.id) >= 1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM user_drips ud
+                      WHERE ud.user_id = u.id AND ud.drip_number = 98
+                  )
+            """, (cutoff,))
+            rows = [dict(row) for row in cursor.fetchall()]
+
+        # Filter in Python: eligible only if missing kids OR missing priorities/watch_keywords
+        eligible = []
+        for row in rows:
+            kids = self.get_user_children(row['id'])
+            has_kids = bool(kids)
+
+            priorities_raw = row.get('priorities') or ''
+            watch_raw = row.get('watch_keywords') or ''
+            has_priorities = False
+            try:
+                if priorities_raw:
+                    has_priorities = bool(json.loads(priorities_raw))
+            except Exception:
+                has_priorities = False
+            has_watch = False
+            try:
+                if watch_raw:
+                    has_watch = bool(json.loads(watch_raw))
+            except Exception:
+                has_watch = False
+
+            if not has_kids or (not has_priorities and not has_watch):
+                eligible.append({
+                    'id': row['id'],
+                    'email': row['email'],
+                    'display_name': row.get('display_name', ''),
+                    'has_kids': has_kids,
+                    'has_priorities': has_priorities or has_watch,
+                })
+        return eligible
+
+    def mark_customization_nudge_sent(self, user_id: str):
+        """Record that the customization nudge was sent (drip_number 98)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT OR IGNORE INTO user_drips
+                   (user_id, drip_number, scheduled_at, sent_at, status)
+                   VALUES (?, 98, ?, ?, 'sent')""",
                 (user_id, datetime.now(), datetime.now())
             )

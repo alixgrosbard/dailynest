@@ -4,7 +4,7 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Step 1 of 2</div>
+    <div class="step-indicator">Step 3 of 4</div>
     <h1>Who should receive the digest?</h1>
     <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
 </div>
@@ -52,7 +52,7 @@
             <select id="relationship" name="relationship">
                 <option value="Co-parent">Co-parent</option>
                 <option value="Spouse/Partner">Spouse/Partner</option>
-                <option value="Caregiver">Caregiver</option>
+                <option value="Caretaker">Caretaker</option>
                 <option value="Grandparent">Grandparent</option>
                 <option value="Other">Other</option>
             </select>
@@ -63,7 +63,7 @@
 </div>
 
 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
-    <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
+    <a href="{{ url_for('onboard_priorities') }}" class="btn btn-secondary">Back</a>
     <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue</a>
 </div>
 {% endblock %}

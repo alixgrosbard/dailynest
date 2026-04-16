@@ -13,10 +13,16 @@ import anthropic
 
 
 class ClaudeParser:
-    def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None):
+    def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None,
+                 priorities: List[str] = None, watch_keywords: List[str] = None,
+                 skip_topics: List[str] = None, known_children: List[str] = None):
         self.client = anthropic.Anthropic(timeout=120.0)  # Uses ANTHROPIC_API_KEY env var
         self.model = model
         self.user_name = user_name
+        self.priorities = priorities or []
+        self.watch_keywords = watch_keywords or []
+        self.skip_topics = skip_topics or []
+        self.known_children = known_children or []
         self.max_body_length = 3000  # Truncate long emails
         self.batch_size = 10  # Process emails in batches
 
@@ -119,9 +125,24 @@ class ClaudeParser:
         """Parse a single batch of emails."""
         emails_text = self._format_emails_for_prompt(emails)
 
+        # Build user-specific personalization section
+        personalization = self._format_personalization()
+
+        # Child assignment instruction — if user has added kids, restrict to those names
+        if self.known_children:
+            known_kids_str = ', '.join(self.known_children)
+            child_rule = (
+                f'This family has the following kids: {known_kids_str}. '
+                f'ONLY assign events to these children by name — if an email mentions a different child '
+                f'(e.g. a classmate or teammate), use "Family" instead. '
+                f'Never invent or guess child names outside this list.'
+            )
+        else:
+            child_rule = 'If the email mentions a child by name (e.g., "Jack"), assign to that child.'
+
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
-You do NOT have a pre-configured list of children or schools. Instead, figure out the family's details from the email content itself. Look for children's names, school names, activity providers, and other family context in the emails.
+{personalization}
 
 TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
 
@@ -166,7 +187,7 @@ STRICT RULES:
 
 CHILD ASSIGNMENT:
 - Only assign a child's name if the email EXPLICITLY mentions that child or is clearly about them.
-- If the email mentions a child by name (e.g., "Jack's baseball practice"), assign to that child.
+- {child_rule}
 - If the email is from a school/provider that only one child attends, assign to that child.
 - Do NOT guess which child an activity belongs to. If uncertain, mark as "Family".
 - Baseball and a boy's name = probably the boy. Ballet and a girl's name = probably the girl. But if the email doesn't specify, use "Family".
@@ -185,6 +206,7 @@ Return your response as a JSON object with this exact structure:
             "category": "SCHOOL/MEDICAL/SOCIAL/ACTIVITY/ADMIN/OTHER",
             "location": "Location if mentioned, include full address if available",
             "description": "Brief description",
+            "priority": true/false (true if it matches the parent's priorities/watch keywords above),
             "source_subject": "Original email subject",
             "source_email_num": 1
         }}
@@ -195,6 +217,7 @@ Return your response as a JSON object with this exact structure:
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "child": "Child's name or Family",
+            "priority": true/false (true if it matches the parent's priorities/watch keywords above),
             "source_subject": "Original email subject",
             "source_email_num": 1
         }}
@@ -263,6 +286,32 @@ Return ONLY the JSON object, no other text."""
             print(f"    JSON parse error: {e}")
             print(f"    Response snippet: {response_text[:200]}...")
             return {'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+
+    def _format_personalization(self) -> str:
+        """
+        Build a prompt section describing this user's personal priorities,
+        watch keywords, and skip topics. Returns empty string if nothing is set.
+        """
+        parts = []
+        if self.priorities:
+            items = ', '.join(f'"{p}"' for p in self.priorities)
+            parts.append(
+                f"THIS PARENT'S TOP PRIORITIES — always flag anything matching these with priority=true:\n  {items}"
+            )
+        if self.watch_keywords:
+            items = ', '.join(f'"{k}"' for k in self.watch_keywords)
+            parts.append(
+                f"ALWAYS INCLUDE emails that mention these keywords or people (even if you'd normally skip them):\n  {items}"
+            )
+        if self.skip_topics:
+            items = ', '.join(f'"{t}"' for t in self.skip_topics)
+            parts.append(
+                f"SKIP emails primarily about these topics (the parent doesn't want to see them):\n  {items}"
+            )
+
+        if not parts:
+            return ''
+        return "PARENT PERSONALIZATION:\n" + "\n".join(parts) + "\n"
 
     def _format_emails_for_prompt(self, emails: List[Dict]) -> str:
         """Format emails for the Claude prompt, truncating long bodies."""
