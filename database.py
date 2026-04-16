@@ -271,10 +271,13 @@ class Database:
                 WHERE created_at < '2026-04-29' AND grandfathered = 0
             """)
 
-            # Fix any users with bad digest_days values (should be 'everyday' or 'weekdays')
+            # Fix any users with bad digest_days values.
+            # Valid values: 'everyday', 'weekdays', or a single day for weekly users
+            # ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
             cursor.execute("""
                 UPDATE users SET digest_days = 'everyday'
-                WHERE digest_days IS NULL OR digest_days NOT IN ('everyday', 'weekdays')
+                WHERE digest_days IS NULL OR digest_days NOT IN
+                    ('everyday', 'weekdays', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
             """)
 
             # Scan jobs table (for inbox scan preview)
