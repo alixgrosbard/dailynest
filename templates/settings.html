@@ -301,7 +301,7 @@ function toggleWeeklyDay() {
     </div>
     <div style="margin-top: 14px;">
         <form action="{{ url_for('billing_checkout') }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe now ($149/year - Founding Family Rate)</button>
+            <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe now ($20/month, billed annually)</button>
         </form>
     </div>
     {% elif billing.status == 'active' %}
@@ -323,12 +323,12 @@ function toggleWeeklyDay() {
         <p style="color: #991B1B; font-size: 14px; margin: 0;">Your free trial has ended. Subscribe to keep receiving digests.</p>
     </div>
     <form action="{{ url_for('billing_checkout') }}" method="POST">
-        <button type="submit" class="btn btn-primary">Subscribe now ($149/year - Founding Family Rate)</button>
+        <button type="submit" class="btn btn-primary">Subscribe now ($20/month, billed annually)</button>
     </form>
     {% else %}
     <p class="text-muted" style="font-size: 14px; margin-bottom: 12px;">No active subscription.</p>
     <form action="{{ url_for('billing_checkout') }}" method="POST">
-        <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe ($149/year - Founding Family Rate)</button>
+        <button type="submit" class="btn btn-primary" style="font-size: 13px;">Subscribe ($20/month, billed annually)</button>
     </form>
     {% endif %}
 </div>
