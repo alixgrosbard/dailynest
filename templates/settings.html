@@ -325,12 +325,13 @@
     </div>
 </div>
 
-<!-- Delete Account -->
+<!-- Danger zone -->
+<div class="section-label" style="color: var(--danger);">Danger Zone</div>
 <div class="card danger-zone">
-    <h2 style="font-size: 17px; margin-bottom: 8px;">Delete Account</h2>
-    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">This will permanently delete your account and all associated data, including digest history, recipients, and saved preferences. This action cannot be undone.</p>
-    <form action="{{ url_for('settings_delete_account') }}" method="POST" onsubmit="return confirm('Are you sure you want to delete your account? All your data will be permanently removed. This cannot be undone.');">
-        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none;">Delete My Account</button>
+    <h2 style="font-size: 17px; margin-bottom: 8px;">Delete my account</h2>
+    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">Delete your account and all stored data. This revokes DailyNest's access to your Google account and cannot be undone.</p>
+    <form action="{{ url_for('account_delete') }}" method="POST" onsubmit="return confirm('Are you sure? This deletes all your DailyNest data and revokes Google access.');">
+        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Delete my account</button>
     </form>
 </div>
 {% endblock %}

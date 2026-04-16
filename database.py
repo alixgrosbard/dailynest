@@ -421,7 +421,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -433,6 +433,56 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
             return cursor.rowcount > 0
+
+    def delete_user(self, user_id: str) -> bool:
+        """Delete a user and all associated data across every table, in a single transaction.
+
+        Returns True if the user row was deleted. Skips tables that don't exist
+        (logs a warning) so this is safe across schema drift.
+        """
+        # Tables with a user_id column — deleted by user_id
+        user_id_tables = [
+            'watched_senders',
+            'digest_recipients',
+            'children',
+            'digest_jobs',
+            'digest_history',
+            'pending_events',
+            'processed_emails',
+            'child_history',
+            'scan_jobs',
+            'content_categories',
+            'user_drips',
+            'user_tokens',
+        ]
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+
+            # Check which of the expected tables actually exist
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+            existing = {row[0] for row in cursor.fetchall()}
+
+            for table in user_id_tables:
+                if table not in existing:
+                    print(f"[delete_user] Warning: table '{table}' does not exist, skipping")
+                    continue
+                cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+
+            # Referrals uses referrer_user_id + referred_user_id, not user_id
+            if 'referrals' in existing:
+                cursor.execute(
+                    "DELETE FROM referrals WHERE referrer_user_id = ? OR referred_user_id = ?",
+                    (user_id, user_id)
+                )
+
+            # Finally, the users row itself
+            cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            deleted = cursor.rowcount > 0
+
+        return deleted
 
     def get_active_users(self) -> List[Dict]:
         """Get all active users."""

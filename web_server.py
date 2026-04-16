@@ -576,10 +576,16 @@ def onboard_schedule():
         )
         thread.start()
 
+        # Grandfathered users (internal testing, OAuth reviewers, early supporters)
+        # skip Stripe checkout entirely — they never get charged.
+        user = db.get_user(user_id)
+        if user and user.get('grandfathered'):
+            flash('Setup complete! Your first digest is being generated.', 'success')
+            return redirect(url_for('dashboard'))
+
         # Redirect to Stripe checkout to collect payment info (14-day free trial)
         try:
             from billing import create_checkout_session
-            user = db.get_user(user_id)
             checkout_url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
             flash('Almost done! Enter your payment info to start your 14-day free trial. You won\'t be charged until day 15.', 'success')
             return redirect(checkout_url)
@@ -1119,6 +1125,48 @@ def settings_pause():
         flash('Digests paused.', 'success')
 
     return redirect(url_for('dashboard'))
+
+
+@app.route('/account/delete', methods=['POST'])
+@login_required
+def account_delete():
+    """Self-serve account deletion. Revokes Google access and removes all user data.
+
+    Required by Google OAuth verification: users must be able to delete their
+    account and revoke all granted permissions without contacting support.
+    """
+    db = Database()
+    user_id = session['user_id']
+
+    # Best-effort: revoke the Google OAuth token so DailyNest no longer has access
+    try:
+        import requests as http_requests
+        creds = get_user_credentials(user_id)
+        if creds and getattr(creds, 'token', None):
+            http_requests.post(
+                'https://oauth2.googleapis.com/revoke',
+                params={'token': creds.token},
+                headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                timeout=5
+            )
+    except Exception as e:
+        # Don't fail the delete if token revocation fails — the user's data still
+        # gets removed locally and they can revoke manually from Google settings.
+        print(f"[account_delete] Token revoke failed (continuing with delete): {e}")
+
+    # Delete the user and every related row in one transaction
+    try:
+        db.delete_user(user_id)
+    except Exception as e:
+        print(f"[account_delete] delete_user failed for {user_id}: {e}")
+        flash('We hit an error deleting your account. Please email hi@dailynest.io and we will remove it manually.', 'error')
+        return redirect(url_for('settings'))
+
+    session.clear()
+    flash('Your account and all associated data have been deleted, and DailyNest\'s access to your Google account has been revoked.', 'success')
+    resp = redirect(url_for('index'))
+    resp.delete_cookie('dn_authed')
+    return resp
 
 
 @app.route('/settings/delete-account', methods=['POST'])
