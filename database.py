@@ -265,10 +265,13 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
-            # Grandfather all users who signed up before April 29, 2026
+            # Grandfather all users who signed up before April 17, 2026.
+            # Anyone signing up after this date goes through the normal 14-day
+            # trial → paid flow. Friends can use the "DAILYNEST-FRIENDS" promo
+            # code at checkout for free access.
             cursor.execute("""
                 UPDATE users SET grandfathered = 1
-                WHERE created_at < '2026-04-29' AND grandfathered = 0
+                WHERE created_at < '2026-04-17' AND grandfathered = 0
             """)
 
             # Fix any users with bad digest_days values.
