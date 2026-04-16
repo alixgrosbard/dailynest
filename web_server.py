@@ -1234,9 +1234,64 @@ def billing_checkout():
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
         return redirect(url)
     except Exception as e:
-        app.logger.error(f'Checkout failed: {e}')
-        flash('Could not start checkout. Please try again.', 'error')
+        # Log full Stripe error to server logs (visible in Render dashboard)
+        import traceback
+        err_detail = f"{type(e).__name__}: {str(e)}"
+        print(f"[billing_checkout] FAILED for user {user_id}: {err_detail}")
+        traceback.print_exc()
+        app.logger.error(f'Checkout failed: {err_detail}')
+        # Show actual error to admin user (Alix) so we can diagnose without log access
+        if user.get('email') == 'alixgrosbard@gmail.com':
+            flash(f'Stripe error: {err_detail}', 'error')
+        else:
+            flash('Could not start checkout. Please try again.', 'error')
         return redirect(url_for('dashboard'))
+
+
+@app.route('/admin/stripe-status')
+def admin_stripe_status():
+    """Diagnose the Stripe configuration. Admin-key protected.
+    Usage: /admin/stripe-status?key=...
+    Returns whether STRIPE_PRICE_ID is set, the price details from Stripe,
+    and confirms the price is configured for recurring subscription billing.
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    import stripe
+    from billing import STRIPE_PRICE_ID, STRIPE_SECRET_KEY
+
+    result = {
+        'STRIPE_SECRET_KEY_set': bool(STRIPE_SECRET_KEY),
+        'STRIPE_SECRET_KEY_mode': 'live' if STRIPE_SECRET_KEY.startswith('sk_live_') else ('test' if STRIPE_SECRET_KEY.startswith('sk_test_') else 'unknown'),
+        'STRIPE_PRICE_ID_set': bool(STRIPE_PRICE_ID),
+        'STRIPE_PRICE_ID_value': STRIPE_PRICE_ID,
+    }
+
+    if not STRIPE_PRICE_ID:
+        result['error'] = 'STRIPE_PRICE_ID env var is empty'
+        return result, 200
+
+    try:
+        price = stripe.Price.retrieve(STRIPE_PRICE_ID)
+        result['price_active'] = price.active
+        result['price_currency'] = price.currency
+        result['price_unit_amount'] = price.unit_amount
+        result['price_type'] = price.type  # 'one_time' or 'recurring'
+        if price.recurring:
+            result['price_interval'] = price.recurring.interval
+            result['price_interval_count'] = price.recurring.interval_count
+        else:
+            result['price_recurring'] = None
+            result['warning'] = 'Price is NOT recurring — Stripe checkout in subscription mode REQUIRES a recurring price. Create a new price with recurring billing.'
+        result['price_product'] = price.product
+    except stripe.error.InvalidRequestError as e:
+        result['error'] = f'Stripe rejected the price ID: {str(e)}'
+    except Exception as e:
+        result['error'] = f'{type(e).__name__}: {str(e)}'
+
+    return result, 200
 
 
 @app.route('/billing/success')

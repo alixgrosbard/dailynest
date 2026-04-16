@@ -83,9 +83,14 @@
             </select>
         </div>
 
+        <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
+            <div style="font-size: 14px; font-weight: 700; color: #1A202C; margin-bottom: 4px;">Next: payment setup</div>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>14-day free trial</strong>. You won't be charged until day 15, and you can cancel anytime from Settings.</p>
+        </div>
+
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
             <a href="{{ url_for('onboard_recipients') }}" class="btn btn-secondary">Back</a>
-            <button type="submit" class="btn btn-primary">Complete setup</button>
+            <button type="submit" class="btn btn-primary">Continue to payment →</button>
         </div>
     </form>
 </div>
