@@ -351,10 +351,12 @@ Return ONLY the JSON, no other text."""
         after_time = datetime.now() - timedelta(hours=hours_back)
         after_timestamp = int(after_time.timestamp())
 
-        # Skip Gmail Promotions and Social tabs to reduce noise and API cost
+        # Skip Gmail Social tab (social media notifications).
+        # NOTE: We intentionally include Promotions — Gmail often miscategorizes
+        # school/camp/activity emails as Promotions because they're bulk sends.
         results = self.service.users().messages().list(
             userId='me',
-            q=f"after:{after_timestamp} -category:promotions -category:social",
+            q=f"after:{after_timestamp} -category:social",
             maxResults=200
         ).execute()
 
