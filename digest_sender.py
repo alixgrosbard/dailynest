@@ -388,8 +388,38 @@ class DigestSender:
 
             html += '</table></td></tr>'
 
+        # "Coming Up" section — upcoming events from previous digests
+        coming_up = parsed_data.get('coming_up', [])
+        if coming_up:
+            html += f"""
+<tr><td style="padding: 0 16px 4px 20px;">
+    <div style="font-size: 15px; font-weight: 700; color: {BLUE};">&#x1F4C5; Coming Up</div>
+</td></tr>
+<tr><td style="padding: 0 16px 20px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 12px;">
+"""
+            for i, event in enumerate(coming_up):
+                title = (event.get('title') or 'Event').strip()
+                meta = self._format_date(event.get('start_time', ''))
+                child_name = event.get('child_name') or ''
+                if child_name and child_name.lower() not in ('family', 'both', 'unknown', ''):
+                    meta += f' &middot; {child_name}'
+                event_id = event.get('event_id', '')
+                confirmed = event.get('confirmed', 0)
+                confirm_url = f"{self.base_url}/confirm/{event_id}" if event_id and not confirmed else None
+                item = {
+                    'emoji': EMOJI['event'],
+                    'text': title,
+                    'meta': meta,
+                    'confirm_url': confirm_url,
+                    'gmail_id': event.get('source_email_id', ''),
+                    'source_subject_full': '',
+                }
+                html += self._render_item(item, '#1C1C1E', '400', i > 0)
+            html += '</table></td></tr>'
+
         # Empty state
-        if not by_child:
+        if not by_child and not coming_up:
             html += """
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
@@ -549,6 +579,17 @@ class DigestSender:
 
         for reminder in parsed_data.get('reminders', []):
             lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
+
+        coming_up = parsed_data.get('coming_up', [])
+        if coming_up:
+            lines.append("")
+            lines.append("COMING UP")
+            for event in coming_up:
+                title = (event.get('title') or 'Event').strip()
+                date = self._format_date(event.get('start_time', ''))
+                child = event.get('child_name') or ''
+                child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
+                lines.append(f"  {title} — {date}{child_str}")
 
         total_items = (
             len(parsed_data.get('events', [])) +

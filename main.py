@@ -245,6 +245,26 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
+        # Fetch upcoming events from pending_events for "Coming Up" section
+        try:
+            upcoming = db.get_week_ahead_events(user_id)
+            # Filter out events already in today's digest to avoid duplicates
+            today_titles = set()
+            for e in parsed_data.get('events', []):
+                title = (e.get('title') or '').strip().lower()
+                date = (e.get('date') or '').strip()[:10]
+                today_titles.add(f"{title}|{date}")
+            coming_up = []
+            for e in upcoming:
+                title = (e.get('title') or '').strip().lower()
+                date = (e.get('start_time') or '').strip()[:10]
+                if f"{title}|{date}" not in today_titles:
+                    coming_up.append(e)
+            parsed_data['coming_up'] = coming_up
+        except Exception as e:
+            print(f"[Digest] Warning: could not fetch upcoming events: {e}")
+            parsed_data['coming_up'] = []
+
         # Send digest
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
