@@ -261,7 +261,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 if f"{title}|{date}" not in today_titles:
                     coming_up.append(e)
             coming_up.sort(key=lambda e: e.get('start_time') or '')
-            parsed_data['coming_up'] = coming_up
+            parsed_data['coming_up'] = coming_up[:10]  # Cap at 10 to keep email digestible
         except Exception as e:
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []

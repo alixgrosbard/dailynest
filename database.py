@@ -758,7 +758,7 @@ class Database:
 
     def get_week_ahead_events(self, user_id: str) -> list:
         """
-        Get all pending events for the next 7 days for a user.
+        Get all upcoming pending events for a user (next 60 days).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
@@ -770,7 +770,7 @@ class Database:
                 """SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND start_time >= date('now')
-                   AND start_time < date('now', '+8 days')
+                   AND start_time < date('now', '+61 days')
                    ORDER BY start_time ASC""",
                 (user_id,)
             )
