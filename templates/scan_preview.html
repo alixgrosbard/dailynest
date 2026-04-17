@@ -69,7 +69,11 @@
         <textarea id="zero-override-text" rows="3" placeholder="e.g., soccer team emails from Coach Martinez, emails from Bright Horizons daycare" style="margin-bottom: 12px;"></textarea>
         <div style="display: flex; gap: 12px; justify-content: center;">
             <button id="zero-override-submit" class="btn btn-secondary">Submit</button>
+            {% if user and user.onboarding_complete %}
+            <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back to dashboard</a>
+            {% else %}
             <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Continue setup</a>
+            {% endif %}
         </div>
         <span id="zero-override-success" style="display: none; color: #4A7AE5; font-size: 14px; margin-top: 8px; font-weight: 600;">Saved.</span>
     </div>
@@ -82,7 +86,11 @@
         <p id="error-message" style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;"></p>
         <div style="display: flex; gap: 12px; justify-content: center;">
             <button id="retry-btn" class="btn btn-secondary">Try again</button>
+            {% if user and user.onboarding_complete %}
+            <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back to dashboard</a>
+            {% else %}
             <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip and continue</a>
+            {% endif %}
         </div>
     </div>
 </div>
