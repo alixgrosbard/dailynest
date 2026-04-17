@@ -795,13 +795,16 @@ def dashboard():
         if requested_job and requested_job.get('user_id') == user_id:
             latest_digest_job = requested_job
 
+    done_actions = db.get_done_actions(user_id, limit=20)
+
     return render_template('dashboard.html',
                           user=user,
                           digests=digests,
                           recipients=recipients,
                           stats=stats,
                           scan_senders=scan_senders,
-                          digest_job=latest_digest_job)
+                          digest_job=latest_digest_job,
+                          done_actions=done_actions)
 
 
 @app.route('/settings')

@@ -373,6 +373,24 @@
     </div>
 {% endif %}
 
+<!-- Completed Items -->
+{% if done_actions %}
+<div class="section-title" style="margin-top: 24px;">Completed</div>
+<div class="card" style="padding: 0;">
+    {% for item in done_actions %}
+    <div style="padding: 12px 18px; {% if not loop.first %}border-top: 1px solid var(--border);{% endif %} display: flex; justify-content: space-between; align-items: center;">
+        <div>
+            <div style="font-size: 14px; color: var(--text-secondary); text-decoration: line-through;">{{ item.task }}</div>
+            {% if item.child_name and item.child_name not in ('Family', 'Both', 'Unknown') %}
+            <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">{{ item.child_name }}</div>
+            {% endif %}
+        </div>
+        <a href="/undone/{{ item.item_id }}" style="font-size: 12px; color: var(--text-secondary); text-decoration: underline;">Undo</a>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
 <!-- Actions -->
 <div class="section-title" style="margin-top: 24px;">Actions</div>
 

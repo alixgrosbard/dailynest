@@ -925,6 +925,19 @@ class Database:
             row = cursor.fetchone()
             return row is not None and row[0] == 1
 
+    def get_done_actions(self, user_id: str, limit: int = 20) -> List[Dict]:
+        """Get recently completed action items for a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM action_items
+                   WHERE user_id = ? AND done = 1
+                   ORDER BY done_at DESC LIMIT ?""",
+                (user_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def log_digest(self, email_count: int, items_extracted: int, content: str, user_id: str = None):
         """Log a sent digest for history."""
         with self._connection() as conn:
