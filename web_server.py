@@ -1203,6 +1203,7 @@ def settings_delete_account():
         cursor.execute("DELETE FROM children WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM processed_emails WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM pending_events WHERE user_id = ?", (user_id,))
+        cursor.execute("DELETE FROM action_items WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM digest_history WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM scan_jobs WHERE user_id = ?", (user_id,))
         cursor.execute("DELETE FROM content_categories WHERE user_id = ?", (user_id,))
@@ -1723,6 +1724,113 @@ def add_event(event_id):
         traceback.print_exc()
         return render_template_string(ERROR_TEMPLATE,
             message=f"Could not add to calendar: {str(e)}")
+
+
+DONE_SUCCESS_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Done! - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        h1 { color: #27AE60; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+        .task { font-weight: 600; color: #2B2B35; }
+        a.undo { display: inline-block; margin-top: 16px; color: #7C7C8A; font-size: 14px; text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 64px;">&#x2705;</div>
+        <h1>Done!</h1>
+        <p class="task">{{ task }}</p>
+        <p>This won't show up in your next digest.</p>
+        <a class="undo" href="/undone/{{ item_id }}">Undo</a>
+    </div>
+</body>
+</html>
+"""
+
+ALREADY_DONE_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Already Done - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        h1 { color: #27AE60; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 64px;">&#x2705;</div>
+        <h1>Already Done</h1>
+        <p>You've already marked this as done.</p>
+    </div>
+</body>
+</html>
+"""
+
+
+@app.route('/done/<item_id>')
+def done_action(item_id):
+    """Mark an action item as done (single tap from email).
+    Intentionally unauthenticated: accessed via links in digest emails.
+    Safe because item_ids are UUIDs and the action is a simple flag flip."""
+    db = Database()
+    item = db.get_action_item(item_id)
+
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    if item.get('done'):
+        return render_template_string(ALREADY_DONE_TEMPLATE)
+
+    db.mark_action_done(item_id)
+    return render_template_string(DONE_SUCCESS_TEMPLATE, task=item['task'], item_id=item_id)
+
+
+@app.route('/undone/<item_id>')
+def undone_action(item_id):
+    """Undo marking an action item as done.
+    Intentionally unauthenticated: accessed via undo link on done page."""
+    db = Database()
+    item = db.get_action_item(item_id)
+
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db.mark_action_undone(item_id)
+    return render_template_string("""
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Undone - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        h1 { color: #4A7AE5; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 64px;">&#x21A9;</div>
+        <h1>Undone</h1>
+        <p>This item will show up in your next digest again.</p>
+    </div>
+</body>
+</html>
+""")
 
 
 @app.route('/email/<message_id>')
@@ -2357,7 +2465,7 @@ def admin_delete_user(email):
         cursor = conn.cursor()
         for table in [
             'digest_recipients', 'watched_senders', 'children',
-            'processed_emails', 'pending_events', 'digest_history',
+            'processed_emails', 'pending_events', 'action_items', 'digest_history',
             'scan_jobs', 'digest_jobs', 'oauth_tokens', 'drip_log',
         ]:
             try:

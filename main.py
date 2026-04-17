@@ -14,6 +14,7 @@ Usage:
 import argparse
 import sys
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -245,6 +246,55 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
+        # Persist action items and filter out done ones (before summary generation)
+        base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+        try:
+            filtered_actions = []
+            for item in parsed_data.get('action_items', []):
+                task = (item.get('task') or '').strip()
+                if not task:
+                    continue
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=task,
+                    user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency', 'low'),
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject_full') or '',
+                    item_type='action',
+                )
+                if not db.is_action_done(action_id):
+                    item['_action_id'] = action_id
+                    item['_done_url'] = f"{base_url}/done/{action_id}"
+                    filtered_actions.append(item)
+            parsed_data['action_items'] = filtered_actions
+
+            filtered_bring = []
+            for item in parsed_data.get('items_to_bring', []):
+                text = (item.get('item') or '').strip()
+                if not text:
+                    continue
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=text,
+                    user_id=user_id,
+                    deadline=item.get('date_needed'),
+                    urgency='low',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject_full') or '',
+                    item_type='bring',
+                )
+                if not db.is_action_done(action_id):
+                    item['_action_id'] = action_id
+                    item['_done_url'] = f"{base_url}/done/{action_id}"
+                    filtered_bring.append(item)
+            parsed_data['items_to_bring'] = filtered_bring
+        except Exception as e:
+            print(f"[Digest] Warning: could not filter done actions: {e}")
+
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
             upcoming = db.get_week_ahead_events(user_id)
@@ -267,7 +317,6 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             parsed_data['coming_up'] = []
 
         # Send digest
-        base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
@@ -396,8 +445,34 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             action_items = [a for a in action_items if action_matches_user_kids(a)]
             print(f"[WeekAhead] Filtered action items to known kids: {before_count} -> {len(action_items)}")
 
-        # Send the Week Ahead email
+        # Filter out done action items and add done URLs
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+        try:
+            filtered = []
+            for item in action_items:
+                task = (item.get('task') or '').strip()
+                if not task:
+                    continue
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=task,
+                    user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency', 'low'),
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject_full') or '',
+                    item_type='action',
+                )
+                if not db.is_action_done(action_id):
+                    item['_action_id'] = action_id
+                    item['_done_url'] = f"{base_url}/done/{action_id}"
+                    filtered.append(item)
+            action_items = filtered
+        except Exception as e:
+            print(f"[WeekAhead] Warning: could not filter done actions: {e}")
+
+        # Send the Week Ahead email
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         success = sender.send_week_ahead(recipient_emails, events, action_items, test_mode=test_mode)
 

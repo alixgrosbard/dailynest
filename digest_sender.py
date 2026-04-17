@@ -254,6 +254,7 @@ class DigestSender:
                     'meta': ' &middot; '.join(meta_parts) if meta_parts else '',
                     'gmail_id': item.get('gmail_id') or '',
                     'source_subject_full': item.get('source_subject_full') or '',
+                    'done_url': item.get('_done_url') or '',
                 }
                 if urgency == 'high':
                     by_child[child]['urgent'].append(entry)
@@ -277,6 +278,7 @@ class DigestSender:
                     'meta': meta,
                     'gmail_id': item.get('gmail_id') or '',
                     'source_subject_full': item.get('source_subject_full') or '',
+                    'done_url': item.get('_done_url') or '',
                 })
             except Exception as e:
                 print(f"[digest] Skipping bring item due to error: {e} | item={item}")
@@ -512,6 +514,8 @@ class DigestSender:
         confirm_html = ''
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
+        elif item.get('done_url'):
+            confirm_html = f'<td width="70" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["done_url"]}" style="display: inline-block; background-color: #EAFAF1; color: #27AE60; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Done</a></td>'
 
         # Link to original email
         gmail_id = item.get('gmail_id', '')
@@ -841,13 +845,25 @@ class DigestSender:
                 if deadline:
                     meta_parts.append(f"Due {self._format_date(deadline)}")
 
+                done_url = item.get('_done_url') or ''
+                done_btn = ''
+                if done_url:
+                    done_btn = f'<td width="70" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{done_url}" style="display: inline-block; background-color: #EAFAF1; color: #27AE60; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Done</a></td>'
+
                 html += f"""
     <tr><td style="padding: 10px 18px; {divider}">
-        <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{emoji} {task}</div>
-        <div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">
-            <span style="color: {style['color']}; font-weight: 600;">{child}</span>
-            {f" &middot; {' &middot; '.join(meta_parts)}" if meta_parts else ''}
-        </div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: top;">
+                <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{emoji} {task}</div>
+                <div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">
+                    <span style="color: {style['color']}; font-weight: 600;">{child}</span>
+                    {f" &middot; {' &middot; '.join(meta_parts)}" if meta_parts else ''}
+                </div>
+            </td>
+            {done_btn}
+        </tr>
+        </table>
     </td></tr>
 """
             html += '</table></td></tr>'

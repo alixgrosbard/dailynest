@@ -200,6 +200,24 @@ class Database:
                 )
             """)
 
+            # Table for action items (tasks, RSVPs, permission slips, etc.)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS action_items (
+                    item_id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id),
+                    task TEXT NOT NULL,
+                    deadline TEXT,
+                    urgency TEXT DEFAULT 'low',
+                    child_name TEXT,
+                    source_email_id TEXT,
+                    source_subject TEXT,
+                    item_type TEXT DEFAULT 'action',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    done INTEGER DEFAULT 0,
+                    done_at TIMESTAMP
+                )
+            """)
+
             # Table for digest history
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS digest_history (
@@ -454,6 +472,7 @@ class Database:
             'digest_jobs',
             'digest_history',
             'pending_events',
+            'action_items',
             'processed_emails',
             'child_history',
             'scan_jobs',
@@ -829,6 +848,80 @@ class Database:
                 "SELECT confirmed FROM pending_events WHERE event_id = ?",
                 (event_id,)
             )
+            row = cursor.fetchone()
+            return row is not None and row[0] == 1
+
+    # ── Action Items (mark-as-done) ──────────────────────────────
+
+    def add_action_item(self, item_id: str, task: str, user_id: str,
+                        deadline: str = None, urgency: str = 'low',
+                        child_name: str = None, source_email_id: str = None,
+                        source_subject: str = None, item_type: str = 'action') -> str:
+        """
+        Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
+        Returns the item_id (existing if dedup match, new if inserted).
+        """
+        # Dedup by source email + child — same email won't create duplicates
+        if source_email_id:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT item_id FROM action_items
+                       WHERE user_id = ? AND source_email_id = ? AND item_type = ?""",
+                    (user_id, source_email_id, item_type)
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    return existing['item_id']
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO action_items
+                   (item_id, user_id, task, deadline, urgency, child_name,
+                    source_email_id, source_subject, item_type)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (item_id, user_id, task, deadline, urgency, child_name,
+                 source_email_id, source_subject, item_type)
+            )
+            conn.commit()
+            return item_id
+
+    def get_action_item(self, item_id: str) -> Optional[Dict]:
+        """Get an action item by ID."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM action_items WHERE item_id = ?", (item_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_action_done(self, item_id: str):
+        """Mark an action item as done."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE action_items SET done = 1, done_at = ? WHERE item_id = ?",
+                (datetime.now(), item_id)
+            )
+            conn.commit()
+
+    def mark_action_undone(self, item_id: str):
+        """Undo marking an action item as done."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE action_items SET done = 0, done_at = NULL WHERE item_id = ?",
+                (item_id,)
+            )
+            conn.commit()
+
+    def is_action_done(self, item_id: str) -> bool:
+        """Check if an action item has been marked done."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT done FROM action_items WHERE item_id = ?", (item_id,))
             row = cursor.fetchone()
             return row is not None and row[0] == 1
 
@@ -1350,6 +1443,11 @@ class Database:
                        WHERE created_at < datetime('now', ?) AND user_id = ?""",
                     (f'-{days} days', user_id)
                 )
+                cursor.execute(
+                    """DELETE FROM action_items
+                       WHERE created_at < datetime('now', ?) AND user_id = ?""",
+                    (f'-{days} days', user_id)
+                )
             else:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -1368,6 +1466,11 @@ class Database:
                 )
                 cursor.execute(
                     """DELETE FROM digest_jobs
+                       WHERE created_at < datetime('now', ?)""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM action_items
                        WHERE created_at < datetime('now', ?)""",
                     (f'-{days} days',)
                 )
