@@ -202,21 +202,36 @@ class DigestSender:
         # Structure: {child_name: {urgent: [...], action: [...], events: [...]}}
         by_child = defaultdict(lambda: {'urgent': [], 'action': [], 'events': []})
 
-        # Schedule changes go into urgent
+        # Schedule changes: urgent only if within 7 days, otherwise regular event
         for change in parsed_data.get('schedule_changes', []):
             try:
                 child = change.get('child') or 'Family'
                 text = (change.get('change') or '').strip()
                 if not text:
                     continue
-                by_child[child]['urgent'].append({
-                    'emoji': EMOJI['change'],
+                # Determine if this is soon enough to be urgent
+                change_date_str = (change.get('date') or '').strip()[:10]
+                is_soon = False
+                if change_date_str:
+                    try:
+                        change_date = datetime.strptime(change_date_str, '%Y-%m-%d')
+                        is_soon = (change_date - datetime.now()).days <= 7
+                    except ValueError:
+                        is_soon = True  # Can't parse date, err on the side of urgent
+                else:
+                    is_soon = True  # No date, treat as urgent
+                entry = {
+                    'emoji': EMOJI['change'] if is_soon else EMOJI['event'],
                     'text': text,
                     'meta': self._format_date(change.get('date') or ''),
                     'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
                     'gmail_id': change.get('gmail_id') or '',
                     'source_subject_full': change.get('source_subject_full') or '',
-                })
+                }
+                if is_soon:
+                    by_child[child]['urgent'].append(entry)
+                else:
+                    by_child[child]['events'].append(entry)
             except Exception as e:
                 print(f"[digest] Skipping schedule change due to error: {e} | change={change}")
                 continue
