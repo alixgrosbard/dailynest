@@ -1315,8 +1315,7 @@ def billing_success():
     thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
     thread.start()
 
-    flash('You\'re all set! Your first digest is on its way. Check your email in a minute or two.', 'success')
-    return redirect(url_for('dashboard'))
+    return redirect(url_for('dashboard', first_digest='1'))
 
 
 @app.route('/billing/portal', methods=['POST'])
