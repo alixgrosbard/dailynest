@@ -227,6 +227,7 @@ class DigestSender:
                     'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else None,
                     'gmail_id': change.get('gmail_id') or '',
                     'source_subject_full': change.get('source_subject_full') or '',
+                    'sort_date': change_date_str,
                 }
                 if is_soon:
                     by_child[child]['urgent'].append(entry)
@@ -292,9 +293,9 @@ class DigestSender:
 
                 if event_date:
                     # Has a date — save to pending_events so user can add to calendar
-                    event_id = str(uuid.uuid4())
-                    self.db.add_pending_event(
-                        event_id=event_id,
+                    # add_pending_event returns the existing ID if a duplicate exists
+                    event_id = self.db.add_pending_event(
+                        event_id=str(uuid.uuid4()),
                         title=title,
                         start_time=event_date,
                         end_time=event.get('end_date'),
@@ -320,6 +321,7 @@ class DigestSender:
                     'confirm_url': confirm_url,
                     'gmail_id': event.get('gmail_id') or '',
                     'source_subject_full': event.get('source_subject_full') or '',
+                    'sort_date': event_date[:10] if event_date else '',
                 })
             except Exception as e:
                 # Don't let one bad event crash the whole digest
@@ -359,6 +361,10 @@ class DigestSender:
     </table>
 </td></tr>
 """
+
+        # Sort events within each child section chronologically by date in meta
+        for child_name, sections in by_child.items():
+            sections['events'].sort(key=lambda item: item.get('sort_date') or '')
 
         # Render each child's section with sub-sections
         for child_name, sections in by_child.items():
