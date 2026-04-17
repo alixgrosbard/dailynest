@@ -40,7 +40,7 @@
         {% if user and user.onboarding_complete %}
         <a href="{{ url_for('dashboard') }}" class="btn btn-primary" style="padding: 12px 32px; font-size: 16px;">Back to dashboard</a>
         {% else %}
-        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary" style="padding: 12px 32px; font-size: 16px;">Looks good, next step</a>
+        <a href="{{ url_for('onboard_children') }}" class="btn btn-primary" style="padding: 12px 32px; font-size: 16px;">Looks good, next step</a>
         {% endif %}
     </div>
 
@@ -72,7 +72,7 @@
             {% if user and user.onboarding_complete %}
             <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back to dashboard</a>
             {% else %}
-            <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Continue setup</a>
+            <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Continue setup</a>
             {% endif %}
         </div>
         <span id="zero-override-success" style="display: none; color: #4A7AE5; font-size: 14px; margin-top: 8px; font-weight: 600;">Saved.</span>
@@ -89,7 +89,7 @@
             {% if user and user.onboarding_complete %}
             <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back to dashboard</a>
             {% else %}
-            <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip and continue</a>
+            <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Skip and continue</a>
             {% endif %}
         </div>
     </div>
