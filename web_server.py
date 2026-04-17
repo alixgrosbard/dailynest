@@ -590,7 +590,6 @@ def onboard_schedule():
         try:
             from billing import create_checkout_session
             checkout_url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
-            flash('Almost done! Enter your payment info to start your 14-day free trial. You won\'t be charged until day 15.', 'success')
             return redirect(checkout_url)
         except Exception as e:
             print(f"[Onboarding] Stripe checkout failed, skipping to dashboard: {e}")
