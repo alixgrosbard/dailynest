@@ -19,7 +19,8 @@ def _normalize_event_title(title: str) -> str:
     """
     Normalize an event title for deduplication.
     Strips common prefixes (e.g. "EC --", "Jack --"), lowercases,
-    collapses whitespace, and removes trailing punctuation.
+    collapses whitespace, removes trailing punctuation, and strips
+    classroom/grade names that cause false duplicates.
     """
     if not title:
         return ''
@@ -28,6 +29,9 @@ def _normalize_event_title(title: str) -> str:
     t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
     # Remove trailing "start date" — many events repeat as "X start date" + "X"
     t = re.sub(r'\s+start\s+date$', '', t)
+    # Remove classroom/grade names that cause near-duplicate events
+    # e.g. "Willow Class End of Year" vs "Willow End of Year"
+    t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
     # Collapse whitespace and strip punctuation
     t = re.sub(r'[^\w\s]', ' ', t)
     t = re.sub(r'\s+', ' ', t).strip()

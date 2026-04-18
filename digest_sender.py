@@ -515,7 +515,7 @@ class DigestSender:
         if item.get('confirm_url'):
             confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["confirm_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
         elif item.get('done_url'):
-            confirm_html = f'<td width="70" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["done_url"]}" style="display: inline-block; background-color: #EAFAF1; color: #27AE60; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Done</a></td>'
+            confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{item["done_url"]}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Mark done</a></td>'
 
         # Link to original email
         gmail_id = item.get('gmail_id', '')
@@ -523,8 +523,9 @@ class DigestSender:
         text_content = f'{item["emoji"]} {item["text"]}'
 
         if gmail_id:
-            # Link directly to the message in Gmail
-            source_url = f'https://mail.google.com/mail/u/0/#inbox/{gmail_id}'
+            # Link to message in Gmail — use #all instead of #inbox so it works
+            # even if the email was categorized or archived
+            source_url = f'https://mail.google.com/mail/#all/{gmail_id}'
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a>'
         elif source_subject:
             # Fallback: Gmail search by subject
@@ -848,7 +849,7 @@ class DigestSender:
                 done_url = item.get('_done_url') or ''
                 done_btn = ''
                 if done_url:
-                    done_btn = f'<td width="70" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{done_url}" style="display: inline-block; background-color: #EAFAF1; color: #27AE60; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Done</a></td>'
+                    done_btn = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{done_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">Mark done</a></td>'
 
                 html += f"""
     <tr><td style="padding: 10px 18px; {divider}">
