@@ -13,6 +13,58 @@ from urllib.parse import quote as url_quote
 from database import Database
 
 
+def _gcal_url(title: str, start: str, end: str = None, description: str = None,
+              all_day: bool = True, child_name: str = None) -> str:
+    """Build a Google Calendar 'new event' URL with pre-filled fields.
+
+    Opens the event creation form so the user can review, edit, set reminders,
+    invite guests, then hit Save.
+    """
+    # Prepend child name to title
+    display_title = title
+    if child_name and child_name.lower() not in ('family', 'both', 'unknown', ''):
+        if child_name not in title:
+            display_title = f"[{child_name}] {title}"
+
+    params = {
+        'action': 'TEMPLATE',
+        'text': display_title,
+    }
+
+    # Format dates — Google expects YYYYMMDD for all-day, YYYYMMDDTHHmmSS for timed
+    try:
+        start_clean = start.strip()[:10]  # "2026-04-24"
+        if all_day or ':' not in start:
+            # All-day: dates=YYYYMMDD/YYYYMMDD (end is exclusive, so +1 day)
+            s = start_clean.replace('-', '')
+            if end:
+                e = end.strip()[:10].replace('-', '')
+            else:
+                # Single-day: end = start + 1 day
+                dt = datetime.strptime(start_clean, '%Y-%m-%d')
+                e = (dt + timedelta(days=1)).strftime('%Y%m%d')
+            params['dates'] = f"{s}/{e}"
+        else:
+            # Timed event
+            dt_start = datetime.strptime(start.strip()[:16], '%Y-%m-%d %H:%M')
+            s = dt_start.strftime('%Y%m%dT%H%M%S')
+            if end and ':' in end:
+                dt_end = datetime.strptime(end.strip()[:16], '%Y-%m-%d %H:%M')
+            else:
+                dt_end = dt_start + timedelta(hours=1)
+            e = dt_end.strftime('%Y%m%dT%H%M%S')
+            params['dates'] = f"{s}/{e}"
+    except (ValueError, IndexError):
+        # If we can't parse dates, still generate a link without them
+        pass
+
+    if description:
+        params['details'] = description
+
+    from urllib.parse import urlencode
+    return f"https://calendar.google.com/calendar/render?{urlencode(params)}"
+
+
 # Brand
 BLUE = '#4A7AE5'
 CORAL = '#E8726A'
@@ -294,9 +346,8 @@ class DigestSender:
                 confirm_url = None
 
                 if event_date:
-                    # Has a date — save to pending_events so user can add to calendar
-                    # add_pending_event returns the existing ID if a duplicate exists
-                    event_id = self.db.add_pending_event(
+                    # Has a date — save to pending_events for tracking
+                    self.db.add_pending_event(
                         event_id=str(uuid.uuid4()),
                         title=title,
                         start_time=event_date,
@@ -307,7 +358,15 @@ class DigestSender:
                         source_email_id=event.get('gmail_id') or '',
                         user_id=self.user_id
                     )
-                    confirm_url = f"{self.base_url}/confirm/{event_id}"
+                    # Direct Google Calendar link — opens pre-filled event form
+                    confirm_url = _gcal_url(
+                        title=title,
+                        start=event_date,
+                        end=event.get('end_date'),
+                        description=event.get('description'),
+                        all_day=event.get('all_day', True),
+                        child_name=event.get('child'),
+                    )
                     meta = self._format_date(event_date)
                 else:
                     # No date — still include the event, but no calendar button
@@ -427,9 +486,17 @@ class DigestSender:
                 child_name = event.get('child_name') or ''
                 if child_name and child_name.lower() not in ('family', 'both', 'unknown', ''):
                     meta += f' &middot; {child_name}'
-                event_id = event.get('event_id', '')
                 confirmed = event.get('confirmed', 0)
-                confirm_url = f"{self.base_url}/confirm/{event_id}" if event_id and not confirmed else None
+                confirm_url = None
+                if not confirmed:
+                    confirm_url = _gcal_url(
+                        title=title,
+                        start=event.get('start_time', ''),
+                        end=event.get('end_time'),
+                        description=event.get('description'),
+                        all_day=event.get('all_day', True),
+                        child_name=event.get('child_name'),
+                    )
                 item = {
                     'emoji': EMOJI['event'],
                     'text': title,
@@ -787,12 +854,18 @@ class DigestSender:
                     elif event.get('all_day'):
                         time_str = 'All day'
 
-                    # Calendar button
+                    # Calendar button — direct Google Calendar link
                     confirm_html = ''
-                    event_id = event.get('event_id')
-                    if event_id and not event.get('confirmed'):
-                        confirm_url = f"{self.base_url}/confirm/{event_id}"
-                        confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{confirm_url}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
+                    if not event.get('confirmed'):
+                        gcal_link = _gcal_url(
+                            title=title,
+                            start=event.get('start_time', ''),
+                            end=event.get('end_time'),
+                            description=event.get('description'),
+                            all_day=event.get('all_day', True),
+                            child_name=child,
+                        )
+                        confirm_html = f'<td width="90" style="vertical-align: middle; text-align: right; padding-left: 8px;"><a href="{gcal_link}" style="display: inline-block; background-color: {CORAL_LIGHT}; color: {CORAL}; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap;">+ Calendar</a></td>'
 
                     html += f"""
     <tr><td style="padding: 10px 18px; {divider}">
