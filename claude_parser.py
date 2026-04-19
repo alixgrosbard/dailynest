@@ -182,8 +182,15 @@ STRICT RULES:
 4. For "weekly" or "recurring" mentions from official providers: only create ONE event for the next upcoming occurrence.
 
 5. Read dates EXACTLY as written. If email says "April 12" the date is April 12. Do not change it.
+   - If an invite says "Thu. Jun. 11" the date is June 11, NOT today's date. NEVER substitute today's date when a specific date is stated in the email.
+   - If an email says "Jun. 11" or "June 11", the date is 2026-06-11. Parse the ACTUAL month and day from the text.
 
 6. Today is {datetime.now().strftime('%A, %B %d, %Y')}. Only extract items for today or the future.
+
+7. ONE EMAIL = ONE EVENT. Do not create multiple events from a single email.
+   - If an email mentions "Dance Recital Tickets On Sale" in several ways (subject line, body header, sub-title), that is ONE event, not four.
+   - Pick the most descriptive title and create a single event entry.
+   - Only create multiple events from one email if it genuinely lists DIFFERENT events on DIFFERENT dates.
 
 CHILD ASSIGNMENT:
 - Only assign a child's name if the email EXPLICITLY mentions that child or is clearly about them.
@@ -400,15 +407,56 @@ The tone should be warm and personal, like a helpful friend giving a quick heads
             return "No major items found in recent emails. Enjoy the quiet!"
 
     def _dedupe_events(self, events: List[Dict]) -> List[Dict]:
-        """Remove duplicate events based on title and date."""
-        seen = set()
+        """Remove duplicate events based on normalized title and date.
+
+        Uses two strategies:
+        1. Substring match: if normalized title A contains B (or vice versa)
+        2. Word overlap: if 60%+ of words are shared between titles on the same date
+
+        Keeps the longest/most descriptive title.
+        """
+        import re
+
+        def normalize(title: str) -> str:
+            t = (title or '').strip().lower()
+            t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+            t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
+            t = re.sub(r'[^\w\s]', ' ', t)
+            t = re.sub(r'\s+', ' ', t).strip()
+            return t
+
+        def words(s: str) -> set:
+            return set(s.split()) - {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
+
+        def is_similar(a: str, b: str) -> bool:
+            # Substring check
+            if a in b or b in a:
+                return True
+            # Word overlap check
+            wa, wb = words(a), words(b)
+            if not wa or not wb:
+                return False
+            shorter = min(len(wa), len(wb))
+            overlap = len(wa & wb)
+            return overlap >= max(2, shorter * 0.6)
+
         unique = []
         for event in events:
-            title = (event.get('title') or '').lower()
-            date = event.get('date') or ''
-            key = (title, date)
-            if key not in seen:
-                seen.add(key)
+            date = (event.get('date') or '')[:10]
+            norm = normalize(event.get('title', ''))
+            is_dup = False
+            for i, existing in enumerate(unique):
+                existing_date = (existing.get('date') or '')[:10]
+                if date != existing_date:
+                    continue
+                existing_norm = normalize(existing.get('title', ''))
+                if is_similar(norm, existing_norm):
+                    # Keep the longer/more descriptive title
+                    if len(event.get('title', '')) > len(existing.get('title', '')):
+                        unique[i] = event
+                    is_dup = True
+                    break
+            if not is_dup:
                 unique.append(event)
         return unique
 
