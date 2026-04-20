@@ -395,6 +395,14 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_child_history_user_child ON child_history(user_id, child_name)")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS waitlist (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -1690,3 +1698,25 @@ class Database:
                    VALUES (?, 98, ?, ?, 'sent')""",
                 (user_id, datetime.now(), datetime.now())
             )
+
+    # ============ WAITLIST ============
+
+    def add_to_waitlist(self, email: str) -> bool:
+        """Add an email to the waitlist. Returns True if new, False if already exists."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "INSERT INTO waitlist (id, email) VALUES (?, ?)",
+                    (str(uuid.uuid4()), email.lower().strip())
+                )
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def get_waitlist_count(self) -> int:
+        """Get the total number of people on the waitlist."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM waitlist")
+            return cursor.fetchone()[0]

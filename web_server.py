@@ -311,6 +311,57 @@ def index():
     return render_template('landing.html')
 
 
+@app.route('/waitlist', methods=['POST'])
+def waitlist_signup():
+    """Handle waitlist email signup."""
+    email = (request.form.get('email') or '').strip().lower()
+    if not email or '@' not in email:
+        flash('Please enter a valid email address.', 'error')
+        return redirect(url_for('index'))
+
+    db = Database()
+    is_new = db.add_to_waitlist(email)
+
+    if is_new:
+        # Send confirmation email
+        try:
+            from email_service import send_email
+            send_email(
+                to=email,
+                subject="You're on the DailyNest waitlist!",
+                html_body="""<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
+Hi there!<br><br>
+You're on the list. We'll email you as soon as DailyNest is ready for you.<br><br>
+DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos — sorted by child.<br><br>
+No more digging through 47 emails to find picture day.<br><br>
+Talk soon,<br>
+Alix<br><br>
+--<br>
+Alix at DailyNest
+</body></html>""",
+                text_body="Hi there!\n\nYou're on the list. We'll email you as soon as DailyNest is ready for you.\n\nDailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos — sorted by child.\n\nNo more digging through 47 emails to find picture day.\n\nTalk soon,\nAlix\n\n--\nAlix at DailyNest",
+            )
+        except Exception as e:
+            print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
+
+        # Notify Alix
+        try:
+            count = db.get_waitlist_count()
+            send_email(
+                to='alixgrosbard@gmail.com',
+                subject=f'New waitlist signup: {email}',
+                html_body=f'<p><strong>{email}</strong> just joined the DailyNest waitlist.</p><p>Total on waitlist: {count}</p>',
+                text_body=f'{email} just joined the DailyNest waitlist.\n\nTotal on waitlist: {count}',
+            )
+        except Exception as e:
+            print(f"[Waitlist] Failed to send admin notification: {e}")
+
+    flash("You're on the list! We'll be in touch soon.", 'success')
+    return redirect(url_for('index'))
+
+
 @app.route('/auth/login')
 def auth_login():
     """Show the login interstitial page."""
