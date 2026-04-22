@@ -1,0 +1,359 @@
+# ============================================================
+# DailyNest — Meta (Instagram + Facebook) Campaign Config
+# ============================================================
+# Budget recommendation: 45% of total monthly ad budget
+#   $500/mo total → $225/mo Meta  (~$7.50/day)
+#   $750/mo total → $338/mo Meta  (~$11.25/day)
+#   $1000/mo total → $450/mo Meta (~$15.00/day)
+#
+# Rationale: Meta reaches working moms who are not yet
+# searching for a solution — they're still at the "this
+# problem is my fault" stage. Interest + behavioral targeting
+# gets DailyNest in front of the right 32–45yo Gmail-using
+# working mom before she knows the product category exists.
+# Instagram skews toward this demo more than Facebook.
+# ============================================================
+
+campaign:
+  name: "DailyNest | Conversions | Working Parents"
+  status: PAUSED                    # Review before activating
+  objective: OUTCOME_LEADS          # Optimize for trial signups
+  # Use OUTCOME_SALES if pixel is configured for purchase events
+  special_ad_categories: []         # No housing/employment/credit targeting
+  budget_type: ABO                  # Ad-Set Budget Optimization
+  # Switch to CBO (Campaign Budget Optimization) after 2+ weeks of data
+  # and once you know which ad set wins
+
+  pixel:
+    event_to_optimize: "Lead"       # Fire when trial signup completes
+    # Switch to "Purchase" once billing is connected to trial activation
+    value_based_optimization: false # Enable after 50+ conversions
+
+  attribution:
+    click_window_days: 7
+    view_window_days: 1
+
+# ============================================================
+# AD SETS
+# ============================================================
+ad_sets:
+
+  # ----------------------------------------------------------
+  # AD SET 1: Working Moms — Gmail Users — Core Interests
+  # Cold audience. Broad but highly filtered by interests.
+  # This is your primary audience for Week 1.
+  # ----------------------------------------------------------
+  - name: "Working Moms | Gmail | Core Interests"
+    status: PAUSED
+    daily_budget_usd: 7.50          # ~$225/month (at $750 total)
+    optimization_goal: LEAD_GENERATION
+    billing_event: IMPRESSIONS
+    bid_strategy: LOWEST_COST_WITHOUT_CAP
+    # After 25+ leads: switch to COST_CAP with target $12/lead
+
+    targeting:
+      age_min: 32
+      age_max: 45
+      gender: FEMALE
+      locations:
+        - country: US
+          cities:
+            # Top suburban metros where working moms skew Gmail + high-income
+            - "Bethesda, MD"
+            - "McLean, VA"
+            - "Arlington, VA"
+            - "Reston, VA"
+            - "Fairfax, VA"
+            - "Pasadena, CA"
+            - "Studio City, CA"
+            - "Westchester County, NY"
+            - "Hoboken, NJ"
+            - "Newton, MA"
+            - "Naperville, IL"
+            - "Bellevue, WA"
+            - "Cherry Creek, CO"
+            - "Palo Alto, CA"
+            # Add more after confirming which convert
+
+      interests:
+        # Use Meta Ads Manager to look up exact interest IDs via the
+        # Audience Insights or Targeting Search tools before launch.
+        high_confidence:
+          - "Gmail"
+          - "Email productivity"
+          - "Working mothers"
+          - "Parenting"
+          - "PTA (Parent Teacher Association)"
+          - "School volunteering"
+          - "Work-life balance"
+        medium_confidence:
+          - "Inbox by Gmail"
+          - "Google Workspace"
+          - "Productivity apps"
+          - "Family organization"
+          - "Busy parents"
+          - "Elementary school"
+          - "After-school activities"
+          - "Motherhood"
+
+      # Narrow the audience: must match at least ONE of these on top of interests
+      narrow_further:
+        behaviors:
+          - "Engaged shoppers"      # Indicates willingness to pay for software
+          - "Parents of school-age children (6–12 years)"
+        # Note: "Gmail users" is not directly available as a behavior in Meta;
+        # use "Gmail" as an interest instead. Cross-reference with Google targeting.
+
+      # Exclude audiences who have already signed up (add after pixel is live)
+      exclusions:
+        custom_audiences:
+          - "DailyNest — Trial Users (pixel)"
+          - "DailyNest — Paid Subscribers (pixel)"
+
+    placements:
+      # Manual placements for quality control at this budget
+      automatic: false
+      selected:
+        - INSTAGRAM_FEED
+        - INSTAGRAM_STORIES
+        - INSTAGRAM_REELS
+        - FACEBOOK_FEED
+        - FACEBOOK_STORIES
+        # Exclude Audience Network and Messenger — low-quality for this offer
+
+    schedule:
+      # Mirror Google Ads schedule for consistency
+      - days: [THURSDAY, FRIDAY, SATURDAY, SUNDAY]
+        start_hour: 20
+        end_hour: 24
+      - days: [MONDAY]
+        start_hour: 6
+        end_hour: 8
+
+    # --------------------------------------------------------
+    # ADS in this Ad Set
+    # --------------------------------------------------------
+    ads:
+
+      # Ad 1 — Pain Point Hook (static image)
+      # Recommended image: cluttered inbox vs. 5-bullet digest side-by-side
+      - name: "AD1 | Pain Point | Before-After"
+        status: PAUSED
+        format: SINGLE_IMAGE
+        image_spec:
+          concept: "Split screen: left = Gmail inbox with 47 unread school emails, highlighted in red. Right = clean DailyNest digest with 5 bullet points. DailyNest logo bottom-right."
+          aspect_ratios: ["1:1 for Feed", "9:16 for Stories/Reels"]
+          overlay_text: ""          # No text overlay on image (Meta penalizes >20% text)
+        copy:
+          primary_text: "Sound familiar? 47 school emails this week. Permission slip due tomorrow. You had no idea. There's a better way. →"
+          # 114 chars — fully visible before "See more"
+          headline: "One daily digest. Zero inbox anxiety."
+          # 37 chars
+          link_description: "Free 14-day trial."
+          # 18 chars
+          call_to_action: SIGN_UP
+          destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=pain_point_before_after"
+
+      # Ad 2 — Direct Value Prop (static image)
+      # Recommended image: phone showing morning DailyNest digest email, warm light
+      - name: "AD2 | Direct Value | Morning Digest"
+        status: PAUSED
+        format: SINGLE_IMAGE
+        image_spec:
+          concept: "Warm, lifestyle photo: woman's hand holding phone showing a clean DailyNest digest email. Morning coffee in background. No clutter. Calm."
+          aspect_ratios: ["1:1 for Feed", "9:16 for Stories/Reels"]
+          overlay_text: ""
+        copy:
+          primary_text: "One daily email. Every deadline, permission slip, and school event your inbox is hiding. Try free."
+          # 98 chars — fully visible before "See more"
+          headline: "Zero inbox anxiety. Free trial."
+          # 31 chars
+          link_description: "Works with Gmail. $20/month."
+          # 28 chars
+          call_to_action: SIGN_UP
+          destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=direct_value_morning"
+
+      # Ad 3 — Empathy + Reframe (static image or short video)
+      # Recommended image: stat card — "The average working mom gets 25+ school emails/week"
+      - name: "AD3 | Empathy Reframe | Volume Stat"
+        status: PAUSED
+        format: SINGLE_IMAGE
+        image_spec:
+          concept: "Clean stat card. White background. Large bold text: '25+ school emails a week.' Smaller text below: 'You were never supposed to read them all.' DailyNest logo and URL at bottom."
+          aspect_ratios: ["1:1 for Feed", "9:16 for Stories/Reels"]
+          overlay_text: "25+ school emails a week.\nYou were never supposed to read them all."
+        copy:
+          primary_text: "40+ unread school emails? Not your fault — too much volume. DailyNest filters down to what matters. Free 14-day trial."
+          # 118 chars — fully visible before "See more"
+          headline: "From inbox chaos to clarity."
+          # 28 chars
+          link_description: "Try free for 14 days."
+          # 21 chars
+          call_to_action: LEARN_MORE
+          destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=empathy_volume_stat"
+
+  # ----------------------------------------------------------
+  # AD SET 2: Working Moms — Behavioral Signals
+  # Slightly broader audience with behavioral filters.
+  # Run alongside Ad Set 1 to find additional pockets of reach.
+  # ----------------------------------------------------------
+  - name: "Working Moms | Behavioral | Productivity Seekers"
+    status: PAUSED
+    daily_budget_usd: 3.75          # Smaller — testing vehicle
+    optimization_goal: LEAD_GENERATION
+    billing_event: IMPRESSIONS
+    bid_strategy: LOWEST_COST_WITHOUT_CAP
+
+    targeting:
+      age_min: 32
+      age_max: 45
+      gender: FEMALE
+      locations:
+        - country: US
+          # National targeting with no city filter — let Meta find the audience
+          # Add city filters once you know which geos convert from Ad Set 1
+
+      interests:
+        high_confidence:
+          - "Productivity"
+          - "Time management"
+          - "Working parents"
+          - "Family organization apps"
+          - "Digital tools"
+        medium_confidence:
+          - "Todoist"
+          - "Asana"
+          - "Notion"
+          - "Calendly"
+          # People using productivity tools already pay for software solutions
+
+      behaviors:
+        - "Engaged shoppers"
+        - "Mobile users"
+        - "Technology early adopters"
+
+      exclusions:
+        custom_audiences:
+          - "DailyNest — Trial Users (pixel)"
+          - "DailyNest — Paid Subscribers (pixel)"
+        # Also exclude Ad Set 1's audience once both sets are running:
+        # - "Working Moms | Gmail | Core Interests (saved audience)"
+
+    placements:
+      automatic: false
+      selected:
+        - INSTAGRAM_FEED
+        - INSTAGRAM_REELS
+        - FACEBOOK_FEED
+
+    ads:
+
+      # Ad 4 — Reel / Short Video (POV format)
+      # This format is native to Instagram Reels and outperforms static for cold audiences
+      - name: "AD4 | POV Reel | Spirit Day Moment"
+        status: PAUSED
+        format: VIDEO
+        video_spec:
+          concept: |
+            POV-style phone video. Screen recording of Gmail inbox with
+            school emails piling up. Text overlays appear sequentially:
+            "Spirit Day today." / "3 emails told you." / "You didn't see them."
+            Cut to DailyNest digest showing the alert clearly. Final frame:
+            "DailyNest. One email. Every morning. Try free."
+          duration_seconds: 15
+          aspect_ratio: "9:16"
+          caption_recommended: true
+        copy:
+          primary_text: "POV: you realized it's Spirit Day. Three emails warned you. You didn't see them. DailyNest: one digest, zero surprises."
+          # 119 chars — fully visible before "See more"
+          headline: "One digest. Zero inbox guilt."
+          # 29 chars
+          link_description: "Free 14-day trial."
+          # 18 chars
+          call_to_action: SIGN_UP
+          destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=pov_reel_spirit_day"
+
+      # Ad 5 — Carousel (walk through the product)
+      - name: "AD5 | Carousel | How It Works"
+        status: PAUSED
+        format: CAROUSEL
+        carousel_cards:
+          - headline: "Your Gmail inbox this week:"
+            image_concept: "Inbox showing 47 unread emails from school, activities, coaches. Overwhelming."
+            description: "47 emails. 6 deadlines buried inside."
+          - headline: "DailyNest reads them all."
+            image_concept: "AI scanning animation over inbox."
+            description: "AI finds what needs your attention."
+          - headline: "You get one clean briefing."
+            image_concept: "Clean digest email showing 5 bullet points: dates, actions, reminders."
+            description: "5 items. 2 minutes. Every morning."
+          - headline: "Free 14-day trial."
+            image_concept: "DailyNest logo on clean white background. 'Try free' button."
+            description: "Works with Gmail. $20/month after."
+        copy:
+          primary_text: "You're not disorganized. Your inbox just has too much volume. DailyNest reads every school and activity email. You get one clean daily briefing."
+          # 143 chars — "See more" will appear; first 125 chars are the hook
+          # First 125: "You're not disorganized. Your inbox just has too much volume. DailyNest reads every school and activity email. You get one c"
+          headline: "Your inbox. Organized. Daily."  # 29 chars
+          link_description: "14-day free trial."             # 18 chars
+          call_to_action: SIGN_UP
+          destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=carousel_how_it_works"
+
+# ============================================================
+# INSTAGRAM STORY ADS — Supplemental (add to either ad set)
+# ============================================================
+story_ads:
+  - name: "STORY1 | Full Screen | One Line Hook"
+    status: PAUSED
+    format: STORY
+    spec:
+      aspect_ratio: "9:16"
+      duration_seconds: 5
+      concept: "Full-screen warm background. Large centered text: 'One email a day. Everything your inbox is hiding.' Bottom: swipe-up button 'Try free →'"
+    copy:
+      overlay_text: "One email a day.\nEverything your inbox is hiding."
+      call_to_action: SWIPE_UP
+      destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=story_one_line"
+
+  - name: "STORY2 | Full Screen | Stat Hook"
+    status: PAUSED
+    format: STORY
+    spec:
+      aspect_ratio: "9:16"
+      duration_seconds: 7
+      concept: "Text-forward story. Background: soft blurred inbox screenshot. Centered text in bold: '47 school emails this week.' Line 2: '5 things you actually needed to know.' Line 3: 'DailyNest does the math.' Bottom: 'Try free →'"
+    copy:
+      overlay_text: "47 school emails this week.\n5 things you needed to know.\nDailyNest does the math."
+      call_to_action: SWIPE_UP
+      destination_url: "https://dailynest.io/try?utm_source=meta&utm_medium=paid_social&utm_campaign=conv_working_parents&utm_content=story_stat_hook"
+
+# ============================================================
+# CREATIVE TESTING SCHEDULE
+# ============================================================
+creative_testing:
+  week_1_2:
+    - "Run all 5 ads simultaneously. Let Meta optimize delivery."
+    - "Minimum 2,000 impressions per ad before drawing conclusions."
+    - "Track: CTR, cost per landing page view, cost per lead."
+  week_3_4:
+    - "Pause the 2 worst-performing ads by cost per lead."
+    - "Create 1 new variant of the top-performing ad with a different hook."
+    - "Test video (AD4) vs. static (AD1/2) — whichever wins, double down."
+  month_2:
+    - "Build a 1% Lookalike audience from pixel data (trial signups)."
+    - "Build a 3% Lookalike from the top 25% engaged website visitors."
+    - "Layer these over the interest targeting for a hybrid cold audience."
+    - "Create a retargeting ad set (website visitors 14 days, non-converters)."
+
+# ============================================================
+# KEY BENCHMARKS
+# ============================================================
+benchmarks:
+  target_cpm_usd: 15–25            # Suburban demo skews pricier
+  target_ctr_pct: 1.5              # 1% is break-even; 2%+ is winning
+  target_cost_per_click_usd: 1.00–1.50
+  target_cost_per_landing_page_view_usd: 1.50
+  target_cost_per_lead_usd: 8–12   # Trial signup. Above $18 = stop.
+  target_trial_to_paid_pct: 12     # Cold traffic. Referrals will be higher.
+  target_cac_per_paid_user_usd: 67–125
+  kill_switch: "Pause ad set if cost per lead exceeds $18 for 7+ consecutive days"

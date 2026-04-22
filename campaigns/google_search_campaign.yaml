@@ -1,0 +1,402 @@
+# ============================================================
+# DailyNest — Google Search Campaign Configuration
+# ============================================================
+# Budget recommendation: 55% of total monthly ad budget
+#   $500/mo total → $275/mo Google  (~$9.17/day)
+#   $750/mo total → $412/mo Google  (~$13.75/day)
+#   $1000/mo total → $550/mo Google (~$18.33/day)
+#
+# Rationale: Search captures bottom-funnel intent. A working
+# mom searching "email overload working mom" is 3–5x more
+# likely to start a trial than a cold Meta impression.
+# ============================================================
+
+campaign:
+  name: "DailyNest | Search | Working Parents"
+  status: PAUSED                  # Review before activating
+  channel_type: SEARCH
+  network:
+    search: true
+    search_partners: false        # Exclude — quality varies wildly
+    display: false
+
+  budget:
+    daily_amount_usd: 13.75       # ~$412/month (55% of $750 midpoint)
+    delivery_method: STANDARD     # Spread evenly vs. ACCELERATED
+
+  bidding:
+    strategy: MANUAL_CPC
+    # Switch to MAXIMIZE_CONVERSIONS once you have 15+ trial signups
+    # Switch to TARGET_CPA once you have 30+ conversions (target CPA: $10)
+    ad_group_max_cpcs:
+      gmail_digest_tool: 1.50     # Highest intent, justify higher bid
+      email_overload_working_mom: 1.25
+      inbox_management_app: 1.00
+
+  geo:
+    country: US
+    # Start national; narrow to DC/NYC/LA suburbs after 2 weeks of data
+    # Bid adjustments to add after launch:
+    #   Bethesda MD, McLean VA, Arlington VA, Pasadena CA,
+    #   Westchester NY, Newton MA, Naperville IL: +20%
+
+  language: en
+
+  ad_schedule:
+    # When the overwhelmed working mom is on her phone
+    - days: [THURSDAY, FRIDAY, SATURDAY, SUNDAY]
+      start_hour: 20              # 8 PM
+      end_hour: 24               # Midnight
+    - days: [MONDAY]
+      start_hour: 6              # 6 AM — morning commute panic
+      end_hour: 8
+
+  url:
+    final_url: "https://dailynest.io/try"
+    tracking_template: "{lpurl}?utm_source=google&utm_medium=cpc&utm_campaign=search_working_parents&utm_term={keyword}&utm_content={adgroupid}"
+
+  conversion_actions:
+    primary:
+      name: "Trial Signup Completed"
+      category: SIGNUP
+      count_type: ONE_PER_CLICK
+      attribution: LAST_CLICK
+      click_through_window_days: 7
+      view_through_window_days: 1
+    secondary:
+      - "Start Trial Button Click"
+      - "Gmail OAuth Completed"
+      - "Landing Page Visit"
+
+# ============================================================
+# NEGATIVE KEYWORDS — Applied at campaign level
+# ============================================================
+negative_keywords:
+  career_job:
+    - teacher
+    - teaching
+    - administrator
+    - principal
+    - job
+    - jobs
+    - hiring
+    - salary
+    - career
+    - resume
+    - interview
+  student_academic:
+    - homework
+    - "homework help"
+    - "homework app"
+    - "student planner"
+    - college
+    - university
+    - GPA
+    - grades
+    - tutoring
+    - tutor
+  enterprise_software:
+    - enterprise
+    - "business email"
+    - outlook
+    - microsoft
+    - salesforce
+    - CRM
+    - B2B
+    - corporate
+    - slack
+  discount_seekers:
+    - cheap
+    - coupon
+    - "discount code"
+    - "promo code"
+  irrelevant_adjacent:
+    - daycare
+    - babysitter
+    - nanny
+    - pediatrician
+    - homeschool
+    - curriculum
+
+# ============================================================
+# AD GROUPS
+# ============================================================
+ad_groups:
+
+  # ----------------------------------------------------------
+  # AD GROUP 1: Gmail Digest Tool
+  # Intent: Product-aware — knows what they want, searching
+  #         for an app that does exactly this
+  # Expected CPC: $1.00–1.50 | Expected CTR: 5%+
+  # ----------------------------------------------------------
+  - name: "Gmail Digest Tool"
+    status: PAUSED
+    default_max_cpc_usd: 1.50
+
+    keywords:
+      phrase_match:
+        - "gmail digest tool"
+        - "gmail email digest"
+        - "ai email digest gmail"
+        - "daily email digest gmail"
+        - "gmail daily summary app"
+        - "gmail digest app"
+        - "email digest tool gmail"
+        - "ai gmail digest"
+        - "gmail summary tool"
+        - "smart email digest app"
+      exact_match:
+        - "[gmail digest tool]"
+        - "[gmail email digest]"
+        - "[ai email digest]"
+        - "[gmail daily summary]"
+        - "[email digest app]"
+
+    ads:
+      - type: RESPONSIVE_SEARCH_AD
+        status: PAUSED
+        final_url: "https://dailynest.io/try"
+        headlines:
+          # Max 30 characters each. Google tests combinations automatically.
+          - text: "Gmail Digest for Busy Moms"        # 26 chars
+            pin: UNSET
+          - text: "AI Email Digest for Gmail"          # 25 chars
+            pin: UNSET
+          - text: "One Daily Email, Zero Chaos"        # 27 chars
+            pin: UNSET
+          - text: "Free 14-Day Trial"                  # 17 chars
+            pin: POSITION_1
+          - text: "Try DailyNest Free Today"           # 24 chars
+            pin: UNSET
+          - text: "Smart Gmail Summary App"            # 23 chars
+            pin: UNSET
+          - text: "AI Reads Your Gmail Daily"          # 25 chars
+            pin: UNSET
+          - text: "Email Digest Tool - Free Trial"     # 30 chars
+            pin: UNSET
+          - text: "Zero Inbox Overwhelm"               # 20 chars
+            pin: UNSET
+          - text: "Works With Your Gmail"              # 21 chars
+            pin: UNSET
+          - text: "$20/Month, Cancel Anytime"          # 25 chars
+            pin: UNSET
+          - text: "Start Your Free Trial Today"        # 27 chars
+            pin: UNSET
+          - text: "DailyNest | Gmail Digest"           # 24 chars
+            pin: UNSET
+          - text: "No More Email Overwhelm"            # 23 chars
+            pin: UNSET
+          - text: "Email Digest for Working Moms"      # 29 chars
+            pin: UNSET
+        descriptions:
+          # Max 90 characters each.
+          - text: "One daily digest from your Gmail. Every deadline, form, and event. Free 14-day trial."
+            # 85 chars
+            pin: UNSET
+          - text: "Connect your Gmail. DailyNest AI scans every email and surfaces what needs action today."
+            # 88 chars
+            pin: UNSET
+          - text: "Working moms average 25+ inbox emails weekly. DailyNest reads all, delivers one briefing."
+            # 89 chars
+            pin: UNSET
+          - text: "No new app to check. DailyNest sends a clean Gmail digest every morning. Try it free."
+            # 85 chars
+            pin: UNSET
+
+  # ----------------------------------------------------------
+  # AD GROUP 2: Email Overload Working Mom
+  # Intent: Problem-aware — knows she's overwhelmed, searching
+  #         for relief but hasn't found the right product yet
+  # Expected CPC: $0.80–1.25 | Expected CTR: 4%+
+  # ----------------------------------------------------------
+  - name: "Email Overload Working Mom"
+    status: PAUSED
+    default_max_cpc_usd: 1.25
+
+    keywords:
+      phrase_match:
+        - "email overload working mom"
+        - "inbox overload working mother"
+        - "too many emails working mom"
+        - "overwhelmed by email mom"
+        - "email overload parent"
+        - "inbox overwhelm working parent"
+        - "manage email overload mom"
+        - "too many emails parent"
+        - "email stress working mom"
+        - "drowning in emails mom"
+        - "inbox anxiety working parent"
+        - "email fatigue mom"
+      exact_match:
+        - "[email overload working mom]"
+        - "[inbox overwhelm mom]"
+        - "[too many emails mom]"
+        - "[overwhelmed by email parent]"
+
+    ads:
+      - type: RESPONSIVE_SEARCH_AD
+        status: PAUSED
+        final_url: "https://dailynest.io/try"
+        headlines:
+          - text: "Drowning in Work Emails?"           # 24 chars
+            pin: UNSET
+          - text: "Email Overload? We Fix It"           # 25 chars
+            pin: UNSET
+          - text: "Overwhelmed Mom? Try This"           # 25 chars
+            pin: UNSET
+          - text: "Stop Inbox Overwhelm"                # 20 chars
+            pin: UNSET
+          - text: "Free 14-Day Trial"                   # 17 chars
+            pin: POSITION_1
+          - text: "Working Mom Email Solution"          # 26 chars
+            pin: UNSET
+          - text: "Tame Your Overloaded Inbox"          # 26 chars
+            pin: UNSET
+          - text: "DailyNest for Working Moms"          # 26 chars
+            pin: UNSET
+          - text: "AI Tames Your Inbox"                 # 19 chars
+            pin: UNSET
+          - text: "Less Email, More Clarity"            # 24 chars
+            pin: UNSET
+          - text: "Works With Your Gmail"               # 21 chars
+            pin: UNSET
+          - text: "$20/Month, Cancel Anytime"           # 25 chars
+            pin: UNSET
+          - text: "Start Free Trial Today"              # 22 chars
+            pin: UNSET
+          - text: "One Email, All That Matters"         # 27 chars
+            pin: UNSET
+          - text: "No More Email Anxiety"               # 21 chars
+            pin: UNSET
+        descriptions:
+          - text: "DailyNest scans emails so you only see what needs action. One morning digest. Try free."
+            # 87 chars
+            pin: UNSET
+          - text: "Stop scrolling. DailyNest reads your inbox and delivers one clean summary every morning."
+            # 88 chars
+            pin: UNSET
+          - text: "Inbox overload is real. DailyNest processes every email and shows you only what matters."
+            # 88 chars
+            pin: UNSET
+          - text: "From 40 emails to one digest. DailyNest uses AI to clear the clutter. Free trial inside."
+            # 88 chars
+            pin: UNSET
+
+  # ----------------------------------------------------------
+  # AD GROUP 3: Inbox Management App
+  # Intent: Solution-seeking — actively shopping for a tool,
+  #         slightly broader intent, may compare several apps
+  # Expected CPC: $0.75–1.00 | Expected CTR: 3–4%
+  # ----------------------------------------------------------
+  - name: "Inbox Management App"
+    status: PAUSED
+    default_max_cpc_usd: 1.00
+
+    keywords:
+      phrase_match:
+        - "inbox management app"
+        - "best inbox management app"
+        - "email management app"
+        - "gmail inbox management tool"
+        - "inbox organizer app"
+        - "email organizer app"
+        - "inbox cleaner app"
+        - "gmail organizer app"
+        - "ai inbox manager"
+        - "smart inbox app"
+        - "email triage app"
+        - "email digest app for parents"
+      exact_match:
+        - "[inbox management app]"
+        - "[email management app]"
+        - "[gmail organizer app]"
+        - "[inbox organizer app]"
+
+    ads:
+      - type: RESPONSIVE_SEARCH_AD
+        status: PAUSED
+        final_url: "https://dailynest.io/try"
+        headlines:
+          - text: "Inbox Management App"                # 20 chars
+            pin: UNSET
+          - text: "Best Inbox Manager for Moms"          # 27 chars
+            pin: UNSET
+          - text: "Organize Inbox in Minutes"            # 25 chars
+            pin: UNSET
+          - text: "Free 14-Day Trial"                    # 17 chars
+            pin: POSITION_1
+          - text: "Email Management Solution"            # 25 chars
+            pin: UNSET
+          - text: "AI Inbox Manager for Gmail"           # 26 chars
+            pin: UNSET
+          - text: "DailyNest - Try It Free"              # 23 chars
+            pin: UNSET
+          - text: "Smarter Inbox Management"             # 24 chars
+            pin: UNSET
+          - text: "From Chaos to One Email"              # 23 chars
+            pin: UNSET
+          - text: "Works With Your Gmail"                # 21 chars
+            pin: UNSET
+          - text: "$20/Month, Cancel Anytime"            # 25 chars
+            pin: UNSET
+          - text: "Manage Gmail Like a Pro"              # 23 chars
+            pin: UNSET
+          - text: "Try DailyNest Free Today"             # 24 chars
+            pin: UNSET
+          - text: "One Daily Email Digest"               # 22 chars
+            pin: UNSET
+          - text: "Stop Missing What Matters"            # 25 chars
+            pin: UNSET
+        descriptions:
+          - text: "DailyNest connects to Gmail and organizes everything into one daily digest. Free trial."
+            # 87 chars
+            pin: UNSET
+          - text: "No new app to download. DailyNest delivers your inbox, organized, as one email each day."
+            # 88 chars
+            pin: UNSET
+          - text: "Working mothers don't have time to manage a full inbox. DailyNest handles it for you."
+            # 85 chars
+            pin: UNSET
+          - text: "Use AI to turn inbox overload into a 5-minute morning read. Gmail-powered. Free trial."
+            # 86 chars
+            pin: UNSET
+
+# ============================================================
+# OPTIMIZATION SCHEDULE
+# ============================================================
+optimization_schedule:
+  days_1_7:
+    - "Check search terms report daily. Add irrelevant queries as negatives immediately."
+    - "Confirm conversion tracking fires on trial signup. Test the full funnel yourself."
+    - "Do not change bids yet — let data accumulate."
+  days_8_14:
+    - "Pause any keyword that spent $7.50+ with 0 clicks (irrelevance signal)."
+    - "Pause any keyword with 10+ clicks and 0 conversions (wrong audience)."
+    - "Check Quality Scores. Below 5/10 = landing page or ad copy mismatch."
+    - "Pin the top-performing headline to POSITION_1 if one is clearly winning."
+  days_15_30:
+    - "Identify top ad group. Shift 50% of budget there."
+    - "Add exact match for your top 5–10 converting search queries."
+    - "Run first landing page A/B test (headline: 'Never miss picture day again' vs current)."
+    - "Target cost per trial signup: under $10. Above $15 = investigate."
+  days_31_60:
+    - "Upload offline conversions (trial-to-paid) back to Google Ads using GCLID."
+    - "Test Maximize Conversions bidding if you have 15+ conversions."
+    - "Expand to NYC suburbs or LA suburbs based on strongest metro performance."
+  days_61_90:
+    - "Calculate trial-to-paid rate by ad group and keyword."
+    - "Optimize for paid CAC, not just trial CAC."
+    - "Expand phrase match on top exact match performers."
+
+# ============================================================
+# KEY BENCHMARKS
+# ============================================================
+benchmarks:
+  target_cpc_usd: 0.75–1.25
+  red_flag_cpc_usd: 2.00
+  target_ctr_pct: 4
+  red_flag_ctr_pct: 2
+  target_landing_page_cvr_pct: 10
+  target_cost_per_trial_usd: 10
+  red_flag_cost_per_trial_usd: 15
+  target_trial_to_paid_pct: 25

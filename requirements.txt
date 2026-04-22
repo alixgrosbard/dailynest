@@ -40,6 +40,10 @@ cryptography==42.0.0
 # Payments (scaffolded, not yet active)
 stripe==8.4.0
 
+# Paid acquisition campaign management
+google-ads==24.1.0
+facebook-business==21.0.2
+
 # Testing
 pytest==8.1.1
 gunicorn==23.0.0
