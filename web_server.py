@@ -13,7 +13,7 @@ from pathlib import Path
 from datetime import datetime
 
 import yaml
-from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response
+from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response
 
 from database import Database
 from auth import (
@@ -290,7 +290,11 @@ def format_datetime_filter(value):
 def index():
     """Landing page or redirect to dashboard if logged in."""
     if 'join.dailynest.io' in request.host:
-        return render_template('join.html')
+        resp = make_response(render_template('join.html'))
+        resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        resp.headers['Pragma'] = 'no-cache'
+        resp.headers['Expires'] = '0'
+        return resp
 
     # Capture referral parameter
     ref = request.args.get('ref')
@@ -399,7 +403,11 @@ Alix at DailyNest
 @app.route('/join')
 def join_waitlist():
     """Dedicated waitlist signup page for join.dailynest.io."""
-    return render_template('join.html')
+    resp = make_response(render_template('join.html'))
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    resp.headers['Pragma'] = 'no-cache'
+    resp.headers['Expires'] = '0'
+    return resp
 
 
 @app.route('/auth/login')
