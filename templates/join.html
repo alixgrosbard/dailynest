@@ -8,7 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: 'Nunito', sans-serif; color: #2D3748; background: #FAFBFF; }
+body { font-family: 'Nunito', sans-serif; color: #2D3748; background: #F5EDE8; }
 
 /* NAV */
 nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 48px; border-bottom: 1px solid #EDF2F7; background: #fff; }
@@ -105,6 +105,7 @@ nav { display: flex; justify-content: space-between; align-items: center; paddin
 .digest-mobile-fade { display: none; }
 
 /* HOW IT WORKS */
+.hiw-outer { background: #fff; }
 .section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
 .section-label { font-size: 12px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; color: #E8726A; text-align: center; margin-bottom: 12px; }
 .section h2 { font-family: 'Fraunces', serif; font-size: 38px; text-align: center; margin-bottom: 48px; color: #1A202C; }
@@ -284,7 +285,7 @@ footer .links a:hover { color: #4A7AE5; }
 </section>
 
 <!-- HOW IT WORKS -->
-<section class="section">
+<div class="hiw-outer"><section class="section">
     <div class="section-label">How it works</div>
     <h2>Three steps. Ninety seconds a day.</h2>
     <div class="cards">
@@ -305,6 +306,8 @@ footer .links a:hover { color: #4A7AE5; }
         </div>
     </div>
 </section>
+
+</section></div>
 
 <!-- SOCIAL PROOF -->
 <section class="social">
