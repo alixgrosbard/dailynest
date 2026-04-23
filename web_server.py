@@ -289,6 +289,9 @@ def format_datetime_filter(value):
 @app.route('/')
 def index():
     """Landing page or redirect to dashboard if logged in."""
+    if 'join.dailynest.io' in request.host:
+        return render_template('join.html')
+
     # Capture referral parameter
     ref = request.args.get('ref')
     if ref:
@@ -391,6 +394,12 @@ Alix at DailyNest
 
     flash("You're on the list! We'll be in touch soon.", 'success')
     return redirect(url_for('index'))
+
+
+@app.route('/join')
+def join_waitlist():
+    """Dedicated waitlist signup page for join.dailynest.io."""
+    return render_template('join.html')
 
 
 @app.route('/auth/login')
