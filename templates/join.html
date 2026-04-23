@@ -187,7 +187,7 @@ document.getElementById('waitlist-form').addEventListener('submit', async functi
     msg.className = 'msg';
 
     try {
-        const res = await fetch('/waitlist', {
+        const res = await fetch('https://dailynest.io/waitlist', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
             body: JSON.stringify({ email, source: 'join_page' })

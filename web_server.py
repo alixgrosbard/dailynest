@@ -289,6 +289,9 @@ def format_datetime_filter(value):
 @app.route('/')
 def index():
     """Landing page or redirect to dashboard if logged in."""
+    if 'join.dailynest.io' in request.host:
+        return render_template('join.html')
+
     # Capture referral parameter
     ref = request.args.get('ref')
     if ref:
