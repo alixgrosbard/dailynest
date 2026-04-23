@@ -311,11 +311,39 @@ def index():
     return render_template('landing.html')
 
 
-@app.route('/waitlist', methods=['POST'])
+WAITLIST_CORS_ORIGINS = ['https://join.dailynest.io', 'http://localhost:9999']
+
+def _waitlist_cors_headers():
+    """Return CORS headers if the request origin is allowed."""
+    origin = request.headers.get('Origin', '')
+    headers = {}
+    if origin in WAITLIST_CORS_ORIGINS:
+        headers['Access-Control-Allow-Origin'] = origin
+        headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        headers['Access-Control-Allow-Headers'] = 'Content-Type, Accept'
+    return headers
+
+@app.route('/waitlist', methods=['POST', 'OPTIONS'])
 def waitlist_signup():
-    """Handle waitlist email signup."""
-    email = (request.form.get('email') or '').strip().lower()
+    """Handle waitlist email signup. Supports both form POST and JSON (cross-origin)."""
+    # Handle CORS preflight
+    if request.method == 'OPTIONS':
+        return '', 204, _waitlist_cors_headers()
+
+    # Determine if this is a JSON request (from join.dailynest.io) or form POST (from main site)
+    is_json = request.is_json or request.headers.get('Accept') == 'application/json'
+
+    if is_json:
+        data = request.get_json(silent=True) or {}
+        email = (data.get('email') or '').strip().lower()
+        source = data.get('source', 'unknown')
+    else:
+        email = (request.form.get('email') or '').strip().lower()
+        source = 'main_site'
+
     if not email or '@' not in email:
+        if is_json:
+            return jsonify({'ok': False, 'error': 'Invalid email'}), 400, _waitlist_cors_headers()
         flash('Please enter a valid email address.', 'error')
         return redirect(url_for('index'))
 
@@ -334,14 +362,14 @@ def waitlist_signup():
 <body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
 Hi there!<br><br>
 You're on the list. We'll email you as soon as DailyNest is ready for you.<br><br>
-DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos — sorted by child.<br><br>
+DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.<br><br>
 No more digging through 47 emails to find picture day.<br><br>
 Talk soon,<br>
 Alix<br><br>
 --<br>
 Alix at DailyNest
 </body></html>""",
-                text_body="Hi there!\n\nYou're on the list. We'll email you as soon as DailyNest is ready for you.\n\nDailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos — sorted by child.\n\nNo more digging through 47 emails to find picture day.\n\nTalk soon,\nAlix\n\n--\nAlix at DailyNest",
+                text_body="Hi there!\n\nYou're on the list. We'll email you as soon as DailyNest is ready for you.\n\nDailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.\n\nNo more digging through 47 emails to find picture day.\n\nTalk soon,\nAlix\n\n--\nAlix at DailyNest",
             )
         except Exception as e:
             print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
@@ -352,11 +380,14 @@ Alix at DailyNest
             send_email(
                 to='alixgrosbard@gmail.com',
                 subject=f'New waitlist signup: {email}',
-                html_body=f'<p><strong>{email}</strong> just joined the DailyNest waitlist.</p><p>Total on waitlist: {count}</p>',
-                text_body=f'{email} just joined the DailyNest waitlist.\n\nTotal on waitlist: {count}',
+                html_body=f'<p><strong>{html.escape(email)}</strong> just joined the DailyNest waitlist (source: {html.escape(source)}).</p><p>Total on waitlist: {count}</p>',
+                text_body=f'{email} just joined the DailyNest waitlist (source: {source}).\n\nTotal on waitlist: {count}',
             )
         except Exception as e:
             print(f"[Waitlist] Failed to send admin notification: {e}")
+
+    if is_json:
+        return jsonify({'ok': True, 'new': is_new}), 200, _waitlist_cors_headers()
 
     flash("You're on the list! We'll be in touch soon.", 'success')
     return redirect(url_for('index'))
