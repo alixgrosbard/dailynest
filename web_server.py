@@ -393,6 +393,12 @@ Alix at DailyNest
     return redirect(url_for('index'))
 
 
+@app.route('/join')
+def join_waitlist():
+    """Dedicated waitlist signup page for join.dailynest.io."""
+    return render_template('join.html')
+
+
 @app.route('/auth/login')
 def auth_login():
     """Show the login interstitial page."""
