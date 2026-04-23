@@ -5,133 +5,214 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Join DailyNest – Every kid email, one daily briefing</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,700;1,9..144,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
-body {
-    font-family: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
-    background: #F5EDE8;
-    color: #2D3748;
-    min-height: 100vh;
-}
+body { font-family: 'Nunito', sans-serif; color: #2D3748; background: #FAFBFF; }
 
-nav {
-    background: #fff;
-    border-bottom: 1px solid #EDF2F7;
-    padding: 16px 20px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-.nav-logo {
-    font-size: 22px;
-    font-weight: 800;
-    letter-spacing: -0.5px;
-    text-decoration: none;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-.nav-logo img { height: 28px; }
+/* NAV */
+nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 48px; border-bottom: 1px solid #EDF2F7; background: #fff; }
+.nav-logo { font-size: 26px; font-weight: 800; letter-spacing: -1px; text-decoration: none; display: flex; align-items: center; gap: 6px; }
+.nav-logo img { height: 32px; }
 .nav-logo .d { color: #4A7AE5; }
 .nav-logo .n { color: #E8726A; }
-.nav-cta {
-    font-size: 14px;
-    font-weight: 700;
-    color: #fff;
-    background: #4A7AE5;
-    padding: 10px 20px;
-    border-radius: 100px;
-    text-decoration: none;
-    white-space: nowrap;
-}
+.nav-cta { font-size: 14px; font-weight: 700; color: #fff; background: #4A7AE5; padding: 10px 24px; border-radius: 100px; text-decoration: none; white-space: nowrap; }
 
-main {
-    max-width: 480px;
-    margin: 0 auto;
-    padding: 48px 24px 40px;
-}
+/* HERO */
+.hero { padding: 72px 48px 64px; max-width: 1100px; margin: 0 auto; display: flex; align-items: center; gap: 64px; }
+.hero-text { flex: 1; }
+.hero-eyebrow { font-size: 14px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #E8726A; margin-bottom: 16px; }
+.hero h1 { font-family: 'Fraunces', serif; font-size: 48px; line-height: 1.12; margin-bottom: 20px; }
+.hero h1 .line1 { color: #E8726A; display: block; font-weight: 700; }
+.hero h1 .line2 { color: #4A7AE5; display: block; font-style: italic; font-weight: 400; }
+.hero p { font-size: 18px; line-height: 1.7; color: #718096; margin-bottom: 28px; font-weight: 500; }
 
-h1 {
-    font-family: 'Fraunces', serif;
-    font-size: 42px;
-    font-weight: 700;
-    line-height: 1.12;
-    margin-bottom: 16px;
-}
-h1 .line1 { color: #E8726A; display: block; }
-h1 .line2 { color: #4A7AE5; font-style: italic; font-weight: 400; display: block; }
-
-.subtext {
-    font-size: 17px;
-    line-height: 1.6;
-    color: #4A5568;
-    font-weight: 500;
-    margin-bottom: 32px;
-}
-
-.email-input {
-    width: 100%;
+/* Waitlist form */
+.waitlist-form-wrap { display: flex; gap: 10px; max-width: 480px; }
+.waitlist-input {
+    flex: 1;
     height: 48px;
-    padding: 0 14px;
+    padding: 0 16px;
     font-size: 16px;
     font-family: inherit;
     color: #2D3748;
     background: #fff;
-    border: 1.5px solid #D8CFC9;
+    border: 1.5px solid #D1D9E6;
     border-radius: 10px;
     outline: none;
     transition: border-color 0.15s;
-    margin-bottom: 10px;
-    display: block;
     -webkit-appearance: none;
     appearance: none;
+    min-width: 0;
 }
-.email-input::placeholder { color: #A0AEC0; }
-.email-input:focus { border-color: #4A7AE5; }
-
-.submit-btn {
-    width: 100%;
+.waitlist-input::placeholder { color: #A0AEC0; }
+.waitlist-input:focus { border-color: #4A7AE5; }
+.waitlist-submit {
     height: 48px;
+    padding: 0 22px;
     background: #4A7AE5;
     color: #fff;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     font-family: inherit;
     border: none;
     border-radius: 10px;
     cursor: pointer;
+    white-space: nowrap;
     transition: background 0.15s;
-    display: block;
     -webkit-appearance: none;
     appearance: none;
+    flex-shrink: 0;
 }
-.submit-btn:hover { background: #3B6BD4; }
-.submit-btn:disabled { background: #A0AEC0; cursor: default; }
-
-.fine-print {
-    font-size: 13px;
-    color: #A0AEC0;
-    text-align: center;
-    margin-top: 10px;
-    line-height: 1.5;
-}
-
-.msg {
-    display: none;
-    text-align: center;
-    padding: 16px;
-    border-radius: 10px;
-    font-size: 15px;
-    font-weight: 600;
-    margin-top: 12px;
-}
+.waitlist-submit:hover { background: #3B6BD4; }
+.waitlist-submit:disabled { background: #A0AEC0; cursor: default; }
+.hero-fine { font-size: 13px; color: #A0AEC0; margin-top: 10px; font-weight: 500; }
+.msg { display: none; font-size: 14px; font-weight: 600; margin-top: 10px; padding: 12px 16px; border-radius: 8px; }
 .msg.success { display: block; background: #EBF8F0; color: #276749; }
 .msg.error   { display: block; background: #FFF5F5; color: #C53030; }
 
-@media (min-width: 600px) {
-    main { padding: 72px 24px 60px; }
-    h1 { font-size: 52px; }
+/* Digest preview */
+.hero-digest { flex: 1; max-width: 380px; min-width: 0; }
+.digest-frame { background: #F2F2F7; border-radius: 18px; padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+.digest-inner { background: #fff; border-radius: 12px; overflow: hidden; }
+.digest-bar { height: 4px; background: #4A7AE5; }
+.digest-header { padding: 16px 18px 12px; }
+.digest-brand { font-size: 18px; font-weight: 800; display: flex; align-items: center; gap: 4px; }
+.digest-brand img { height: 20px; }
+.digest-brand .d { color: #4A7AE5; }
+.digest-brand .n { color: #E8726A; }
+.digest-summary { margin: 0 14px 12px; border-top: 3px solid #EDF2F7; padding: 14px 16px; }
+.digest-date { font-size: 13px; font-weight: 700; color: #4A7AE5; margin-bottom: 6px; }
+.digest-text { font-size: 12px; line-height: 1.5; color: #4A5568; }
+.digest-section-title { font-size: 10px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; padding: 8px 18px 4px; }
+.digest-section-title.urgent { color: #E8726A; }
+.digest-section-title.todo { color: #F5A623; }
+.digest-section-title.events { color: #4A7AE5; }
+.digest-child { padding: 4px 18px 2px; font-size: 12px; font-weight: 700; }
+.digest-child .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.digest-child .dot.blue { background: #4A7AE5; }
+.digest-child .dot.orange { background: #F5A623; }
+.digest-item { padding: 6px 18px; font-size: 11px; color: #4A5568; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F7FAFC; }
+.digest-item:last-child { border: none; }
+.digest-item .cal { font-size: 10px; font-weight: 700; color: #E8726A; background: #FFF0EF; padding: 3px 8px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+.digest-item .meta { font-size: 10px; color: #A0AEC0; }
+.digest-footer { padding: 12px 18px; border-top: 1px solid #EDF2F7; }
+.digest-footer-text { font-size: 11px; color: #A0AEC0; }
+.digest-footer-brand { font-size: 10px; margin-top: 4px; }
+.digest-footer-brand .d { color: #4A7AE5; font-weight: 700; }
+.digest-footer-brand .n { color: #E8726A; font-weight: 700; }
+.digest-footer-brand span { color: #CBD5E0; }
+.digest-mobile-fade { display: none; }
+
+/* HOW IT WORKS */
+.section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
+.section-label { font-size: 12px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; color: #E8726A; text-align: center; margin-bottom: 12px; }
+.section h2 { font-family: 'Fraunces', serif; font-size: 38px; text-align: center; margin-bottom: 48px; color: #1A202C; }
+.cards { display: flex; gap: 20px; }
+.card { flex: 1; text-align: center; padding: 32px 24px; }
+.card-icon { font-size: 36px; margin-bottom: 14px; display: block; }
+.card h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; color: #2D3748; }
+.card p { font-size: 14px; line-height: 1.65; color: #718096; font-weight: 500; }
+
+/* SOCIAL PROOF */
+.social { padding: 60px 48px; background: #EBF0FF; }
+.social-inner { max-width: 800px; margin: 0 auto; text-align: center; }
+.social-headline { font-family: 'Fraunces', serif; font-size: 28px; color: #1A202C; margin-bottom: 12px; }
+.social-sub { font-size: 16px; color: #718096; font-weight: 500; margin-bottom: 36px; line-height: 1.6; }
+.social-stats { display: flex; gap: 32px; justify-content: center; }
+.social-stat { flex: 1; max-width: 220px; }
+.social-stat .num { font-family: 'Fraunces', serif; font-size: 36px; font-weight: 700; color: #4A7AE5; }
+.social-stat .label { font-size: 14px; color: #718096; font-weight: 500; margin-top: 4px; }
+
+/* BOTTOM CTA */
+.cta-section { padding: 80px 48px; background: #4A7AE5; text-align: center; }
+.cta-section h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #fff; margin-bottom: 12px; }
+.cta-section p { font-size: 16px; color: rgba(255,255,255,0.8); margin-bottom: 32px; font-weight: 500; }
+.cta-form-wrap { display: flex; gap: 10px; max-width: 420px; margin: 0 auto; }
+.cta-input {
+    flex: 1;
+    height: 48px;
+    padding: 0 16px;
+    font-size: 16px;
+    font-family: inherit;
+    color: #2D3748;
+    background: #fff;
+    border: none;
+    border-radius: 10px;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+}
+.cta-input::placeholder { color: #A0AEC0; }
+.cta-submit {
+    height: 48px;
+    padding: 0 22px;
+    background: #1A202C;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    font-family: inherit;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s;
+    -webkit-appearance: none;
+    appearance: none;
+    flex-shrink: 0;
+}
+.cta-submit:hover { background: #2D3748; }
+.cta-submit:disabled { background: #718096; cursor: default; }
+.cta-fine { font-size: 13px; color: rgba(255,255,255,0.6); margin-top: 12px; }
+.cta-msg { display: none; font-size: 14px; font-weight: 600; margin-top: 10px; padding: 12px 16px; border-radius: 8px; max-width: 420px; margin-left: auto; margin-right: auto; }
+.cta-msg.success { display: block; background: rgba(255,255,255,0.15); color: #fff; }
+.cta-msg.error   { display: block; background: rgba(255,255,255,0.15); color: #FED7D7; }
+
+/* FOOTER */
+footer { padding: 32px 48px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
+footer .brand { font-size: 20px; font-weight: 800; text-decoration: none; display: flex; align-items: center; gap: 6px; }
+footer .brand img { height: 24px; }
+footer .brand .d { color: #4A7AE5; }
+footer .brand .n { color: #E8726A; }
+footer .links { font-size: 13px; color: #A0AEC0; }
+footer .links a { color: #A0AEC0; text-decoration: none; margin-left: 16px; }
+footer .links a:hover { color: #4A7AE5; }
+
+/* MOBILE */
+@media (max-width: 768px) {
+    nav { padding: 14px 20px; }
+
+    .hero { flex-direction: column; padding: 40px 20px 48px; gap: 36px; }
+    .hero h1 { font-size: 36px; }
+    .hero p { font-size: 16px; margin-bottom: 24px; }
+    .waitlist-form-wrap { flex-direction: column; max-width: 100%; }
+    .waitlist-input { width: 100%; }
+    .waitlist-submit { width: 100%; }
+
+    .hero-digest { max-width: 100%; width: 100%; }
+    .digest-frame { padding: 12px; }
+    .mobile-hide { display: none; }
+    .digest-mobile-fade { display: block; text-align: center; padding: 12px 18px 16px; font-size: 12px; font-weight: 600; color: #4A7AE5; }
+
+    .section { padding: 48px 20px; }
+    .section h2 { font-size: 28px; margin-bottom: 32px; }
+    .cards { flex-direction: column; gap: 8px; }
+    .card { padding: 24px 16px; }
+
+    .social { padding: 48px 20px; }
+    .social-headline { font-size: 22px; }
+    .social-stats { flex-direction: column; align-items: center; gap: 20px; }
+
+    .cta-section { padding: 48px 20px; }
+    .cta-section h2 { font-size: 28px; }
+    .cta-form-wrap { flex-direction: column; }
+    .cta-input { width: 100%; }
+    .cta-submit { width: 100%; }
+
+    footer { padding: 24px 20px; flex-direction: column; text-align: center; }
+    footer .links { margin-top: 8px; }
+    footer .links a { margin: 0 8px; }
 }
 </style>
 </head>
@@ -142,71 +223,185 @@ h1 .line2 { color: #4A7AE5; font-style: italic; font-weight: 400; display: block
         <img src="/static/logo-new.svg" alt="DailyNest">
         <span><span class="d">Daily</span><span class="n">Nest</span></span>
     </a>
-    <a href="#signup" class="nav-cta">Join the Waitlist</a>
+    <a href="#hero-form" class="nav-cta">Join the Waitlist</a>
 </nav>
 
-<main>
-    <h1>
-        <span class="line1">Every kid email.</span>
-        <span class="line2">One daily briefing.</span>
-    </h1>
-    <p class="subtext">School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one daily briefing.</p>
+<!-- HERO -->
+<section class="hero">
+    <div class="hero-text">
+        <div class="hero-eyebrow">Drowning in school emails?</div>
+        <h1>
+            <span class="line1">Every kid email.</span>
+            <span class="line2">One daily briefing.</span>
+        </h1>
+        <p>School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one organized daily briefing — sorted by child, sorted by urgency.</p>
+        <form class="waitlist-form-wrap" id="hero-form" novalidate>
+            <input type="hidden" name="source" value="join_page_hero">
+            <input type="email" name="email" class="waitlist-input" placeholder="your@email.com" autocomplete="email" inputmode="email" required>
+            <button type="submit" class="waitlist-submit">Join the Waitlist</button>
+        </form>
+        <div class="msg" id="hero-msg"></div>
+        <p class="hero-fine">We're onboarding new parents in small batches to keep things personal.</p>
+    </div>
+    <div class="hero-digest">
+        <div class="digest-frame">
+            <div class="digest-inner">
+                <div class="digest-bar"></div>
+                <div class="digest-header">
+                    <div class="digest-brand">
+                        <img src="/static/logo-new.svg" alt="">
+                        <span class="d">Daily</span><span class="n">Nest</span>
+                    </div>
+                </div>
+                <div class="digest-summary">
+                    <div class="digest-date">Sunday, April 6th</div>
+                    <div class="digest-text">Hi Sarah! Busy week ahead with Ethan's dental appointment Monday and Lily's school balance due Tuesday. Don't forget the nut-free snack for Wednesday.</div>
+                </div>
+                <div class="digest-child"><span class="dot blue"></span> Ethan</div>
+                <div class="digest-section-title todo">TO DO</div>
+                <div class="digest-item">📝 Review insurance pre-treatment estimate</div>
+                <div class="digest-section-title events">UPCOMING EVENTS</div>
+                <div class="digest-item">📅 Dental treatment with Dr. Patel <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Monday, April 7 · 11:45 AM</span></div>
+                <div class="digest-item">📅 Spring Pictures Day <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Wednesday, April 9</span></div>
+                <div class="digest-child mobile-hide"><span class="dot orange"></span> Lily</div>
+                <div class="digest-section-title urgent mobile-hide">URGENT</div>
+                <div class="digest-item mobile-hide">⚡ School account balance due <span class="meta">Tue, Apr 8</span></div>
+                <div class="digest-section-title todo mobile-hide">TO DO</div>
+                <div class="digest-item mobile-hide">🎒 Bring nut-free snack for class party</div>
+                <div class="digest-section-title events mobile-hide">UPCOMING EVENTS</div>
+                <div class="digest-item mobile-hide">📅 Maya's birthday party <span class="cal">+ Calendar</span></div>
+                <div class="digest-item mobile-hide"><span class="meta">Saturday, April 12 · 2 PM</span></div>
+                <div class="digest-mobile-fade">+ Lily's section, calendar buttons &amp; more</div>
+                <div class="digest-footer mobile-hide">
+                    <div class="digest-footer-text">You're on top of it. Enjoy your evening. 💛</div>
+                    <div class="digest-footer-brand"><span class="d">Daily</span><span class="n">Nest</span> <span>· Your daily parent briefing</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
 
-    <form id="waitlist-form" action="/waitlist" method="POST" novalidate>
-        <input type="hidden" name="source" value="join_page">
-        <input
-            type="email"
-            name="email"
-            class="email-input"
-            placeholder="your@email.com"
-            autocomplete="email"
-            inputmode="email"
-            required
-        >
-        <button type="submit" class="submit-btn">Join the Waitlist</button>
+<!-- HOW IT WORKS -->
+<section class="section">
+    <div class="section-label">How it works</div>
+    <h2>Three steps. Ninety seconds a day.</h2>
+    <div class="cards">
+        <div class="card">
+            <span class="card-icon">📧</span>
+            <h3>Connect Gmail</h3>
+            <p>One click. We only scan school and activity emails. Everything personal stays private.</p>
+        </div>
+        <div class="card">
+            <span class="card-icon">✨</span>
+            <h3>AI does the work</h3>
+            <p>Deadlines, schedule changes, forms, things to buy. Organized by child, sorted by urgency.</p>
+        </div>
+        <div class="card">
+            <span class="card-icon">☕</span>
+            <h3>Read with your coffee</h3>
+            <p>One email, every morning at the time you choose. Events, to-dos, calendar buttons. Done.</p>
+        </div>
+    </div>
+</section>
+
+<!-- SOCIAL PROOF -->
+<section class="social">
+    <div class="social-inner">
+        <div class="social-headline">Built by a parent, for parents.</div>
+        <div class="social-sub">DailyNest was born from a missed permission slip and the realization that no parent should have to dig through 47 school emails to find picture day. We built the tool we wished existed.</div>
+        <div class="social-stats">
+            <div class="social-stat">
+                <div class="num">5 min</div>
+                <div class="label">to set up</div>
+            </div>
+            <div class="social-stat">
+                <div class="num">90 sec</div>
+                <div class="label">to read your daily briefing</div>
+            </div>
+            <div class="social-stat">
+                <div class="num">0</div>
+                <div class="label">missed permission slips</div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- BOTTOM CTA -->
+<section class="cta-section">
+    <h2>Your mornings are about to get easier.</h2>
+    <p>Join the waitlist and we'll reach out as soon as a spot opens up.</p>
+    <form class="cta-form-wrap" id="cta-form" novalidate>
+        <input type="hidden" name="source" value="join_page_bottom">
+        <input type="email" name="email" class="cta-input" placeholder="your@email.com" autocomplete="email" inputmode="email" required>
+        <button type="submit" class="cta-submit">Join Now</button>
     </form>
-    <div class="msg" id="msg"></div>
-    <p class="fine-print">We're onboarding new parents in small batches to keep things personal.</p>
-</main>
+    <div class="cta-msg" id="cta-msg"></div>
+    <p class="cta-fine">We're onboarding new parents in small batches to keep things personal.</p>
+</section>
+
+<!-- FOOTER -->
+<footer>
+    <a href="https://dailynest.io" class="brand">
+        <img src="/static/logo-new.svg" alt="DailyNest">
+        <span><span class="d">Daily</span><span class="n">Nest</span></span>
+    </a>
+    <div class="links">
+        <a href="https://dailynest.io/about">About</a>
+        <a href="https://dailynest.io/faq">FAQ</a>
+        <a href="https://dailynest.io/blog">Blog</a>
+        <a href="https://dailynest.io/privacy">Privacy</a>
+        <a href="https://dailynest.io/terms">Terms</a>
+        <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
+    </div>
+</footer>
 
 <script>
-document.getElementById('waitlist-form').addEventListener('submit', async function(e) {
-    e.preventDefault();
-    const email = this.querySelector('input[type="email"]').value.trim();
-    const btn = this.querySelector('button');
-    const msg = document.getElementById('msg');
+function setupForm(formId, msgId, source) {
+    document.getElementById(formId).addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const input = this.querySelector('input[type="email"]');
+        const btn = this.querySelector('button');
+        const msg = document.getElementById(msgId);
+        const email = input.value.trim();
 
-    if (!email || !email.includes('@')) {
-        msg.className = 'msg error';
-        msg.textContent = 'Please enter a valid email address.';
-        return;
-    }
-
-    btn.disabled = true;
-    btn.textContent = 'Joining…';
-    msg.className = 'msg';
-
-    try {
-        const res = await fetch('https://dailynest.io/waitlist', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-            body: JSON.stringify({ email, source: 'join_page' })
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) {
-            this.style.display = 'none';
-            msg.className = 'msg success';
-            msg.textContent = "You're on the list! We'll email you as soon as DailyNest is ready.";
-        } else {
-            throw new Error(data.error || 'Something went wrong');
+        if (!email || !email.includes('@')) {
+            msg.className = 'msg error' in msg.className ? msg.className : (formId === 'hero-form' ? 'msg error' : 'cta-msg error');
+            msg.className = formId === 'hero-form' ? 'msg error' : 'cta-msg error';
+            msg.textContent = 'Please enter a valid email address.';
+            return;
         }
-    } catch (err) {
-        msg.className = 'msg error';
-        msg.textContent = err.message || 'Something went wrong. Please try again.';
-        btn.disabled = false;
-        btn.textContent = 'Join the Waitlist';
-    }
-});
+
+        btn.disabled = true;
+        btn.textContent = 'Joining…';
+        msg.className = formId === 'hero-form' ? 'msg' : 'cta-msg';
+
+        try {
+            const res = await fetch('https://dailynest.io/waitlist', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ email, source })
+            });
+            const data = await res.json();
+            if (res.ok && data.ok) {
+                this.style.display = 'none';
+                msg.className = formId === 'hero-form' ? 'msg success' : 'cta-msg success';
+                msg.textContent = "You're on the list! We'll email you as soon as a spot opens up.";
+            } else {
+                throw new Error(data.error || 'Something went wrong');
+            }
+        } catch(err) {
+            msg.className = formId === 'hero-form' ? 'msg error' : 'cta-msg error';
+            msg.textContent = err.message || 'Something went wrong. Please try again.';
+            btn.disabled = false;
+            btn.textContent = formId === 'hero-form' ? 'Join the Waitlist' : 'Join Now';
+        }
+    });
+}
+
+setupForm('hero-form', 'hero-msg', 'join_page_hero');
+setupForm('cta-form', 'cta-msg', 'join_page_bottom');
 </script>
 
 </body>
