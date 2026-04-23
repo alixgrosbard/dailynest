@@ -16,609 +16,548 @@
 {% block container_class %}landing-container{% endblock %}
 
 {% block full_width %}
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;0,700;1,400;1,700&family=Nunito:wght@400;500;600;700;800&display=swap">
-
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-    :root {
-        --hp-blue: #4A7AE5;
-        --hp-blue-deep: #3565C7;
-        --hp-coral: #E8726A;
-        --hp-coral-2: #d95f57;
-        --hp-coral-light: #FFF0EF;
-        --hp-cream: #FDF8F3;
-        --hp-white: #FFFFFF;
-        --hp-border: #EDF2F7;
-        --hp-border-warm: #EBE4DB;
-        --hp-text: #2B2B35;
-        --hp-text-dim: #6B6B7B;
-        --hp-text-mute: #9AA0B0;
-        --hp-ink: #1A202C;
-        --hp-serif: "Fraunces", Georgia, serif;
-        --hp-sans: "Nunito", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-    }
-
-    body { background: var(--hp-cream); font-family: var(--hp-sans); color: var(--hp-text); margin: 0; padding: 0; }
-    .landing-container { display: none; }
-
-    .hp-wrap { font-family: var(--hp-sans); background: var(--hp-cream); color: var(--hp-text); width: 100%; overflow-x: hidden; }
-
-    /* Logo / wordmark */
-    .hp-lockup { display: inline-flex; align-items: center; gap: 8px; line-height: 1; text-decoration: none; }
-    .hp-lockup .hp-wordmark { font-family: var(--hp-sans); font-weight: 800; letter-spacing: -0.8px; color: var(--hp-blue); }
-    .hp-lockup .hp-wordmark .coral { color: var(--hp-coral); }
-    .hp-lockup.on-dark .hp-wordmark { color: #fff; }
-    .hp-lockup.on-dark .hp-wordmark .coral { color: #ffd4cf; }
+    body { font-family: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif; color: #2D3748; background: #FAFBFF; }
+    .landing-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+    .landing-container .alert { margin-top: 16px; }
 
     /* Nav */
-    .hp-nav {
-        display: flex; justify-content: space-between; align-items: center;
-        padding: 20px 56px; background: var(--hp-cream);
+    .landing-nav {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 18px 48px;
+        background: #fff;
+        border-bottom: 1px solid #EDF2F7;
     }
-    .hp-nav-links {
-        display: flex; align-items: center; gap: 28px;
-        font-size: 14px; font-weight: 600; color: var(--hp-text);
+    .landing-nav .nav-logo {
+        font-size: 26px;
+        font-weight: 800;
+        letter-spacing: -1px;
+        text-decoration: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
     }
-    .hp-nav-links a { color: var(--hp-text); text-decoration: none; }
-    .hp-nav-links a:hover { color: var(--hp-ink); }
-    .hp-nav-cta {
-        color: #fff !important; background: var(--hp-blue);
-        padding: 11px 22px; border-radius: 100px;
-        font-weight: 700; font-size: 14px; text-decoration: none;
+    .landing-nav .nav-logo .d { color: #4A7AE5; }
+    .landing-nav .nav-logo .n { color: #E8726A; }
+    .landing-nav .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+    }
+    .landing-nav .nav-links a {
+        font-size: 14px;
+        font-weight: 600;
+        color: #718096;
+        text-decoration: none;
+    }
+    .landing-nav .nav-links a:hover { color: #4A7AE5; }
+    .landing-nav .nav-cta {
+        font-size: 14px;
+        font-weight: 700;
+        color: #fff !important;
+        background: #4A7AE5;
+        padding: 10px 24px;
+        border-radius: 10px;
+        text-decoration: none;
         transition: background 0.15s;
     }
-    .hp-nav-cta:hover { background: var(--hp-blue-deep); }
+    .landing-nav .nav-cta:hover { background: #3B6BD4; }
 
-    /* Hero */
-    .hp-hero {
-        padding: 72px 56px 88px; max-width: 1180px; margin: 0 auto;
-        display: grid; grid-template-columns: 1.05fr 1fr; gap: 72px; align-items: center;
+    /* HERO */
+    .hero {
+        padding: 56px 48px;
+        max-width: 1100px;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 64px;
     }
-    .hp-hero h1 {
-        font-family: var(--hp-serif); font-size: 68px; font-weight: 700;
-        line-height: 1.04; letter-spacing: -2px; color: var(--hp-ink);
-        margin: 0; text-wrap: balance;
+    .hero-text { flex: 1; }
+    .hero-eyebrow {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        color: #E8726A;
+        margin-bottom: 16px;
     }
-    .hp-hero h1 .coral { color: var(--hp-coral); }
-    .hp-hero h1 .blue-italic { font-style: italic; font-weight: 400; color: var(--hp-blue); }
-    .hp-hero p.lede {
-        font-size: 19px; line-height: 1.55; color: var(--hp-text-dim);
-        margin: 24px 0 36px; font-weight: 500; max-width: 480px;
+    .hero h1 {
+        font-family: 'Fraunces', serif;
+        font-size: 48px;
+        font-weight: 700;
+        line-height: 1.15;
+        color: #4A7AE5;
+        margin-bottom: 20px;
     }
-    .hp-hero .hp-batch-note {
-        font-size: 13px; color: var(--hp-text-mute); font-weight: 500;
-        margin-top: 12px; max-width: 460px; line-height: 1.5;
+    .hero h1 em { font-style: normal; font-weight: 700; color: #4A7AE5; }
+    .hero p {
+        font-size: 18px;
+        line-height: 1.7;
+        color: #718096;
+        margin-bottom: 32px;
+        font-weight: 500;
     }
-    .hp-hero .hp-trust {
-        display: flex; align-items: center; gap: 8px; margin-top: 28px;
-        padding-top: 22px; border-top: 1px solid var(--hp-border-warm); max-width: 460px;
+    .hero-cta {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: #fff;
+        background: #4A7AE5;
+        padding: 16px 36px;
+        border-radius: 10px;
+        text-decoration: none;
+        box-shadow: 0 4px 14px rgba(74,122,229,0.25);
+        transition: transform 0.15s, box-shadow 0.15s;
     }
-    .hp-hero .hp-trust span { font-size: 13px; color: var(--hp-text-mute); font-weight: 500; }
+    .hero-cta:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(74,122,229,0.3); }
 
-    /* Waitlist form */
-    .hp-form {
-        display: flex; gap: 10px; max-width: 480px; flex-wrap: wrap;
-        align-items: stretch; margin: 0;
-    }
-    .hp-form.dark { margin: 0 auto; }
-    .hp-form input[type="email"] {
-        flex: 1 1 220px; min-width: 200px;
-        padding: 15px 18px; font-size: 15px;
-        font-family: var(--hp-sans); font-weight: 500;
-        border-radius: 12px; border: 1px solid var(--hp-border-warm);
-        background: #fff; color: var(--hp-ink); outline: none;
-    }
-    .hp-form.compact input[type="email"] { padding: 13px 16px; }
-    .hp-form.dark input[type="email"] {
-        border: 1px solid rgba(255,255,255,0.35);
-        background: rgba(255,255,255,0.15); color: #fff;
-    }
-    .hp-form.dark input[type="email"]::placeholder { color: rgba(255,255,255,0.8); }
-    .hp-form button, .hp-form .hp-submit {
-        padding: 15px 26px; font-size: 15px; font-weight: 700;
-        font-family: var(--hp-sans); border-radius: 12px; border: none;
-        cursor: pointer; color: #fff; background: var(--hp-blue);
-        box-shadow: 0 6px 20px rgba(74,122,229,0.28);
-        white-space: nowrap; text-decoration: none;
-        display: inline-flex; align-items: center; justify-content: center;
-    }
-    .hp-form.compact button { padding: 13px 22px; }
-    .hp-form.dark button {
-        color: var(--hp-blue); background: #fff;
-        box-shadow: 0 6px 20px rgba(0,0,0,0.15);
-    }
-    .hp-form button:hover { filter: brightness(1.05); }
+    /* Trust line under CTA */
+    .hero-trust { display: flex; align-items: center; gap: 6px; margin-top: 16px; }
+    .hero-trust svg { flex-shrink: 0; }
+    .hero-trust p { font-size: 13px; color: #A0AEC0; font-weight: 500; }
 
-    /* Phone mock */
-    .hp-phone-wrap { display: flex; justify-content: center; }
-    .hp-phone {
-        width: 280px; background: #111; border-radius: 36px; padding: 7px;
-        box-shadow: 0 30px 60px -20px rgba(42,32,20,0.35), 0 8px 24px rgba(42,32,20,0.12);
-    }
-    .hp-screen {
-        border-radius: 30px; overflow: hidden; background: #F2F2F7;
-        height: 560px; display: flex; flex-direction: column; position: relative;
-    }
-    .hp-statusbar {
-        display: flex; justify-content: space-between; align-items: center;
-        padding: 10px 20px 4px; font-size: 11px; font-weight: 700; color: var(--hp-ink);
-    }
-    .hp-notch { width: 60px; height: 16px; background: #111; border-radius: 10px; margin-top: -3px; }
-    .hp-mailhead { background: #fff; border-bottom: 1px solid #E5E5EA; padding: 7px 12px; }
-    .hp-mailhead-row {
-        display: flex; justify-content: space-between; align-items: center;
-        font-size: 12px; color: var(--hp-blue);
-    }
-    .hp-mailhead-date { font-size: 10px; color: var(--hp-text-dim); font-weight: 600; }
-    .hp-mailbody { flex: 1; overflow: hidden; background: #fff; }
-    .hp-mailbody .hp-bluebar { height: 3px; background: var(--hp-blue); }
-    .hp-mail-logo { padding: 10px 12px 6px; }
-    .hp-card-intro {
-        margin: 0 10px 8px; border-top: 3px solid var(--hp-coral); border-radius: 8px;
-        padding: 10px 12px; background: #fff; border: 1px solid var(--hp-border);
-    }
-    .hp-card-intro .date { font-size: 11px; font-weight: 700; color: var(--hp-coral); margin-bottom: 4px; }
-    .hp-card-intro .body { font-size: 9.5px; line-height: 1.45; color: #3A3A3C; }
-    .hp-section-label { padding: 2px 14px 4px; font-size: 10px; font-weight: 800; color: var(--hp-ink); }
-    .hp-card-list {
-        margin: 0 10px 6px; background: #fff; border: 1px solid var(--hp-border);
-        border-radius: 8px; overflow: hidden;
-    }
-    .hp-card-list.todos { margin-bottom: 0; }
-    .hp-card-row {
-        padding: 7px 10px; display: flex; justify-content: space-between;
-        align-items: center; border-top: 1px solid var(--hp-border);
-    }
-    .hp-card-row:first-child { border-top: none; }
-    .hp-card-row .meta { flex: 1; min-width: 0; }
-    .hp-pill {
-        font-size: 7px; font-weight: 700; letter-spacing: 0.4px;
-        padding: 1px 5px; border-radius: 3px; display: inline-block; margin-bottom: 2px;
-    }
-    .hp-pill.medical { color: #C0392B; background: #FDECEA; }
-    .hp-pill.school  { color: #2471A3; background: #EBF5FB; }
-    .hp-pill.social  { color: #8E44AD; background: #F4ECF7; }
-    .hp-row-title { font-size: 10px; font-weight: 600; color: var(--hp-ink); line-height: 1.2; }
-    .hp-row-sub   { font-size: 9px; color: var(--hp-text-mute); }
-    .hp-addcal {
-        font-size: 8px; font-weight: 700; color: var(--hp-coral);
-        background: var(--hp-coral-light); padding: 3px 6px; border-radius: 4px;
-        white-space: nowrap; margin-left: 6px;
-    }
-    .hp-todo-row {
-        padding: 7px 10px; display: flex; gap: 8px; align-items: flex-start;
-        border-top: 1px solid var(--hp-border);
-    }
-    .hp-todo-row:first-child { border-top: none; }
-    .hp-checkbox { width: 11px; height: 11px; border-radius: 3px; border: 1.5px solid #D1D1D6; margin-top: 1px; flex-shrink: 0; }
-    .hp-fade {
-        position: absolute; left: 0; right: 0; bottom: 0; height: 60px;
-        background: linear-gradient(to bottom, rgba(255,255,255,0), #fff);
-        pointer-events: none;
-    }
+    /* Digest preview */
+    .hero-digest { flex: 1; max-width: 380px; min-width: 0; }
+    .digest-frame { background: #F2F2F7; border-radius: 18px; padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+    .digest-inner { background: #fff; border-radius: 12px; overflow: hidden; }
+    .digest-bar { height: 4px; background: #4A7AE5; }
+    .digest-header { padding: 16px 18px 12px; }
+    .digest-brand { font-size: 18px; font-weight: 800; }
+    .digest-brand .d { color: #4A7AE5; }
+    .digest-brand .n { color: #E8726A; }
+    .digest-summary { margin: 0 14px 12px; background: #fff; border-top: 3px solid #EDF2F7; border-radius: 10px; padding: 14px 16px; }
+    .digest-date { font-size: 13px; font-weight: 700; color: #4A7AE5; margin-bottom: 6px; }
+    .digest-text { font-size: 12px; line-height: 1.5; color: #4A5568; }
+    .digest-section-title { font-size: 10px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; padding: 8px 18px 4px; }
+    .digest-section-title.urgent { color: #E8726A; }
+    .digest-section-title.todo { color: #F5A623; }
+    .digest-section-title.events { color: #4A7AE5; }
+    .digest-child { padding: 4px 18px 2px; font-size: 12px; font-weight: 700; }
+    .digest-child .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+    .digest-child .dot.blue { background: #4A7AE5; }
+    .digest-child .dot.orange { background: #F5A623; }
+    .digest-item { padding: 6px 18px; font-size: 11px; color: #4A5568; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F7FAFC; }
+    .digest-item:last-child { border: none; }
+    .digest-item .cal { font-size: 10px; font-weight: 700; color: #E8726A; background: #FFF0EF; padding: 3px 8px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+    .digest-item .meta { font-size: 10px; color: #A0AEC0; }
+    .digest-footer { padding: 12px 18px; border-top: 1px solid #EDF2F7; }
+    .digest-footer-text { font-size: 11px; color: #A0AEC0; }
+    .digest-footer-brand { font-size: 10px; margin-top: 4px; }
+    .digest-footer-brand .d { color: #4A7AE5; font-weight: 700; }
+    .digest-footer-brand .n { color: #E8726A; font-weight: 700; }
+    .digest-footer-brand span { color: #CBD5E0; }
 
-    /* Sections */
-    .hp-section-cta-label {
-        font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase;
-        color: var(--hp-coral); margin-bottom: 14px; font-family: var(--hp-sans);
-    }
-    .hp-how {
-        padding: 96px 56px; background: #fff;
-        border-top: 1px solid var(--hp-border-warm); border-bottom: 1px solid var(--hp-border-warm);
-    }
-    .hp-how-inner { max-width: 1080px; margin: 0 auto; }
-    .hp-how-head { text-align: center; margin-bottom: 56px; }
-    .hp-how-head h2 {
-        font-family: var(--hp-serif); font-size: 42px; color: var(--hp-ink);
-        margin: 0; letter-spacing: -0.8px; font-weight: 700;
-    }
-    .hp-how-head h2 em { font-style: italic; font-weight: 400; }
-    .hp-how-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; }
-    .hp-how-col { padding: 32px; }
-    .hp-how-col + .hp-how-col { border-left: 1px solid var(--hp-border-warm); }
-    .hp-how-num {
-        font-family: var(--hp-serif); font-size: 44px; font-weight: 400; font-style: italic;
-        color: var(--hp-coral); line-height: 1; margin-bottom: 18px;
-    }
-    .hp-how-col h3 {
-        font-family: var(--hp-serif); font-size: 22px; font-weight: 700;
-        color: var(--hp-ink); margin: 0 0 10px 0; letter-spacing: -0.3px;
-    }
-    .hp-how-col p { font-size: 15px; line-height: 1.6; color: var(--hp-text-dim); margin: 0; font-weight: 500; }
+    /* Mobile: cropped digest */
+    .digest-mobile-fade { display: none; }
 
-    .hp-faq { padding: 96px 56px; background: #fff; border-top: 1px solid var(--hp-border-warm); }
-    .hp-faq-inner { max-width: 760px; margin: 0 auto; }
-    .hp-faq-head { text-align: center; margin-bottom: 48px; }
-    .hp-faq-head h2 {
-        font-family: var(--hp-serif); font-size: 36px; color: var(--hp-ink);
-        margin: 0; letter-spacing: -0.6px; font-weight: 700;
-    }
-    .hp-faq-head h2 em { font-style: italic; font-weight: 400; }
-    .hp-faq-item {
-        padding: 24px 4px; border-bottom: 1px solid var(--hp-border-warm);
-        display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: start;
-    }
-    .hp-faq-item:first-child { border-top: 1px solid var(--hp-border-warm); }
-    .hp-faq-q {
-        font-family: var(--hp-serif); font-size: 20px; font-weight: 700;
-        color: var(--hp-ink); margin-bottom: 8px; letter-spacing: -0.2px;
-    }
-    .hp-faq-a { font-size: 15px; line-height: 1.6; color: var(--hp-text-dim); font-weight: 500; }
-    .hp-faq-plus { font-family: var(--hp-serif); font-size: 22px; color: var(--hp-coral); font-style: italic; line-height: 1.2; }
-    .hp-faq-more { text-align: center; margin-top: 32px; }
-    .hp-faq-more a {
-        font-size: 14px; color: var(--hp-blue); font-weight: 600;
-        border-bottom: 1px solid var(--hp-blue); padding-bottom: 2px; text-decoration: none;
-    }
+    /* How it works */
+    .hiw-section { padding: 80px 48px; max-width: 960px; margin: 0 auto; }
+    .section-label { font-size: 12px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; color: #E8726A; text-align: center; margin-bottom: 12px; }
+    .hiw-section h2 { font-family: 'Fraunces', serif; font-size: 38px; text-align: center; margin-bottom: 48px; color: #1A202C; }
+    .hiw-cards { display: flex; gap: 20px; }
+    .hiw-card { flex: 1; text-align: center; padding: 32px 24px; }
+    .hiw-card-icon { font-size: 36px; margin-bottom: 14px; display: block; }
+    .hiw-card h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; color: #2D3748; }
+    .hiw-card p { font-size: 14px; line-height: 1.65; color: #718096; font-weight: 500; }
 
-    .hp-pre { padding: 96px 56px; background: var(--hp-cream); text-align: center; }
-    .hp-pre h2 {
-        font-family: var(--hp-serif); font-size: 42px; color: var(--hp-ink);
-        margin: 0 0 12px; letter-spacing: -0.8px; font-weight: 700;
-    }
-    .hp-pre h2 em { font-style: italic; font-weight: 400; }
-    .hp-pre > p {
-        font-size: 16px; color: var(--hp-text-dim); margin: 0 auto 48px;
-        max-width: 460px; line-height: 1.6; font-weight: 500;
-    }
-    .hp-card {
-        max-width: 460px; margin: 0 auto; background: #fff;
-        border: 1px solid var(--hp-border-warm); border-radius: 22px;
-        padding: 40px; text-align: left;
-        box-shadow: 0 24px 60px rgba(42,32,20,0.08);
-    }
-    .hp-card-head {
-        display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;
-    }
-    .hp-card-brand {
-        font-size: 12px; font-weight: 800; color: var(--hp-blue);
-        letter-spacing: 1.6px; text-transform: uppercase;
-    }
-    .hp-card-badge {
-        font-size: 11px; font-weight: 700; color: var(--hp-coral);
-        background: var(--hp-coral-light); padding: 4px 10px; border-radius: 100px;
-    }
-    .hp-card-title {
-        font-family: var(--hp-serif); font-size: 26px; font-weight: 700;
-        color: var(--hp-ink); line-height: 1.25; letter-spacing: -0.4px; margin-bottom: 10px;
-    }
-    .hp-card-title em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
-    .hp-card-rule { height: 1px; background: var(--hp-border-warm); margin: 24px 0; }
-    .hp-card-list-feats {
-        list-style: none; padding: 0; margin: 0 0 28px;
-        font-size: 15px; color: var(--hp-text); font-weight: 500;
-    }
-    .hp-card-list-feats li {
-        padding-left: 26px; position: relative; line-height: 1.5; margin-bottom: 12px;
-    }
-    .hp-card-list-feats li::before {
-        content: "✓"; position: absolute; left: 0; color: var(--hp-coral); font-weight: 800;
-    }
+    /* Social proof — metric-based */
+    .social { padding: 60px 48px; background: #EBF0FF; }
+    .social-inner { max-width: 800px; margin: 0 auto; text-align: center; }
+    .social-headline { font-family: 'Fraunces', serif; font-size: 28px; color: #1A202C; margin-bottom: 12px; }
+    .social-sub { font-size: 16px; color: #718096; font-weight: 500; margin-bottom: 36px; line-height: 1.6; }
+    .social-stats { display: flex; gap: 32px; justify-content: center; }
+    .social-stat { flex: 1; max-width: 220px; }
+    .social-stat .num { font-family: 'Fraunces', serif; font-size: 36px; font-weight: 700; color: #4A7AE5; }
+    .social-stat .label { font-size: 14px; color: #718096; font-weight: 500; margin-top: 4px; }
 
-    .hp-bottom {
-        padding: 96px 56px; text-align: center; color: #fff;
-        background: linear-gradient(160deg, var(--hp-coral) 0%, var(--hp-coral-2) 100%);
+    /* Coming Soon */
+    .coming-soon {
+        padding: 80px 48px;
+        max-width: 720px;
+        margin: 0 auto;
+        text-align: center;
     }
-    .hp-bottom h2 {
-        font-family: var(--hp-serif); font-size: 46px; color: #fff;
-        margin: 0 0 14px; letter-spacing: -1px; line-height: 1.1; font-weight: 700;
+    .coming-soon-inner {
+        background: #fff;
+        border: 2px dashed #D6E0F5;
+        border-radius: 18px;
+        padding: 48px 40px;
     }
-    .hp-bottom h2 em { font-style: italic; font-weight: 400; }
-    .hp-bottom > p {
-        font-size: 17px; color: rgba(255,255,255,0.88); font-weight: 500;
-        max-width: 520px; margin: 0 auto 32px;
+    .coming-soon-badge {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        color: #E8726A;
+        background: #FFF0EF;
+        padding: 6px 16px;
+        border-radius: 100px;
+        margin-bottom: 20px;
     }
-    .hp-bottom-note { font-size: 13px; color: rgba(255,255,255,0.78); margin-top: 20px; font-weight: 500; }
+    .coming-soon h2 {
+        font-family: 'Fraunces', serif;
+        font-size: 30px;
+        color: #1A202C;
+        margin-bottom: 14px;
+    }
+    .coming-soon p {
+        font-size: 16px;
+        line-height: 1.7;
+        color: #718096;
+        font-weight: 500;
+        max-width: 520px;
+        margin: 0 auto 28px;
+    }
+    .coming-soon-cta {
+        display: inline-block;
+        font-size: 14px;
+        font-weight: 700;
+        color: #4A7AE5;
+        border: 2px solid #D6E0F5;
+        padding: 12px 28px;
+        border-radius: 10px;
+        text-decoration: none;
+        transition: background 0.15s;
+    }
+    .coming-soon-cta:hover { background: #F0F5FF; }
 
-    .hp-footer {
-        padding: 28px 56px 32px; display: flex; justify-content: space-between;
-        align-items: center; background: var(--hp-cream);
-        border-top: 1px solid var(--hp-border-warm); color: var(--hp-text-mute);
-        flex-wrap: wrap; gap: 16px;
-    }
-    .hp-footer-links { font-size: 13px; font-weight: 500; }
-    .hp-footer-links a { color: var(--hp-text-mute); text-decoration: none; }
-    .hp-footer-links a:hover { color: var(--hp-text-dim); }
+    /* Pricing */
+    .pricing-section { padding: 80px 48px; text-align: center; }
+    .pricing-section h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #1A202C; margin-bottom: 32px; }
+    .price-cards { display: flex; justify-content: center; gap: 20px; max-width: 700px; margin: 0 auto; }
+    .price-card { flex: 0 1 400px; background: #fff; border: 1px solid #EDF2F7; border-radius: 20px; padding: 40px; text-align: left; box-shadow: 0 16px 48px rgba(74, 122, 229, 0.1); }
+    .price-card.featured { border: 2px solid #4A7AE5; position: relative; }
+    .price-card .badge { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: #4A7AE5; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; padding: 4px 14px; border-radius: 100px; white-space: nowrap; }
+    .price-card .plan-name { font-size: 12px; font-weight: 800; color: #4A7AE5; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: 14px; }
+    .price-card .amount { font-family: 'Fraunces', serif; font-size: 56px; font-weight: 700; color: #1A202C; line-height: 1; }
+    .price-card .amount span { font-size: 18px; color: #A0AEC0; font-family: 'Nunito', sans-serif; font-weight: 500; margin-left: 2px; }
+    .price-card .period { font-size: 14px; color: #718096; margin-top: 10px; margin-bottom: 28px; font-weight: 500; }
+    .price-card .divider { height: 1px; background: #EDF2F7; margin-bottom: 24px; }
+    .price-card .features { list-style: none; padding: 0; margin: 0 0 32px 0; font-size: 15px; color: #2D3748; font-weight: 500; }
+    .price-card .features li { padding-left: 28px; position: relative; line-height: 1.5; margin-bottom: 14px; }
+    .price-card .features li:last-child { margin-bottom: 0; }
+    .price-card .features li::before { content: '✓'; position: absolute; left: 0; top: 0; color: #4A7AE5; font-weight: 800; font-size: 16px; line-height: 1.5; }
+    .price-card .cta { display: block; text-align: center; font-size: 15px; font-weight: 700; padding: 16px; border-radius: 12px; text-decoration: none; transition: opacity 0.15s, transform 0.15s; }
+    .price-card .cta.primary { color: #fff; background: #4A7AE5; }
+    .price-card .cta.primary:hover { background: #3B6BD4; }
+    .price-card .cta.secondary { color: #4A7AE5; border: 2px solid #D6E0F5; }
+    .price-card .cta.secondary:hover { background: #F0F5FF; }
+    .price-terms { font-size: 13px; color: #A0AEC0; margin-top: 20px; font-weight: 500; }
 
-    @media (max-width: 900px) {
-        .hp-hero { grid-template-columns: 1fr; padding: 48px 24px 64px; gap: 48px; }
-        .hp-hero h1 { font-size: 44px; letter-spacing: -1.2px; }
-        .hp-nav { padding: 16px 24px; }
-        .hp-nav-links { gap: 18px; font-size: 13px; }
-        .hp-nav-links a.hp-nav-hidden-sm { display: none; }
-        .hp-how, .hp-faq, .hp-pre, .hp-bottom { padding: 72px 24px; }
-        .hp-how-grid { grid-template-columns: 1fr; }
-        .hp-how-col + .hp-how-col { border-left: none; border-top: 1px solid var(--hp-border-warm); }
-        .hp-how-head h2, .hp-pre h2 { font-size: 32px; letter-spacing: -0.6px; }
-        .hp-bottom h2 { font-size: 34px; letter-spacing: -0.6px; }
-        .hp-faq-head h2 { font-size: 28px; }
-        .hp-footer { padding: 24px; }
+    /* Bottom CTA */
+    .bottom-cta {
+        padding: 80px 48px;
+        background: #4A7AE5;
+        text-align: center;
+    }
+    .bottom-cta h2 { font-family: 'Fraunces', serif; font-size: 38px; color: #fff; margin-bottom: 12px; }
+    .bottom-cta p { font-size: 16px; color: rgba(255,255,255,0.7); margin-bottom: 32px; font-weight: 500; }
+    .bottom-cta a {
+        display: inline-block;
+        font-size: 16px;
+        font-weight: 700;
+        color: #4A7AE5;
+        background: #fff;
+        padding: 16px 40px;
+        border-radius: 10px;
+        text-decoration: none;
+        transition: opacity 0.15s;
+    }
+    .bottom-cta a:hover { opacity: 0.9; }
+
+    /* Footer */
+    .landing-footer {
+        padding: 32px 48px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        background: #FAFBFF;
+        flex-wrap: wrap;
+        gap: 16px;
+    }
+    .landing-footer .foot-brand { font-size: 20px; font-weight: 800; text-decoration: none; display: flex; align-items: center; gap: 6px; }
+    .landing-footer .foot-brand .d { color: #4A7AE5; }
+    .landing-footer .foot-brand .n { color: #E8726A; }
+    .landing-footer .foot-links { font-size: 13px; font-weight: 600; }
+    .landing-footer .foot-links a { color: #A0AEC0; text-decoration: none; margin-left: 16px; }
+    .landing-footer .foot-links a:hover { color: #4A7AE5; }
+
+    /* Hamburger menu */
+    .hamburger {
+        display: none;
+        background: none;
+        border: none;
+        cursor: pointer;
+        padding: 4px;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .hamburger span {
+        display: block;
+        width: 22px;
+        height: 2px;
+        background: #2D3748;
+        border-radius: 2px;
+        transition: transform 0.2s, opacity 0.2s;
+    }
+    .hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+    .hamburger.open span:nth-child(2) { opacity: 0; }
+    .hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
+    /* Responsive */
+    @media (max-width: 768px) {
+        .landing-nav { padding: 14px 20px; }
+        .hamburger { display: flex; }
+        .landing-nav .nav-links {
+            display: none;
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            background: #fff;
+            flex-direction: column;
+            padding: 16px 20px;
+            gap: 12px;
+            border-bottom: 1px solid #EDF2F7;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.06);
+            z-index: 100;
+        }
+        .landing-nav .nav-links.open { display: flex; }
+        .landing-nav .nav-links a { font-size: 15px; }
+        .landing-nav .nav-cta { text-align: center; }
+
+        .hero {
+            flex-direction: column;
+            padding: 36px 20px 40px;
+            gap: 36px;
+        }
+        .hero-eyebrow { font-size: 14px; }
+        .hero h1 { font-size: 34px; }
+        .hero p { font-size: 16px; margin-bottom: 24px; }
+        .hero-cta { font-size: 15px; padding: 14px 28px; width: 100%; text-align: center; }
+        .hero-trust { max-width: 100%; }
+
+        /* Digest preview: cropped on mobile */
+        .hero-digest { max-width: 100%; width: 100%; }
+        .digest-frame { padding: 12px; }
+        .digest-child.mobile-hide,
+        .digest-section-title.mobile-hide,
+        .digest-item.mobile-hide,
+        .digest-footer.mobile-hide { display: none; }
+        .digest-mobile-fade {
+            display: block;
+            text-align: center;
+            padding: 12px 18px 16px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #4A7AE5;
+        }
+
+        .hiw-section { padding: 48px 20px; }
+        .hiw-section h2 { font-size: 28px; margin-bottom: 32px; }
+        .hiw-cards { flex-direction: column; gap: 8px; }
+        .hiw-card { padding: 24px 16px; }
+
+        .social { padding: 48px 20px; }
+        .social-headline { font-size: 24px; }
+        .social-stats { flex-direction: column; align-items: center; gap: 20px; }
+
+        .coming-soon { padding: 48px 20px; }
+        .coming-soon-inner { padding: 36px 24px; }
+        .coming-soon h2 { font-size: 24px; }
+
+        .pricing-section { padding: 48px 20px; }
+        .pricing-section h2 { font-size: 28px; }
+        .price-cards { flex-direction: column; }
+        .price-card { padding: 32px; }
+        .price-card .amount { font-size: 44px; }
+
+        .bottom-cta { padding: 48px 20px; }
+        .bottom-cta h2 { font-size: 28px; }
+        .bottom-cta a { width: 100%; text-align: center; padding: 14px 24px; }
+
+
+        .landing-footer {
+            flex-direction: column;
+            text-align: center;
+            padding: 24px 20px;
+        }
+        .landing-footer .foot-links a { margin: 0 8px; }
     }
 </style>
 
-<div class="hp-wrap">
-    <!-- Nav -->
-    <div class="hp-nav">
-        <a class="hp-lockup" href="/" aria-label="DailyNest">
-            <svg width="28" height="28" viewBox="0 0 72 72" style="display:block">
-                <g transform="translate(4, 6)">
-                    <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                    <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
-                    <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
-                    <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                    <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
-                    <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
-                </g>
-            </svg>
-            <span class="hp-wordmark" style="font-size:22px">Daily<span class="coral">Nest</span></span>
-        </a>
-        <div class="hp-nav-links">
-            <a href="#how" class="hp-nav-hidden-sm">How it works</a>
-            <a href="{{ url_for('faq') }}" class="hp-nav-hidden-sm">FAQ</a>
-            <a href="{{ url_for('blog_index') }}" class="hp-nav-hidden-sm">Blog</a>
-            <a href="{{ url_for('auth_login') }}" class="hp-nav-cta">Join the Waitlist</a>
+<!-- Nav -->
+<div class="landing-nav" style="position: relative;">
+    <a href="/" class="nav-logo">
+        <img src="/static/logo-new.svg" alt="" style="height: 32px; vertical-align: middle;">
+        <span><span class="d">Daily</span><span class="n">Nest</span></span>
+    </a>
+    <button class="hamburger" onclick="this.classList.toggle('open');document.getElementById('nav-menu').classList.toggle('open');" aria-label="Menu">
+        <span></span><span></span><span></span>
+    </button>
+    <div class="nav-links" id="nav-menu">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('auth_login') }}">Sign in</a>
+        <a href="{{ url_for('auth_login') }}" class="nav-cta">Get Started</a>
+    </div>
+</div>
+
+<!-- HERO -->
+<section class="hero">
+    <div class="hero-text">
+        <div class="hero-eyebrow">One daily email. Every kid update.</div>
+        <h1>Stop forgetting<br><em>picture day.</em></h1>
+        <p>DailyNest scans your inbox and sends one daily briefing with every school event, deadline, and to-do — organized by child.</p>
+        <a href="{{ url_for('auth_login') }}" class="hero-cta">Start your 14-day free trial</a>
+        <div class="hero-trust">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" fill="#A0AEC0" opacity="0.3"/><path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#A0AEC0" stroke-width="1.5" fill="none"/><path d="M7 10l2 2 4-4" stroke="#A0AEC0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <p>Read-only access. We never store your emails.</p>
         </div>
     </div>
+    <div class="hero-digest">
+        <div class="digest-frame">
+            <div class="digest-inner">
+                <div class="digest-bar"></div>
+                <div class="digest-header">
+                    <div class="digest-brand"><img src="/static/logo-new.svg" alt="" style="height: 20px; vertical-align: middle; margin-right: 4px;"><span class="d">Daily</span><span class="n">Nest</span></div>
+                </div>
+                <div class="digest-summary">
+                    <div class="digest-date">Sunday, April 5th</div>
+                    <div class="digest-text">Hi Sarah! Busy week ahead with Ethan's dental appointment Monday and Lily's school balance due Tuesday. Don't forget the nut-free snack for Wednesday.</div>
+                </div>
 
-    <!-- Hero -->
-    <section class="hp-hero">
-        <div>
-            <h1>
-                <span class="coral">Every kid email.</span><br>
-                <span class="blue-italic">One daily briefing.</span>
-            </h1>
-            <p class="lede">School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one daily briefing.</p>
-            <form class="hp-form" action="{{ url_for('auth_login') }}" method="get">
-                <input type="email" name="hint" placeholder="you@email.com" aria-label="Email address">
-                <button type="submit">Join the Waitlist</button>
-            </form>
-            <div class="hp-batch-note">We're onboarding new parents in small batches to keep things personal.</div>
-            <div class="hp-trust">
-                <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                    <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#9AA0B0" stroke-width="1.4" fill="none"/>
-                    <path d="M7 10l2 2 4-4" stroke="#9AA0B0" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                <span>Read-only access. Emails are processed, not stored.</span>
-            </div>
-        </div>
+                <div class="digest-child"><span class="dot blue"></span> Ethan</div>
+                <div class="digest-section-title todo">TO DO</div>
+                <div class="digest-item">&#x1F4DD; Review insurance pre-treatment estimate</div>
+                <div class="digest-section-title events">UPCOMING EVENTS</div>
+                <div class="digest-item">&#x1F4C5; Dental treatment with Dr. Patel <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Monday, April 6 &middot; 11:45 AM</span></div>
+                <div class="digest-item">&#x1F4C5; Spring Pictures Day <span class="cal">+ Calendar</span></div>
+                <div class="digest-item"><span class="meta">Wednesday, April 8</span></div>
 
-        <!-- Phone mock -->
-        <div class="hp-phone-wrap">
-            <div class="hp-phone">
-                <div class="hp-screen">
-                    <div class="hp-statusbar">
-                        <span>9:41</span>
-                        <span class="hp-notch"></span>
-                        <span style="font-size:10px">•••</span>
-                    </div>
-                    <div class="hp-mailhead">
-                        <div class="hp-mailhead-row">
-                            <span>‹ Inbox</span>
-                            <span class="hp-mailhead-date">Apr 19</span>
-                            <span style="width:12px"></span>
-                        </div>
-                    </div>
-                    <div class="hp-mailbody">
-                        <div class="hp-bluebar"></div>
-                        <div class="hp-mail-logo">
-                            <span class="hp-lockup">
-                                <svg width="18" height="18" viewBox="0 0 72 72" style="display:block">
-                                    <g transform="translate(4, 6)">
-                                        <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                                        <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
-                                        <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
-                                        <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                                        <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
-                                        <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
-                                    </g>
-                                </svg>
-                                <span class="hp-wordmark" style="font-size:12px">Daily<span class="coral">Nest</span></span>
-                            </span>
-                        </div>
-                        <div class="hp-card-intro">
-                            <div class="date">Sunday, April 19</div>
-                            <div class="body">Hi Sarah! Busy week ahead. Ethan has a dentist appointment Monday morning and Lily's speech therapy was moved to Tuesday. Don't forget to sign the field trip permission slip. School is closed next Monday for Professional Development.</div>
-                        </div>
+                <div class="digest-child mobile-hide"><span class="dot orange"></span> Lily</div>
+                <div class="digest-section-title urgent mobile-hide">URGENT</div>
+                <div class="digest-item mobile-hide">&#x26A1; School account balance due <span class="meta">Tue, Apr 7</span></div>
+                <div class="digest-section-title todo mobile-hide">TO DO</div>
+                <div class="digest-item mobile-hide">&#x1F392; Bring nut-free snack for class party <span class="meta">Needed Wednesday, April 8</span></div>
+                <div class="digest-section-title events mobile-hide">UPCOMING EVENTS</div>
+                <div class="digest-item mobile-hide">&#x1F4C5; Maya's birthday party <span class="cal">+ Calendar</span></div>
+                <div class="digest-item mobile-hide"><span class="meta">Saturday, April 11 &middot; 2 PM</span></div>
 
-                        <div class="hp-section-label">Upcoming Events</div>
-                        <div class="hp-card-list">
-                            <div class="hp-card-row">
-                                <div class="meta">
-                                    <span class="hp-pill medical">MEDICAL</span>
-                                    <div class="hp-row-title">Ethan — Dentist, Dr. Patel</div>
-                                    <div class="hp-row-sub">Mon · 8:30 AM</div>
-                                </div>
-                                <span class="hp-addcal">+ Cal</span>
-                            </div>
-                            <div class="hp-card-row">
-                                <div class="meta">
-                                    <span class="hp-pill medical">MEDICAL</span>
-                                    <div class="hp-row-title">Lily — Speech therapy</div>
-                                    <div class="hp-row-sub">Tue · 3:15 PM</div>
-                                </div>
-                                <span class="hp-addcal">+ Cal</span>
-                            </div>
-                            <div class="hp-card-row">
-                                <div class="meta">
-                                    <span class="hp-pill school">SCHOOL</span>
-                                    <div class="hp-row-title">3rd grade field trip — Aquarium</div>
-                                    <div class="hp-row-sub">Thu · 9 AM</div>
-                                </div>
-                                <span class="hp-addcal">+ Cal</span>
-                            </div>
-                            <div class="hp-card-row">
-                                <div class="meta">
-                                    <span class="hp-pill social">SOCIAL</span>
-                                    <div class="hp-row-title">Maya's birthday party</div>
-                                    <div class="hp-row-sub">Sat · 2 PM</div>
-                                </div>
-                                <span class="hp-addcal">+ Cal</span>
-                            </div>
-                        </div>
+                <div class="digest-mobile-fade">+ Lily's section, calendar buttons &amp; more</div>
 
-                        <div class="hp-section-label">To Do List</div>
-                        <div class="hp-card-list todos">
-                            <div class="hp-todo-row">
-                                <div class="hp-checkbox"></div>
-                                <div>
-                                    <div class="hp-row-title">Sign field trip permission slip</div>
-                                    <div class="hp-row-sub">Due Wed · Ethan</div>
-                                </div>
-                            </div>
-                            <div class="hp-todo-row">
-                                <div class="hp-checkbox"></div>
-                                <div>
-                                    <div class="hp-row-title">Pack swim gear for PE</div>
-                                    <div class="hp-row-sub">Thu · Lily</div>
-                                </div>
-                            </div>
-                            <div class="hp-todo-row">
-                                <div class="hp-checkbox"></div>
-                                <div>
-                                    <div class="hp-row-title">Arrange Monday childcare — school closed</div>
-                                    <div class="hp-row-sub">Next Mon · Both</div>
-                                </div>
-                            </div>
-                            <div class="hp-todo-row">
-                                <div class="hp-checkbox"></div>
-                                <div>
-                                    <div class="hp-row-title">Bring nut-free snack</div>
-                                    <div class="hp-row-sub">Fri · Lily</div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="hp-fade"></div>
+                <div class="digest-footer mobile-hide">
+                    <div class="digest-footer-text">You're on top of it. Enjoy your evening. &#x1F49B;</div>
+                    <div class="digest-footer-brand"><span class="d">Daily</span><span class="n">Nest</span> <span>&middot; Your daily parent briefing</span></div>
                 </div>
             </div>
         </div>
-    </section>
+    </div>
+</section>
 
-    <!-- How it works -->
-    <section id="how" class="hp-how">
-        <div class="hp-how-inner">
-            <div class="hp-how-head">
-                <div class="hp-section-cta-label">How it works</div>
-                <h2>Three steps. <em>Ninety seconds a day.</em></h2>
+<!-- HOW IT WORKS -->
+<section class="hiw-section">
+    <div class="section-label">How it works</div>
+    <h2>Three steps. Ninety seconds a day.</h2>
+    <div class="hiw-cards">
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x1F4E7;</div>
+            <h3>Connect Gmail</h3>
+            <p>One click. We only scan school and activity emails. Everything personal stays private.</p>
+        </div>
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x2728;</div>
+            <h3>AI does the work</h3>
+            <p>Deadlines, schedule changes, forms, things to buy. Organized by child, sorted by urgency.</p>
+        </div>
+        <div class="hiw-card">
+            <div class="hiw-card-icon">&#x2615;</div>
+            <h3>Read with your coffee</h3>
+            <p>One email, every morning at the time you choose. Events, to-dos, calendar buttons. Done.</p>
+        </div>
+    </div>
+</section>
+
+<!-- SOCIAL PROOF -->
+<section class="social">
+    <div class="social-inner">
+        <div class="social-headline">Built by a parent, for parents.</div>
+        <div class="social-sub">DailyNest was born from a missed permission slip and the realization that no parent should have to dig through 47 school emails to find picture day. We built the tool we wished existed.</div>
+        <div class="social-stats">
+            <div class="social-stat">
+                <div class="num">5 min</div>
+                <div class="label">to set up</div>
             </div>
-            <div class="hp-how-grid">
-                <div class="hp-how-col">
-                    <div class="hp-how-num">01</div>
-                    <h3>Connect Gmail</h3>
-                    <p>One click. DailyNest only scans school and activity senders. Personal email stays private.</p>
-                </div>
-                <div class="hp-how-col">
-                    <div class="hp-how-num">02</div>
-                    <h3>AI reads &amp; sorts</h3>
-                    <p>Deadlines, schedule changes, forms, things to bring. Organized by child, sorted by urgency.</p>
-                </div>
-                <div class="hp-how-col">
-                    <div class="hp-how-num">03</div>
-                    <h3>Read with coffee</h3>
-                    <p>One email every morning at the time you choose. Events, to-dos, calendar buttons. Done.</p>
-                </div>
+            <div class="social-stat">
+                <div class="num">90 sec</div>
+                <div class="label">to read your daily digest</div>
+            </div>
+            <div class="social-stat">
+                <div class="num">0</div>
+                <div class="label">missed permission slips</div>
             </div>
         </div>
-    </section>
+    </div>
+</section>
 
-    <!-- FAQ -->
-    <section class="hp-faq">
-        <div class="hp-faq-inner">
-            <div class="hp-faq-head">
-                <div class="hp-section-cta-label">Parents usually ask</div>
-                <h2>A few <em>questions.</em></h2>
-            </div>
-            <div class="hp-faq-item">
-                <div>
-                    <div class="hp-faq-q">Does DailyNest read my personal email?</div>
-                    <div class="hp-faq-a">No. We only scan emails from senders you've approved (teachers, schools, activities). Everything else is ignored.</div>
-                </div>
-                <div class="hp-faq-plus">+</div>
-            </div>
-            <div class="hp-faq-item">
-                <div>
-                    <div class="hp-faq-q">What if my kids go to different schools?</div>
-                    <div class="hp-faq-a">Perfect. DailyNest sorts every item by child, so Ethan's school and Lily's daycare show up in their own sections.</div>
-                </div>
-                <div class="hp-faq-plus">+</div>
-            </div>
-            <div class="hp-faq-item">
-                <div>
-                    <div class="hp-faq-q">Can my partner get the digest too?</div>
-                    <div class="hp-faq-a">Yes. Add as many recipients as you want. Co-parents, grandparents, sitters. Everyone sees the same briefing.</div>
-                </div>
-                <div class="hp-faq-plus">+</div>
-            </div>
-            <div class="hp-faq-more">
-                <a href="{{ url_for('faq') }}">See all frequently asked questions</a>
-            </div>
-        </div>
-    </section>
+<!-- COMING SOON -->
+<section class="coming-soon">
+    <div class="coming-soon-inner">
+        <div class="coming-soon-badge">Coming Soon</div>
+        <h2>Text Message Scanning</h2>
+        <p>Coaches text. Team parents text. Activity leaders text. Soon, DailyNest will give you a dedicated phone number to add to group chats — and those messages will flow right into your daily digest.</p>
+        <a href="mailto:hi@dailynest.io?subject=Notify%20me%20about%20text%20message%20scanning" class="coming-soon-cta">Get notified when it launches</a>
+    </div>
+</section>
 
-    <!-- What you get -->
-    <section class="hp-pre">
-        <div class="hp-section-cta-label">What you'll get</div>
-        <h2>One plan. <em>Every kid email, handled.</em></h2>
-        <p>Join the waitlist and we'll reach out when your spot opens. Early members get founding pricing when we launch.</p>
-        <div class="hp-card">
-            <div class="hp-card-head">
-                <div class="hp-card-brand">DailyNest</div>
-                <div class="hp-card-badge">WAITLIST OPEN</div>
-            </div>
-            <div class="hp-card-title">Everything in the daily briefing, <em>nothing you don't need.</em></div>
-            <div class="hp-card-rule"></div>
-            <ul class="hp-card-list-feats">
-                <li>Daily morning digest</li>
-                <li>Week Ahead preview</li>
-                <li>AI-sorted by child &amp; urgency</li>
-                <li>One-tap calendar sync</li>
-                <li>Unlimited recipients</li>
-                <li>Read-only Gmail access</li>
+<!-- PRICING -->
+<section class="pricing-section">
+    <h2>Never miss another thing.</h2>
+    <div class="price-cards">
+        <div class="price-card">
+            <div class="plan-name">Pro</div>
+            <div class="amount">$20<span>/Month</span></div>
+            <div class="period">$240/yr billed annually</div>
+            <div class="divider"></div>
+            <ul class="features">
+                <li>Daily digest</li>
+                <li>Week Ahead digest</li>
+                <li>AI scanning</li>
+                <li>Calendar sync</li>
+                <li>Multiple recipients</li>
             </ul>
-            <form class="hp-form compact" action="{{ url_for('auth_login') }}" method="get">
-                <input type="email" name="hint" placeholder="you@email.com" aria-label="Email address">
-                <button type="submit">Join the Waitlist</button>
-            </form>
+            <a href="{{ url_for('auth_login') }}" class="cta primary">Start free trial</a>
         </div>
-    </section>
+    </div>
+    <div class="price-terms">Credit card required to start trial. Cancel anytime.</div>
+</section>
 
-    <!-- Bottom CTA -->
-    <section class="hp-bottom">
-        <h2>Be first in line when <em>DailyNest opens.</em></h2>
-        <p>We're onboarding parents in small batches. Leave your email and we'll reach out when your spot opens.</p>
-        <form class="hp-form dark" action="{{ url_for('auth_login') }}" method="get">
-            <input type="email" name="hint" placeholder="you@email.com" aria-label="Email address">
-            <button type="submit">Join the Waitlist</button>
-        </form>
-        <div class="hp-bottom-note">No spam. We'll only email you about your spot.</div>
-    </section>
+<!-- BOTTOM CTA -->
+<section class="bottom-cta">
+    <h2>Your mornings are about to get easier.</h2>
+    <p>Set up in 5 minutes. Your first digest arrives today.</p>
+    <a href="{{ url_for('auth_login') }}">Start your free trial</a>
+</section>
 
-    <!-- Footer -->
-    <div class="hp-footer">
-        <a class="hp-lockup" href="/" aria-label="DailyNest">
-            <svg width="22" height="22" viewBox="0 0 72 72" style="display:block">
-                <g transform="translate(4, 6)">
-                    <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                    <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
-                    <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
-                    <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                    <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
-                    <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
-                </g>
-            </svg>
-            <span class="hp-wordmark" style="font-size:16px">Daily<span class="coral">Nest</span></span>
-        </a>
-        <div class="hp-footer-links">
-            <a href="{{ url_for('about') }}">About</a> ·
-            <a href="{{ url_for('faq') }}">FAQ</a> ·
-            <a href="{{ url_for('blog_index') }}">Blog</a> ·
-            <a href="{{ url_for('privacy') }}">Privacy</a> ·
-            <a href="{{ url_for('terms') }}">Terms</a> ·
-            <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
-        </div>
+<!-- FOOTER -->
+<div class="landing-footer">
+    <a href="/" class="foot-brand">
+        <img src="/static/logo-new.svg" alt="" style="height: 24px; vertical-align: middle;">
+        <span><span class="d">Daily</span><span class="n">Nest</span></span>
+    </a>
+    <div class="foot-links">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('privacy') }}">Privacy</a>
+        <a href="{{ url_for('terms') }}">Terms</a>
+        <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
     </div>
 </div>
 {% endblock %}
-
-{% block content %}{% endblock %}
