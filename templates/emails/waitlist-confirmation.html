@@ -1,0 +1,46 @@
+{% extends "emails/base.html" %}
+
+{% block email_title %}You're on the DailyNest waitlist!{% endblock %}
+
+{% block preheader %}You're on the list. We'll email you as soon as DailyNest is ready for you.{% endblock %}
+
+{% block eyebrow %}
+<!-- Coral eyebrow -->
+<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:11px;font-weight:800;letter-spacing:2.4px;color:#E8726A;text-transform:uppercase;margin:0 0 14px;">
+  You're in
+</div>
+{% endblock %}
+
+{% block body %}
+<!-- Italic greeting with coral period -->
+<p class="dn-h1" style="margin:0 0 22px;font-family:Georgia,'Times New Roman',serif;font-size:24px;font-style:italic;color:#1a1a1f;letter-spacing:-0.4px;line-height:1.25;">
+  Hi there<span style="color:#E8726A;">.</span>
+</p>
+
+<!-- Body -->
+<p style="margin:0 0 18px;font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.6;color:#2a2a33;">
+  You're on the list. We'll email you as soon as DailyNest is ready for you.
+</p>
+<p style="margin:0 0 24px;font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.6;color:#4a4a52;">
+  DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.
+</p>
+
+<!-- Pullquote with slim blue left-rule -->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 30px;">
+  <tr>
+    <td style="border-left:2px solid #4A7AE5;padding:2px 0 2px 16px;font-family:Georgia,'Times New Roman',serif;font-style:italic;font-size:18px;line-height:1.5;color:#1a1a1f;">
+      No more digging through 47 emails to find picture day.
+    </td>
+  </tr>
+</table>
+
+<!-- Signature -->
+<p style="margin:0 0 4px;font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.5;color:#2a2a33;">
+  Talk soon,
+</p>
+<p style="margin:0;font-family:Georgia,'Times New Roman',serif;font-style:italic;font-size:22px;line-height:1.2;color:#1a1a1f;">
+  Alix<span style="color:#E8726A;">.</span>
+</p>
+{% endblock %}
+
+{% block footer_note %}You joined the waitlist at dailynest.io.{% endblock %}

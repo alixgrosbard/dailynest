@@ -122,6 +122,23 @@
             flex-shrink: 0;
         }
         .expand-icon.open { transform: rotate(90deg); }
+
+        /* Section heading + controls */
+        .section-head { display: flex; justify-content: space-between; align-items: center; margin: 8px 4px 12px; flex-wrap: wrap; gap: 10px; }
+        .section-head h2 { font-size: 15px; font-weight: 700; color: #1C1C1E; }
+        .section-head .section-count { font-size: 13px; color: #8E8E93; font-weight: 500; margin-left: 8px; }
+        .section-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+        .section-controls .btn { font-size: 12px; padding: 6px 12px; }
+
+        /* Waitlist table */
+        .wl-card { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); margin-bottom: 24px; overflow: hidden; }
+        .wl-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .wl-table th, .wl-table td { text-align: left; padding: 10px 14px; border-bottom: 1px solid #F0F0F0; }
+        .wl-table th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #8E8E93; background: #FAFAFA; font-weight: 600; }
+        .wl-table tbody tr:last-child td { border-bottom: none; }
+        .wl-empty { padding: 28px 16px; text-align: center; color: #8E8E93; font-size: 13px; }
+        .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1C1C1E; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 1000; }
+        .toast.show { opacity: 1; }
     </style>
 </head>
 <body>
@@ -131,6 +148,67 @@
     </div>
 
     <div class="container">
+        {# ============ WAITLIST ============ #}
+        <div class="section-head">
+            <div>
+                <h2 style="display:inline;">Waitlist</h2>
+                <span class="section-count">
+                    {{ waitlist_count }} total
+                    {% if waitlist_count %}&middot; {{ waitlist_converted }} converted{% endif %}
+                </span>
+            </div>
+            <div class="section-controls">
+                <button class="btn btn-outline" onclick="copyEmails('waitlist')">Copy Emails</button>
+                <a class="btn btn-outline" href="/admin/waitlist.csv?key={{ admin_key }}">Download CSV</a>
+            </div>
+        </div>
+
+        <div class="wl-card">
+            {% if waitlist_entries %}
+            <table class="wl-table" id="waitlist-table">
+                <thead>
+                    <tr>
+                        <th>Email</th>
+                        <th>Source</th>
+                        <th>Signed Up</th>
+                        <th>Converted</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for w in waitlist_entries %}
+                    <tr>
+                        <td data-email="{{ w.email }}">{{ w.email }}</td>
+                        <td>{{ w.source or '—' }}</td>
+                        <td>{{ w.created_at[:16] if w.created_at else '' }}</td>
+                        <td>
+                            {% if w.converted %}
+                                <span class="badge badge-green">Yes</span>
+                            {% else %}
+                                <span class="badge badge-gray">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="wl-empty">No waitlist signups yet.</div>
+            {% endif %}
+        </div>
+
+        {# ============ CUSTOMERS ============ #}
+        <div class="section-head">
+            <div>
+                <h2 style="display:inline;">Customers</h2>
+                <span class="section-count">{{ customers|length }} total</span>
+            </div>
+            <div class="section-controls">
+                <button class="btn btn-outline" onclick="copyEmails('customers')">Copy Emails</button>
+                <a class="btn btn-outline" href="/admin/customers.csv?key={{ admin_key }}">Download CSV</a>
+            </div>
+        </div>
+
+        <div id="customers-list">
         {% for c in customers %}
         {% set user = c.user %}
         {% set billing = c.billing %}
@@ -143,7 +221,7 @@
                 <div class="avatar" style="background:{{ color }}">{{ initials }}</div>
                 <div style="flex:1; min-width:0;">
                     <div class="card-name">{{ user.display_name or 'No name' }}</div>
-                    <div class="card-email">{{ user.email }}</div>
+                    <div class="card-email" data-email="{{ user.email }}">{{ user.email }}</div>
                 </div>
                 <div class="badges">
                     {# Subscription badge #}
@@ -197,7 +275,11 @@
                 <div class="detail-grid">
                     <div class="detail-box">
                         <h3>Signed Up</h3>
-                        <p>{{ user.created_at[:10] if user.created_at else 'Unknown' }}</p>
+                        <p>{{ user.created_at[:10] if user.created_at else 'Unknown' }}{% if c.days_since_signup is not none %}<br><span style="color:#8E8E93; font-size:12px;">{{ c.days_since_signup }} days ago</span>{% endif %}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Total Digests Sent</h3>
+                        <p>{{ c.total_digests }}</p>
                     </div>
                     <div class="detail-box">
                         <h3>Last Login</h3>
@@ -256,13 +338,20 @@
                 <div class="actions">
                     <a class="btn btn-coral" href="/admin/send-digest/{{ user.email }}?key={{ admin_key }}">Send Digest Now</a>
                     <a class="btn btn-outline" href="/admin/customer/{{ user.email }}?key={{ admin_key }}">View Details</a>
+                    {% if c.stripe_url %}
+                    <a class="btn btn-outline" href="{{ c.stripe_url }}" target="_blank" rel="noopener">Open in Stripe</a>
+                    {% endif %}
+                    <button class="btn btn-outline" onclick="copyOne('{{ user.email }}')">Copy Email</button>
                     <a class="btn btn-outline" style="color:#C62828; border-color:#C62828;" href="#"
                        onclick="if(confirm('Permanently delete {{ user.email }}? This cannot be undone.')){window.location='/admin/delete-user/{{ user.email }}?key={{ admin_key }}&confirm=yes'}; return false;">Delete User</a>
                 </div>
             </div>
         </div>
         {% endfor %}
+        </div>
     </div>
+
+    <div id="toast" class="toast"></div>
 
     <script>
     function toggleCard(header) {
@@ -271,6 +360,42 @@
         details.classList.toggle('open');
         icon.classList.toggle('open');
     }
+
+    function showToast(msg) {
+        const t = document.getElementById('toast');
+        t.textContent = msg;
+        t.classList.add('show');
+        setTimeout(() => t.classList.remove('show'), 1800);
+    }
+
+    function copyToClipboard(text, successMsg) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopy(text, successMsg));
+        } else {
+            fallbackCopy(text, successMsg);
+        }
+    }
+
+    function fallbackCopy(text, successMsg) {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.focus(); ta.select();
+        try { document.execCommand('copy'); showToast(successMsg); } catch(e) { showToast('Copy failed'); }
+        document.body.removeChild(ta);
+    }
+
+    function copyEmails(kind) {
+        let emails = [];
+        if (kind === 'waitlist') {
+            document.querySelectorAll('#waitlist-table td[data-email]').forEach(el => emails.push(el.getAttribute('data-email')));
+        } else if (kind === 'customers') {
+            document.querySelectorAll('#customers-list [data-email]').forEach(el => emails.push(el.getAttribute('data-email')));
+        }
+        if (!emails.length) { showToast('No emails to copy'); return; }
+        copyToClipboard(emails.join(', '), `Copied ${emails.length} email${emails.length === 1 ? '' : 's'}`);
+    }
+
+    function copyOne(email) { copyToClipboard(email, 'Copied'); }
     </script>
 </body>
 </html>

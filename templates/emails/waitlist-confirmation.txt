@@ -1,0 +1,17 @@
+Hi there,
+
+You're on the list. We'll email you as soon as DailyNest is ready for you.
+
+DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.
+
+No more digging through 47 emails to find picture day.
+
+Talk soon,
+Alix
+
+--
+Alix at DailyNest
+https://join.dailynest.io
+
+You're receiving this because you joined the waitlist at dailynest.io.
+Unsubscribe: {{ unsubscribe_url }}

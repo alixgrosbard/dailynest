@@ -399,9 +399,20 @@ class Database:
                 CREATE TABLE IF NOT EXISTS waitlist (
                     id TEXT PRIMARY KEY,
                     email TEXT NOT NULL UNIQUE,
+                    source TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Migration: add source column on pre-existing waitlist tables
+            try:
+                cursor.execute("SELECT source FROM waitlist LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE waitlist ADD COLUMN source TEXT")
+                    print("[DB Migration] Added source column to waitlist table")
+                except Exception as e:
+                    print(f"[DB Migration] waitlist.source warning: {e}")
 
             conn.commit()
 
@@ -1701,14 +1712,14 @@ class Database:
 
     # ============ WAITLIST ============
 
-    def add_to_waitlist(self, email: str) -> bool:
+    def add_to_waitlist(self, email: str, source: str = None) -> bool:
         """Add an email to the waitlist. Returns True if new, False if already exists."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    "INSERT INTO waitlist (id, email) VALUES (?, ?)",
-                    (str(uuid.uuid4()), email.lower().strip())
+                    "INSERT INTO waitlist (id, email, source) VALUES (?, ?, ?)",
+                    (str(uuid.uuid4()), email.lower().strip(), source)
                 )
                 return True
             except sqlite3.IntegrityError:
@@ -1720,3 +1731,30 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM waitlist")
             return cursor.fetchone()[0]
+
+    def get_all_waitlist(self):
+        """All waitlist entries, newest first, with a 'converted' flag if the email became a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT w.email, w.source, w.created_at,
+                       CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS converted
+                FROM waitlist w
+                LEFT JOIN users u ON LOWER(u.email) = LOWER(w.email)
+                ORDER BY w.created_at DESC
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_user_digest_count(self, user_id: str) -> int:
+        """Total successful digests delivered to this user."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? AND status = 'success'",
+                    (user_id,),
+                )
+                return cursor.fetchone()[0]
+            except Exception:
+                return 0

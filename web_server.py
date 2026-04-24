@@ -355,28 +355,25 @@ def waitlist_signup():
         return redirect(url_for('index'))
 
     db = Database()
-    is_new = db.add_to_waitlist(email)
+    is_new = db.add_to_waitlist(email, source=source)
 
     if is_new:
-        # Send confirmation email
+        # Send confirmation email (designed template in templates/emails/)
         try:
             from email_service import send_email
+            from urllib.parse import quote
+            unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+            html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
+            text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
             send_email(
                 to=email,
                 subject="You're on the DailyNest waitlist!",
-                html_body="""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.6;color:#333;">
-Hi there!<br><br>
-You're on the list. We'll email you as soon as DailyNest is ready for you.<br><br>
-DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.<br><br>
-No more digging through 47 emails to find picture day.<br><br>
-Talk soon,<br>
-Alix<br><br>
---<br>
-Alix at DailyNest
-</body></html>""",
-                text_body="Hi there!\n\nYou're on the list. We'll email you as soon as DailyNest is ready for you.\n\nDailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos, sorted by child.\n\nNo more digging through 47 emails to find picture day.\n\nTalk soon,\nAlix\n\n--\nAlix at DailyNest",
+                html_body=html_body,
+                text_body=text_body,
+                extra_headers={
+                    'List-Unsubscribe': f'<{unsubscribe_url}>',
+                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
             )
         except Exception as e:
             print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
@@ -2440,6 +2437,34 @@ def admin_dashboard():
         except Exception:
             pass
 
+        # Total successful digests for this user
+        total_digests = db.get_user_digest_count(user_id)
+
+        # Days since signup
+        days_since_signup = None
+        try:
+            created = user.get('created_at')
+            if created:
+                if isinstance(created, str):
+                    created_dt = datetime.fromisoformat(created)
+                else:
+                    created_dt = created
+                if created_dt.tzinfo is None:
+                    created_dt = pytz.utc.localize(created_dt)
+                days_since_signup = (datetime.now(pytz.utc) - created_dt).days
+        except Exception:
+            pass
+
+        # Stripe customer URL (test vs live auto-detected from key prefix)
+        stripe_url = None
+        sc_id = user.get('stripe_customer_id')
+        if sc_id:
+            stripe_key = os.environ.get('STRIPE_SECRET_KEY', '')
+            if stripe_key.startswith('sk_test_'):
+                stripe_url = f'https://dashboard.stripe.com/test/customers/{sc_id}'
+            else:
+                stripe_url = f'https://dashboard.stripe.com/customers/{sc_id}'
+
         customers.append({
             'user': user,
             'billing': billing,
@@ -2449,9 +2474,84 @@ def admin_dashboard():
             'last_digest': last_digest,
             'last_job': last_job,
             'digest_timing': digest_timing,
+            'total_digests': total_digests,
+            'days_since_signup': days_since_signup,
+            'stripe_url': stripe_url,
         })
 
-    return render_template('admin_dashboard.html', customers=customers, admin_key=admin_key)
+    # Waitlist entries with conversion flag
+    waitlist_entries = db.get_all_waitlist()
+    waitlist_count = len(waitlist_entries)
+    waitlist_converted = sum(1 for w in waitlist_entries if w.get('converted'))
+
+    return render_template(
+        'admin_dashboard.html',
+        customers=customers,
+        admin_key=admin_key,
+        waitlist_entries=waitlist_entries,
+        waitlist_count=waitlist_count,
+        waitlist_converted=waitlist_converted,
+    )
+
+
+@app.route('/admin/waitlist.csv')
+def admin_waitlist_csv():
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    db = Database()
+    entries = db.get_all_waitlist()
+    import io, csv
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(['email', 'source', 'created_at', 'converted_to_user'])
+    for w in entries:
+        writer.writerow([w.get('email') or '', w.get('source') or '', w.get('created_at') or '', 'yes' if w.get('converted') else 'no'])
+    return buf.getvalue(), 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="dailynest_waitlist.csv"',
+    }
+
+
+@app.route('/admin/customers.csv')
+def admin_customers_csv():
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    db = Database()
+    from billing import get_subscription_status
+    with db._connection() as conn:
+        import sqlite3 as _sq
+        conn.row_factory = _sq.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, email, display_name, created_at, last_login, timezone, digest_time, grandfathered, onboarding_complete FROM users ORDER BY created_at DESC")
+        users = [dict(row) for row in cursor.fetchall()]
+    import io, csv
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(['email', 'display_name', 'account_type', 'trial_days_left', 'created_at', 'last_login', 'timezone', 'digest_time', 'total_digests', 'onboarding_complete'])
+    for u in users:
+        billing = get_subscription_status(u['id'])
+        if u.get('grandfathered'):
+            account_type = 'grandfathered'
+        else:
+            account_type = billing.get('status') or 'unknown'
+        writer.writerow([
+            u.get('email') or '',
+            u.get('display_name') or '',
+            account_type,
+            billing.get('days_left') or '',
+            u.get('created_at') or '',
+            u.get('last_login') or '',
+            u.get('timezone') or '',
+            u.get('digest_time') or '',
+            db.get_user_digest_count(u['id']),
+            'yes' if u.get('onboarding_complete') else 'no',
+        ])
+    return buf.getvalue(), 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="dailynest_customers.csv"',
+    }
 
 
 @app.route('/admin/customer/<email>')
