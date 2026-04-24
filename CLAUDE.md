@@ -1,0 +1,139 @@
+# DailyNest — Project Context for Claude Code
+
+> **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
+
+## What DailyNest is
+
+A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year, 14-day free trial. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
+
+## Tech stack
+
+- **Web framework:** Flask (single file: `web_server.py`)
+- **Database:** SQLite on Render persistent disk (`/var/data/dailynest.db`). No Supabase, no Postgres.
+- **Scheduling:** APScheduler in-process inside the web service, plus one Render cron job for the briefing system.
+- **Email send:** Resend API (`email_service.py`). Function name `sendgrid_send` is a misleading alias — it's Resend.
+- **AI:** Anthropic Python SDK. Two callers: `claude_parser.py` (digest extraction) and `smart_scanner.py` (email classification). Both pinned to `claude-sonnet-4-20250514`. The Chief of Staff briefing uses `claude-opus-4-7`.
+- **Hosting:** Render (web service + cron). DNS via Vercel for marketing pages only — the app itself runs entirely on Render.
+- **Auth:** Google OAuth (currently in Google's verification review).
+- **Payments:** Stripe (subscription + customer portal).
+
+## Project structure (essentials only)
+
+| File | What it does |
+|---|---|
+| `web_server.py` | All Flask routes — customer dashboard, onboarding, admin, billing, blog. Long file (~3400 lines) but flat and grep-able. |
+| `main.py` | Per-user digest pipeline entry point (`run_digest_for_user`). |
+| `database.py` | All SQLite schema + access methods. Migrations live inline inside `_init_db()`. |
+| `scheduler.py` | APScheduler setup. **Per-user digest jobs.** Don't touch unless you understand the file lock + catch-up logic. |
+| `claude_parser.py` | Email → structured events/actions extraction. |
+| `smart_scanner.py` | First-pass classifier: is this email kid-related? |
+| `email_service.py` | Resend API wrapper. |
+| `digest_sender.py` | Builds digest HTML, calls send. |
+| `drip_emails.py` + `drip_scheduler.py` | 4-email trial nurture sequence + co-parent / customization nudges. |
+| `billing.py` | Stripe checkout, subscription status, webhook handler. |
+| `auth.py` | Google OAuth flow. |
+| `token_manager.py` | Encrypts + refreshes per-user OAuth tokens. |
+| `blog_posts.py` | Blog content as Python list (no CMS). |
+| `briefing_generator.py` | **Chief of Staff briefing engine.** See `CHIEF_OF_STAFF.md`. |
+| `cron_briefing.py` | Render cron entry point for the briefing. |
+| `templates/admin_dashboard.html` | The `/admin` page. Briefing card lives at the top. |
+| `render.yaml` | Documents both Render services. |
+
+## Database tables (SQLite)
+
+| Table | One-liner |
+|---|---|
+| `users` | Account, OAuth, Stripe IDs, digest schedule, priorities, grandfathered flag |
+| `user_tokens` | Encrypted Google OAuth tokens |
+| `children` | Per-user kid profiles (name, school, class, keywords) |
+| `watched_senders` | Sender patterns + override types |
+| `processed_emails` | Dedupe — Gmail message IDs we've already scanned |
+| `pending_events` | Extracted events awaiting calendar confirmation |
+| `action_items` | Tasks/RSVPs/permission slips |
+| `digest_history` | Sent digests with snapshot |
+| `digest_recipients` | Co-parents/nannies receiving each user's digest |
+| `digest_jobs` | Every digest attempt (manual/scheduled/catch_up) + pass/fail |
+| `content_categories` | Per-user category toggles |
+| `scan_jobs` | Async inbox-scan job state |
+| `user_drips` | Trial nurture drip sequence state |
+| `referrals` | Referrer → referred user |
+| `child_history` | Permanent timeline per child |
+| `waitlist` | Pre-launch email signups |
+| `briefing_snapshots` | Hourly Chief of Staff briefing rows |
+
+## Render services
+
+Both live in the `DailyNest` project on dashboard.render.com.
+
+| Service | Type | Name | What it runs | Notes |
+|---|---|---|---|---|
+| Web | `web` | `dailynest` (capital D in dashboard display) | `gunicorn web_server:app` | Has the persistent disk at `/var/data`. Runs APScheduler internally. |
+| Cron | `cron` | `dailynest` (lowercase, in Ungrouped Services — *should be renamed to `dailynest-briefing` and moved into the DailyNest project*) | `python cron_briefing.py` every hour at :05 UTC | Hits the web service's `/admin/briefing/regenerate?key=...` endpoint. No disk needed. |
+
+**Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
+
+## Env vars (set in Render dashboard, never in git)
+
+Web service:
+- `ANTHROPIC_API_KEY`
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+- `OAUTH_REDIRECT_URI` (set to `https://dailynest.io/auth/callback`)
+- `SECRET_KEY` (Flask sessions)
+- `STRIPE_SECRET_KEY` / `STRIPE_PRICE_ID` / `STRIPE_WEBHOOK_SECRET`
+- `ENCRYPTION_KEY` (per-user OAuth token encryption)
+- `RESEND_API_KEY`
+- `ADMIN_KEY` — currently using the hardcoded default `dailynest-admin-2026` from `web_server.py`. Rotate eventually (tracked in Notion roadmap).
+- `DATABASE_PATH` — set in dashboard to `/var/data/dailynest.db`.
+
+Cron service:
+- `BRIEFING_TRIGGER_URL` = `https://dailynest.io/admin/briefing/regenerate`
+- `ADMIN_KEY` (must match web service's value)
+- `PYTHON_VERSION` = `3.11.6`
+
+If the admin key is rotated, update it in **both** services.
+
+## Key URLs
+
+- **Site:** https://dailynest.io
+- **Customer dashboard:** https://dailynest.io/dashboard (logged-in)
+- **Admin dashboard:** https://dailynest.io/admin?key=dailynest-admin-2026
+- **Briefing regenerate:** https://dailynest.io/admin/briefing/regenerate?key=...
+- **Health check:** https://dailynest.io/health and https://dailynest.io/admin/health?key=...
+- **Waitlist signup form:** https://join.dailynest.io
+- **Repo:** https://github.com/alixgrosbard/dailynest
+
+## How deploys work
+
+`git push` to `main` → Render auto-deploys the web service (and re-runs the build for the cron service on its next scheduled run). There is no staging environment. Test locally first.
+
+## Conventions worth knowing
+
+- **Migrations** live inline inside `database.py:_init_db()`. Pattern: `CREATE TABLE IF NOT EXISTS` + `try/except SELECT col` for column additions. Don't add a separate migrations framework.
+- **Per-user timezones:** the digest scheduler runs each user in their own `users.timezone`. The Chief of Staff briefing is the only thing pinned to `America/New_York` (it's the founder's view).
+- **Admin routes** all live in `web_server.py` and gate on `request.args.get('key') == os.environ.get('ADMIN_KEY', 'dailynest-admin-2026')`.
+- **Render disks are 1:1 with a service.** Two services cannot share a disk. The Chief of Staff cron deliberately avoids this constraint by calling the web service over HTTP instead of touching the SQLite file directly.
+- **Don't reformat unrelated code.** The web_server.py file is long but flat — keep it that way unless asked.
+
+## Recent work
+
+**Apr 24, 2026 — Chief of Staff briefing system shipped (Week 1 of 4).**
+Hourly briefing card at the top of `/admin` with a Claude Opus 4.7 summary sentence + 4 key metrics (signups today, MRR, active subs, digest delivery rate). Powered by the `briefing_snapshots` table, `briefing_generator.py`, and a Render cron job firing at :05 UTC. Full details: **`CHIEF_OF_STAFF.md`**.
+
+## Where to find more depth
+
+- **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
+- **Strategy/positioning docs:** `growth-strategy.md`, `seo-strategy.md`, `social-strategy.md`, `launch-strategy.md`, `ads-strategy.md`. These are flat planning docs, not infrastructure.
+- **Founder's roadmap + credentials + status:** the user's Notion "DailyNest" page (linked in their global CLAUDE.md context).
+- **Render config:** `render.yaml`.
+- **User preferences (Alix):** `~/.claude/CLAUDE.md` (global; auto-loaded). Key points: speak in plain non-technical language, no placeholder data ever, prefer internal/private MCP integrations, always add proper error handling and logging before fixing.
+
+## Known to-dos / hygiene (not urgent)
+
+- Rotate `ADMIN_KEY` away from the hardcoded `dailynest-admin-2026` (in Notion roadmap → Next Up).
+- Rename the cron service from `dailynest` → `dailynest-briefing` and move it into the DailyNest project (it's currently in Ungrouped Services).
+- Set proper git committer identity locally:
+  ```bash
+  git config --global user.email "alixgrosbard@gmail.com"
+  git config --global user.name "Alix Anfang"
+  ```
+- Two `claude_parser.py` / `smart_scanner.py` callers are pinned to the older `claude-sonnet-4-20250514`. Consider upgrading to `claude-sonnet-4-6`.
