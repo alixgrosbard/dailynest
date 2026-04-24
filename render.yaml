@@ -31,3 +31,20 @@ services:
         sync: false
       - key: ENCRYPTION_KEY
         sync: false
+
+  # Chief of Staff briefing — fires hourly at :05 UTC and asks the
+  # web service to regenerate the briefing. No disk needed: the web
+  # service owns the SQLite database; this job is just a scheduler.
+  - type: cron
+    name: dailynest-briefing
+    runtime: python
+    schedule: "5 * * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_briefing.py
+    envVars:
+      - key: BRIEFING_TRIGGER_URL
+        value: https://dailynest.io/admin/briefing/regenerate
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6

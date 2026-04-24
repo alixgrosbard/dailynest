@@ -2493,6 +2493,9 @@ def admin_dashboard():
     waitlist_count = len(waitlist_entries)
     waitlist_converted = sum(1 for w in waitlist_entries if w.get('converted'))
 
+    # Chief of Staff briefing (most recent snapshot; None until first generation)
+    briefing = _prepare_briefing_for_template(db.get_latest_briefing())
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -2500,7 +2503,65 @@ def admin_dashboard():
         waitlist_entries=waitlist_entries,
         waitlist_count=waitlist_count,
         waitlist_converted=waitlist_converted,
+        briefing=briefing,
     )
+
+
+def _prepare_briefing_for_template(row):
+    """
+    Enrich a raw briefing_snapshots row with display-friendly fields:
+      - generated_at_et: created_at converted to Eastern Time string
+      - delivery_rate_pct: sent / (sent + failed) as an integer percent, or None
+      - mrr_display: MRR as '$X,XXX' (rounded)
+    Returns None if row is None so templates can show the empty state.
+    """
+    if not row:
+        return None
+
+    enriched = dict(row)
+
+    # created_at is stored UTC (SQLite CURRENT_TIMESTAMP). Convert to ET for display.
+    created_at = row.get('created_at')
+    if created_at:
+        try:
+            if isinstance(created_at, str):
+                dt = datetime.fromisoformat(created_at.replace('Z', ''))
+            else:
+                dt = created_at
+            if dt.tzinfo is None:
+                dt = pytz.utc.localize(dt)
+            ny = dt.astimezone(pytz.timezone('America/New_York'))
+            enriched['generated_at_et'] = ny.strftime('%b %d, %I:%M %p ET').replace(' 0', ' ')
+        except Exception:
+            enriched['generated_at_et'] = str(created_at)
+    else:
+        enriched['generated_at_et'] = ''
+
+    sent = row.get('digests_sent_24h', 0) or 0
+    failed = row.get('digests_failed_24h', 0) or 0
+    total = sent + failed
+    enriched['delivery_rate_pct'] = int(round(100 * sent / total)) if total else None
+
+    mrr_cents = row.get('mrr_cents', 0) or 0
+    enriched['mrr_display'] = f"${mrr_cents / 100:,.0f}"
+
+    return enriched
+
+
+@app.route('/admin/briefing/regenerate')
+def admin_briefing_regenerate():
+    """Generate a new briefing snapshot on demand, then bounce back to /admin."""
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    try:
+        from briefing_generator import generate_briefing
+        generate_briefing()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Briefing generation failed: {e}'}, 500
+    return redirect(f'/admin?key={admin_key}#briefing')
 
 
 @app.route('/admin/waitlist.csv')

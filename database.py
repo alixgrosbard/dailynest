@@ -414,6 +414,24 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] waitlist.source warning: {e}")
 
+            # Chief of Staff: hourly briefing snapshots
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS briefing_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    signups_today INTEGER DEFAULT 0,
+                    signups_this_week INTEGER DEFAULT 0,
+                    signups_last_week INTEGER DEFAULT 0,
+                    mrr_cents INTEGER DEFAULT 0,
+                    active_subscribers INTEGER DEFAULT 0,
+                    digests_sent_24h INTEGER DEFAULT 0,
+                    digests_failed_24h INTEGER DEFAULT 0,
+                    customers_needing_attention INTEGER DEFAULT 0,
+                    summary_text TEXT
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_briefing_snapshots_created ON briefing_snapshots(created_at DESC)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -1777,3 +1795,41 @@ class Database:
                 return cursor.fetchone()[0]
             except Exception:
                 return 0
+
+    # ============ CHIEF OF STAFF BRIEFINGS ============
+
+    def insert_briefing_snapshot(self, metrics: Dict) -> int:
+        """Insert a new briefing snapshot row. Returns the new row id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO briefing_snapshots (
+                    signups_today, signups_this_week, signups_last_week,
+                    mrr_cents, active_subscribers,
+                    digests_sent_24h, digests_failed_24h,
+                    customers_needing_attention, summary_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    metrics.get('signups_today', 0),
+                    metrics.get('signups_this_week', 0),
+                    metrics.get('signups_last_week', 0),
+                    metrics.get('mrr_cents', 0),
+                    metrics.get('active_subscribers', 0),
+                    metrics.get('digests_sent_24h', 0),
+                    metrics.get('digests_failed_24h', 0),
+                    metrics.get('customers_needing_attention', 0),
+                    metrics.get('summary_text'),
+                ),
+            )
+            return cursor.lastrowid
+
+    def get_latest_briefing(self) -> Optional[Dict]:
+        """Return the most recent briefing snapshot as a dict, or None."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM briefing_snapshots ORDER BY created_at DESC LIMIT 1"
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
