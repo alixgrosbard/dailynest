@@ -1746,6 +1746,25 @@ class Database:
             """)
             return [dict(row) for row in cursor.fetchall()]
 
+    def delete_waitlist_entry(self, email: str) -> int:
+        """Delete a single waitlist entry. Returns number of rows deleted (0 or 1)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM waitlist WHERE LOWER(email) = LOWER(?)", (email.strip(),))
+            return cursor.rowcount
+
+    def bulk_delete_waitlist(self, emails):
+        """Delete multiple waitlist entries by email. Returns total rows deleted."""
+        if not emails:
+            return 0
+        deleted = 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            for e in emails:
+                cursor.execute("DELETE FROM waitlist WHERE LOWER(email) = LOWER(?)", (e.strip(),))
+                deleted += cursor.rowcount
+        return deleted
+
     def get_user_digest_count(self, user_id: str) -> int:
         """Total successful digests delivered to this user."""
         with self._connection() as conn:

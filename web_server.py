@@ -330,6 +330,15 @@ def _waitlist_cors_headers():
         headers['Access-Control-Allow-Headers'] = 'Content-Type, Accept'
     return headers
 
+EMAIL_RE = re.compile(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$')
+
+def _is_valid_email(email: str) -> bool:
+    """Strict email check. Rejects scanner payloads (SQLi, XSS) that contain quotes, spaces, semicolons, etc."""
+    if not email or len(email) > 254:
+        return False
+    return bool(EMAIL_RE.match(email))
+
+
 @app.route('/waitlist', methods=['POST', 'OPTIONS'])
 def waitlist_signup():
     """Handle waitlist email signup. Supports both form POST and JSON (cross-origin)."""
@@ -348,7 +357,7 @@ def waitlist_signup():
         email = (request.form.get('email') or '').strip().lower()
         source = 'main_site'
 
-    if not email or '@' not in email:
+    if not _is_valid_email(email):
         if is_json:
             return jsonify({'ok': False, 'error': 'Invalid email'}), 400, _waitlist_cors_headers()
         flash('Please enter a valid email address.', 'error')
@@ -2511,6 +2520,33 @@ def admin_waitlist_csv():
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="dailynest_waitlist.csv"',
     }
+
+
+@app.route('/admin/waitlist/delete', methods=['POST'])
+def admin_waitlist_delete():
+    admin_key = request.args.get('key', '') or request.form.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    email = (request.form.get('email') or '').strip()
+    if not email:
+        return {'error': 'email required'}, 400
+    db = Database()
+    n = db.delete_waitlist_entry(email)
+    return redirect(url_for('admin_dashboard', key=admin_key))
+
+
+@app.route('/admin/waitlist/clean', methods=['POST'])
+def admin_waitlist_clean():
+    """Delete waitlist entries whose email fails the strict validation (scanner payloads, garbage)."""
+    admin_key = request.args.get('key', '') or request.form.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    db = Database()
+    entries = db.get_all_waitlist()
+    bad = [w['email'] for w in entries if not _is_valid_email((w.get('email') or '').strip().lower())]
+    n = db.bulk_delete_waitlist(bad)
+    flash(f'Removed {n} invalid waitlist entries.', 'success')
+    return redirect(url_for('admin_dashboard', key=admin_key))
 
 
 @app.route('/admin/customers.csv')
