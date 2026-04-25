@@ -3089,6 +3089,41 @@ def admin_dismiss_discovered(email):
             'remaining_pending': [p['name'] for p in db.list_pending_discovered_kids(user['id'])]}
 
 
+@app.route('/admin/last-digest/<email>')
+def admin_last_digest(email):
+    """View a customer's most recent digest HTML — for debugging routing.
+
+    Returns the rendered HTML directly (so Cloudflare/admin can render it).
+    Query param 'text=1' returns just stripped text useful for grepping.
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    history = db.get_user_digest_history(user['id'], limit=1)
+    if not history:
+        return {'error': 'No digest history yet'}, 404
+
+    digest_id = history[0]['id']
+    html = db.get_digest_content(digest_id)
+    if not html:
+        return {'error': 'Digest content missing'}, 404
+
+    if request.args.get('text') == '1':
+        # Strip tags for easy grepping
+        import re
+        text = re.sub(r'<[^>]+>', ' ', html)
+        text = re.sub(r'\s+', ' ', text).strip()
+        return text, 200, {'Content-Type': 'text/plain; charset=utf-8'}
+
+    return html
+
+
 @app.route('/admin/cleanup-stale-jobs')
 def admin_cleanup_stale_jobs():
     """Mark digest_jobs stuck in 'running' beyond a cutoff as 'failed'.
