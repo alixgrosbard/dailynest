@@ -30,3 +30,18 @@ Thumbs.db
 
 # Test outputs
 digest_preview.html
+
+# Claude Code internal
+.claude/
+
+# Office temp files
+~$*
+
+# One-off scratch / generated assets (not tracked in repo)
+*.docx
+dailynest_first_post.png
+dailynest_ig_post_v1.png
+dailynest_ig_post_v2.png
+generate_google_reply.py
+static/instagram-profile.png
+static/instagram-profile.svg
