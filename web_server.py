@@ -3124,6 +3124,108 @@ def admin_last_digest(email):
     return html
 
 
+@app.route('/admin/cleanup-pending-events/<email>')
+def admin_cleanup_pending_events(email):
+    """Delete pending_events for a user.
+
+    Use to clear hallucinated/stale rows after fixing a parser bug. The events
+    here are unconfirmed and re-derivable from email scans, so deletion is safe.
+
+    Query params:
+      key (required): admin key
+      mode (required): 'all', 'unconfirmed', 'duplicates', or 'titles'
+        - all          : delete every pending_event for this user
+        - unconfirmed  : delete only those with confirmed=0 (default)
+        - duplicates   : keep one row per (date, normalized title), delete rest
+        - titles       : delete rows whose title contains any of the comma-separated
+                         strings in `match` (case-insensitive)
+      match (optional): for mode=titles
+      dry_run (optional): if 'yes', return what would be deleted without deleting
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    user_id = user['id']
+
+    mode = (request.args.get('mode') or 'unconfirmed').lower()
+    dry_run = request.args.get('dry_run') == 'yes'
+
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM pending_events WHERE user_id = ? ORDER BY start_time",
+            (user_id,),
+        )
+        all_rows = [dict(r) for r in cursor.fetchall()]
+
+        to_delete_ids = []
+
+        if mode == 'all':
+            to_delete_ids = [r['event_id'] for r in all_rows]
+        elif mode == 'unconfirmed':
+            to_delete_ids = [r['event_id'] for r in all_rows if not r.get('confirmed')]
+        elif mode == 'titles':
+            match_csv = (request.args.get('match') or '').lower()
+            patterns = [p.strip() for p in match_csv.split(',') if p.strip()]
+            if not patterns:
+                return {'error': 'mode=titles requires match=...'}, 400
+            for r in all_rows:
+                title = (r.get('title') or '').lower()
+                if any(p in title for p in patterns):
+                    to_delete_ids.append(r['event_id'])
+        elif mode == 'duplicates':
+            # Group by (date, normalized title) and keep the longest-titled row
+            from database import _normalize_event_title, _events_are_similar
+            seen = []  # list of (norm_title, date, event_id, title)
+            for r in all_rows:
+                date = (r.get('start_time') or '')[:10]
+                title = r.get('title') or ''
+                norm = _normalize_event_title(title)
+                hit = None
+                for i, (kn, kd, ki, kt) in enumerate(seen):
+                    if kd == date and _events_are_similar(kn, norm):
+                        hit = i
+                        break
+                if hit is None:
+                    seen.append([norm, date, r['event_id'], title])
+                else:
+                    # Keep the longer title; delete the shorter one
+                    if len(title) > len(seen[hit][3]):
+                        to_delete_ids.append(seen[hit][2])
+                        seen[hit] = [norm, date, r['event_id'], title]
+                    else:
+                        to_delete_ids.append(r['event_id'])
+        else:
+            return {'error': f'unknown mode: {mode}'}, 400
+
+        deleted_titles = [
+            (r['title'], r.get('start_time')) for r in all_rows
+            if r['event_id'] in set(to_delete_ids)
+        ]
+
+        if not dry_run and to_delete_ids:
+            placeholders = ','.join(['?'] * len(to_delete_ids))
+            cursor.execute(
+                f"DELETE FROM pending_events WHERE event_id IN ({placeholders})",
+                to_delete_ids,
+            )
+            conn.commit()
+
+    return {
+        'status': 'dry_run' if dry_run else 'deleted',
+        'mode': mode,
+        'count': len(to_delete_ids),
+        'deleted': [{'title': t, 'when': w} for t, w in deleted_titles[:50]],
+    }
+
+
 @app.route('/admin/cleanup-stale-jobs')
 def admin_cleanup_stale_jobs():
     """Mark digest_jobs stuck in 'running' beyond a cutoff as 'failed'.

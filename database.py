@@ -21,21 +21,49 @@ def _normalize_event_title(title: str) -> str:
     Strips common prefixes (e.g. "EC --", "Jack --"), lowercases,
     collapses whitespace, removes trailing punctuation, and strips
     classroom/grade names that cause false duplicates.
+    Also strips leading articles ("the brownstone..." == "brownstone...")
+    and trailing 's possessives.
     """
     if not title:
         return ''
     t = title.strip().lower()
     # Remove leading "word -- " prefix (e.g. "EC -- Friday Play Club" or "Jack -- Baseball")
     t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+    # Remove leading article (the/a/an) — "The Brownstone Annual..." == "Brownstone Annual..."
+    t = re.sub(r'^(the|a|an)\s+', '', t)
     # Remove trailing "start date" — many events repeat as "X start date" + "X"
     t = re.sub(r'\s+start\s+date$', '', t)
     # Remove classroom/grade names that cause near-duplicate events
     # e.g. "Willow Class End of Year" vs "Willow End of Year"
     t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
+    # Drop possessive 's so "Maggie's bday" == "Maggies bday"
+    t = re.sub(r"['']s\b", '', t)
     # Collapse whitespace and strip punctuation
     t = re.sub(r'[^\w\s]', ' ', t)
     t = re.sub(r'\s+', ' ', t).strip()
     return t
+
+
+def _events_are_similar(a: str, b: str) -> bool:
+    """Same-date dedup heuristic for pending_events. Two normalized titles
+    are 'similar' if one contains the other, or if 60%+ of their meaningful
+    words overlap. Mirrors the in-memory _dedupe_events logic in
+    claude_parser.py so cross-run insertions get caught the same way as
+    within-run extractions."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if a in b or b in a:
+        return True
+    stop = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
+    wa = set(a.split()) - stop
+    wb = set(b.split()) - stop
+    if not wa or not wb:
+        return False
+    shorter = min(len(wa), len(wb))
+    overlap = len(wa & wb)
+    return overlap >= max(2, shorter * 0.6)
 
 
 class Database:
@@ -920,7 +948,10 @@ class Database:
         already exists — prevents duplicates when the same event is mentioned
         in multiple emails.
         """
-        # Dedupe: check if this user already has a similar event on the same date
+        # Dedupe: check if this user already has a similar event on the same date.
+        # Uses fuzzy similarity (substring match + 60% word overlap) instead of
+        # strict equality, so "The Brownstone Annual Benefit and Auction" and
+        # "Brownstone Annual Benefit and Auction" collapse to one row.
         date_part = (start_time or '')[:10]
         if user_id and date_part:
             normalized_new = _normalize_event_title(title)
@@ -933,15 +964,21 @@ class Database:
                     (user_id, date_part)
                 )
                 for row in cursor.fetchall():
-                    if _normalize_event_title(row['title']) == normalized_new:
-                        # Duplicate found — if the new version has a longer/better description,
-                        # update the existing row instead of inserting a new one
+                    if _events_are_similar(_normalize_event_title(row['title']), normalized_new):
+                        # Duplicate found — if the new version has a longer/better description
+                        # OR a longer/more descriptive title, update the existing row.
                         existing_desc = row['description'] or ''
                         new_desc = description or ''
+                        updates = {}
                         if len(new_desc) > len(existing_desc):
+                            updates['description'] = new_desc
+                        if len(title or '') > len(row['title'] or ''):
+                            updates['title'] = title
+                        if updates:
+                            set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
                             cursor.execute(
-                                "UPDATE pending_events SET description = ? WHERE event_id = ?",
-                                (new_desc, row['event_id'])
+                                f"UPDATE pending_events SET {set_clause} WHERE event_id = ?",
+                                list(updates.values()) + [row['event_id']]
                             )
                             conn.commit()
                         return row['event_id']

@@ -208,6 +208,23 @@ STRICT RULES:
      Sunday". Create exactly ONE event on June 7, NOT a second one for "this Sunday".
    - Only convert relative phrases into dates when there is NO explicit date anywhere in the email.
 
+2a. RELATIVE DATES ARE ANCHORED TO THE EMAIL'S SEND DATE — NOT TO TODAY.
+   This is a frequent source of bugs. Each email above has a "Date:" header showing when it was
+   SENT. When the email body says "tomorrow", "today", "this Saturday", "next week", etc., compute
+   those phrases relative to the EMAIL'S SEND DATE, not the TODAY'S DATE I gave you at the top.
+   - Example: email Date is "Thu, 23 Apr 2026 09:00:00" and body says "Sailboat study tomorrow".
+     The event is FRIDAY APR 24 (the day after the email was sent). NOT today, NOT Saturday.
+   - Example: email Date is "Wed, 22 Apr 2026" and body says "see you this Saturday". This
+     Saturday from the email's perspective is APR 25. Use Apr 25.
+   - The TODAY'S DATE field at the top of this prompt is ONLY for filtering out past events from
+     the output — it is NOT the anchor for relative phrases inside emails.
+
+2c. WEEKDAY SANITY CHECK — VERIFY BEFORE RETURNING.
+   Before you finalize each event date, mentally verify: does the weekday name in the email match
+   the date you computed? If the email says "Saturday party" and you computed 2026-04-26, that's a
+   Sunday — you have a bug, recompute. The day-of-week in the email body MUST match the date in
+   the JSON output. If they don't match, you have an error and should re-derive the date or skip.
+
 2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
    These are follow-ups to invitations that the parent already received separately. Examples:
      - Subject: "Reminder: see you on Sunday!" with no Month Day in the body — SKIP.
@@ -241,6 +258,13 @@ STRICT RULES:
    - The "one email = one event" rule is ONLY for emails that say the same thing in multiple places
      (e.g. "Dance Recital Tickets On Sale" appearing in subject + header + body of one announcement).
      It does NOT apply to newsletters listing different events on different dates.
+
+7a. ALIASES FOR THE SAME EVENT: when one email refers to ONE event by multiple names — for example
+   "The Brownstone School Annual Benefit and Auction" is also called the "Midsummer Night's Gala",
+   or a "Spring Show" is also called the "End of Year Performance" — those are ONE event, not
+   two or three. Produce a SINGLE entry using the most formal/descriptive title, with the alias
+   in the description (e.g. title: "Annual Benefit and Auction (Midsummer Night's Gala)").
+   Same date + same email + different headline phrases referring to the same gathering = one event.
    - WORKED EXAMPLE — if a school newsletter includes a "Reminders:" section like:
        Reminders:
          * Wednesday, May 6 - Parent Association Meeting 7:00 PM
@@ -520,16 +544,37 @@ Return ONLY the JSON object, no other text."""
                     + body[-tail_budget:]
                 )
 
+            sent_date = email.get('date', 'Unknown')
+            sent_iso = self._email_date_to_iso(sent_date)
+            sent_display = sent_iso if sent_iso else sent_date
             formatted.append(f"""
 --- EMAIL {i} ---
 From: {email.get('sender', 'Unknown')}
 Subject: {email.get('subject', 'No subject')}
-Date: {email.get('date', 'Unknown')}
+SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phrases inside this email): {sent_display}
 
 {body}
 --- END EMAIL {i} ---
 """)
         return '\n'.join(formatted)
+
+    @staticmethod
+    def _email_date_to_iso(raw: str) -> str:
+        """
+        Convert an RFC 2822 email date string ('Thu, 23 Apr 2026 09:00:00 -0400')
+        into an ISO 'YYYY-MM-DD (Weekday)' string Claude can anchor on. Returns
+        '' if it can't be parsed; the caller falls back to the raw value.
+        """
+        if not raw:
+            return ''
+        try:
+            from email.utils import parsedate_to_datetime
+            dt = parsedate_to_datetime(raw)
+            if dt is None:
+                return ''
+            return dt.strftime('%Y-%m-%d (%A)')
+        except Exception:
+            return ''
 
     @staticmethod
     def _compact_body(body: str) -> str:
