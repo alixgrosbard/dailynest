@@ -107,6 +107,96 @@ def draft_blog_post(blog_page_id: str, notion: Optional[NotionClient] = None) ->
     }
 
 
+# ============ CRON ENTRY-POINT FUNCTIONS ============
+
+
+def draft_next_post() -> Dict:
+    """
+    Run by the weekly blog-drafter cron. Picks the next Queued post,
+    drafts it, logs a 'drafted' event, and emails Alix. Safe to call
+    when nothing is queued (returns 'nothing_to_draft').
+    """
+    notion = NotionClient()
+    next_post = get_next_queued_post(notion)
+    if not next_post:
+        return {'status': 'nothing_to_draft', 'message': 'No queued posts.'}
+
+    result = draft_blog_post(next_post['id'], notion)
+
+    # Log the draft event regardless of email outcome — the draft is real.
+    from database import Database
+    Database().insert_draft_event(
+        blog_page_id=next_post['id'],
+        blog_title=next_post['title'],
+        event_type='drafted',
+        notes=result.get('detail'),
+    )
+
+    page_url = f"https://www.notion.so/{next_post['id'].replace('-', '')}"
+    email_status = 'sent'
+    try:
+        from notifications import send_draft_ready_email
+        send_draft_ready_email(next_post['title'], page_url)
+    except Exception as e:
+        print(f"[blog_drafter] Notification failed: {e}")
+        email_status = f'failed: {e}'
+
+    return {
+        'status': 'drafted',
+        'title': next_post['title'],
+        'page_id': next_post['id'],
+        'page_url': page_url,
+        'detail': result.get('detail'),
+        'email': email_status,
+    }
+
+
+def send_publish_reminders() -> Dict:
+    """
+    Run by the daily publish-reminder cron. For every post whose Target
+    publish date is today (NYC time) and Status is Approved or Scheduled,
+    send a reminder email — but only if we haven't already sent one today.
+    """
+    notion = NotionClient()
+    summary = get_pipeline_summary(notion)
+    if not summary.get('available'):
+        return {'status': 'error', 'error': summary.get('error')}
+
+    from database import Database
+    db = Database()
+
+    sent: List[Dict] = []
+    skipped: List[Dict] = []
+    failed: List[Dict] = []
+
+    for post in summary.get('publishing_today', []):
+        if db.has_event_today(post['id'], 'publish_reminder_sent'):
+            skipped.append({'title': post['title'], 'reason': 'already sent today'})
+            continue
+
+        try:
+            from notifications import send_publish_reminder_email
+            send_publish_reminder_email(post['title'], post['url'])
+            db.insert_draft_event(
+                blog_page_id=post['id'],
+                blog_title=post['title'],
+                event_type='publish_reminder_sent',
+                notes=f"Reminder for {datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')}",
+            )
+            sent.append({'title': post['title'], 'page_id': post['id']})
+        except Exception as e:
+            print(f"[blog_drafter] Publish reminder failed for {post['title']}: {e}")
+            failed.append({'title': post['title'], 'error': str(e)})
+
+    return {
+        'status': 'done',
+        'sent': sent,
+        'skipped': skipped,
+        'failed': failed,
+        'total_publishing_today': len(summary.get('publishing_today', [])),
+    }
+
+
 # ============ DASHBOARD PIPELINE SUMMARY ============
 
 

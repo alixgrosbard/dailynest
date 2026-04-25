@@ -2582,6 +2582,43 @@ def admin_briefing_regenerate():
     return redirect(f'/admin?key={admin_key}#briefing')
 
 
+@app.route('/admin/blog/draft-next')
+def admin_blog_draft_next():
+    """
+    Trigger a fresh blog draft. Called by the weekly Render cron and from a
+    browser for manual runs. Returns JSON with the draft outcome so cron
+    logs are useful.
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    try:
+        from blog_drafter import draft_next_post
+        return draft_next_post(), 200
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Blog draft failed: {e}'}, 500
+
+
+@app.route('/admin/blog/publish-reminders')
+def admin_blog_publish_reminders():
+    """
+    Send publish-day reminder emails for any post publishing today that
+    hasn't already received one. Called by the daily Render cron.
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    try:
+        from blog_drafter import send_publish_reminders
+        return send_publish_reminders(), 200
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Publish reminders failed: {e}'}, 500
+
+
 @app.route('/admin/waitlist.csv')
 def admin_waitlist_csv():
     admin_key = request.args.get('key', '')

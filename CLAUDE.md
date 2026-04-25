@@ -80,8 +80,13 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `blog_posts.py` | Blog content as Python list (no CMS). |
 | `briefing_generator.py` | **Chief of Staff briefing engine.** See `CHIEF_OF_STAFF.md`. |
 | `cron_briefing.py` | Render cron entry point for the briefing. |
-| `templates/admin_dashboard.html` | The `/admin` page. Briefing card lives at the top. |
-| `render.yaml` | Documents both Render services. |
+| `notion_api.py` | **Notion API wrapper** for the Chief of Staff content pipeline. NOT named `notion_client.py` because that would collide with the `notion-client` package. |
+| `blog_drafter.py` | Picks Queued posts, drafts via Claude, writes back to Notion, plus dashboard pipeline summary. |
+| `notifications.py` | Founder email notifications (draft ready, publish reminder) via Resend. |
+| `cron_blog_drafter.py` | Render cron entry point for the weekly blog drafter. |
+| `cron_publish_reminder.py` | Render cron entry point for the daily publish reminder. |
+| `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
+| `render.yaml` | Documents all Render services (web + 3 cron). |
 
 ## Database tables (SQLite)
 
@@ -104,6 +109,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `child_history` | Permanent timeline per child |
 | `waitlist` | Pre-launch email signups |
 | `briefing_snapshots` | Hourly Chief of Staff briefing rows |
+| `draft_events` | Content pipeline event log (drafted, publish_reminder_sent, etc.) |
 
 ## Render services
 
@@ -111,8 +117,10 @@ Both live in the `DailyNest` project on dashboard.render.com.
 
 | Service | Type | Name | What it runs | Notes |
 |---|---|---|---|---|
-| Web | `web` | `dailynest` (capital D in dashboard display) | `gunicorn web_server:app` | Has the persistent disk at `/var/data`. Runs APScheduler internally. |
-| Cron | `cron` | `dailynest-briefing` (in Ungrouped Services — Render's UI doesn't expose moving an existing service into a project, so it lives here intentionally) | `python cron_briefing.py` every hour at :05 UTC | Hits the web service's `/admin/briefing/regenerate?key=...` endpoint. No disk needed. |
+| Web | `web` | `dailynest` (capital D in dashboard display) | `gunicorn web_server:app --timeout 240` | Has the persistent disk at `/var/data`. Runs APScheduler internally. Owns the SQLite DB. All Chief of Staff cron services hit endpoints on this service. |
+| Cron | `cron` | `dailynest-briefing` (Ungrouped Services) | `python cron_briefing.py`, hourly at :05 UTC | Hits `/admin/briefing/regenerate`. No disk. |
+| Cron | `cron` | `dailynest-blog-drafter` (manual create after Phase 3 push) | `python cron_blog_drafter.py`, weekly Sunday 18:00 UTC | Hits `/admin/blog/draft-next`. No disk. |
+| Cron | `cron` | `dailynest-publish-reminder` (manual create after Phase 3 push) | `python cron_publish_reminder.py`, daily 12:00 UTC | Hits `/admin/blog/publish-reminders`. No disk. |
 
 **Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
 
@@ -128,13 +136,15 @@ Web service:
 - `RESEND_API_KEY`
 - `ADMIN_KEY` — currently using the hardcoded default `dailynest-admin-2026` from `web_server.py`. Rotate eventually (tracked in Notion roadmap).
 - `DATABASE_PATH` — set in dashboard to `/var/data/dailynest.db`.
+- `NOTION_API_KEY` — internal integration secret from Notion. Required for the Content Pipeline card on `/admin` and for the blog drafter cron.
+- `NOTIFY_EMAIL` (optional) — recipient for Chief of Staff notifications; defaults to `alixgrosbard@gmail.com`.
 
-Cron service:
-- `BRIEFING_TRIGGER_URL` = `https://dailynest.io/admin/briefing/regenerate`
-- `ADMIN_KEY` (must match web service's value)
-- `PYTHON_VERSION` = `3.11.6`
+Cron services (each is a separate service in Render and gets its own env-var scope):
+- `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
+- `dailynest-blog-drafter`: `BLOG_DRAFTER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
+- `dailynest-publish-reminder`: `PUBLISH_REMINDER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 
-If the admin key is rotated, update it in **both** services.
+If the admin key is rotated, update it in **all four** services (web + 3 crons).
 
 ## Key URLs
 
@@ -142,6 +152,8 @@ If the admin key is rotated, update it in **both** services.
 - **Customer dashboard:** https://dailynest.io/dashboard (logged-in)
 - **Admin dashboard:** https://dailynest.io/admin?key=dailynest-admin-2026
 - **Briefing regenerate:** https://dailynest.io/admin/briefing/regenerate?key=...
+- **Blog draft trigger:** https://dailynest.io/admin/blog/draft-next?key=...
+- **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
 - **Health check:** https://dailynest.io/health and https://dailynest.io/admin/health?key=...
 - **Waitlist signup form:** https://join.dailynest.io
 - **Repo:** https://github.com/alixgrosbard/dailynest
@@ -160,8 +172,9 @@ If the admin key is rotated, update it in **both** services.
 
 ## Recent work
 
-**Apr 24, 2026 — Chief of Staff briefing system shipped (Week 1 of 4).**
-Hourly briefing card at the top of `/admin` with a Claude Opus 4.7 summary sentence + 4 key metrics (signups today, MRR, active subs, digest delivery rate). Powered by the `briefing_snapshots` table, `briefing_generator.py`, and a Render cron job firing at :05 UTC. Full details: **`CHIEF_OF_STAFF.md`**.
+**Apr 24, 2026 — Chief of Staff briefing system shipped (Week 1 of 4).** Hourly briefing card at the top of `/admin`. Powered by `briefing_snapshots` + `briefing_generator.py` + the `dailynest-briefing` Render cron at :05 UTC.
+
+**Apr 25, 2026 — Chief of Staff content production system shipped (Week 2 of 4).** Drafts blog posts on a weekly schedule, surfaces them in Notion for review, emails Alix on key events. New files: `notion_api.py`, `blog_drafter.py`, `notifications.py`, `cron_blog_drafter.py`, `cron_publish_reminder.py`. New `draft_events` table, new Content Pipeline card on `/admin`, two new Render cron services. Full workflow + manual trigger commands in **`CHIEF_OF_STAFF.md`** under "Content Production".
 
 ## Where to find more depth
 

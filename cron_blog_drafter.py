@@ -1,0 +1,61 @@
+"""
+Weekly blog drafter cron entry point.
+
+On Render: BLOG_DRAFTER_TRIGGER_URL + ADMIN_KEY are set, so this script
+makes one HTTP request to /admin/blog/draft-next on the web service.
+The web service does the actual work (Notion + Claude + SQLite + email)
+because it owns the persistent disk.
+
+Locally: those env vars are unset, so we call draft_next_post() directly.
+"""
+
+import json
+import os
+import sys
+import traceback
+from datetime import datetime
+
+
+def _run_via_http(url: str, admin_key: str) -> int:
+    import requests
+    # Drafting takes 30-60s with Opus 4.7. Give it room.
+    r = requests.get(url, params={'key': admin_key}, timeout=240)
+    if r.status_code == 200:
+        try:
+            body = r.json()
+            print(f"[cron_blog_drafter] OK: {json.dumps(body, indent=2)}")
+        except Exception:
+            print(f"[cron_blog_drafter] OK (status 200, non-JSON body)")
+        return 0
+    print(f"[cron_blog_drafter] FAILED (status {r.status_code}): {r.text[:1000]}")
+    return 1
+
+
+def _run_locally() -> int:
+    from blog_drafter import draft_next_post
+    result = draft_next_post()
+    print(f"[cron_blog_drafter] Local run: {json.dumps(result, indent=2)}")
+    return 0
+
+
+def main() -> int:
+    started = datetime.utcnow()
+    print(f"[cron_blog_drafter] Start at {started.isoformat()}Z")
+
+    url = os.environ.get('BLOG_DRAFTER_TRIGGER_URL', '').strip()
+    admin_key = os.environ.get('ADMIN_KEY', '').strip()
+
+    try:
+        code = _run_via_http(url, admin_key) if url and admin_key else _run_locally()
+    except Exception as e:
+        print(f"[cron_blog_drafter] FAILED: {e}")
+        traceback.print_exc()
+        return 1
+
+    elapsed = (datetime.utcnow() - started).total_seconds()
+    print(f"[cron_blog_drafter] Done in {elapsed:.1f}s (exit {code})")
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

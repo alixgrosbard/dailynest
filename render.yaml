@@ -3,7 +3,7 @@ services:
     name: dailynest
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 120
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240
     disk:
       name: dailynest-data
       mountPath: /var/data
@@ -49,6 +49,42 @@ services:
       - key: ADMIN_KEY
         sync: false
       - key: NOTION_API_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
+  # Chief of Staff blog drafter — picks the next Queued blog post,
+  # writes a draft via Claude, posts it back to Notion, and emails
+  # Alix. Runs Sunday at 18:00 UTC (1 PM ET in winter, 2 PM ET in
+  # summer). All real work happens on the web service — this cron
+  # is just an HTTP trigger (no disk needed).
+  - type: cron
+    name: dailynest-blog-drafter
+    runtime: python
+    schedule: "0 18 * * 0"
+    buildCommand: pip install requests
+    startCommand: python cron_blog_drafter.py
+    envVars:
+      - key: BLOG_DRAFTER_TRIGGER_URL
+        value: https://dailynest.io/admin/blog/draft-next
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
+  # Chief of Staff publish reminder — emails Alix the morning of any
+  # post whose Target publish date is today and Status is Approved or
+  # Scheduled. Runs daily at 12:00 UTC (8 AM ET summer, 7 AM ET winter).
+  - type: cron
+    name: dailynest-publish-reminder
+    runtime: python
+    schedule: "0 12 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_publish_reminder.py
+    envVars:
+      - key: PUBLISH_REMINDER_TRIGGER_URL
+        value: https://dailynest.io/admin/blog/publish-reminders
+      - key: ADMIN_KEY
         sync: false
       - key: PYTHON_VERSION
         value: 3.11.6

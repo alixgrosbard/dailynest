@@ -1810,6 +1810,38 @@ class Database:
             except Exception:
                 return 0
 
+    # ============ CHIEF OF STAFF CONTENT PIPELINE EVENTS ============
+
+    def insert_draft_event(self, blog_page_id: str, blog_title: str,
+                           event_type: str, notes: str = None) -> int:
+        """Log a content pipeline event (drafted, publish_reminder_sent, etc.)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO draft_events (blog_page_id, blog_title, event_type, notes)
+                   VALUES (?, ?, ?, ?)""",
+                (blog_page_id, blog_title, event_type, notes),
+            )
+            return cursor.lastrowid
+
+    def has_event_today(self, blog_page_id: str, event_type: str) -> bool:
+        """
+        Has an event of `event_type` been logged for this page on today's UTC
+        date? Used to dedupe daily publish reminders so a single page doesn't
+        get two emails if the cron is triggered manually after the scheduled run.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT COUNT(*) FROM draft_events
+                   WHERE blog_page_id = ?
+                     AND event_type = ?
+                     AND DATE(event_date) = DATE('now')""",
+                (blog_page_id, event_type),
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0] > 0)
+
     # ============ CHIEF OF STAFF BRIEFINGS ============
 
     def insert_briefing_snapshot(self, metrics: Dict) -> int:
