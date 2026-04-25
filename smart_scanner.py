@@ -222,7 +222,11 @@ Return ONLY the JSON, no other text."""
         'teacherlists', 'scoutbook', 'teamsnap', 'sportsengine',
         'gamechanger', 'leagueapps', 'jackrabbitclass', 'iclasspro',
         'campminder', 'campbrain', 'campdoc',
-        'lifetouch', 'mylifetouch', 'scholastic',
+        'lifetouch', 'mylifetouch',
+        # NOTE: 'scholastic' was previously auto-include but Scholastic also
+        # sends pure marketing promos ("25% off summer reading"). Moved to
+        # BOOST_KEYWORDS below so the AI classifier judges each one. Real
+        # school book-fair / book-order emails still get caught there.
         'tadpoles', 'himama', 'lillio', 'childpilot',
         'flocknote',
         # Kid medical (specific)
@@ -281,6 +285,9 @@ Return ONLY the JSON, no other text."""
         'parent-teacher conference', 'parent conference',
         'enrollment', 'registration open', 'tuition',
         'fun run', 'spirit wear', 'fundraiser',
+        # Scholastic (book fair / book order are real, but their marketing
+        # promos look identical at the keyword level — let the AI judge each)
+        'scholastic',
     ]
 
     # Negative keywords: demote from auto-include back to AI review
@@ -296,6 +303,12 @@ Return ONLY the JSON, no other text."""
         'petdesk.com', 'vetsource.com', 'vetster.com',  # pets
         'classpass.com', 'peloton.com',  # adult fitness
         'coursera.org', 'udemy.com', 'linkedin.com',  # adult education
+        # Real estate marketing — these are listing roundups, not events the
+        # parent is attending. Excluding the domain prevents Zillow open-house
+        # promo emails from being turned into calendar events.
+        'zillow.com', 'redfin.com', 'realtor.com', 'streeteasy.com',
+        'trulia.com', 'homes.com', 'compass.com', 'homefinder.com',
+        'apartments.com', 'realestate.com',
     ]
 
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:

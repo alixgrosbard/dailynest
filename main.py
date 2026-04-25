@@ -235,7 +235,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         else:
             user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
             prefs = db.get_user_priorities(user_id)
-            known_children = [c['name'] for c in db.get_user_children(user_id) if c.get('name')]
+            # Pass full child dicts (name + school + class + keywords) so the
+            # parser can route school newsletters to the correct kid instead
+            # of guessing.
+            known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
             parser = ClaudeParser(
                 model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
                 user_name=user_name,
@@ -415,14 +418,15 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                 if emails:
                     user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
                     prefs = db.get_user_priorities(user_id)
-                    known_children_names = [c['name'] for c in db.get_user_children(user_id) if c.get('name')]
+                    # Pass full child dicts so the parser uses school + keywords for routing.
+                    known_children_full = [c for c in db.get_user_children(user_id) if c.get('name')]
                     parser = ClaudeParser(
                         model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
                         user_name=user_name,
                         priorities=prefs.get('priorities'),
                         watch_keywords=prefs.get('watch_keywords'),
                         skip_topics=prefs.get('skip_topics'),
-                        known_children=known_children_names,
+                        known_children=known_children_full,
                     )
                     parsed_data = parser.parse_emails(emails)
                     action_items = parsed_data.get('action_items', [])
