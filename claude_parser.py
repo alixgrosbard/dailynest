@@ -29,10 +29,12 @@ class ClaudeParser:
         self.watch_keywords = watch_keywords or []
         self.skip_topics = skip_topics or []
         self.known_children = self._normalize_children(known_children or [])
-        # Generous truncation. School newsletters with many bulleted reminders
-        # routinely run past 3-4k chars; we now also pre-strip URL noise so
-        # the budget goes mostly to actual sentences.
-        self.max_body_length = 25000
+        # Truncation tuned for: enough room for long school newsletters AFTER
+        # body compaction strips URL noise (~30-50% reduction). 12k strikes a
+        # balance — original 3k was dropping bottom-of-newsletter events,
+        # but 25k pushed total Claude latency past gunicorn's 240s worker
+        # timeout when stacked across 3-4 parse batches + summary + discovery.
+        self.max_body_length = 12000
         self.batch_size = 10  # Process emails in batches
 
     @staticmethod

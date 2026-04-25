@@ -100,7 +100,10 @@ If you find no candidates, return {{"discovered": []}}.
 Return ONLY the JSON object, no other text."""
 
     try:
-        client = anthropic.Anthropic(timeout=60.0)
+        # Tight timeout — discovery is best-effort and must not block the
+        # digest pipeline. If Anthropic is slow, we silently skip this run
+        # and try again on the next digest.
+        client = anthropic.Anthropic(timeout=30.0)
         response = client.messages.create(
             model=DISCOVERY_MODEL,
             max_tokens=2048,

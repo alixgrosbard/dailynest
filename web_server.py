@@ -2926,6 +2926,50 @@ def admin_delete_user(email):
     return {'status': 'deleted', 'email': email, 'user_id': user_id}
 
 
+@app.route('/admin/cleanup-stale-jobs')
+def admin_cleanup_stale_jobs():
+    """Mark digest_jobs stuck in 'running' beyond a cutoff as 'failed'.
+
+    Worker timeouts (gunicorn 240s) can leave digest_jobs in 'running' state
+    forever because the worker dies before it can update the row. Run this
+    after deploying parser changes that may have produced stuck jobs.
+
+    Query params:
+      key (required): admin key
+      minutes (optional, default 10): minimum age in minutes for "stale"
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    try:
+        minutes = int(request.args.get('minutes', '10'))
+    except ValueError:
+        minutes = 10
+
+    db = Database()
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(sep=' ')
+
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, user_id, created_at FROM digest_jobs WHERE status = 'running' AND created_at < ?",
+            (cutoff,),
+        )
+        stale = [dict(zip(['id', 'user_id', 'created_at'], row)) for row in cursor.fetchall()]
+        cursor.execute(
+            """UPDATE digest_jobs
+               SET status = 'failed',
+                   error = 'worker_timeout (auto-cleanup)',
+                   completed_at = CURRENT_TIMESTAMP
+               WHERE status = 'running' AND created_at < ?""",
+            (cutoff,),
+        )
+        conn.commit()
+    return {'cleaned': len(stale), 'jobs': stale}
+
+
 @app.route('/admin/add-child/<email>')
 def admin_add_child(email):
     """Add a child to a customer's account on their behalf. Requires admin key.
