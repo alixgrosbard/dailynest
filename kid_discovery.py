@@ -43,6 +43,16 @@ PERSONAL_DOMAINS = {
     'att.net', 'sbcglobal.net', 'protonmail.com', 'proton.me', 'fastmail.com',
 }
 
+# Birthday-invitation / event-RSVP services. The kid named in subject/body
+# of these emails is the BIRTHDAY KID (someone else's child) — NOT the
+# recipient's kid. Allison's first clean-filter run produced 3 false
+# positives this way: Anaya, Lainey, VV — all classmates whose parties
+# Chloe was invited to.
+INVITATION_DOMAINS = {
+    'paperlesspost.com', 'evite.com', 'partiful.com', 'punchbowl.com',
+    'rsvpify.com', 'mail.evite.com', 'evitemail.com',
+}
+
 # Subject patterns that indicate a parent forum / mailing list / reply
 # chain rather than an institutional broadcast.
 FORUM_SUBJECT_RE = re.compile(
@@ -116,6 +126,12 @@ WHAT DOES NOT COUNT (DO NOT SUGGEST):
 - Already-registered children (listed above)
 - Adult names — parents, family members
 - Names appearing in fundraiser donor lists, alumni notes, or quoted text
+- BIRTHDAY PARTY INVITATIONS: when a kid's name appears in an invitation
+  subject like "Anaya's 7th Birthday Party" or "VV's Birthday — RSVP", the
+  named kid is the HOST (someone else's child the recipient was invited to
+  celebrate). Skip those names. The recipient's child is NOT named — they're
+  the GUEST being invited, and their name doesn't appear. Senders to watch
+  for: Paperless Post, Evite, Partiful, Punchbowl, RSVPify.
 
 CRITICAL — MULTIPLE NAMES IN ONE EMAIL = SKIP ALL OF THEM:
 If a single email mentions 3+ different first names that COULD be kids, that email is almost certainly a class roster, forum thread, or fundraiser list — NOT a personalized communication about one specific kid. Do not suggest ANY names from such emails.
@@ -211,6 +227,12 @@ def _is_institutional_email(email: Dict) -> bool:
     # If the sender's domain is a personal email provider, this email is
     # from an individual on some mailing list — not an institutional sender.
     if domain in PERSONAL_DOMAINS:
+        return False
+
+    # Birthday-invitation services (Paperless Post / Evite / Partiful /
+    # Punchbowl). The kid named in these emails is the host of the party
+    # being thrown — someone else's child, not the recipient's.
+    if any(domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS):
         return False
 
     return True
