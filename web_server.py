@@ -1965,6 +1965,129 @@ ALREADY_DONE_TEMPLATE = """
 """
 
 
+DISCOVERED_ADDED_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Added - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
+        h1 { color: #4A7AE5; font-size: 22px; margin-bottom: 8px; }
+        .name { font-weight: 700; color: #2A2A33; font-size: 18px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+        a.btn { display: inline-block; margin-top: 16px; background: #4A7AE5; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+        a.text { display: inline-block; margin-top: 12px; color: #7C7C8A; font-size: 14px; text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 56px;">&#x1F44B;</div>
+        <h1>Welcome, <span class="name">{{ name }}</span></h1>
+        <p>{% if school %}{{ name }} is now linked to {{ school }}. {% endif %}Future emails about {{ name }} will be routed correctly.</p>
+        <a class="btn" href="/settings/children">Edit details</a>
+        <br><a class="text" href="/dashboard">Back to dashboard</a>
+    </div>
+</body>
+</html>
+"""
+
+DISCOVERED_DISMISSED_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Got it - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
+        h1 { color: #2A2A33; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+        a.text { display: inline-block; margin-top: 12px; color: #7C7C8A; font-size: 14px; text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 56px;">&#x1F44C;</div>
+        <h1>Got it</h1>
+        <p>We won't suggest <strong>{{ name }}</strong> again.</p>
+        <a class="text" href="/dashboard">Back to dashboard</a>
+    </div>
+</body>
+</html>
+"""
+
+DISCOVERED_HANDLED_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Already handled - DailyNest</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
+        h1 { color: #2A2A33; font-size: 22px; }
+        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
+        a.text { display: inline-block; margin-top: 12px; color: #4A7AE5; font-size: 14px; text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="font-size: 56px;">&#x2705;</div>
+        <h1>Already handled</h1>
+        <p>This suggestion was already taken care of.</p>
+        <a class="text" href="/settings/children">Manage children in settings</a>
+    </div>
+</body>
+</html>
+"""
+
+
+@app.route('/discovered/<suggestion_id>/yes')
+def discovered_yes(suggestion_id):
+    """Add a discovered kid to the user's profile (one-click from digest email).
+
+    Intentionally unauthenticated: accessed via links in digest emails.
+    Safe because suggestion_ids are UUIDs unique to each row, and the
+    action only adds a child to the row's owning user.
+    """
+    db = Database()
+    s = db.get_discovered_kid(suggestion_id)
+    if not s:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if s.get('status') != 'pending':
+        return render_template_string(DISCOVERED_HANDLED_TEMPLATE)
+
+    db.add_child(s['user_id'], s['name'], school=s.get('inferred_school') or None)
+    db.mark_discovered_kid(suggestion_id, 'added')
+    return render_template_string(
+        DISCOVERED_ADDED_TEMPLATE,
+        name=s['name'],
+        school=s.get('inferred_school') or '',
+    )
+
+
+@app.route('/discovered/<suggestion_id>/no')
+def discovered_no(suggestion_id):
+    """Dismiss a discovered-kid suggestion (one-click from digest email).
+
+    Same security model as /discovered/<id>/yes — UUID + owner-of-row.
+    """
+    db = Database()
+    s = db.get_discovered_kid(suggestion_id)
+    if not s:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if s.get('status') != 'pending':
+        return render_template_string(DISCOVERED_HANDLED_TEMPLATE)
+
+    db.mark_discovered_kid(suggestion_id, 'dismissed')
+    return render_template_string(DISCOVERED_DISMISSED_TEMPLATE, name=s['name'])
+
+
 @app.route('/done/<item_id>')
 def done_action(item_id):
     """Mark an action item as done (single tap from email).

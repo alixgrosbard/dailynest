@@ -520,6 +520,10 @@ class DigestSender:
 </td></tr>
 """
 
+        # Discovered kids — surface unregistered names so the user can
+        # confirm or dismiss them in one tap from the email.
+        html += self._render_discovered_kids_section()
+
         # Footer
         now = datetime.now()
         day_of_year = now.timetuple().tm_yday
@@ -567,6 +571,93 @@ class DigestSender:
 </html>"""
 
         return html
+
+    def _render_discovered_kids_section(self) -> str:
+        """
+        Render a "Heads up — new names in your inbox" section.
+
+        Pulls pending discovered_kids for this user and shows up to 3, each
+        with one-click "That's my kid" / "Not my kid" buttons that hit the
+        unauthenticated /discovered/<id>/yes /no routes.
+
+        Returns empty string if no user_id, no DB, or no pending suggestions.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            suggestions = self.db.list_pending_discovered_kids(self.user_id)
+        except Exception as e:
+            print(f"[digest] Failed to fetch discovered kids: {e}")
+            return ''
+        if not suggestions:
+            return ''
+
+        # Cap at 3 most-mentioned to keep the email scannable
+        top = suggestions[:3]
+        more_count = max(0, len(suggestions) - 3)
+
+        # Phrasing depends on how many we're showing
+        if len(top) == 1:
+            heading = "Heads up &mdash; a name we don't recognize"
+            intro = "We noticed this name in your school or activity emails. Is this one of your kids?"
+        else:
+            heading = "Heads up &mdash; new names in your inbox"
+            intro = (
+                f"We noticed {len(top)} names in your school and activity emails. "
+                f"Which (if any) are your kids? Tap one to add them &mdash; "
+                f"future emails will route to the right kid automatically."
+            )
+
+        rows_html = ''
+        for s in top:
+            name = (s.get('name') or '').strip()
+            school = (s.get('inferred_school') or '').strip()
+            mentions = s.get('mention_count') or 1
+            sub = ''
+            if school:
+                sub = f"from {school}"
+            if mentions and mentions > 1:
+                sub = (sub + f" &middot; {mentions} mentions").strip(' &middot;')
+
+            yes_url = f"{self.base_url}/discovered/{s['id']}/yes"
+            no_url = f"{self.base_url}/discovered/{s['id']}/no"
+            rows_html += f"""
+    <tr><td style="padding: 14px 18px; border-top: 1px solid #F0F0F0;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td style="vertical-align: middle;">
+                <div style="font-size: 16px; font-weight: 700; color: #2A2A33;">{name}</div>
+                {f'<div style="font-size: 13px; color: #7C7C8A; margin-top: 2px;">{sub}</div>' if sub else ''}
+            </td>
+            <td width="220" style="vertical-align: middle; text-align: right; white-space: nowrap;">
+                <a href="{yes_url}" style="display: inline-block; background-color: #4A7AE5; color: #FFFFFF; font-size: 12px; font-weight: 600; padding: 8px 12px; border-radius: 8px; text-decoration: none; margin-left: 6px;">That's my kid</a>
+                <a href="{no_url}" style="display: inline-block; background-color: #F2F2F7; color: #7C7C8A; font-size: 12px; font-weight: 600; padding: 8px 12px; border-radius: 8px; text-decoration: none; margin-left: 6px;">Not my kid</a>
+            </td>
+        </tr>
+        </table>
+    </td></tr>
+"""
+
+        more_html = ''
+        if more_count > 0:
+            more_html = f"""
+    <tr><td style="padding: 10px 18px 14px 18px; border-top: 1px solid #F0F0F0;">
+        <a href="{self.base_url}/settings/children" style="font-size: 13px; color: #4A7AE5; text-decoration: underline;">{more_count} more in settings &rarr;</a>
+    </td></tr>
+"""
+
+        return f"""
+<tr><td style="padding: 0 16px 16px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px; border: 1px solid #D6DFFF;">
+    <tr><td style="padding: 16px 18px 6px 18px;">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: #E8726A;">{heading}</div>
+        <div style="font-size: 14px; color: #3A3A3C; line-height: 1.5; margin-top: 6px;">{intro}</div>
+    </td></tr>
+    {rows_html}
+    {more_html}
+    </table>
+</td></tr>
+"""
 
     def _sub_section_header(self, title: str, color: str, has_border: bool) -> str:
         border = 'border-top: 1px solid #F0F0F0;' if has_border else ''
@@ -683,6 +774,31 @@ class DigestSender:
                 child = event.get('child_name') or ''
                 child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
                 lines.append(f"  {title} — {date}{child_str}")
+
+        # Surface discovered kid suggestions in plain text too
+        if self.user_id and self.db:
+            try:
+                suggestions = self.db.list_pending_discovered_kids(self.user_id)
+            except Exception:
+                suggestions = []
+            if suggestions:
+                top = suggestions[:3]
+                lines.append("")
+                if len(top) == 1:
+                    lines.append("HEADS UP — a name we don't recognize")
+                    lines.append("Is this one of your kids?")
+                else:
+                    lines.append("HEADS UP — new names in your inbox")
+                    lines.append(f"We noticed {len(top)} names. Which (if any) are your kids?")
+                for s in top:
+                    name = s.get('name', '')
+                    school = s.get('inferred_school') or ''
+                    line = f"  {name}"
+                    if school:
+                        line += f" (from {school})"
+                    lines.append(line)
+                    lines.append(f"    Yes, that's my kid: {self.base_url}/discovered/{s['id']}/yes")
+                    lines.append(f"    Not my kid:        {self.base_url}/discovered/{s['id']}/no")
 
         total_items = (
             len(parsed_data.get('events', [])) +
