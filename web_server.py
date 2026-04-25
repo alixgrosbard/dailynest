@@ -2926,6 +2926,46 @@ def admin_delete_user(email):
     return {'status': 'deleted', 'email': email, 'user_id': user_id}
 
 
+@app.route('/admin/dismiss-discovered/<email>')
+def admin_dismiss_discovered(email):
+    """Mark one or more discovered_kids suggestions as dismissed for a user.
+
+    Use to clean up false-positive discoveries before they reach the user.
+
+    Query params:
+      key (required): admin key
+      names (required): comma-separated names to dismiss (case-insensitive)
+      all (optional): if 'yes', dismiss every pending suggestion for this user
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    pending = db.list_pending_discovered_kids(user['id'])
+    target_names = set()
+    if request.args.get('all') == 'yes':
+        target_names = {p['name'].lower() for p in pending}
+    else:
+        names_csv = (request.args.get('names') or '').strip()
+        if not names_csv:
+            return {'error': 'missing required param: names (or all=yes)'}, 400
+        target_names = {n.strip().lower() for n in names_csv.split(',') if n.strip()}
+
+    dismissed = []
+    for p in pending:
+        if p['name'].lower() in target_names:
+            db.mark_discovered_kid(p['id'], 'dismissed')
+            dismissed.append(p['name'])
+
+    return {'status': 'ok', 'user_email': email, 'dismissed': dismissed,
+            'remaining_pending': [p['name'] for p in db.list_pending_discovered_kids(user['id'])]}
+
+
 @app.route('/admin/cleanup-stale-jobs')
 def admin_cleanup_stale_jobs():
     """Mark digest_jobs stuck in 'running' beyond a cutoff as 'failed'.

@@ -12,16 +12,43 @@ Why ask vs. silently learn: a name like "Daniel" can also be a friend, a
 teacher, or a classmate. False positives matter when the result is a
 miscategorized event in someone's digest. Asking once is cheap; getting
 it wrong silently erodes trust.
+
+CRITICAL DESIGN DECISION: we PREFILTER input emails before sending to
+Claude. Parent-to-parent forum threads (e.g. "[brearley_unofficial]
+Jewelry Repair") look like school emails but contain OTHER parents' kid
+names. Sending those to Claude produced 5 false positives for Allison
+(Alexa, Arielle, Diana, Nicki, Yara — all Brearley parents posting on
+their unofficial mailing list, signing off with their own kids' names).
+We now skip those emails entirely on the input side.
 """
 
 import json
 import os
+import re
 from typing import List, Dict, Set
 
 import anthropic
 
 
 DISCOVERY_MODEL = "claude-sonnet-4-20250514"
+
+
+# Personal email domains — emails from these are individuals, not
+# institutions. We skip them for discovery because parent-to-parent
+# threads on mailing lists / forwarded chains contain other parents'
+# kid names, not the recipient's.
+PERSONAL_DOMAINS = {
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'live.com',
+    'aol.com', 'icloud.com', 'me.com', 'mac.com', 'comcast.net', 'verizon.net',
+    'att.net', 'sbcglobal.net', 'protonmail.com', 'proton.me', 'fastmail.com',
+}
+
+# Subject patterns that indicate a parent forum / mailing list / reply
+# chain rather than an institutional broadcast.
+FORUM_SUBJECT_RE = re.compile(
+    r'^\s*(re:|fwd?:|\[[^\]]+_unofficial\]|\[[^\]]+_parents\]|\[[^\]]+_list\]|\[[^\]]+_group\])',
+    re.IGNORECASE,
+)
 
 
 def discover_kids_from_emails(emails: List[Dict],
@@ -41,7 +68,6 @@ def discover_kids_from_emails(emails: List[Dict],
         ]
 
     Already-registered names (case-insensitive) are filtered out.
-
     Returns [] on any error so a discovery failure never breaks a digest.
     """
     if not emails:
@@ -52,9 +78,16 @@ def discover_kids_from_emails(emails: List[Dict],
         print("[KidDiscovery] ANTHROPIC_API_KEY missing; skipping discovery")
         return []
 
-    # Cap the input — discovery doesn't need every email; the most recent
-    # ~20 are plenty to spot patterns.
-    sample = emails[:20]
+    # PRE-FILTER: drop emails that are clearly parent-to-parent threads,
+    # mailing list discussions, or replies. Discovery only runs on emails
+    # FROM institutions.
+    institutional = [e for e in emails if _is_institutional_email(e)]
+    if not institutional:
+        print(f"[KidDiscovery] No institutional emails in batch of {len(emails)}; skipping")
+        return []
+
+    # Cap input — discovery doesn't need every email
+    sample = institutional[:20]
     formatted = _format_for_discovery(sample)
 
     existing_lower = {n.strip().lower() for n in existing_child_names if n}
@@ -64,25 +97,32 @@ def discover_kids_from_emails(emails: List[Dict],
 
 ALREADY-REGISTERED CHILDREN (do NOT suggest these names): {existing_str}
 
-EMAILS:
+EMAILS (these have already been pre-filtered to institutional senders only — no parent-to-parent threads):
 {formatted}
 
-For each candidate kid name you find, also figure out the most likely SCHOOL or activity provider the kid is associated with. The school/provider is usually the SENDER of the email or appears prominently in the email subject/body. Examples: "Brownstone School", "Brearley", "Karate Center", "Miss Rachel's Dance Studio".
+For each candidate kid name, figure out the most likely SCHOOL or activity provider. The school/provider is usually the SENDER of the email or appears prominently in the email subject/body. Examples: "Brownstone School", "Brearley", "Karate Center", "Miss Rachel's Dance Studio".
 
-WHAT COUNTS AS A "KID NAME":
-- A first name appearing in possessive context: "Daniel's class", "Daniel's teacher", "Maggie's snack day"
-- A first name addressed by a school/provider: "Daniel was great today", "Daniel will need...", "Dear Daniel's family"
-- A first name in a class roster, attendance note, or progress report
+WHAT COUNTS AS A "KID NAME" (be strict — require strong signal):
+- A first name in possessive form addressed TO THIS PARENT specifically: "Daniel's class field trip", "Daniel's teacher", "Maggie's snack day this Friday"
+- A first name where the school is addressing the kid directly: "Daniel was great today", "Daniel will need a permission slip"
+- A first name on a personalized progress report, attendance note, or class assignment FOR THAT KID
 
 WHAT DOES NOT COUNT (DO NOT SUGGEST):
-- Teacher names — usually have titles ("Ms. Lee", "Mr. Smith", "Mrs. Cohen", "Coach", "Dr.")
-- Names of senders, school administrators, or office staff
-- Adult names (parent of another kid CC'd on a thread)
-- Names of celebrities, authors, or characters mentioned in newsletter content
+- Teacher / staff names — usually titled (Ms./Mr./Mrs./Dr./Coach/Miss/Father/Sister/Director)
+- Sender names, school administrators, headmaster, principal
+- Names mentioned in the email body of GENERIC newsletters that aren't addressed to a specific kid (e.g. "Reminder: field trip Friday — please send a packed lunch" — no kid name attached)
+- Names that appear ONCE in a long roster or class list
+- Names of celebrities, authors, historical figures referenced in newsletter content (e.g. "we're studying about Maya Angelou")
 - Already-registered children (listed above)
-- Common words that happen to be names ("Christopher" might be a Christopher Columbus reference, etc.)
+- Adult names — parents, family members
+- Names appearing in fundraiser donor lists, alumni notes, or quoted text
 
-Be conservative. We'd rather miss a real kid than suggest a teacher's name as someone's child. If you're uncertain about a name, SKIP it.
+CRITICAL — MULTIPLE NAMES IN ONE EMAIL = SKIP ALL OF THEM:
+If a single email mentions 3+ different first names that COULD be kids, that email is almost certainly a class roster, forum thread, or fundraiser list — NOT a personalized communication about one specific kid. Do not suggest ANY names from such emails.
+
+A real "kid email" mentions ONE kid (the recipient's kid) repeatedly with possessive context. If the email mentions 5 different names once each, it's not addressing a specific kid.
+
+Be conservative. We'd rather miss a real kid than suggest random names. If you're uncertain about a name, SKIP it. Returning zero suggestions is a fine outcome.
 
 Return your response as a JSON object:
 {{
@@ -100,9 +140,6 @@ If you find no candidates, return {{"discovered": []}}.
 Return ONLY the JSON object, no other text."""
 
     try:
-        # Tight timeout — discovery is best-effort and must not block the
-        # digest pipeline. If Anthropic is slow, we silently skip this run
-        # and try again on the next digest.
         client = anthropic.Anthropic(timeout=30.0)
         response = client.messages.create(
             model=DISCOVERY_MODEL,
@@ -122,8 +159,8 @@ Return ONLY the JSON object, no other text."""
         result = json.loads(text)
         candidates = result.get('discovered', []) or []
 
-        # Belt-and-suspenders filter: drop anything Claude returned that
-        # actually IS in the existing list (case-insensitive).
+        # POST-FILTER: drop anything from forum-shaped emails that slipped
+        # through and drop anything resembling a title-prefixed name
         filtered = []
         for c in candidates:
             name = (c.get('name') or '').strip()
@@ -131,13 +168,16 @@ Return ONLY the JSON object, no other text."""
                 continue
             if name.lower() in existing_lower:
                 continue
-            # Drop if name has a title prefix that slipped through
-            if any(name.lower().startswith(t) for t in ('ms.', 'mr.', 'mrs.', 'dr.', 'coach', 'miss ')):
+            if any(name.lower().startswith(t) for t in ('ms.', 'mr.', 'mrs.', 'dr.', 'coach', 'miss ', 'father ', 'sister ', 'rabbi ')):
+                continue
+            samples = c.get('sample_subjects') or []
+            # If every sample subject looks like a forum thread, skip
+            if samples and all(_subject_is_forum_shaped(s) for s in samples):
                 continue
             filtered.append({
                 'name': name,
                 'inferred_school': (c.get('inferred_school') or '').strip() or None,
-                'sample_subjects': c.get('sample_subjects') or [],
+                'sample_subjects': samples,
             })
         return filtered
     except Exception as e:
@@ -145,12 +185,49 @@ Return ONLY the JSON object, no other text."""
         return []
 
 
+def _is_institutional_email(email: Dict) -> bool:
+    """
+    Decide if an email is from an institution (school, activity provider)
+    rather than an individual person on a mailing list.
+
+    Skips:
+      - Personal-domain senders (gmail/yahoo/hotmail/etc.)
+      - Forum / list / reply subjects ([brearley_unofficial], Re:, Fwd:)
+      - Threads where the sender is clearly a parent (no institutional name)
+    """
+    sender = (email.get('sender') or '').lower()
+    subject = email.get('subject') or ''
+
+    # Reply / forward / parent-forum prefix → not institutional
+    if FORUM_SUBJECT_RE.match(subject):
+        return False
+
+    # Pull domain out of the sender. Sender format: "Name <user@domain.com>" or "user@domain.com"
+    m = re.search(r'<?([\w.+-]+)@([\w.-]+)>?', sender)
+    if not m:
+        return False
+    domain = m.group(2).lower().strip('>').strip()
+
+    # If the sender's domain is a personal email provider, this email is
+    # from an individual on some mailing list — not an institutional sender.
+    if domain in PERSONAL_DOMAINS:
+        return False
+
+    return True
+
+
+def _subject_is_forum_shaped(subject: str) -> bool:
+    """True if the subject looks like a parent forum / mailing list reply."""
+    if not subject:
+        return False
+    return bool(FORUM_SUBJECT_RE.match(subject))
+
+
 def _format_for_discovery(emails: List[Dict]) -> str:
     """Compact formatting — discovery only needs sender, subject, and a body snippet."""
     blocks = []
     for i, email in enumerate(emails, 1):
         body = email.get('body') or email.get('snippet') or ''
-        # Discovery doesn't need full bodies — first 800 chars per email is plenty
         if len(body) > 800:
             body = body[:800] + ' ... [truncated]'
         blocks.append(
