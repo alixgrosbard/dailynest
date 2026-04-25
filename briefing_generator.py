@@ -225,7 +225,7 @@ def _interval_to_months(interval: str, interval_count: int) -> float:
 
 
 def _generate_summary(metrics: Dict) -> str:
-    """Ask Claude for a one-sentence briefing (max 15 words)."""
+    """Ask Claude for a brief, calm status update (max 20 words)."""
     client = anthropic.Anthropic(timeout=30.0)  # Uses ANTHROPIC_API_KEY
 
     mrr_dollars = metrics['mrr_cents'] / 100
@@ -240,11 +240,28 @@ def _generate_summary(metrics: Dict) -> str:
         if delivery_pct is not None else "no digests ran"
     )
 
-    prompt = f"""You are writing a one-line morning briefing for Alix, the founder of DailyNest.
+    prompt = f"""You are writing a brief status update for Alix, founder of DailyNest. Think of it as a competent chief of staff giving a 30-second verbal update. Calm, factual, useful. Not a marketing email. Not a doom forecast. Not a pep talk.
 
-Read these numbers and write ONE plain-English sentence (max 15 words) summarizing the state of the business right now. Call out what matters most — momentum, risk, or a notable change. No preamble, no lists, no emojis. Just the sentence.
+Context about the business:
+DailyNest is in pre-launch. CASA verification (Google's production review for Gmail apps) is not yet complete. Signups, MRR, and active subscriber counts are EXPECTED to be low. Do not flag low signups, low MRR, or low active subs as problems unless they regress meaningfully from prior baselines.
 
-Metrics:
+Style rules (strict):
+- Maximum 20 words.
+- Never use em dashes. Use periods or commas instead.
+- No exclamation points.
+- No editorializing about whether numbers are good or bad.
+- State what happened, not how to feel about it.
+- Use specific numbers from the metrics provided.
+- Do not invent customer names or details that are not in the data.
+- If everything is healthy, say so plainly.
+- If something is genuinely broken (failed digests, payment errors, stale customers), name it specifically with the count.
+
+Examples of the right tone (match the style, do not copy the specifics):
+- "1 signup today, 2 on waitlist. Digest delivery 100%. No issues."
+- "Quiet day. 0 signups, no failed digests. Allison Rothbart's last digest was 3 hours late."
+- "2 customers need attention: failed digests for Sarah M. and Mike K. Otherwise normal."
+
+Today's metrics:
 - Signups today: {metrics['signups_today']}
 - Signups this week: {metrics['signups_this_week']} (last week: {metrics['signups_last_week']})
 - MRR: ${mrr_dollars:,.0f}
@@ -252,7 +269,7 @@ Metrics:
 - Digests in last 24h: {delivery_line}
 - Customers needing attention: {metrics['customers_needing_attention']}
 
-Sentence:"""
+Write the update. Just the update text, no preamble."""
 
     response = client.messages.create(
         model=BRIEFING_MODEL,
