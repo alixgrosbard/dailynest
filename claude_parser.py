@@ -120,9 +120,17 @@ class ClaudeParser:
 
         # Deduplicate
         all_results['events'] = self._dedupe_events(all_results['events'])
+        all_results['events'] = self._dedupe_one_off_events_across_emails(all_results['events'])
         all_results['action_items'] = self._dedupe_by_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_by_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_by_key(all_results['items_to_bring'], 'item')
+
+        # Belt-and-suspenders: even if Claude attributed a Brownstone email to
+        # "Chloe at Brearly", strip the wrong child name in post-processing.
+        all_results['events'] = self._enforce_school_routing(all_results['events'])
+        all_results['action_items'] = self._enforce_school_routing(all_results['action_items'])
+        all_results['schedule_changes'] = self._enforce_school_routing(all_results['schedule_changes'])
+        all_results['items_to_bring'] = self._enforce_school_routing(all_results['items_to_bring'])
 
         # Filter out past events and schedule changes (keep only today and future)
         today = datetime.now().strftime('%Y-%m-%d')
@@ -197,6 +205,18 @@ STRICT RULES:
      Sunday". Create exactly ONE event on June 7, NOT a second one for "this Sunday".
    - Only convert relative phrases into dates when there is NO explicit date anywhere in the email.
 
+2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
+   These are follow-ups to invitations that the parent already received separately. Examples:
+     - Subject: "Reminder: see you on Sunday!" with no Month Day in the body — SKIP.
+     - "Don't forget Maggie's party this weekend" with no Month Day — SKIP.
+     - "RSVP confirmation: you're going to Aurora's birthday" with no Month Day — SKIP.
+     - "Just one more day until..." — SKIP.
+   The original invite (with the explicit Month Day) will be in the inbox separately and IS
+   the source of truth. Creating events from reminder emails using "this Sunday" produces
+   FAKE EVENTS at the wrong dates. This is a critical rule — when in doubt, SKIP the reminder.
+   ONLY extract from a reminder if it explicitly restates the Month Day (e.g. "Reminder: party on
+   June 7 at 4:30 PM").
+
 3. DO NOT create items from casual conversations between parents.
    - "Can you send me the class list for Mia's birthday?" -> SKIP entirely
    - "Want to meet at the Bronx Zoo on Friday?" -> SKIP entirely
@@ -224,6 +244,11 @@ CHILD ASSIGNMENT (this matters — the parent went out of their way to enter eac
 - General fallback: if the email is from a school/provider/sender that matches ONE child's profile
   (school name, class identifier, or any of their listed keywords), assign to THAT child. If it
   matches multiple kids, use "Family". If it matches none, use "Family".
+- CRITICAL: if the email mentions or comes from a SCHOOL whose name does NOT match any registered
+  kid's school, the event is NOT about any of this family's kids. Use "Family" — DO NOT default
+  to the only-kid-in-the-family. Example: family has only Chloe at Brearley, an email from
+  "Brownstone School" arrives. The Brownstone Art Show is NOT about Chloe. Mark it "Family"
+  (or skip it entirely if it's clearly not relevant to this family at all).
 - If the email EXPLICITLY mentions a child by name (e.g. "Maggie"), use that name regardless of the
   sender — but only if the name is in the family's known children list above.
 - If a name appears that is NOT in the known children list, that's a friend or classmate; the event
@@ -676,6 +701,193 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                 seen.add(val)
                 unique.append(item)
         return unique
+
+    def _dedupe_one_off_events_across_emails(self, events: List[Dict]) -> List[Dict]:
+        """
+        Cross-email dedup for once-in-a-lifetime events with title collisions.
+
+        If two events have very similar titles (e.g. "Maggie's 7th Birthday Party")
+        but different dates AND different gmail_ids, one of them is almost certainly
+        a hallucinated "this Sunday" reminder while the other is the real explicit
+        invite. Keep whichever has the date that looks more like a real explicit
+        date (further from today) for one-off events: birthdays, weddings, recitals.
+
+        Be conservative — only collapse when the title looks one-off (matches a
+        narrow set of phrases). Do not collapse generic recurring events.
+        """
+        import re
+
+        def normalize(title: str) -> str:
+            t = (title or '').strip().lower()
+            t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+            t = re.sub(r"['']s\b", '', t)  # drop possessive 's
+            t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
+            t = re.sub(r'[^\w\s]', ' ', t)
+            t = re.sub(r'\s+', ' ', t).strip()
+            return t
+
+        def words(s: str) -> set:
+            return set(s.split()) - {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
+
+        # One-off event signatures — phrases that should appear at most once per
+        # year for a given person. Keep this list narrow: matching too broadly
+        # would collapse legitimate weekly classes.
+        one_off_patterns = (
+            'birthday party', 'bday party', 'birthday', 'bday',
+            'baby shower', 'bridal shower', 'bachelorette', 'bachelor party',
+            'wedding', 'engagement party', 'graduation party',
+            'recital', 'first communion', 'bar mitzvah', 'bat mitzvah',
+        )
+
+        def is_one_off(norm_title: str) -> bool:
+            return any(p in norm_title for p in one_off_patterns)
+
+        def days_from_today(date_str: str) -> int:
+            d = (date_str or '')[:10]
+            if not d:
+                return -1
+            try:
+                today = datetime.now().strftime('%Y-%m-%d')
+                a = datetime.strptime(d, '%Y-%m-%d')
+                b = datetime.strptime(today, '%Y-%m-%d')
+                return (a - b).days
+            except ValueError:
+                return -1
+
+        unique = []
+        for event in events:
+            norm = normalize(event.get('title', ''))
+            if not is_one_off(norm):
+                unique.append(event)
+                continue
+
+            wa = words(norm)
+            replaced = False
+            for i, existing in enumerate(unique):
+                existing_norm = normalize(existing.get('title', ''))
+                if not is_one_off(existing_norm):
+                    continue
+                wb = words(existing_norm)
+                if not wa or not wb:
+                    continue
+                shorter = min(len(wa), len(wb))
+                # Require strong overlap — these are short titles like
+                # "Maggie 7th Birthday Party" so demand most words match.
+                if len(wa & wb) >= max(2, shorter * 0.75):
+                    # Two one-off events with very similar titles — collapse.
+                    # Keep the date that's further from today (likely the
+                    # explicit Month-Day version, not "this Sunday").
+                    new_days = days_from_today(event.get('date', ''))
+                    old_days = days_from_today(existing.get('date', ''))
+                    if new_days > old_days:
+                        # Prefer new event's date but keep more descriptive title
+                        winner = dict(event)
+                        if len(existing.get('title', '')) > len(event.get('title', '')):
+                            winner['title'] = existing.get('title')
+                        unique[i] = winner
+                    # else keep existing
+                    replaced = True
+                    break
+
+            if not replaced:
+                unique.append(event)
+        return unique
+
+    def _enforce_school_routing(self, items: List[Dict]) -> List[Dict]:
+        """
+        Post-extraction guard: if an item is attributed to a kid whose school
+        does NOT match the school mentioned in the source email, reset to "Family".
+
+        This catches the case where Claude attributes a Brownstone event to
+        "Chloe at Brearley" because Chloe is the only kid in the family —
+        the prompt is supposed to prevent this, but we treat it as critical
+        enough to validate after the fact too.
+
+        Only acts when:
+          1. The user has registered at least one kid with a school.
+          2. The item's source_subject + source_sender + title contain a
+             different school's name.
+          3. The currently-attributed kid's school is NOT in that text.
+        """
+        if not self.known_children:
+            return items
+
+        # Build (kid_name -> school) mapping for kids who have a school listed
+        kid_schools = {}
+        for c in self.known_children:
+            name = (c.get('name') or '').strip().lower()
+            school = (c.get('school') or '').strip().lower()
+            if name and school:
+                kid_schools[name] = school
+
+        if not kid_schools:
+            return items
+
+        # Collect every distinct school token across all registered kids,
+        # broken into normalized lower-case "primary words" so that we can
+        # detect "Brearly" inside "Brearley School Newsletter" too.
+        def school_tokens(school_name: str) -> set:
+            tokens = set()
+            for w in school_name.replace('-', ' ').split():
+                w = w.strip().lower()
+                if len(w) >= 4 and w not in ('school', 'academy', 'elementary', 'middle', 'high'):
+                    tokens.add(w)
+            return tokens
+
+        all_kid_school_tokens = set()
+        per_kid_tokens = {}
+        for kid, school in kid_schools.items():
+            toks = school_tokens(school)
+            per_kid_tokens[kid] = toks
+            all_kid_school_tokens.update(toks)
+
+        for item in items:
+            child = (item.get('child') or '').strip()
+            child_lower = child.lower()
+            if not child or child_lower in ('family', 'both', 'unknown', ''):
+                continue
+            if child_lower not in kid_schools:
+                continue  # kid not in our records or has no school listed
+
+            haystack = ' '.join([
+                str(item.get('source_subject', '') or ''),
+                str(item.get('source_subject_full', '') or ''),
+                str(item.get('source_sender', '') or ''),
+                str(item.get('title', '') or ''),
+                str(item.get('description', '') or ''),
+            ]).lower()
+
+            # Does the source mention this kid's actual school?
+            this_kid_tokens = per_kid_tokens.get(child_lower, set())
+            mentions_their_school = any(t in haystack for t in this_kid_tokens)
+            if mentions_their_school:
+                continue  # all good — Brearley email tagged for the Brearley kid
+
+            # Does the source mention some OTHER school we know about?
+            mentions_other_known_school = any(
+                t in haystack for t in (all_kid_school_tokens - this_kid_tokens)
+            )
+            if mentions_other_known_school:
+                # Source clearly references a different family kid's school
+                item['child'] = 'Family'
+                continue
+
+            # Heuristic: the haystack mentions a school context (sender ends
+            # in .org / .edu / .school, or contains "school" / "academy" /
+            # "newsletter" / "pta" / "principal") but DOESN'T mention this
+            # kid's school name. That means the email is about a different
+            # institution — downgrade to "Family".
+            sender = str(item.get('source_sender', '') or '').lower()
+            sender_looks_school = any(s in sender for s in ('.org', '.edu', '.school', 'school.', 'school@'))
+            haystack_school_signal = any(kw in haystack for kw in (
+                'school', 'academy', 'elementary', 'newsletter', 'pta ', 'pto ',
+                'principal', 'headmaster', 'parent association', 'parent meeting',
+                'classroom', 'parent teacher',
+            ))
+            if (sender_looks_school or haystack_school_signal) and not mentions_their_school:
+                item['child'] = 'Family'
+
+        return items
 
 
 def test_parser():
