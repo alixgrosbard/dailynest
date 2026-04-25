@@ -432,6 +432,20 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_briefing_snapshots_created ON briefing_snapshots(created_at DESC)")
 
+            # Chief of Staff: content pipeline event log (drafted / approved / scheduled / etc.)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS draft_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    blog_page_id TEXT NOT NULL,
+                    blog_title TEXT,
+                    event_type TEXT NOT NULL,
+                    event_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    notes TEXT
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_blog ON draft_events(blog_page_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_date ON draft_events(event_date DESC)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============

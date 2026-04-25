@@ -40,6 +40,9 @@ cryptography==42.0.0
 # Payments (scaffolded, not yet active)
 stripe==8.4.0
 
+# Notion API (Chief of Staff — content pipeline)
+notion-client==2.2.1
+
 # Testing
 pytest==8.1.1
 gunicorn==23.0.0

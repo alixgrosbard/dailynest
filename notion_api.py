@@ -1,0 +1,287 @@
+"""
+Thin Notion API wrapper for the DailyNest Chief of Staff content pipeline.
+
+Named notion_api.py (not notion_client.py) because the official pip package
+imports as `notion_client` — using the same name would create an import loop.
+
+Public surface:
+    NotionClient(api_key=None)
+        .get_page_content(page_id) -> str           # markdown
+        .list_child_pages(parent_page_id) -> list   # [{id, title}, ...]
+        .update_page_content(page_id, new_content)  # appends markdown as blocks
+        .get_page_property(page_id, name) -> str    # parses "**Name:** value"
+        .set_page_property(page_id, name, value)    # rewrites the matching block
+
+Property convention used by DailyNest blog pages:
+    Properties live as bullet items in the page body, like:
+        - **Status:** Queued
+        - **Layer:** Trust
+    The bold prefix is the property name; everything after is the value.
+"""
+
+import os
+import re
+from typing import Dict, List, Optional
+
+from notion_client import Client
+
+
+HEADING_RE = re.compile(r'^(#{1,3})\s+(.*)$')
+BULLET_RE = re.compile(r'^[-*]\s+(.*)$')
+NUMBERED_RE = re.compile(r'^\d+\.\s+(.*)$')
+QUOTE_RE = re.compile(r'^>\s?(.*)$')
+DIVIDER_RE = re.compile(r'^---+$')
+
+# Match "**Property Name:** value" possibly inside a bullet
+PROPERTY_RE = re.compile(r'^\s*[-*]?\s*\*\*([^*:]+?):\*\*\s*(.*?)\s*$')
+
+
+class NotionClient:
+    """Wrapper around notion_client.Client with markdown helpers."""
+
+    def __init__(self, api_key: Optional[str] = None):
+        self.api_key = api_key or os.environ.get('NOTION_API_KEY')
+        if not self.api_key:
+            raise RuntimeError(
+                "NOTION_API_KEY not set. Add it to env vars on Render "
+                "(both web service AND cron services) and re-run."
+            )
+        self._client = Client(auth=self.api_key)
+
+    # ============ READING ============
+
+    def get_page_content(self, page_id: str) -> str:
+        """Return the page body rendered as plain markdown."""
+        blocks = self._fetch_all_blocks(page_id)
+        return self._blocks_to_markdown(blocks)
+
+    def list_child_pages(self, parent_page_id: str) -> List[Dict]:
+        """
+        Return [{'id': ..., 'title': ...}, ...] for every child page block
+        directly under the given parent. Order matches Notion's display order.
+        """
+        out = []
+        for block in self._fetch_all_blocks(parent_page_id):
+            if block.get('type') == 'child_page':
+                out.append({
+                    'id': block['id'],
+                    'title': block['child_page'].get('title', ''),
+                })
+        return out
+
+    def get_page_property(self, page_id: str, property_name: str) -> Optional[str]:
+        """
+        Find a "**property_name:** value" line anywhere in the page body and
+        return the value. Property names are case-insensitive. Returns None
+        if not found.
+        """
+        target = property_name.strip().lower()
+        for block in self._fetch_all_blocks(page_id):
+            text = self._block_to_plain_text(block)
+            if not text:
+                continue
+            for line in text.split('\n'):
+                m = PROPERTY_RE.match(line)
+                if m and m.group(1).strip().lower() == target:
+                    return m.group(2).strip()
+        return None
+
+    # ============ WRITING ============
+
+    def update_page_content(self, page_id: str, new_content: str) -> None:
+        """
+        Append `new_content` (markdown string) to the end of the page as
+        Notion blocks. Existing content is left untouched. Use this to add
+        a draft or any new section to a page.
+        """
+        new_blocks = self._markdown_to_blocks(new_content)
+        if not new_blocks:
+            return
+        # Notion API caps block-children appends at 100 per call.
+        for i in range(0, len(new_blocks), 100):
+            chunk = new_blocks[i:i + 100]
+            self._client.blocks.children.append(block_id=page_id, children=chunk)
+
+    def set_page_property(self, page_id: str, property_name: str, value: str) -> bool:
+        """
+        Find the existing "**property_name:** value" block and rewrite its
+        value while preserving the bullet/bold formatting. Returns True if
+        the property was found and updated, False if it didn't exist (caller
+        can decide whether to append a new property line).
+        """
+        target = property_name.strip().lower()
+        for block in self._fetch_all_blocks(page_id):
+            block_type = block.get('type')
+            payload = block.get(block_type, {}) if block_type else {}
+            rich_text = payload.get('rich_text', []) if isinstance(payload, dict) else []
+            plain = ''.join(rt.get('plain_text', '') for rt in rich_text)
+            m = PROPERTY_RE.match(plain)
+            if m and m.group(1).strip().lower() == target:
+                # Rebuild the rich_text: bold "Name:" + space + plain value
+                new_rt = [
+                    self._make_rich_text(f"{m.group(1)}: ", bold=True),
+                    self._make_rich_text(value),
+                ]
+                self._client.blocks.update(
+                    block_id=block['id'],
+                    **{block_type: {'rich_text': new_rt}},
+                )
+                return True
+        return False
+
+    # ============ INTERNALS ============
+
+    def _fetch_all_blocks(self, block_id: str) -> List[Dict]:
+        """Walk the cursor and return every direct child block of `block_id`."""
+        out = []
+        cursor = None
+        while True:
+            resp = self._client.blocks.children.list(
+                block_id=block_id,
+                start_cursor=cursor,
+                page_size=100,
+            )
+            out.extend(resp.get('results', []))
+            if not resp.get('has_more'):
+                break
+            cursor = resp.get('next_cursor')
+        return out
+
+    def _block_to_plain_text(self, block: Dict) -> str:
+        """Best-effort plain-text extraction for a single block."""
+        block_type = block.get('type')
+        if not block_type:
+            return ''
+        payload = block.get(block_type, {})
+        if not isinstance(payload, dict):
+            return ''
+        rt = payload.get('rich_text', [])
+        return ''.join(part.get('plain_text', '') for part in rt)
+
+    def _blocks_to_markdown(self, blocks: List[Dict]) -> str:
+        """Render a list of blocks back to markdown. Minimal, lossy."""
+        lines = []
+        for block in blocks:
+            block_type = block.get('type', '')
+            text = self._block_to_plain_text(block)
+            if block_type == 'heading_1':
+                lines.append(f"# {text}")
+            elif block_type == 'heading_2':
+                lines.append(f"## {text}")
+            elif block_type == 'heading_3':
+                lines.append(f"### {text}")
+            elif block_type == 'bulleted_list_item':
+                lines.append(f"- {text}")
+            elif block_type == 'numbered_list_item':
+                lines.append(f"1. {text}")
+            elif block_type == 'quote':
+                lines.append(f"> {text}")
+            elif block_type == 'divider':
+                lines.append('---')
+            elif block_type == 'code':
+                payload = block.get('code', {})
+                lang = payload.get('language', '')
+                lines.append(f"```{lang}\n{text}\n```")
+            elif block_type == 'child_page':
+                lines.append(f"[child page] {block.get('child_page', {}).get('title', '')}")
+            elif block_type == 'paragraph':
+                lines.append(text)
+            else:
+                # Unsupported block types fall back to plain text if any.
+                if text:
+                    lines.append(text)
+        return '\n'.join(lines)
+
+    def _markdown_to_blocks(self, markdown: str) -> List[Dict]:
+        """
+        Parse markdown into Notion block payloads suitable for blocks.children.append.
+        Supports: headings 1-3, bulleted/numbered lists, quotes, dividers, paragraphs.
+        Inline bold (**text**) is preserved; other inline formatting is dropped.
+        """
+        blocks = []
+        for raw_line in markdown.split('\n'):
+            line = raw_line.rstrip()
+            if not line.strip():
+                continue
+
+            m = HEADING_RE.match(line)
+            if m:
+                level = len(m.group(1))
+                blocks.append(self._heading_block(level, m.group(2)))
+                continue
+
+            if DIVIDER_RE.match(line):
+                blocks.append({'object': 'block', 'type': 'divider', 'divider': {}})
+                continue
+
+            m = BULLET_RE.match(line)
+            if m:
+                blocks.append(self._list_block('bulleted_list_item', m.group(1)))
+                continue
+
+            m = NUMBERED_RE.match(line)
+            if m:
+                blocks.append(self._list_block('numbered_list_item', m.group(1)))
+                continue
+
+            m = QUOTE_RE.match(line)
+            if m:
+                blocks.append({
+                    'object': 'block', 'type': 'quote',
+                    'quote': {'rich_text': self._inline_to_rich_text(m.group(1))},
+                })
+                continue
+
+            blocks.append({
+                'object': 'block', 'type': 'paragraph',
+                'paragraph': {'rich_text': self._inline_to_rich_text(line)},
+            })
+        return blocks
+
+    def _heading_block(self, level: int, text: str) -> Dict:
+        block_type = f'heading_{min(level, 3)}'
+        return {
+            'object': 'block', 'type': block_type,
+            block_type: {'rich_text': self._inline_to_rich_text(text)},
+        }
+
+    def _list_block(self, block_type: str, text: str) -> Dict:
+        return {
+            'object': 'block', 'type': block_type,
+            block_type: {'rich_text': self._inline_to_rich_text(text)},
+        }
+
+    def _inline_to_rich_text(self, text: str) -> List[Dict]:
+        """
+        Tokenize inline **bold** spans. Keeps the rich_text minimal but
+        correct enough for property labels and emphasis in body copy.
+        """
+        if '**' not in text:
+            return [self._make_rich_text(text)]
+
+        out: List[Dict] = []
+        cursor = 0
+        bold_open = False
+        for m in re.finditer(r'\*\*', text):
+            chunk = text[cursor:m.start()]
+            if chunk:
+                out.append(self._make_rich_text(chunk, bold=bold_open))
+            cursor = m.end()
+            bold_open = not bold_open
+        tail = text[cursor:]
+        if tail:
+            out.append(self._make_rich_text(tail, bold=bold_open))
+        return out or [self._make_rich_text(text)]
+
+    @staticmethod
+    def _make_rich_text(text: str, bold: bool = False) -> Dict:
+        return {
+            'type': 'text',
+            'text': {'content': text, 'link': None},
+            'annotations': {
+                'bold': bold, 'italic': False, 'strikethrough': False,
+                'underline': False, 'code': False, 'color': 'default',
+            },
+            'plain_text': text,
+            'href': None,
+        }
