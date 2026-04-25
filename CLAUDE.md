@@ -68,7 +68,7 @@ Both live in the `DailyNest` project on dashboard.render.com.
 | Service | Type | Name | What it runs | Notes |
 |---|---|---|---|---|
 | Web | `web` | `dailynest` (capital D in dashboard display) | `gunicorn web_server:app` | Has the persistent disk at `/var/data`. Runs APScheduler internally. |
-| Cron | `cron` | `dailynest` (lowercase, in Ungrouped Services — *should be renamed to `dailynest-briefing` and moved into the DailyNest project*) | `python cron_briefing.py` every hour at :05 UTC | Hits the web service's `/admin/briefing/regenerate?key=...` endpoint. No disk needed. |
+| Cron | `cron` | `dailynest-briefing` (in Ungrouped Services — Render's UI doesn't expose moving an existing service into a project, so it lives here intentionally) | `python cron_briefing.py` every hour at :05 UTC | Hits the web service's `/admin/briefing/regenerate?key=...` endpoint. No disk needed. |
 
 **Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
 
@@ -130,10 +130,4 @@ Hourly briefing card at the top of `/admin` with a Claude Opus 4.7 summary sente
 ## Known to-dos / hygiene (not urgent)
 
 - Rotate `ADMIN_KEY` away from the hardcoded `dailynest-admin-2026` (in Notion roadmap → Next Up).
-- Rename the cron service from `dailynest` → `dailynest-briefing` and move it into the DailyNest project (it's currently in Ungrouped Services).
-- Set proper git committer identity locally:
-  ```bash
-  git config --global user.email "alixgrosbard@gmail.com"
-  git config --global user.name "Alix Anfang"
-  ```
 - Two `claude_parser.py` / `smart_scanner.py` callers are pinned to the older `claude-sonnet-4-20250514`. Consider upgrading to `claude-sonnet-4-6`.
