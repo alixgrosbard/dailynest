@@ -286,18 +286,26 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                             or '').strip()
                     if subj and subj not in promoted_subjects[raw]:
                         promoted_subjects[raw].append(subj)
-                    # Cheap school inference from sender domain when available
+                    # Cheap school inference from sender domain when available.
+                    # SKIP personal email domains — a parent forwarding a school
+                    # email from their gmail.com isn't telling us the kid goes
+                    # to "Gmail". Better to leave inferred_school empty than to
+                    # show meaningless labels like "from Gmail" in the digest.
                     sender = (item.get('source_sender') or '').lower()
                     if raw not in promoted_schools and sender:
-                        # Pull the domain root word as the inferred school
+                        from kid_discovery import PERSONAL_DOMAINS, INVITATION_DOMAINS
                         import re as _re
                         m = _re.search(r'@([\w.-]+)', sender)
                         if m:
-                            domain = m.group(1)
-                            # Drop common TLDs and "school"/"academy" tokens
-                            label = domain.split('.')[0]
-                            if label and label not in ('mail', 'no', 'noreply', 'info'):
-                                promoted_schools[raw] = label.replace('-', ' ').title()
+                            domain = m.group(1).strip('>').strip()
+                            is_personal = domain in PERSONAL_DOMAINS or any(
+                                domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS
+                            )
+                            if not is_personal:
+                                # Pull the domain root word as a coarse label
+                                label = domain.split('.')[0]
+                                if label and label not in ('mail', 'no', 'noreply', 'info', 'admin'):
+                                    promoted_schools[raw] = label.replace('-', ' ').title()
 
                 for name, count in promoted_counts.items():
                     db.upsert_discovered_kid(
@@ -324,6 +332,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                     )
                 if discoveries:
                     print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
+
+                # Path 3 — historical pending_events. Catches kids whose
+                # names appeared in events from previous digest runs but
+                # not in this 24h window. Without this path, a kid only
+                # surfaces in suggestions if their name happens to land
+                # in the most recent 24h of email.
+                already_known = (
+                    existing_names_lower
+                    | {n.lower() for n in promoted_counts}
+                    | {(d.get('name') or '').lower() for d in discoveries if d.get('name')}
+                )
+                historical_names = db.get_distinct_pending_child_names(user_id)
+                historical_added = []
+                for name in historical_names:
+                    if name.lower() in already_known:
+                        continue
+                    db.upsert_discovered_kid(
+                        user_id=user_id,
+                        name=name,
+                        inferred_school=None,  # we don't keep school context on pending_events
+                        sample_subjects=[f"Past event: {name}'s activities"],
+                    )
+                    historical_added.append(name)
+                if historical_added:
+                    print(f"[Discovery] Historical pending_events surfaced {len(historical_added)} kid(s) for {user.get('email')}: {historical_added}")
             except Exception as e:
                 print(f"[Discovery] Skipped (non-fatal): {e}")
 

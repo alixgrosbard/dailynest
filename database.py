@@ -996,6 +996,27 @@ class Database:
             conn.commit()
             return event_id
 
+    def get_distinct_pending_child_names(self, user_id: str) -> List[str]:
+        """
+        Return every distinct non-empty child_name across this user's
+        pending_events. Used by auto-discovery so kids who have
+        historical events in pending_events but no current 24h-window
+        mentions still surface as suggestions.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT DISTINCT child_name FROM pending_events
+                   WHERE user_id = ? AND child_name IS NOT NULL AND child_name != ''""",
+                (user_id,),
+            )
+            results = []
+            for row in cursor.fetchall():
+                name = (row[0] or '').strip()
+                if name and name.lower() not in ('family', 'both', 'unknown'):
+                    results.append(name)
+            return results
+
     def get_pending_event(self, event_id: str) -> dict:
         """Get a pending event by ID."""
         with self._connection() as conn:
