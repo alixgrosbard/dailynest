@@ -423,6 +423,10 @@ class DigestSender:
 </td></tr>
 """
 
+        # Discovery card placed at the TOP — high-priority CTA the parent
+        # needs to act on shouldn't be buried at the bottom of the digest.
+        html += self._render_discovered_kids_section()
+
         # Sort events within each child section chronologically by date in meta
         for child_name, sections in by_child.items():
             sections['events'].sort(key=lambda item: item.get('sort_date') or '')
@@ -519,10 +523,6 @@ class DigestSender:
     </table>
 </td></tr>
 """
-
-        # Discovered kids — surface unregistered names so the user can
-        # confirm or dismiss them in one tap from the email.
-        html += self._render_discovered_kids_section()
 
         # Footer
         now = datetime.now()

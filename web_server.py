@@ -1007,7 +1007,15 @@ def settings_digest():
 @app.route('/settings/children', methods=['GET', 'POST'])
 @onboarding_required
 def settings_children():
-    """Manage children."""
+    """Manage children.
+
+    Supports a prefill flow when arriving from a "That's my kid" link in
+    the digest email (?accept_suggestion=<id>): the Add a Child form opens
+    with the discovered name + clean school inference pre-populated, and
+    a hidden field carries the suggestion_id so we mark it 'added' on
+    successful submit (instead of committing the partial inference silently
+    when the user clicked Yes in the email).
+    """
     db = Database()
     user_id = session['user_id']
 
@@ -1018,6 +1026,7 @@ def settings_children():
         keywords = _csv_to_list(request.form.get('keywords', ''))
         allergies = _csv_to_list(request.form.get('allergies', ''))
         activities = _csv_to_list(request.form.get('activities', ''))
+        suggestion_id = (request.form.get('accept_suggestion') or '').strip()
 
         if name:
             db.add_child(
@@ -1028,23 +1037,75 @@ def settings_children():
                 allergies=allergies or None,
                 activities=activities or None,
             )
-            flash(f'Added {name}!', 'success')
+            # If this submission came from accepting a discovery suggestion,
+            # mark the suggestion 'added' now that the kid is fully registered.
+            if suggestion_id:
+                s = db.get_discovered_kid(suggestion_id)
+                if s and s.get('user_id') == user_id:
+                    db.mark_discovered_kid(suggestion_id, 'added')
+            flash(f'Added {name}.', 'success')
 
         return redirect(url_for('settings_children'))
 
     children = db.get_user_children(user_id)
-    suggestions = db.list_pending_discovered_kids(user_id)
+    raw_suggestions = db.list_pending_discovered_kids(user_id)
+
+    # Build a "junk school name" set for display sanitization. These show up
+    # when discovery infers a school from a personal-email sender domain
+    # (Re: thread from a parent's gmail.com etc.). Better to show no school
+    # than a wrong one.
+    try:
+        from kid_discovery import PERSONAL_DOMAINS
+        bad_schools = {p.split('.')[0].title() for p in PERSONAL_DOMAINS} | {
+            'Gmail', 'Yahoo', 'Hotmail', 'Outlook', 'Aol', 'Icloud',
+            'Mail', 'Noreply', 'Info', 'Admin',
+        }
+    except Exception:
+        bad_schools = {'Gmail', 'Yahoo', 'Hotmail', 'Outlook'}
+
+    # Prefill data when arriving from a "That's my kid" digest link
+    prefill = None
+    accept_id = (request.args.get('accept_suggestion') or '').strip()
+    if accept_id:
+        s = db.get_discovered_kid(accept_id)
+        if s and s.get('user_id') == user_id and s.get('status') == 'pending':
+            inferred = (s.get('inferred_school') or '').strip()
+            school_val = '' if inferred in bad_schools else inferred
+            prefill = {
+                'suggestion_id': accept_id,
+                'name': s.get('name', ''),
+                'school': school_val,
+            }
+
+    # Sanitize suggestions for display + hide the suggestion the user is
+    # currently confirming (don't show "Add Lucie" / "Not my kid" while
+    # they have the prefilled form open below).
+    suggestions = []
+    for s in raw_suggestions:
+        if prefill and s['id'] == prefill['suggestion_id']:
+            continue
+        if (s.get('inferred_school') or '').strip() in bad_schools:
+            s['inferred_school'] = None
+        suggestions.append(s)
+
     return render_template(
         'settings_children.html',
         children=children,
         suggestions=suggestions,
+        prefill=prefill,
     )
 
 
 @app.route('/settings/children/accept-suggestion/<suggestion_id>', methods=['POST'])
 @onboarding_required
 def accept_discovered_kid(suggestion_id):
-    """Add a discovered-kid suggestion as a real child, in one click."""
+    """Open a prefilled "Add a Child" form for a discovered-kid suggestion.
+
+    Same UX as clicking "That's my kid" in a digest email — we don't commit
+    the kid to the registered list until the form is submitted with full
+    school/grade/activities/allergies entered. Avoids silently storing
+    junk inferences.
+    """
     db = Database()
     user_id = session['user_id']
     suggestion = db.get_discovered_kid(suggestion_id)
@@ -1054,13 +1115,7 @@ def accept_discovered_kid(suggestion_id):
     if suggestion.get('status') != 'pending':
         flash('That suggestion was already handled.', 'info')
         return redirect(url_for('settings_children'))
-    db.add_child(
-        user_id,
-        suggestion['name'],
-        school=suggestion.get('inferred_school') or None,
-    )
-    db.mark_discovered_kid(suggestion_id, 'added')
-    flash(f"Added {suggestion['name']}. We'll route their emails correctly going forward.", 'success')
+    return redirect(url_for('settings_children', accept_suggestion=suggestion_id))
     return redirect(url_for('settings_children'))
 
 
@@ -2049,11 +2104,16 @@ DISCOVERED_HANDLED_TEMPLATE = """
 
 @app.route('/discovered/<suggestion_id>/yes')
 def discovered_yes(suggestion_id):
-    """Add a discovered kid to the user's profile (one-click from digest email).
+    """Confirm a discovered kid is theirs — opens a prefilled "Add a Child"
+    form so the user can fill in school/grade/activities/allergies all at
+    once instead of us silently committing potentially-wrong inferences
+    (like "Lucie - Gmail").
 
     Intentionally unauthenticated: accessed via links in digest emails.
-    Safe because suggestion_ids are UUIDs unique to each row, and the
-    action only adds a child to the row's owning user.
+    Safe because suggestion_ids are UUIDs unique to each row.
+
+    The kid is NOT added until the form is submitted. Suggestion stays
+    'pending' so if the user bounces, it re-surfaces in the next digest.
     """
     db = Database()
     s = db.get_discovered_kid(suggestion_id)
@@ -2062,13 +2122,7 @@ def discovered_yes(suggestion_id):
     if s.get('status') != 'pending':
         return render_template_string(DISCOVERED_HANDLED_TEMPLATE)
 
-    db.add_child(s['user_id'], s['name'], school=s.get('inferred_school') or None)
-    db.mark_discovered_kid(suggestion_id, 'added')
-    return render_template_string(
-        DISCOVERED_ADDED_TEMPLATE,
-        name=s['name'],
-        school=s.get('inferred_school') or '',
-    )
+    return redirect(url_for('settings_children', accept_suggestion=suggestion_id))
 
 
 @app.route('/discovered/<suggestion_id>/no')

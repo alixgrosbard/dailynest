@@ -67,16 +67,29 @@
 </div>
 {% endif %}
 
-<div class="card">
-    <h3>Add a child</h3>
+{% if prefill %}
+<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF;">
+    <div style="display: flex; gap: 12px; align-items: flex-start;">
+        <div style="font-size: 22px; line-height: 1; flex-shrink: 0;">&#x1F44B;</div>
+        <div style="font-size: 14px; line-height: 1.5; color: #3A3A3C;">
+            <strong>Confirming {{ prefill.name }} from your inbox.</strong>
+            Fill in the rest of {{ prefill.name }}'s details below so we can route their emails to the right place. School and the other fields are optional &mdash; add what helps.
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<div class="card"{% if prefill %} id="add-child" style="border: 2px solid #4A7AE5;"{% endif %}>
+    <h3>{% if prefill %}Confirm {{ prefill.name }}{% else %}Add a child{% endif %}</h3>
     <form action="{{ url_for('settings_children') }}" method="POST">
+        {% if prefill %}<input type="hidden" name="accept_suggestion" value="{{ prefill.suggestion_id }}">{% endif %}
         <div class="form-group">
             <label for="name">Name</label>
-            <input type="text" id="name" name="name" required placeholder="e.g., Emma">
+            <input type="text" id="name" name="name" required placeholder="e.g., Emma" value="{{ prefill.name if prefill else '' }}">
         </div>
         <div class="form-group">
             <label for="school">School (optional)</label>
-            <input type="text" id="school" name="school" placeholder="e.g., PS 234">
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234" value="{{ prefill.school if prefill else '' }}"{% if prefill %} autofocus{% endif %}>
         </div>
         <div class="form-group">
             <label for="class_identifier">Class or grade (optional)</label>
@@ -97,9 +110,17 @@
             <input type="text" id="keywords" name="keywords" placeholder="e.g., Mrs. Lee, Oak Room, Room 12">
             <small class="text-muted">Teacher names, room names, anything else that identifies this kid in emails.</small>
         </div>
-        <button type="submit" class="btn btn-secondary">Add child</button>
+        <button type="submit" class="btn btn-{% if prefill %}primary{% else %}secondary{% endif %}">{% if prefill %}Add {{ prefill.name }}{% else %}Add child{% endif %}</button>
     </form>
 </div>
+
+{% if prefill %}<script>
+// Scroll the prefilled add-child form into view so it's visible immediately.
+document.addEventListener('DOMContentLoaded', function() {
+    var el = document.getElementById('add-child');
+    if (el) el.scrollIntoView({behavior: 'smooth', block: 'start'});
+});
+</script>{% endif %}
 
 <a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
 {% endblock %}
