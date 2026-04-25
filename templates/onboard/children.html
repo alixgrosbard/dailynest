@@ -50,6 +50,21 @@
             <label for="class_identifier">Class or grade (optional)</label>
             <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
         </div>
+        <div class="form-group">
+            <label for="activities">Activities (optional)</label>
+            <input type="text" id="activities" name="activities" placeholder="e.g., ballet, soccer, piano">
+            <small class="text-muted">Comma-separated. Helps us route activity emails to the right kid.</small>
+        </div>
+        <div class="form-group">
+            <label for="allergies">Allergies (optional)</label>
+            <input type="text" id="allergies" name="allergies" placeholder="e.g., peanuts, dairy">
+            <small class="text-muted">Comma-separated. We'll flag school emails that mention these.</small>
+        </div>
+        <div class="form-group">
+            <label for="keywords">Other keywords (optional)</label>
+            <input type="text" id="keywords" name="keywords" placeholder="e.g., Mrs. Lee, Oak Room, Room 12">
+            <small class="text-muted">Teacher names, room names, anything else that identifies this kid.</small>
+        </div>
         <button type="submit" class="btn btn-secondary">Add child</button>
     </form>
 </div>

@@ -346,7 +346,17 @@ Return ONLY the JSON object, no other text."""
 
         # Top-of-prompt profile block — gives Claude the full picture before
         # it ever reads the rules section.
+        def _list_or_str(val):
+            """Coerce a list-or-string field into a comma-joined string."""
+            if isinstance(val, list):
+                return ', '.join(str(v).strip() for v in val if str(v).strip())
+            if isinstance(val, str):
+                return val.strip()
+            return ''
+
         lines = ['CHILDREN IN THIS FAMILY (use these details to route events to the right kid):']
+        any_allergies = False
+        any_activities = False
         for c in self.known_children:
             name = c.get('name', '').strip()
             if not name:
@@ -356,12 +366,39 @@ Return ONLY the JSON object, no other text."""
                 parts.append(f"school: {c['school']}")
             if c.get('class_identifier'):
                 parts.append(f"class: {c['class_identifier']}")
-            kws = c.get('keywords') or []
-            if isinstance(kws, list) and kws:
-                parts.append(f"keywords: {', '.join(kws)}")
-            elif isinstance(kws, str) and kws.strip():
+            kws = _list_or_str(c.get('keywords'))
+            if kws:
                 parts.append(f"keywords: {kws}")
+            activities = _list_or_str(c.get('activities'))
+            if activities:
+                parts.append(f"activities: {activities}")
+                any_activities = True
+            allergies = _list_or_str(c.get('allergies'))
+            if allergies:
+                parts.append(f"allergies: {allergies}")
+                any_allergies = True
             lines.append('  ' + ' | '.join(parts))
+
+        # Extra prompt guidance triggered only when the parent actually entered
+        # allergies or activities. Don't waste tokens otherwise.
+        if any_allergies:
+            lines.append('')
+            lines.append(
+                'ALLERGY ROUTING: when an email mentions a food, ingredient, snack policy, '
+                'birthday treat, classroom snack, or anything that could matter for one of the '
+                'allergies above, FLAG IT with priority=true on the corresponding child. If a '
+                'school newsletter mentions peanuts, dairy, gluten, latex etc. that intersects '
+                'with a listed allergy, surface it as an action item if there is anything the '
+                'parent needs to do (e.g. send a safe snack, sign a form).'
+            )
+        if any_activities:
+            lines.append(
+                'ACTIVITY ROUTING: when an email is from a provider that matches one of the '
+                'activities listed above (e.g. a child has "ballet" listed and the email is from '
+                'a dance studio), assign to that child. Do not reassign to "Family" just because '
+                'the email does not name the child explicitly.'
+            )
+
         profiles_block = '\n'.join(lines) + '\n\n'
 
         # In-rules instruction that points back to the profiles block.

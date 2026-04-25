@@ -328,6 +328,18 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Add allergies + activities columns to children (safe migration).
+            # Stored as JSON arrays of strings — same shape as keywords.
+            # Used by claude_parser.py to flag allergy/activity context to Claude.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN allergies TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN activities TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_jobs_user ON scan_jobs(user_id)")
 
             # Create indexes for user_id lookups
@@ -634,16 +646,21 @@ class Database:
     # ============ CHILDREN MANAGEMENT ============
 
     def add_child(self, user_id: str, name: str, school: str = None,
-                  class_identifier: str = None, keywords: List[str] = None) -> str:
+                  class_identifier: str = None, keywords: List[str] = None,
+                  allergies: List[str] = None, activities: List[str] = None) -> str:
         """Add a child for a user."""
         child_id = str(uuid.uuid4())
         keywords_json = json.dumps(keywords) if keywords else None
+        allergies_json = json.dumps(allergies) if allergies else None
+        activities_json = json.dumps(activities) if activities else None
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO children (id, user_id, name, school, class_identifier, keywords)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (child_id, user_id, name, school, class_identifier, keywords_json)
+                """INSERT INTO children
+                       (id, user_id, name, school, class_identifier, keywords, allergies, activities)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (child_id, user_id, name, school, class_identifier,
+                 keywords_json, allergies_json, activities_json)
             )
             conn.commit()
         return child_id
@@ -657,18 +674,26 @@ class Database:
             children = []
             for row in cursor.fetchall():
                 child = dict(row)
-                if child.get('keywords'):
-                    child['keywords'] = json.loads(child['keywords'])
+                # Decode JSON-encoded list fields. Each is optional and may be
+                # missing on rows that pre-date the migration.
+                for json_field in ('keywords', 'allergies', 'activities'):
+                    if child.get(json_field):
+                        try:
+                            child[json_field] = json.loads(child[json_field])
+                        except (TypeError, ValueError):
+                            child[json_field] = []
                 children.append(child)
             return children
 
     def update_child(self, child_id: str, **kwargs):
         """Update a child's information."""
-        allowed_fields = ['name', 'school', 'class_identifier', 'keywords']
+        allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
+                          'allergies', 'activities']
+        list_fields = {'keywords', 'allergies', 'activities'}
         updates = {}
         for k, v in kwargs.items():
             if k in allowed_fields:
-                if k == 'keywords' and isinstance(v, list):
+                if k in list_fields and isinstance(v, list):
                     updates[k] = json.dumps(v)
                 else:
                     updates[k] = v

@@ -49,6 +49,21 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
 
 
+def _csv_to_list(raw: str) -> list:
+    """Turn a comma-or-newline separated string into a clean list of strings.
+
+    Used by the kid form fields (keywords / allergies / activities).
+    """
+    if not raw:
+        return []
+    parts = []
+    for chunk in raw.replace('\n', ',').split(','):
+        chunk = chunk.strip()
+        if chunk:
+            parts.append(chunk)
+    return parts
+
+
 def _send_admin_alert(subject: str, details: str):
     """Send an alert email to the admin when something breaks."""
     try:
@@ -537,9 +552,19 @@ def onboard_children():
         name = request.form.get('name', '').strip()
         school = request.form.get('school', '').strip()
         class_identifier = request.form.get('class_identifier', '').strip()
+        keywords = _csv_to_list(request.form.get('keywords', ''))
+        allergies = _csv_to_list(request.form.get('allergies', ''))
+        activities = _csv_to_list(request.form.get('activities', ''))
 
         if name:
-            db.add_child(user_id, name, school or None, class_identifier or None)
+            db.add_child(
+                user_id, name,
+                school=school or None,
+                class_identifier=class_identifier or None,
+                keywords=keywords or None,
+                allergies=allergies or None,
+                activities=activities or None,
+            )
             flash(f'Added {name}!', 'success')
 
         return redirect(url_for('onboard_children'))
@@ -990,9 +1015,19 @@ def settings_children():
         name = request.form.get('name', '').strip()
         school = request.form.get('school', '').strip()
         class_identifier = request.form.get('class_identifier', '').strip()
+        keywords = _csv_to_list(request.form.get('keywords', ''))
+        allergies = _csv_to_list(request.form.get('allergies', ''))
+        activities = _csv_to_list(request.form.get('activities', ''))
 
         if name:
-            db.add_child(user_id, name, school or None, class_identifier or None)
+            db.add_child(
+                user_id, name,
+                school=school or None,
+                class_identifier=class_identifier or None,
+                keywords=keywords or None,
+                allergies=allergies or None,
+                activities=activities or None,
+            )
             flash(f'Added {name}!', 'success')
 
         return redirect(url_for('settings_children'))
