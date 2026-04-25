@@ -2496,6 +2496,9 @@ def admin_dashboard():
     # Chief of Staff briefing (most recent snapshot; None until first generation)
     briefing = _prepare_briefing_for_template(db.get_latest_briefing())
 
+    # Content pipeline summary (live from Notion; quiet fallback on any error)
+    pipeline = _safe_pipeline_summary()
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -2504,7 +2507,22 @@ def admin_dashboard():
         waitlist_count=waitlist_count,
         waitlist_converted=waitlist_converted,
         briefing=briefing,
+        pipeline=pipeline,
     )
+
+
+def _safe_pipeline_summary():
+    """Pull blog pipeline data for the dashboard. Never raises."""
+    try:
+        from blog_drafter import get_pipeline_summary, KNOWN_STATUSES
+        result = get_pipeline_summary()
+        if result.get('available'):
+            result['ordered_counts'] = [
+                {'name': s, 'count': result['counts'].get(s, 0)} for s in KNOWN_STATUSES
+            ]
+        return result
+    except Exception as e:
+        return {'available': False, 'error': str(e)}
 
 
 def _prepare_briefing_for_template(row):

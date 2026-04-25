@@ -78,6 +78,10 @@ def _collect_metrics(db: Database) -> Dict:
         print(f"[Briefing] Attention query failed: {e}")
         needing_attention = 0
 
+    # Content pipeline counts. Allowed to fail silently — Notion outages
+    # shouldn't break the briefing.
+    pipeline = _content_pipeline_summary()
+
     return {
         'signups_today': signups['today'],
         'signups_this_week': signups['this_week'],
@@ -87,7 +91,25 @@ def _collect_metrics(db: Database) -> Dict:
         'digests_sent_24h': digests['sent'],
         'digests_failed_24h': digests['failed'],
         'customers_needing_attention': needing_attention,
+        'pipeline_ready_for_review': pipeline['ready_for_review'],
+        'pipeline_publishing_today': pipeline['publishing_today'],
     }
+
+
+def _content_pipeline_summary() -> Dict[str, int]:
+    """Lightweight pipeline counts for the briefing. Returns zeros on any error."""
+    try:
+        from blog_drafter import get_pipeline_summary
+        result = get_pipeline_summary()
+        if not result.get('available'):
+            return {'ready_for_review': 0, 'publishing_today': 0}
+        return {
+            'ready_for_review': result['counts'].get('Ready for Review', 0),
+            'publishing_today': len(result.get('publishing_today', [])),
+        }
+    except Exception as e:
+        print(f"[Briefing] Pipeline summary failed: {e}")
+        return {'ready_for_review': 0, 'publishing_today': 0}
 
 
 def _signup_counts(db: Database) -> Dict[str, int]:
@@ -240,6 +262,8 @@ def _generate_summary(metrics: Dict) -> str:
         if delivery_pct is not None else "no digests ran"
     )
 
+    pipeline_line = _pipeline_line_for_prompt(metrics)
+
     prompt = f"""You are writing a brief status update for Alix, founder of DailyNest. Think of it as a competent chief of staff giving a 30-second verbal update. Calm, factual, useful. Not a marketing email. Not a doom forecast. Not a pep talk.
 
 Context about the business:
@@ -255,11 +279,13 @@ Style rules (strict):
 - Do not invent customer names or details that are not in the data.
 - If everything is healthy, say so plainly.
 - If something is genuinely broken (failed digests, payment errors, stale customers), name it specifically with the count.
+- Mention the content pipeline ONLY if there is a draft ready for review or a post publishing today. Otherwise skip the pipeline entirely.
 
 Examples of the right tone (match the style, do not copy the specifics):
 - "1 signup today, 2 on waitlist. Digest delivery 100%. No issues."
 - "Quiet day. 0 signups, no failed digests. Allison Rothbart's last digest was 3 hours late."
 - "2 customers need attention: failed digests for Sarah M. and Mike K. Otherwise normal."
+- "0 signups today. Digest delivery 100%. 1 blog draft ready for review."
 
 Today's metrics:
 - Signups today: {metrics['signups_today']}
@@ -268,7 +294,7 @@ Today's metrics:
 - Active subscribers: {metrics['active_subscribers']}
 - Digests in last 24h: {delivery_line}
 - Customers needing attention: {metrics['customers_needing_attention']}
-
+{pipeline_line}
 Write the update. Just the update text, no preamble."""
 
     response = client.messages.create(
@@ -282,6 +308,24 @@ Write the update. Just the update text, no preamble."""
     if text.startswith('"') and text.endswith('"'):
         text = text[1:-1]
     return text
+
+
+def _pipeline_line_for_prompt(metrics: Dict) -> str:
+    """
+    Only include a pipeline line in the prompt when there is something to say.
+    If both counts are 0, return empty string so the model isn't tempted to
+    talk about it.
+    """
+    ready = metrics.get('pipeline_ready_for_review', 0) or 0
+    today = metrics.get('pipeline_publishing_today', 0) or 0
+    if ready == 0 and today == 0:
+        return ''
+    parts = []
+    if ready:
+        parts.append(f"{ready} blog draft(s) ready for review")
+    if today:
+        parts.append(f"{today} post(s) publishing today")
+    return f"- Content pipeline: {'; '.join(parts)}\n"
 
 
 def _fallback_summary(metrics: Dict) -> str:

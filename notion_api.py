@@ -75,16 +75,29 @@ class NotionClient:
         return the value. Property names are case-insensitive. Returns None
         if not found.
         """
-        target = property_name.strip().lower()
+        return self.get_page_properties(page_id, [property_name]).get(property_name)
+
+    def get_page_properties(self, page_id: str, names: List[str]) -> Dict[str, Optional[str]]:
+        """
+        Batch-friendly variant: fetch the page once, return a {name: value}
+        dict for all requested property names. Returns None for any name
+        that isn't found. Saves N-1 API calls when you need several props
+        from the same page (used by the admin dashboard pipeline view).
+        """
+        targets = {n.strip().lower(): n for n in names}
+        out: Dict[str, Optional[str]] = {n: None for n in names}
         for block in self._fetch_all_blocks(page_id):
             text = self._block_to_plain_text(block)
             if not text:
                 continue
             for line in text.split('\n'):
                 m = PROPERTY_RE.match(line)
-                if m and m.group(1).strip().lower() == target:
-                    return m.group(2).strip()
-        return None
+                if not m:
+                    continue
+                key = m.group(1).strip().lower()
+                if key in targets and out[targets[key]] is None:
+                    out[targets[key]] = m.group(2).strip()
+        return out
 
     # ============ WRITING ============
 

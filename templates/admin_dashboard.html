@@ -212,6 +212,75 @@
             display: inline-block;
         }
         .btn-primary:hover { background: #D65F57; }
+
+        /* ============ CONTENT PIPELINE CARD ============ */
+        .pipeline-card {
+            background: #fff;
+            border-radius: 12px;
+            padding: 22px 28px;
+            margin-bottom: 24px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+            border-left: 4px solid #4A7AE5;
+        }
+        .pipeline-label {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #4A7AE5;
+            margin-bottom: 14px;
+        }
+        .pipeline-counts {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 24px;
+            margin-bottom: 18px;
+        }
+        .pipeline-count .pc-label { font-size: 11px; color: #8E8E93; text-transform: uppercase; letter-spacing: 0.05em; }
+        .pipeline-count .pc-value { font-size: 18px; font-weight: 700; color: #1C1C1E; margin-top: 3px; }
+        .pipeline-count.has-zero .pc-value { color: #C7C7CC; }
+        .pipeline-section {
+            border-top: 1px solid #F0F0F0;
+            padding-top: 14px;
+            margin-top: 6px;
+        }
+        .pipeline-section h4 {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #8E8E93;
+            margin-bottom: 8px;
+        }
+        .pipeline-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 6px 0;
+            font-size: 14px;
+        }
+        .pipeline-row a { color: #4A7AE5; text-decoration: none; }
+        .pipeline-row a:hover { text-decoration: underline; }
+        .pipeline-badge {
+            display: inline-block;
+            background: #FFF4E5;
+            color: #C97800;
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+            margin-left: 10px;
+        }
+        .pipeline-empty {
+            font-size: 13px;
+            color: #8E8E93;
+            padding: 6px 0;
+        }
+        .pipeline-error {
+            font-size: 12px;
+            color: #C62828;
+            padding: 8px 0 0;
+        }
     </style>
 </head>
 <body>
@@ -269,6 +338,52 @@
                     <p>Generate your first briefing to see a live summary of signups, MRR, and digest health.</p>
                     <a class="btn-primary" href="/admin/briefing/regenerate?key={{ admin_key }}">Generate first briefing</a>
                 </div>
+            {% endif %}
+        </div>
+
+        {# ============ CONTENT PIPELINE ============ #}
+        <div class="pipeline-card">
+            <div class="pipeline-label">Content Pipeline</div>
+
+            {% if not pipeline.available %}
+                <div class="pipeline-empty">Pipeline data unavailable. Check that NOTION_API_KEY is set on the web service and the integration is connected to the blog pipeline page in Notion.</div>
+                {% if pipeline.error %}<div class="pipeline-error">{{ pipeline.error }}</div>{% endif %}
+            {% else %}
+                <div class="pipeline-counts">
+                    {% for c in pipeline.ordered_counts %}
+                        <div class="pipeline-count {% if c.count == 0 %}has-zero{% endif %}">
+                            <div class="pc-label">{{ c.name }}</div>
+                            <div class="pc-value">{{ c.count }}</div>
+                        </div>
+                    {% endfor %}
+                </div>
+
+                {% if pipeline.publishing_today %}
+                    <div class="pipeline-section">
+                        <h4>Publishing today</h4>
+                        {% for p in pipeline.publishing_today %}
+                            <div class="pipeline-row">
+                                <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
+                                <span class="pipeline-badge">Publishing today</span>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                {% if pipeline.ready_for_review %}
+                    <div class="pipeline-section">
+                        <h4>Ready for review</h4>
+                        {% for p in pipeline.ready_for_review %}
+                            <div class="pipeline-row">
+                                <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                {% if not pipeline.ready_for_review and not pipeline.publishing_today %}
+                    <div class="pipeline-empty">Nothing pending review or publishing today.</div>
+                {% endif %}
             {% endif %}
         </div>
 
