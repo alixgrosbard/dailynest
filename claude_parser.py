@@ -30,8 +30,9 @@ class ClaudeParser:
         self.skip_topics = skip_topics or []
         self.known_children = self._normalize_children(known_children or [])
         # Generous truncation. School newsletters with many bulleted reminders
-        # routinely run past 3-4k chars; cutting them off was dropping events.
-        self.max_body_length = 10000
+        # routinely run past 3-4k chars; we now also pre-strip URL noise so
+        # the budget goes mostly to actual sentences.
+        self.max_body_length = 25000
         self.batch_size = 10  # Process emails in batches
 
     @staticmethod
@@ -238,6 +239,17 @@ STRICT RULES:
    - The "one email = one event" rule is ONLY for emails that say the same thing in multiple places
      (e.g. "Dance Recital Tickets On Sale" appearing in subject + header + body of one announcement).
      It does NOT apply to newsletters listing different events on different dates.
+   - WORKED EXAMPLE — if a school newsletter includes a "Reminders:" section like:
+       Reminders:
+         * Wednesday, May 6 - Parent Association Meeting 7:00 PM
+         * Friday, May 8 - Plant and craft sale to benefit our service learning project
+         * Friday, May 15 - Art Show, In-Person, 9:00 AM
+         * Monday, May 25 - Memorial Day, School Closed
+         * Friday, May 22 - Trip to the Central Park Zoo (Field Trip)
+         * Wednesday, June 3 - Last Day of School for Students
+     You MUST extract ALL SIX events as separate items, with the correct date for each.
+     Do not skip the field trip just because it's near the end of the list. Do not skip closures.
+     If you only return 2 or 3 events from a list of 6 dated bullets, you have failed this rule.
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
@@ -483,13 +495,28 @@ Return ONLY the JSON object, no other text."""
         return "PARENT PERSONALIZATION:\n" + "\n".join(parts) + "\n"
 
     def _format_emails_for_prompt(self, emails: List[Dict]) -> str:
-        """Format emails for the Claude prompt, truncating long bodies."""
+        """Format emails for the Claude prompt, truncating long bodies.
+
+        Pre-cleans bodies before truncation so the budget goes mostly to
+        actual content (newsletter bullets, dates) instead of long tracking
+        URLs, repeated whitespace, and html2text artifacts. School
+        newsletters that previously got bottom-truncated now usually fit.
+        """
         formatted = []
         for i, email in enumerate(emails, 1):
             body = email.get('body', email.get('snippet', 'No content'))
-            # Truncate long emails
+            body = self._compact_body(body)
+            # Smart truncation — if the body is way too long, prefer the END
+            # of the newsletter (where reminder bullets live) over the front
+            # (which is usually a salutation + lengthy intro paragraph).
             if len(body) > self.max_body_length:
-                body = body[:self.max_body_length] + "\n... [truncated]"
+                head_budget = int(self.max_body_length * 0.4)
+                tail_budget = self.max_body_length - head_budget - 64  # leave room for marker
+                body = (
+                    body[:head_budget]
+                    + "\n... [middle truncated; tail preserved] ...\n"
+                    + body[-tail_budget:]
+                )
 
             formatted.append(f"""
 --- EMAIL {i} ---
@@ -501,6 +528,42 @@ Date: {email.get('date', 'Unknown')}
 --- END EMAIL {i} ---
 """)
         return '\n'.join(formatted)
+
+    @staticmethod
+    def _compact_body(body: str) -> str:
+        """
+        Strip low-value content from an email body so more of the budget
+        goes to actual sentences. Targets:
+          - long tracking URLs (Mailchimp, list-manage etc.)
+          - markdown-style image references that html2text leaves as URLs
+          - runs of whitespace / newlines / non-breaking spaces / dashes
+          - common html2text noise like horizontal rule artifacts
+        Keeps everything else intact.
+        """
+        import re
+        if not body:
+            return ''
+        s = body
+        # Drop very long URL strings — html2text inlines them with markdown
+        # like "[click here](https://list-manage.com/click?u=...&id=...)".
+        # We keep the link text but drop the URL itself when it's >80 chars.
+        s = re.sub(r'\(https?://[^\s)]{80,}\)', '(link)', s)
+        # Bare long URLs on their own line
+        s = re.sub(r'https?://\S{120,}', '[long-link]', s)
+        # html2text leaves <hr> as a long run of underscores or dashes
+        s = re.sub(r'_{5,}', '', s)
+        s = re.sub(r'-{10,}', '\n---\n', s)
+        s = re.sub(r'={5,}', '', s)
+        s = re.sub(r'\*{5,}', '', s)
+        # Non-breaking spaces and zero-width chars
+        s = s.replace(' ', ' ').replace('​', '').replace('‌', '')
+        # Collapse runs of spaces/tabs to single space
+        s = re.sub(r'[ \t]+', ' ', s)
+        # Collapse 3+ newlines to a paragraph break (2 newlines)
+        s = re.sub(r'\n{3,}', '\n\n', s)
+        # Strip leading whitespace on each line
+        s = re.sub(r'^[ \t]+', '', s, flags=re.MULTILINE)
+        return s.strip()
 
     def _generate_conversational_summary(self, results: Dict, emails: List[Dict]) -> str:
         """Generate a warm, conversational summary using Claude.
