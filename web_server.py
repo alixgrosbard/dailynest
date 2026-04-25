@@ -1191,8 +1191,8 @@ def view_digest(digest_id):
         '  justify-content: space-between;'
         '  align-items: center;'
         '  padding: 14px 24px;'
-        '  background: #FAFBFF;'
-        '  border-bottom: 1px solid #EDF2F7;'
+        '  background: #FDF8F3;'
+        '  border-bottom: 1px solid #E4DCD0;'
         '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;'
         '}'
         '.digest-nav a {'
@@ -1541,29 +1541,29 @@ CONFIRM_TEMPLATE = """
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
-            color: #2B2B35;
+            color: #2A2A33;
             max-width: 500px;
             margin: 0 auto;
             padding: 20px;
-            background-color: #FAFBFF;
+            background-color: #FDF8F3;
         }
         .container {
             background-color: #fff;
             border-radius: 14px;
             padding: 28px;
-            border: 1px solid #EDF2F7;
+            border: 1px solid #E4DCD0;
         }
         .header { text-align: center; margin-bottom: 24px; }
         .header h1 { margin: 0; color: #4A7AE5; font-size: 22px; font-weight: 800; }
         .event-card {
-            background-color: #FAFBFF;
+            background-color: #FDF8F3;
             border-radius: 10px;
             padding: 18px;
             margin-bottom: 20px;
-            border: 1px solid #EDF2F7;
+            border: 1px solid #E4DCD0;
             border-left: 4px solid #4A7AE5;
         }
-        .event-title { font-size: 18px; font-weight: 700; color: #2B2B35; margin-bottom: 8px; }
+        .event-title { font-size: 18px; font-weight: 700; color: #2A2A33; margin-bottom: 8px; }
         .event-detail { font-size: 14px; color: #7C7C8A; margin-bottom: 4px; }
         .child-tag {
             display: inline-block;
@@ -1588,8 +1588,8 @@ CONFIRM_TEMPLATE = """
         }
         .btn-primary { background-color: #4A7AE5; color: #fff; }
         .btn-primary:hover { background-color: #3565C7; }
-        .btn-secondary { background-color: #fff; color: #2B2B35; border: 1px solid #EDF2F7; }
-        .btn-secondary:hover { background-color: #FAFBFF; }
+        .btn-secondary { background-color: #fff; color: #2A2A33; border: 1px solid #E4DCD0; }
+        .btn-secondary:hover { background-color: #FDF8F3; }
     </style>
 </head>
 <body>
@@ -1626,7 +1626,7 @@ SUCCESS_TEMPLATE = """
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             text-align: center;
             padding: 50px 20px;
-            background-color: #FAFBFF;
+            background-color: #FDF8F3;
         }
         .container {
             background: #fff;
@@ -1634,11 +1634,11 @@ SUCCESS_TEMPLATE = """
             margin: 0 auto;
             padding: 40px;
             border-radius: 14px;
-            border: 1px solid #EDF2F7;
+            border: 1px solid #E4DCD0;
         }
         .checkmark { font-size: 64px; }
         h1 { color: #4A7AE5; font-size: 22px; font-weight: 800; }
-        p { color: #2B2B35; font-size: 15px; }
+        p { color: #2A2A33; font-size: 15px; }
     </style>
 </head>
 <body>
@@ -1695,7 +1695,7 @@ ERROR_TEMPLATE = """
             font-family: -apple-system, sans-serif;
             text-align: center;
             padding: 50px 20px;
-            background-color: #FAFBFF;
+            background-color: #FDF8F3;
         }
         .container {
             background: white;
@@ -1703,7 +1703,7 @@ ERROR_TEMPLATE = """
             margin: 0 auto;
             padding: 40px;
             border-radius: 12px;
-            border: 1px solid #EDF2F7;
+            border: 1px solid #E4DCD0;
         }
         h1 { color: #4A7AE5; font-size: 22px; }
         p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
@@ -1842,11 +1842,11 @@ DONE_SUCCESS_TEMPLATE = """
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Done! - DailyNest</title>
     <style>
-        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
-        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
         h1 { color: #27AE60; font-size: 22px; }
         p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
-        .task { font-weight: 600; color: #2B2B35; }
+        .task { font-weight: 600; color: #2A2A33; }
         a.undo { display: inline-block; margin-top: 16px; color: #7C7C8A; font-size: 14px; text-decoration: underline; }
     </style>
 </head>
@@ -1870,8 +1870,8 @@ ALREADY_DONE_TEMPLATE = """
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Already Done - DailyNest</title>
     <style>
-        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
-        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
         h1 { color: #27AE60; font-size: 22px; }
         p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
     </style>
@@ -1924,8 +1924,8 @@ def undone_action(item_id):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Undone - DailyNest</title>
     <style>
-        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FAFBFF; }
-        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #EDF2F7; }
+        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
+        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
         h1 { color: #4A7AE5; font-size: 22px; }
         p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
     </style>
@@ -1990,14 +1990,14 @@ def view_email(message_id):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ subject }} - DailyNest</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; background: #FAFBFF; color: #2B2B35; }
-        .nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; background: #FDF8F3; color: #2A2A33; }
+        .nav { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #FDF8F3; border-bottom: 1px solid #E4DCD0; }
         .nav a { text-decoration: none; font-size: 14px; font-weight: 600; color: #4A7AE5; }
         .nav img { height: 28px; }
-        .header { padding: 20px 20px 16px; border-bottom: 1px solid #EDF2F7; }
+        .header { padding: 20px 20px 16px; border-bottom: 1px solid #E4DCD0; }
         .subject { font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 8px; }
         .meta { font-size: 13px; color: #8E8E93; line-height: 1.5; }
-        .meta strong { color: #2B2B35; }
+        .meta strong { color: #2A2A33; }
         .body-frame { padding: 20px; }
         .body-frame iframe { width: 100%; border: none; min-height: 400px; }
         .body-text { padding: 20px; font-size: 15px; line-height: 1.6; }
@@ -3126,8 +3126,8 @@ def internal_error(e):
     <style>
         body {
             font-family: -apple-system, sans-serif;
-            background: #FAFBFF;
-            color: #2B2B35;
+            background: #FDF8F3;
+            color: #2A2A33;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -3209,8 +3209,8 @@ def page_not_found(e):
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: #FAFBFF;
-            color: #2B2B35;
+            background: #FDF8F3;
+            color: #2A2A33;
             display: flex;
             align-items: center;
             justify-content: center;

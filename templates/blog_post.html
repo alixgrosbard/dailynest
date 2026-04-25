@@ -36,24 +36,24 @@
 {% if not session.user_id %}
 <style>
     .blog-nav-hamburger { display: none; background: none; border: none; cursor: pointer; padding: 4px; flex-direction: column; gap: 5px; }
-    .blog-nav-hamburger span { display: block; width: 22px; height: 2px; background: #2D3748; border-radius: 2px; transition: transform 0.2s, opacity 0.2s; }
+    .blog-nav-hamburger span { display: block; width: 22px; height: 2px; background: var(--ink); border-radius: 2px; transition: transform 0.2s, opacity 0.2s; }
     .blog-nav-hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
     .blog-nav-hamburger.open span:nth-child(2) { opacity: 0; }
     .blog-nav-hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
     @media (max-width: 768px) {
         .blog-nav-hamburger { display: flex; }
-        .blog-nav-links { display: none !important; position: absolute; top: 100%; left: 0; right: 0; background: #fff; flex-direction: column; padding: 16px 20px; gap: 12px; border-bottom: 1px solid #EDF2F7; box-shadow: 0 4px 12px rgba(0,0,0,0.06); z-index: 100; }
+        .blog-nav-links { display: none !important; position: absolute; top: 100%; left: 0; right: 0; background: #fff; flex-direction: column; padding: 16px 20px; gap: 12px; border-bottom: 1px solid var(--line); box-shadow: 0 4px 12px rgba(0,0,0,0.06); z-index: 100; }
         .blog-nav-links.open { display: flex !important; }
     }
 </style>
-<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7; position: relative;">
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line); position: relative;">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
     <button class="blog-nav-hamburger" onclick="this.classList.toggle('open');document.getElementById('blog-nav-menu').classList.toggle('open');" aria-label="Menu">
         <span></span><span></span><span></span>
     </button>
     <div class="blog-nav-links" id="blog-nav-menu" style="display: flex; align-items: center; gap: 20px;">
-        <a href="/about" style="font-size: 14px; font-weight: 500; color: #6B6B7B; text-decoration: none;">About</a>
-        <a href="/faq" style="font-size: 14px; font-weight: 500; color: #6B6B7B; text-decoration: none;">FAQ</a>
+        <a href="/about" style="font-size: 14px; font-weight: 500; color: var(--text-mute); text-decoration: none;">About</a>
+        <a href="/faq" style="font-size: 14px; font-weight: 500; color: var(--text-mute); text-decoration: none;">FAQ</a>
         <a href="/blog" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Blog</a>
         <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 700; color: #fff; background: #4A7AE5; padding: 8px 18px; border-radius: 10px; text-decoration: none;">Get Started</a>
     </div>
@@ -68,17 +68,17 @@
 
     <div style="margin-top: 24px; margin-bottom: 32px;">
         <h1 style="font-size: 26px; line-height: 1.35; margin-bottom: 12px;">{{ post.title }}</h1>
-        <p style="font-size: 14px; color: #6B6B7B;">
+        <p style="font-size: 14px; color: var(--text-mute);">
             {{ post.date_formatted }} &middot; The DailyNest Team &middot; {{ reading_time }} min read
         </p>
     </div>
 
-    <div style="font-size: 15px; line-height: 1.75; color: #2B2B35;" class="blog-content">
+    <div style="font-size: 15px; line-height: 1.75; color: var(--text);" class="blog-content">
         {{ post.content|safe }}
     </div>
 
-    <div style="margin-top: 40px; padding: 12px 0; border-top: 1px solid #EDF2F7;">
-        <button onclick="copyLink()" id="copy-btn" style="background: none; border: 1px solid #EDF2F7; border-radius: 8px; padding: 8px 16px; font-size: 13px; color: #6B6B7B; cursor: pointer; font-family: inherit;">Copy link</button>
+    <div style="margin-top: 40px; padding: 12px 0; border-top: 1px solid var(--line);">
+        <button onclick="copyLink()" id="copy-btn" style="background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px; font-size: 13px; color: var(--text-mute); cursor: pointer; font-family: inherit;">Copy link</button>
         <script>
         function copyLink() {
             navigator.clipboard.writeText(window.location.href).then(function() {
@@ -91,9 +91,9 @@
         </script>
     </div>
 
-    <div style="margin-top: 40px; background: #EDF2F7; border-radius: 14px; padding: 32px; text-align: center;">
+    <div style="margin-top: 40px; background: var(--line); border-radius: 14px; padding: 32px; text-align: center;">
         <p style="font-size: 18px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px;">Stop drowning in school emails.</p>
-        <p style="font-size: 15px; color: #6B6B7B; margin-bottom: 20px;">One daily digest with everything you need to know. Nothing you don't.</p>
+        <p style="font-size: 15px; color: var(--text-mute); margin-bottom: 20px;">One daily digest with everything you need to know. Nothing you don't.</p>
         <a href="{{ url_for('auth_login') }}" style="display: inline-block; background: #4A7AE5; color: white; padding: 12px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px;">Start your 14-day free trial</a>
     </div>
 
@@ -105,7 +105,7 @@
     font-weight: 700;
     margin-top: 32px;
     margin-bottom: 12px;
-    color: #2B2B35;
+    color: var(--text);
 }
 .blog-content p {
     margin-bottom: 16px;
@@ -116,14 +116,14 @@
 </style>
 
 {% if not session.user_id %}
-<footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: #A0A0A8;">
-    <span style="font-weight: 700; color: #B0B0B8;">DailyNest</span>
+<footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: var(--text-mute);">
+    <span style="font-weight: 700; color: var(--text-mute);">DailyNest</span>
     <span style="margin: 0 6px;">&middot;</span>
-    <a href="/" style="color: #A0A0A8; text-decoration: none;">Home</a>
+    <a href="/" style="color: var(--text-mute); text-decoration: none;">Home</a>
     <span style="margin: 0 6px;">&middot;</span>
-    <a href="{{ url_for('privacy') }}" style="color: #A0A0A8; text-decoration: none;">Privacy</a>
+    <a href="{{ url_for('privacy') }}" style="color: var(--text-mute); text-decoration: none;">Privacy</a>
     <span style="margin: 0 6px;">&middot;</span>
-    <a href="{{ url_for('terms') }}" style="color: #A0A0A8; text-decoration: none;">Terms</a>
+    <a href="{{ url_for('terms') }}" style="color: var(--text-mute); text-decoration: none;">Terms</a>
 </footer>
 {% endif %}
 {% endblock %}

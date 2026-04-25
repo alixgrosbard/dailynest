@@ -34,14 +34,14 @@
 
 {% block full_width %}
 <style>
-    body { background: #FAFBFF; }
+    body { background: var(--cream); }
     .sd-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
 
     /* Hero */
     .sd-hero {
         padding: 80px 48px 40px;
         text-align: center;
-        background: #FAFBFF;
+        background: var(--cream);
     }
     .sd-hero h1 {
         font-size: 38px;
@@ -55,7 +55,7 @@
     .sd-hero p {
         font-size: 17px;
         line-height: 1.6;
-        color: #7C7C8A;
+        color: var(--text-mute);
         max-width: 520px;
         margin: 0 auto;
     }
@@ -63,7 +63,7 @@
     /* Demo section */
     .sd-demo {
         padding: 40px 48px 60px;
-        background: #FAFBFF;
+        background: var(--cream);
     }
     .email-frame {
         max-width: 580px;
@@ -94,7 +94,7 @@
     .email-subject {
         font-size: 13px;
         font-weight: 600;
-        color: #555;
+        color: var(--text-dim);
         flex: 1;
         text-align: center;
     }
@@ -108,25 +108,25 @@
     .dp-brand { font-size: 22px; font-weight: 700; color: #4A7AE5; margin-bottom: 12px; }
     .dp-summary { background: #fff; border-radius: 14px; padding: 20px 24px; border-top: 3px solid #E8726A; margin-bottom: 16px; }
     .dp-date { font-size: 15px; font-weight: 600; color: #E8726A; margin-bottom: 8px; }
-    .dp-text { font-size: 14px; line-height: 1.55; color: #3A3A3C; }
-    .dp-section-title { font-size: 16px; font-weight: 700; color: #1C1C1E; padding: 4px 4px 10px; }
+    .dp-text { font-size: 14px; line-height: 1.55; color: var(--text-dim); }
+    .dp-section-title { font-size: 16px; font-weight: 700; color: var(--ink); padding: 4px 4px 10px; }
     .dp-event-card { background: #fff; border-radius: 14px; margin-bottom: 2px; }
     .dp-event-row { padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; }
     .dp-event-row + .dp-event-row { border-top: 1px solid #F0F0F0; }
     .dp-pill { display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 7px; border-radius: 4px; text-transform: uppercase; margin-bottom: 3px; }
-    .dp-pill-medical { background: #FDECEA; color: #C0392B; }
-    .dp-pill-social { background: #F4ECF7; color: #8E44AD; }
-    .dp-pill-school { background: #EBF5FB; color: #2471A3; }
-    .dp-event-title { font-size: 13px; font-weight: 600; color: #1C1C1E; line-height: 1.3; }
-    .dp-event-meta { font-size: 11px; color: #8E8E93; margin-top: 2px; }
-    .dp-cal-btn { display: inline-block; background: #FFF0EF; color: #E8726A; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap; flex-shrink: 0; margin-left: 12px; }
+    .dp-pill-medical { background: var(--coral-soft); color: #C0392B; }
+    .dp-pill-social { background: #F4E6EE; color: #8B4A6B; }
+    .dp-pill-school { background: var(--blue-soft); color: var(--blue-deep); }
+    .dp-event-title { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.3; }
+    .dp-event-meta { font-size: 11px; color: var(--text-mute); margin-top: 2px; }
+    .dp-cal-btn { display: inline-block; background: var(--coral-soft); color: #E8726A; font-size: 11px; font-weight: 600; padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap; flex-shrink: 0; margin-left: 12px; }
     .dp-todo-row { padding: 12px 20px; display: flex; align-items: flex-start; gap: 12px; }
     .dp-todo-row + .dp-todo-row { border-top: 1px solid #F0F0F0; }
     .dp-checkbox { width: 18px; height: 18px; min-width: 18px; border-radius: 5px; border: 2px solid #D1D1D6; margin-top: 1px; }
     .dp-footer { padding: 16px 20px; text-align: left; }
-    .dp-footer-msg { font-size: 13px; color: #3A3A3C; margin-bottom: 8px; }
+    .dp-footer-msg { font-size: 13px; color: var(--text-dim); margin-bottom: 8px; }
     .dp-footer-brand { font-size: 12px; font-weight: 600; color: #E8726A; }
-    .dp-footer-brand span { color: #AEAEB2; font-weight: 400; }
+    .dp-footer-brand span { color: var(--text-mute); font-weight: 400; }
 
     /* Post-demo callout */
     .sd-callout {
@@ -137,12 +137,12 @@
     .sd-callout p {
         font-size: 17px;
         line-height: 1.6;
-        color: #2B2B35;
+        color: var(--text);
         margin-bottom: 8px;
     }
     .sd-callout .time-compare {
         font-size: 15px;
-        color: #7C7C8A;
+        color: var(--text-mute);
         font-style: italic;
     }
 
@@ -214,7 +214,7 @@
 </style>
 
 <!-- Nav (logged-out) -->
-<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: #FAFBFF; border-bottom: 1px solid #EDF2F7;">
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
     <div style="display: flex; align-items: center; gap: 20px;">
         <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">About</a>

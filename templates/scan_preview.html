@@ -14,12 +14,12 @@
 <div id="loading-state" class="card" style="text-align: center; padding: 48px 24px;">
     <div style="margin-bottom: 24px;">
         <svg width="48" height="48" viewBox="0 0 48 48" style="animation: spin 1.2s linear infinite;">
-            <circle cx="24" cy="24" r="20" stroke="#EDF2F7" stroke-width="4" fill="none"/>
+            <circle cx="24" cy="24" r="20" stroke="var(--line)" stroke-width="4" fill="none"/>
             <circle cx="24" cy="24" r="20" stroke="#4A7AE5" stroke-width="4" fill="none"
                     stroke-dasharray="80" stroke-dashoffset="60" stroke-linecap="round"/>
         </svg>
     </div>
-    <p id="loading-message" style="color: #2B2B35; font-size: 16px; font-weight: 500;"></p>
+    <p id="loading-message" style="color: var(--text); font-size: 16px; font-weight: 500;"></p>
 </div>
 
 <!-- Results state (hidden initially) -->
@@ -27,7 +27,7 @@
     <div id="category-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;"></div>
 
     <div id="summary-line" class="card" style="text-align: center; padding: 16px;">
-        <p style="font-size: 15px; color: #2B2B35; margin: 0;"></p>
+        <p style="font-size: 15px; color: var(--text); margin: 0;"></p>
     </div>
 
     <div style="text-align: center; margin: 20px 0 12px;">
@@ -62,7 +62,7 @@
 <!-- Zero results state (hidden initially) -->
 <div id="zero-state" style="display: none;">
     <div class="card" style="text-align: center; padding: 32px;">
-        <p style="font-size: 16px; color: #2B2B35; margin-bottom: 8px; font-weight: 600;">We didn't find kid-related emails from the past week.</p>
+        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">We didn't find kid-related emails from the past week.</p>
         <p style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;">
             That's fine. DailyNest will keep scanning going forward. You can also tell us what to look for.
         </p>
@@ -82,7 +82,7 @@
 <!-- Error state (hidden initially) -->
 <div id="error-state" style="display: none;">
     <div class="card" style="text-align: center; padding: 32px;">
-        <p style="font-size: 16px; color: #2B2B35; margin-bottom: 8px; font-weight: 600;">Something went wrong with the scan.</p>
+        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">Something went wrong with the scan.</p>
         <p id="error-message" style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;"></p>
         <div style="display: flex; gap: 12px; justify-content: center;">
             <button id="retry-btn" class="btn btn-secondary">Try again</button>
@@ -102,7 +102,7 @@
     }
     .category-card {
         background: white;
-        border: 1px solid #EDF2F7;
+        border: 1px solid var(--line);
         border-radius: 14px;
         padding: 20px;
         text-align: left;
@@ -110,7 +110,7 @@
     .category-card .cat-name {
         font-size: 15px;
         font-weight: 700;
-        color: #2B2B35;
+        color: var(--text);
         margin-bottom: 4px;
     }
     .category-card .cat-count {

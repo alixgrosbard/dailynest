@@ -1,507 +1,919 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DailyNest Brand Kit</title>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --blue: #4A7AE5;
-            --blue-deep: #3565C7;
-            --coral: #E8726A;
-            --coral-light: #FFF0EF;
-            --bg: #FAFBFF;
-            --white: #FFFFFF;
-            --text: #2B2B35;
-            --text-secondary: #6B6B7B;
-            --border: #EDF2F7;
-            --danger: #dc2626;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: #FAFBFF;
-            color: #2B2B35;
-            line-height: 1.6;
-        }
-        .container {
-            max-width: 1000px;
-            margin: 0 auto;
-            padding: 60px 24px 80px;
-        }
-        .header {
-            text-align: center;
-            margin-bottom: 56px;
-            padding-bottom: 40px;
-            border-bottom: 1px solid #EDF2F7;
-        }
-        .header img { height: 80px; margin-bottom: 20px; }
-        .header h1 {
-            font-family: 'Fraunces', serif;
-            font-size: 48px;
-            font-weight: 700;
-            color: #1A202C;
-            margin-bottom: 8px;
-        }
-        .header p {
-            font-size: 17px;
-            color: #6B6B7B;
-        }
-        .section {
-            margin-bottom: 72px;
-        }
-        .section-eyebrow {
-            font-size: 12px;
-            font-weight: 800;
-            letter-spacing: 2px;
-            text-transform: uppercase;
-            color: #E8726A;
-            margin-bottom: 10px;
-        }
-        .section h2 {
-            font-family: 'Fraunces', serif;
-            font-size: 32px;
-            font-weight: 700;
-            color: #1A202C;
-            margin-bottom: 8px;
-        }
-        .section .section-desc {
-            font-size: 15px;
-            color: #6B6B7B;
-            margin-bottom: 28px;
-            max-width: 600px;
-        }
+<meta charset="utf-8">
+<title>DailyNest — Brand Kit</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400;1,9..144,700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    /* Primary */
+    --blue: #4A7AE5;
+    --blue-deep: #3565C7;
+    --blue-soft: #DCE7FB;
+    --coral: #E8726A;
+    --coral-deep: #D55A53;
+    --coral-soft: #FBE6E1;
+    /* Backgrounds */
+    --cream: #FDF8F3;
+    --cream-deep: #F8F0E6;
+    --paper: #FFFFFF;
+    /* Neutrals */
+    --ink: #1a1a1f;
+    --text: #2a2a33;
+    --text-dim: #4a4a52;
+    --text-mute: #8a8a94;
+    --line: #E4DCD0;
+    --line-soft: #EFE8DD;
+    /* Type */
+    --serif: 'Fraunces', 'Fraunces Fallback', Georgia, 'Times New Roman', serif;
+    --sans: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--cream);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
 
-        /* Logo grid */
-        .logo-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 16px;
-        }
-        .logo-card {
-            background: #fff;
-            border: 1px solid #EDF2F7;
-            border-radius: 14px;
-            overflow: hidden;
-        }
-        .logo-card.dark .preview { background: #1A202C; }
-        .logo-card.bg-colored .preview { background: #4A7AE5; }
-        .preview {
-            padding: 48px 32px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 180px;
-            background: #FAFBFF;
-        }
-        .preview img { max-width: 80%; max-height: 100px; }
-        .logo-card .meta {
-            padding: 14px 18px;
-            border-top: 1px solid #EDF2F7;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-        .logo-card .meta-name {
-            font-size: 14px;
-            font-weight: 700;
-            color: #2B2B35;
-        }
-        .logo-card .meta-link {
-            font-size: 12px;
-            font-weight: 600;
-            color: #4A7AE5;
-            text-decoration: none;
-        }
-        .logo-card .meta-link:hover { text-decoration: underline; }
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 56px 48px 120px;
+  }
+  /* ─── Top masthead ─── */
+  .mast {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 24px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .mast .lockup { height: 36px; }
+  .mast .nav { display: flex; gap: 28px; font-size: 14px; color: var(--text-dim); font-weight: 500; }
 
-        /* Color swatches */
-        .color-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-            gap: 16px;
-        }
-        .color-card {
-            background: #fff;
-            border: 1px solid #EDF2F7;
-            border-radius: 14px;
-            overflow: hidden;
-        }
-        .swatch {
-            height: 130px;
-        }
-        .color-card .info {
-            padding: 16px 18px;
-        }
-        .color-card .name {
-            font-size: 15px;
-            font-weight: 700;
-            color: #2B2B35;
-            margin-bottom: 2px;
-        }
-        .color-card .hex {
-            font-family: 'SF Mono', Monaco, monospace;
-            font-size: 13px;
-            color: #6B6B7B;
-            margin-bottom: 4px;
-        }
-        .color-card .usage {
-            font-size: 12px;
-            color: #A0AEC0;
-        }
+  /* ─── Hero ─── */
+  .hero { padding: 96px 0 80px; position: relative; }
+  .hero::after {
+    content: '';
+    position: absolute; top: 48px; right: -60px; width: 360px; height: 360px;
+    background: radial-gradient(circle, rgba(232,114,106,0.12) 0%, transparent 60%);
+    pointer-events: none; z-index: 0;
+  }
+  .hero .eyebrow {
+    font-size: 12px; font-weight: 800; letter-spacing: 2.6px; text-transform: uppercase;
+    color: var(--coral); margin-bottom: 20px;
+  }
+  .hero h1 {
+    font-family: var(--serif);
+    font-size: 88px; font-weight: 400; line-height: 1.02; letter-spacing: -2.4px;
+    color: var(--coral); margin: 0 0 0; max-width: 880px; position: relative; z-index: 1;
+    text-wrap: balance;
+  }
+  .hero h1 em {
+    color: var(--blue); font-style: italic; font-weight: 400; display: block;
+  }
+  .hero .sub {
+    font-family: var(--serif); font-size: 22px; font-weight: 400; line-height: 1.45;
+    color: var(--text-dim); margin: 32px 0 0; max-width: 640px; position: relative; z-index: 1;
+  }
 
-        /* Typography */
-        .type-card {
-            background: #fff;
-            border: 1px solid #EDF2F7;
-            border-radius: 14px;
-            padding: 32px;
-            margin-bottom: 16px;
-        }
-        .type-sample-fraunces {
-            font-family: 'Fraunces', serif;
-            font-size: 44px;
-            font-weight: 700;
-            color: #1A202C;
-            margin-bottom: 16px;
-            line-height: 1.1;
-        }
-        .type-sample-nunito {
-            font-family: 'Nunito', sans-serif;
-            font-size: 18px;
-            font-weight: 500;
-            color: #2B2B35;
-            margin-bottom: 16px;
-            line-height: 1.6;
-        }
-        .type-meta {
-            font-size: 13px;
-            color: #6B6B7B;
-            padding-top: 16px;
-            border-top: 1px solid #EDF2F7;
-        }
-        .type-meta strong { color: #2B2B35; font-weight: 700; }
-        .weights {
-            display: flex;
-            gap: 20px;
-            margin-top: 12px;
-            flex-wrap: wrap;
-            font-family: 'Nunito', sans-serif;
-            font-size: 16px;
-            color: #2B2B35;
-        }
-        .weights-fraunces {
-            font-family: 'Fraunces', serif;
-        }
+  /* ─── Section scaffolding ─── */
+  section.section { padding: 80px 0 56px; border-top: 1px solid var(--line-soft); }
+  section.section:first-of-type { border-top: 0; }
+  .section-head { display: flex; gap: 32px; margin-bottom: 44px; align-items: baseline; }
+  .section-num {
+    font-family: var(--serif); font-style: italic; font-size: 18px; color: var(--coral);
+    min-width: 80px;
+  }
+  .section-label {
+    font-size: 12px; font-weight: 800; letter-spacing: 2.2px; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  h2 {
+    font-family: var(--serif); font-size: 48px; font-weight: 400; line-height: 1.08;
+    letter-spacing: -1.2px; color: var(--ink); margin: 8px 0 0; max-width: 680px;
+  }
+  h2 em { color: var(--blue); font-style: italic; }
+  h2 .coral { color: var(--coral); }
+  .section-body { margin-top: 12px; }
+  .section-intro {
+    font-family: var(--serif); font-size: 19px; line-height: 1.55; color: var(--text-dim);
+    max-width: 640px; margin: 0 0 40px;
+  }
 
-        /* Voice + don'ts */
-        .rules {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-        }
-        .rule-card {
-            background: #fff;
-            border: 1px solid #EDF2F7;
-            border-radius: 14px;
-            padding: 24px;
-        }
-        .rule-card.do { border-left: 4px solid #4A7AE5; }
-        .rule-card.dont { border-left: 4px solid #E8726A; }
-        .rule-card h3 {
-            font-size: 15px;
-            font-weight: 800;
-            margin-bottom: 12px;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }
-        .rule-card.do h3 { color: #4A7AE5; }
-        .rule-card.dont h3 { color: #E8726A; }
-        .rule-card ul {
-            list-style: none;
-            font-size: 14px;
-            color: #2B2B35;
-            line-height: 1.8;
-        }
-        .rule-card li:before {
-            content: '— ';
-            color: #A0AEC0;
-        }
+  /* ─── 01 · Logos ─── */
+  .logo-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px;
+  }
+  .logo-card {
+    background: var(--paper); border-radius: 12px; border: 1px solid var(--line-soft);
+    padding: 44px 28px 24px; display: flex; flex-direction: column; min-height: 240px;
+  }
+  .logo-card.on-dark { background: var(--ink); border-color: var(--ink); }
+  .logo-card.on-blue { background: var(--blue); border-color: var(--blue); }
+  .logo-card.on-coral { background: var(--coral-soft); border-color: var(--coral-soft); }
+  .logo-card .slot {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 8px 0 24px;
+  }
+  .logo-card .slot svg, .logo-card .slot img { max-width: 100%; height: auto; }
+  .logo-card .meta {
+    border-top: 1px solid var(--line-soft); padding-top: 14px; display: flex;
+    justify-content: space-between; align-items: center;
+  }
+  .logo-card.on-dark .meta, .logo-card.on-blue .meta { border-top-color: rgba(255,255,255,0.15); }
+  .logo-card .meta .name {
+    font-size: 13px; font-weight: 700; color: var(--ink);
+  }
+  .logo-card.on-dark .meta .name, .logo-card.on-blue .meta .name { color: #fff; }
+  .logo-card .meta .dl {
+    font-size: 11px; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  .logo-card.on-dark .meta .dl, .logo-card.on-blue .meta .dl { color: rgba(255,255,255,0.55); }
 
-        /* Download all button */
-        .download-cta {
-            background: #EBF2FF;
-            border-radius: 14px;
-            padding: 32px;
-            text-align: center;
-            margin-top: 40px;
-        }
-        .download-cta p {
-            font-size: 15px;
-            color: #4A7AE5;
-            margin-bottom: 0;
-            font-weight: 600;
-        }
-        .download-cta p code {
-            background: #fff;
-            padding: 4px 10px;
-            border-radius: 6px;
-            font-family: 'SF Mono', Monaco, monospace;
-            font-size: 13px;
-            color: #2B2B35;
-        }
+  .rules {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 40px;
+    padding-top: 32px; border-top: 1px solid var(--line-soft);
+  }
+  .rule h4 {
+    font-family: var(--sans); font-size: 11px; font-weight: 800; letter-spacing: 2px;
+    text-transform: uppercase; color: var(--text-mute); margin: 0 0 10px;
+  }
+  .rule p {
+    font-family: var(--serif); font-size: 17px; line-height: 1.55; color: var(--text);
+    margin: 0;
+  }
+  .rule .dont { color: var(--coral-deep); }
 
-        @media (max-width: 700px) {
-            .logo-grid, .rules { grid-template-columns: 1fr; }
-            .header h1 { font-size: 36px; }
-            .section h2 { font-size: 26px; }
-            .type-sample-fraunces { font-size: 32px; }
-        }
-    </style>
+  /* ─── 02 · Colors ─── */
+  .color-group { margin-bottom: 36px; }
+  .color-group-title {
+    font-size: 12px; font-weight: 800; letter-spacing: 2.2px; text-transform: uppercase;
+    color: var(--text-mute); margin: 0 0 16px;
+  }
+  .color-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .swatch {
+    border-radius: 12px; overflow: hidden; border: 1px solid var(--line-soft); background: var(--paper);
+  }
+  .swatch .chip {
+    height: 120px; width: 100%;
+  }
+  .swatch .info { padding: 14px 16px 16px; }
+  .swatch .info .name { font-size: 14px; font-weight: 700; color: var(--ink); margin: 0 0 4px; }
+  .swatch .info .hex {
+    font-family: 'SF Mono', 'Menlo', monospace; font-size: 12px; color: var(--text-mute);
+    letter-spacing: 0.3px;
+  }
+  .swatch .info .use {
+    font-size: 12px; color: var(--text-dim); margin-top: 8px; line-height: 1.45;
+  }
+  /* Subtle contrast tick */
+  .swatch.border-chip .chip { border-bottom: 1px solid var(--line-soft); }
+
+  /* ─── 03 · Type ─── */
+  .type-specimen {
+    background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px;
+    padding: 48px 48px 40px; margin-bottom: 24px;
+  }
+  .specimen-title {
+    font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase;
+    color: var(--coral); margin-bottom: 8px;
+  }
+  .specimen-sample.serif {
+    font-family: var(--serif); font-size: 72px; font-weight: 400; line-height: 1.05;
+    letter-spacing: -1.8px; color: var(--ink); margin: 0;
+  }
+  .specimen-sample.serif em { color: var(--blue); font-style: italic; }
+  .specimen-sample.serif .coral { color: var(--coral); }
+  .specimen-sample.sans {
+    font-family: var(--sans); font-size: 24px; font-weight: 500; line-height: 1.5;
+    color: var(--text); margin: 0; max-width: 720px;
+  }
+  .type-meta {
+    display: grid; grid-template-columns: 1fr 2fr; gap: 40px; margin-top: 28px;
+    padding-top: 28px; border-top: 1px solid var(--line-soft); align-items: start;
+  }
+  .type-meta dt {
+    font-size: 11px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase;
+    color: var(--text-mute); margin-bottom: 4px;
+  }
+  .type-meta dd {
+    font-size: 14px; color: var(--text); margin: 0 0 14px; line-height: 1.5;
+  }
+  .type-meta code {
+    font-family: 'SF Mono', 'Menlo', monospace; font-size: 12px; background: var(--cream-deep);
+    padding: 2px 6px; border-radius: 4px; color: var(--ink);
+  }
+  .weights { display: flex; flex-wrap: wrap; gap: 22px; }
+  .weight-tick {
+    text-align: left;
+  }
+  .weight-tick .w-num {
+    font-size: 11px; color: var(--text-mute); letter-spacing: 1.5px; text-transform: uppercase;
+    font-weight: 700; margin-bottom: 2px;
+  }
+  .weight-tick .w-sample {
+    font-size: 17px; color: var(--ink);
+  }
+
+  /* Type scale table */
+  .scale {
+    background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px;
+    padding: 32px 40px 12px; margin-top: 32px;
+  }
+  .scale-row {
+    display: grid; grid-template-columns: 3fr 1.2fr 1fr 1.2fr; gap: 24px;
+    padding: 22px 0; border-bottom: 1px solid var(--line-soft); align-items: baseline;
+  }
+  .scale-row:last-child { border-bottom: 0; }
+  .scale-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  .scale-preview em { color: var(--blue); font-style: italic; }
+  .scale-preview.eyebrow {
+    font-family: var(--sans); font-size: 12px; font-weight: 800; letter-spacing: 2.4px;
+    text-transform: uppercase; color: var(--coral);
+  }
+  .scale-label {
+    font-size: 12px; font-weight: 700; color: var(--text-dim); letter-spacing: 0.2px;
+  }
+  .scale-meta {
+    font-family: 'SF Mono', 'Menlo', monospace; font-size: 12px; color: var(--text-mute);
+  }
+
+  /* ─── 04 · Voice ─── */
+  .voice-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 8px;
+  }
+  .voice-col {
+    background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px;
+    padding: 32px 36px;
+  }
+  .voice-col h3 {
+    font-family: var(--serif); font-size: 28px; font-weight: 400; margin: 0 0 6px;
+    color: var(--ink); letter-spacing: -0.5px;
+  }
+  .voice-col h3.blue em { color: var(--blue); font-style: italic; }
+  .voice-col h3.coral em { color: var(--coral); font-style: italic; }
+  .voice-col ul {
+    list-style: none; padding: 0; margin: 22px 0 0;
+  }
+  .voice-col li {
+    font-family: var(--serif); font-size: 17px; line-height: 1.55; color: var(--text);
+    padding: 10px 0 10px 22px; position: relative; border-top: 1px solid var(--line-soft);
+  }
+  .voice-col li:first-child { border-top: 0; }
+  .voice-col li::before {
+    content: ''; position: absolute; left: 0; top: 22px; width: 10px; height: 2px;
+    background: var(--blue);
+  }
+  .voice-col.dont li::before { background: var(--coral); }
+
+  .rewrites {
+    background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px;
+    padding: 8px 40px; margin-top: 28px;
+  }
+  .rewrite-row {
+    display: grid; grid-template-columns: 1fr auto 1fr; gap: 32px;
+    padding: 28px 0; border-bottom: 1px solid var(--line-soft); align-items: center;
+  }
+  .rewrite-row:last-child { border-bottom: 0; }
+  .rewrite-before {
+    font-size: 15px; color: var(--text-mute); text-decoration: line-through; font-style: italic;
+  }
+  .rewrite-arrow {
+    font-family: var(--serif); font-style: italic; color: var(--coral); font-size: 22px;
+  }
+  .rewrite-after {
+    font-family: var(--serif); font-size: 19px; color: var(--ink); line-height: 1.35;
+  }
+  .rewrite-after em { color: var(--blue); font-style: italic; }
+
+  /* ─── 05 · Usage ─── */
+  .code-block {
+    background: var(--ink); color: #e8ece8; border-radius: 14px; padding: 28px 32px;
+    font-family: 'SF Mono', 'Menlo', monospace; font-size: 13px; line-height: 1.75;
+    overflow-x: auto;
+  }
+  .code-block .k { color: #FFB2AC; }
+  .code-block .v { color: #A8C5FF; }
+  .code-block .c { color: #8a8a94; font-style: italic; }
+
+  .applied-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 32px; }
+  .applied-card {
+    background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px;
+    overflow: hidden;
+  }
+  .applied-card .preview {
+    height: 240px; display: flex; align-items: center; justify-content: center;
+    background: var(--cream); position: relative; overflow: hidden;
+  }
+  .applied-card .preview .pill-headline {
+    font-family: var(--serif); font-size: 40px; line-height: 1.05; letter-spacing: -1px;
+    text-align: center; color: var(--coral); margin: 0;
+  }
+  .applied-card .preview .pill-headline em {
+    color: var(--blue); font-style: italic; display: block;
+  }
+  .applied-card .preview .cta-demo {
+    background: var(--blue); color: #fff; padding: 14px 28px; border-radius: 999px;
+    font-weight: 700; font-size: 15px;
+  }
+  .applied-card .preview .pullquote-demo {
+    border-left: 3px solid var(--coral); padding: 4px 0 4px 22px; max-width: 280px;
+    font-family: var(--serif); font-style: italic; font-size: 20px; color: var(--ink); line-height: 1.4;
+  }
+  .applied-card .preview .pills-demo { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .applied-card .preview .pill-sample {
+    display: inline-block; padding: 5px 11px; border-radius: 6px; font-size: 10px; font-weight: 800;
+    letter-spacing: 1.5px; text-transform: uppercase;
+  }
+  .applied-card .preview .pill-sample.medical { background: var(--coral-soft); color: var(--coral-deep); }
+  .applied-card .preview .pill-sample.school { background: var(--blue-soft); color: var(--blue-deep); }
+  .applied-card .preview .pill-sample.social { background: #F4E6EE; color: #8B4A6B; }
+
+  .applied-card .label {
+    padding: 18px 22px; display: flex; justify-content: space-between; align-items: center;
+    border-top: 1px solid var(--line-soft);
+  }
+  .applied-card .label .name { font-weight: 700; color: var(--ink); font-size: 14px; }
+  .applied-card .label .hint { font-size: 12px; color: var(--text-mute); }
+
+  /* ─── Footer ─── */
+  .foot {
+    margin-top: 80px; padding-top: 32px; border-top: 1px solid var(--line-soft);
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; color: var(--text-mute);
+  }
+  .foot a { color: var(--text-mute); }
+</style>
 </head>
 <body>
-    <div class="container">
-        <div class="header">
-            <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
-            <h1>Brand Kit</h1>
-            <p>Logos, colors, type, and voice guidelines for DailyNest.</p>
+<div class="page">
+
+  <!-- ═══ Masthead ═══ -->
+  <header class="mast">
+    <svg class="lockup" viewBox="0 0 380 100" xmlns="http://www.w3.org/2000/svg" aria-label="DailyNest">
+      <g transform="translate(12, 14) scale(0.9)">
+        <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+        <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+        <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"></path>
+        <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+        <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"></ellipse>
+        <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"></ellipse>
+      </g>
+      <text x="82" y="64" font-family="'Nunito','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
+        <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
+      </text>
+    </svg>
+    <nav class="nav">
+      <span>Brand Kit · v2</span>
+      <span>April 2026</span>
+    </nav>
+  </header>
+
+  <!-- ═══ Hero ═══ -->
+  <section class="hero">
+    <div class="eyebrow">Brand Kit · Updated April 2026</div>
+    <h1>
+      Every kid email.
+      <em>One consistent voice.</em>
+    </h1>
+    <p class="sub">
+      Logos, colors, type, and voice guidelines for DailyNest. Built around a warmer cream page, a two-tone lockup, and serif italics that carry the weight.
+    </p>
+  </section>
+
+  <!-- ═══ 01 · Logos ═══ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-num">01</div>
+      <div>
+        <div class="section-label">Logos</div>
+        <h2>Our mark, <em>on every surface.</em></h2>
+      </div>
+    </div>
+    <div class="section-body">
+      <p class="section-intro">
+        The horizontal lockup is the default. The icon alone works for favicons and avatars. Monochrome versions are for single-color contexts only. Always use official files — don't recreate.
+      </p>
+
+      <div class="logo-grid">
+        <div class="logo-card">
+          <div class="slot">
+            <svg viewBox="0 0 380 100" width="280" xmlns="http://www.w3.org/2000/svg">
+              <g transform="translate(12, 14) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"></path>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"></ellipse>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"></ellipse>
+              </g>
+              <text x="82" y="64" font-family="'Nunito','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
+                <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
+              </text>
+            </svg>
+          </div>
+          <div class="meta">
+            <span class="name">Horizontal lockup</span>
+            <span class="dl">Default</span>
+          </div>
         </div>
 
-        <!-- LOGOS -->
-        <section class="section">
-            <div class="section-eyebrow">01 — Logos</div>
-            <h2>Logo variations</h2>
-            <p class="section-desc">Use the horizontal lockup as the default. The icon alone works for favicons, avatars, and tight spaces. Monochrome versions are for single-color contexts only.</p>
-            <div class="logo-grid">
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/logo-horizontal.svg" alt=""></div>
-                    <div class="meta">
-                        <span class="meta-name">Horizontal lockup</span>
-                        <a class="meta-link" href="/static/brand/logo-horizontal.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/logo-stacked.svg" alt="" style="max-height: 140px;"></div>
-                    <div class="meta">
-                        <span class="meta-name">Stacked lockup</span>
-                        <a class="meta-link" href="/static/brand/logo-stacked.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/icon-only.svg" alt="" style="max-height: 90px;"></div>
-                    <div class="meta">
-                        <span class="meta-name">Icon only</span>
-                        <a class="meta-link" href="/static/brand/icon-only.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/wordmark-only.svg" alt=""></div>
-                    <div class="meta">
-                        <span class="meta-name">Wordmark only</span>
-                        <a class="meta-link" href="/static/brand/wordmark-only.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card dark">
-                    <div class="preview"><img src="/static/brand/logo-white.svg" alt=""></div>
-                    <div class="meta">
-                        <span class="meta-name">White (for dark backgrounds)</span>
-                        <a class="meta-link" href="/static/brand/logo-white.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/logo-blue-only.svg" alt=""></div>
-                    <div class="meta">
-                        <span class="meta-name">Single-color blue</span>
-                        <a class="meta-link" href="/static/brand/logo-blue-only.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/brand/logo-black.svg" alt=""></div>
-                    <div class="meta">
-                        <span class="meta-name">Black (for print)</span>
-                        <a class="meta-link" href="/static/brand/logo-black.svg" download>Download SVG</a>
-                    </div>
-                </div>
-                <div class="logo-card">
-                    <div class="preview"><img src="/static/app-icon.png" alt="" style="max-height: 120px; border-radius: 20px;"></div>
-                    <div class="meta">
-                        <span class="meta-name">App icon (512×512 PNG)</span>
-                        <a class="meta-link" href="/static/app-icon.png" download>Download PNG</a>
-                    </div>
-                </div>
+        <div class="logo-card">
+          <div class="slot">
+            <svg viewBox="0 0 72 72" width="84" xmlns="http://www.w3.org/2000/svg">
+              <g transform="translate(4, 6)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"></path>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"></path>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"></ellipse>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"></ellipse>
+              </g>
+            </svg>
+          </div>
+          <div class="meta">
+            <span class="name">Icon only</span>
+            <span class="dl">Avatars, favicons</span>
+          </div>
+        </div>
+
+        <div class="logo-card">
+          <div class="slot">
+            <div style="font-family: var(--sans); font-size: 44px; font-weight: 800; letter-spacing: -1.2px;">
+              <span style="color: #4A7AE5;">Daily</span><span style="color: #E8726A;">Nest</span>
             </div>
-        </section>
+          </div>
+          <div class="meta">
+            <span class="name">Wordmark only</span>
+            <span class="dl">When icon doesn't fit</span>
+          </div>
+        </div>
 
-        <!-- COLORS -->
-        <section class="section">
-            <div class="section-eyebrow">02 — Colors</div>
-            <h2>Color palette</h2>
-            <p class="section-desc">Blue is the primary. Coral is the accent. Use coral sparingly — for highlights, secondary elements, and a touch of warmth. Backgrounds stay neutral.</p>
+        <div class="logo-card on-dark">
+          <div class="slot">
+            <svg viewBox="0 0 380 100" width="280" xmlns="http://www.w3.org/2000/svg">
+              <g transform="translate(12, 14) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"></path>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"></path>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"></path>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.9"></ellipse>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.7"></ellipse>
+              </g>
+              <text x="82" y="64" font-family="'Nunito','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="38" font-weight="800" letter-spacing="-1" fill="#fff">
+                DailyNest
+              </text>
+            </svg>
+          </div>
+          <div class="meta">
+            <span class="name">On dark</span>
+            <span class="dl">Dark backgrounds</span>
+          </div>
+        </div>
 
-            <h3 style="font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #6B6B7B; margin-bottom: 16px; margin-top: 8px;">Primary</h3>
-            <div class="color-grid" style="margin-bottom: 32px;">
-                <div class="color-card">
-                    <div class="swatch" style="background: #4A7AE5;"></div>
-                    <div class="info">
-                        <div class="name">Nest Blue</div>
-                        <div class="hex">#4A7AE5</div>
-                        <div class="usage">Primary brand color, CTAs, links</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #3565C7;"></div>
-                    <div class="info">
-                        <div class="name">Blue Deep</div>
-                        <div class="hex">#3565C7</div>
-                        <div class="usage">Hover states, gradients, depth</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #E8726A;"></div>
-                    <div class="info">
-                        <div class="name">Warm Coral</div>
-                        <div class="hex">#E8726A</div>
-                        <div class="usage">Accent, eggs, small highlights</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #FFF0EF; border-bottom: 1px solid #EDF2F7;"></div>
-                    <div class="info">
-                        <div class="name">Coral Light</div>
-                        <div class="hex">#FFF0EF</div>
-                        <div class="usage">Soft accent backgrounds</div>
-                    </div>
-                </div>
-            </div>
+        <div class="logo-card on-blue">
+          <div class="slot">
+            <svg viewBox="0 0 380 100" width="280" xmlns="http://www.w3.org/2000/svg">
+              <g transform="translate(12, 14) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"></path>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#FFC7C1" stroke-width="3" stroke-linecap="round"></path>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"></path>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#FFC7C1" opacity="0.95"></ellipse>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#FFC7C1" opacity="0.75"></ellipse>
+              </g>
+              <text x="82" y="64" font-family="'Nunito','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="38" font-weight="800" letter-spacing="-1" fill="#fff">
+                DailyNest
+              </text>
+            </svg>
+          </div>
+          <div class="meta">
+            <span class="name">On Nest Blue</span>
+            <span class="dl">Blue backgrounds</span>
+          </div>
+        </div>
 
-            <h3 style="font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #6B6B7B; margin-bottom: 16px;">Neutrals</h3>
-            <div class="color-grid">
-                <div class="color-card">
-                    <div class="swatch" style="background: #FAFBFF; border-bottom: 1px solid #EDF2F7;"></div>
-                    <div class="info">
-                        <div class="name">Page Background</div>
-                        <div class="hex">#FAFBFF</div>
-                        <div class="usage">Site and page backgrounds</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #FFFFFF; border-bottom: 1px solid #EDF2F7;"></div>
-                    <div class="info">
-                        <div class="name">White</div>
-                        <div class="hex">#FFFFFF</div>
-                        <div class="usage">Cards, containers</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #EDF2F7; border-bottom: 1px solid #E2E8F0;"></div>
-                    <div class="info">
-                        <div class="name">Border</div>
-                        <div class="hex">#EDF2F7</div>
-                        <div class="usage">Borders, dividers</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #6B6B7B;"></div>
-                    <div class="info">
-                        <div class="name">Text Secondary</div>
-                        <div class="hex">#6B6B7B</div>
-                        <div class="usage">Meta text, subheads</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #2B2B35;"></div>
-                    <div class="info">
-                        <div class="name">Text Primary</div>
-                        <div class="hex">#2B2B35</div>
-                        <div class="usage">Body text, headings</div>
-                    </div>
-                </div>
-                <div class="color-card">
-                    <div class="swatch" style="background: #1A202C;"></div>
-                    <div class="info">
-                        <div class="name">Ink</div>
-                        <div class="hex">#1A202C</div>
-                        <div class="usage">Hero headlines, monochrome logo</div>
-                    </div>
-                </div>
-            </div>
-        </section>
+        <div class="logo-card">
+          <div class="slot">
+            <svg viewBox="0 0 380 100" width="280" xmlns="http://www.w3.org/2000/svg">
+              <g transform="translate(12, 14) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#1a1a1f" stroke-width="4.5" stroke-linecap="round"></path>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#1a1a1f" stroke-width="3.5" stroke-linecap="round" opacity="0.55"></path>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#1a1a1f" stroke-width="3" stroke-linecap="round"></path>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#1a1a1f" stroke-width="4.5" stroke-linecap="round"></path>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#1a1a1f" opacity="0.85"></ellipse>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#1a1a1f" opacity="0.65"></ellipse>
+              </g>
+              <text x="82" y="64" font-family="'Nunito','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="38" font-weight="800" letter-spacing="-1" fill="#1a1a1f">
+                DailyNest
+              </text>
+            </svg>
+          </div>
+          <div class="meta">
+            <span class="name">Black (mono)</span>
+            <span class="dl">Print, single-color</span>
+          </div>
+        </div>
+      </div>
 
-        <!-- TYPOGRAPHY -->
-        <section class="section">
-            <div class="section-eyebrow">03 — Typography</div>
-            <h2>Type system</h2>
-            <p class="section-desc">Two typefaces. Fraunces for emotional, editorial headlines. Nunito for everything else — body, UI, buttons, meta.</p>
-
-            <div class="type-card">
-                <div class="type-sample-fraunces">Stop forgetting picture day.</div>
-                <div class="type-meta">
-                    <strong>Fraunces</strong> — Serif display. Used for hero headlines, section titles, and emotional moments. Pairs well with Nunito body.
-                    <div class="weights weights-fraunces">
-                        <span style="font-weight: 400;">Regular 400</span>
-                        <span style="font-weight: 700;">Bold 700</span>
-                        <span style="font-style: italic; font-weight: 400;">Italic</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="type-card">
-                <div class="type-sample-nunito">DailyNest scans your inbox and sends one daily briefing with every school event, deadline, and to-do — organized by child.</div>
-                <div class="type-meta">
-                    <strong>Nunito</strong> — Rounded sans-serif. Used for body text, UI elements, buttons, and navigation. Friendly but legible.
-                    <div class="weights">
-                        <span style="font-weight: 400;">Regular 400</span>
-                        <span style="font-weight: 500;">Medium 500</span>
-                        <span style="font-weight: 600;">Semibold 600</span>
-                        <span style="font-weight: 700;">Bold 700</span>
-                        <span style="font-weight: 800;">Extra Bold 800</span>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- VOICE -->
-        <section class="section">
-            <div class="section-eyebrow">04 — Voice</div>
-            <h2>Voice & tone</h2>
-            <p class="section-desc">DailyNest sounds like a calm, capable friend who gets it. Not a product manager, not a caretaker, not a corporation.</p>
-            <div class="rules">
-                <div class="rule-card do">
-                    <h3>Do</h3>
-                    <ul>
-                        <li>Speak in short, confident sentences</li>
-                        <li>Use specific parent scenarios (picture day, permission slip, snack rules)</li>
-                        <li>Be warm but not saccharine</li>
-                        <li>Give the user credit — they're busy, not helpless</li>
-                        <li>Use contractions (you're, don't, we'll)</li>
-                        <li>Lead with the benefit, not the feature</li>
-                    </ul>
-                </div>
-                <div class="rule-card dont">
-                    <h3>Don't</h3>
-                    <ul>
-                        <li>Use corporate phrases ("leverage", "optimize", "solution")</li>
-                        <li>Add exclamation points everywhere</li>
-                        <li>Talk down to parents ("Don't worry — we've got you!")</li>
-                        <li>Use AI buzzwords gratuitously</li>
-                        <li>Write long paragraphs on the landing page</li>
-                        <li>Use emojis in body copy (okay sparingly in the product)</li>
-                    </ul>
-                </div>
-            </div>
-        </section>
-
-        <!-- USAGE -->
-        <section class="section">
-            <div class="section-eyebrow">05 — Usage</div>
-            <h2>In code</h2>
-            <p class="section-desc">The full palette is available as CSS variables in <code style="background:#EDF2F7; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 13px;">templates/base.html</code>. Reference them with <code style="background:#EDF2F7; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 13px;">var(--blue)</code>, <code style="background:#EDF2F7; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 13px;">var(--coral)</code>, etc.</p>
-
-            <div class="download-cta">
-                <p>All brand files live in <code>/static/brand/</code></p>
-            </div>
-        </section>
+      <div class="rules">
+        <div class="rule">
+          <h4>Clear space</h4>
+          <p>Leave at least the height of the "D" as padding on all sides of the lockup.</p>
+        </div>
+        <div class="rule">
+          <h4>Minimum size</h4>
+          <p>80px wide for the horizontal lockup. 24px for the icon alone.</p>
+        </div>
+        <div class="rule">
+          <h4>Do</h4>
+          <p>Keep "Daily" blue and "Nest" coral in every full-color context. Use the white or black mono versions on busy backgrounds.</p>
+        </div>
+        <div class="rule">
+          <h4 class="dont" style="color: var(--coral-deep);">Don't</h4>
+          <p class="dont">Swap the two-tone colors, stretch the mark, reorder the wordmark, or lock a tagline into the logo.</p>
+        </div>
+      </div>
     </div>
+  </section>
+
+  <!-- ═══ 02 · Colors ═══ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-num">02</div>
+      <div>
+        <div class="section-label">Colors</div>
+        <h2>Warm cream, <em class="coral">coral warmth,</em> <em>blue confidence.</em></h2>
+      </div>
+    </div>
+    <div class="section-body">
+      <p class="section-intro">
+        Blue is the primary. Coral is the accent. Cream is the room they live in. The old cool-white background is gone — everything sits on warm cream now.
+      </p>
+
+      <div class="color-group">
+        <div class="color-group-title">Primary</div>
+        <div class="color-grid">
+          <div class="swatch"><div class="chip" style="background:#4A7AE5"></div>
+            <div class="info"><div class="name">Nest Blue</div><div class="hex">#4A7AE5</div>
+              <div class="use">Primary brand color. CTAs, links, italic emphasis words.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#3565C7"></div>
+            <div class="info"><div class="name">Blue Deep</div><div class="hex">#3565C7</div>
+              <div class="use">Hover states, gradients, depth on the hero.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#E8726A"></div>
+            <div class="info"><div class="name">Warm Coral</div><div class="hex">#E8726A</div>
+              <div class="use">Accent. Logo eggs, eyebrows, coral periods, emotional headlines.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#D55A53"></div>
+            <div class="info"><div class="name">Coral Deep</div><div class="hex">#D55A53</div>
+              <div class="use">Coral hover / focus / "don't" states.</div></div></div>
+        </div>
+      </div>
+
+      <div class="color-group">
+        <div class="color-group-title">Soft tints</div>
+        <div class="color-grid">
+          <div class="swatch border-chip"><div class="chip" style="background:#DCE7FB"></div>
+            <div class="info"><div class="name">Blue Soft</div><div class="hex">#DCE7FB</div>
+              <div class="use">SCHOOL pill background. Inline code chips.</div></div></div>
+          <div class="swatch border-chip"><div class="chip" style="background:#FBE6E1"></div>
+            <div class="info"><div class="name">Coral Soft</div><div class="hex">#FBE6E1</div>
+              <div class="use">MEDICAL pill background. Subtle accent blocks.</div></div></div>
+          <div class="swatch border-chip"><div class="chip" style="background:#FDF8F3"></div>
+            <div class="info"><div class="name">Cream</div><div class="hex">#FDF8F3</div>
+              <div class="use">Page background. Replaces the old #FAFBFF.</div></div></div>
+          <div class="swatch border-chip"><div class="chip" style="background:#F8F0E6"></div>
+            <div class="info"><div class="name">Cream Deep</div><div class="hex">#F8F0E6</div>
+              <div class="use">Hover tint on cream, section bands, code highlights.</div></div></div>
+        </div>
+      </div>
+
+      <div class="color-group">
+        <div class="color-group-title">Neutrals</div>
+        <div class="color-grid">
+          <div class="swatch border-chip"><div class="chip" style="background:#FFFFFF"></div>
+            <div class="info"><div class="name">Paper</div><div class="hex">#FFFFFF</div>
+              <div class="use">Cards, containers, email bodies.</div></div></div>
+          <div class="swatch border-chip"><div class="chip" style="background:#E4DCD0"></div>
+            <div class="info"><div class="name">Line</div><div class="hex">#E4DCD0</div>
+              <div class="use">Dividers and card borders. Warmer than the old #EDF2F7.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#8a8a94"></div>
+            <div class="info"><div class="name">Text Mute</div><div class="hex">#8A8A94</div>
+              <div class="use">Footer text, captions, meta info.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#4a4a52"></div>
+            <div class="info"><div class="name">Text Dim</div><div class="hex">#4A4A52</div>
+              <div class="use">Body copy on cream. Secondary paragraphs.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#2a2a33"></div>
+            <div class="info"><div class="name">Text</div><div class="hex">#2A2A33</div>
+              <div class="use">Primary body on white cards.</div></div></div>
+          <div class="swatch"><div class="chip" style="background:#1a1a1f"></div>
+            <div class="info"><div class="name">Ink</div><div class="hex">#1A1A1F</div>
+              <div class="use">Hero headlines, signatures, dark cards, mono logo.</div></div></div>
+        </div>
+      </div>
+
+      <div class="color-group">
+        <div class="color-group-title">Category pill colors</div>
+        <div style="background: var(--paper); border: 1px solid var(--line-soft); border-radius: 16px; padding: 28px 32px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+          <span style="display:inline-block;padding:6px 12px;border-radius:6px;background:#FBE6E1;color:#C0392B;font-size:10px;font-weight:800;letter-spacing:1.6px;">MEDICAL</span>
+          <span style="display:inline-block;padding:6px 12px;border-radius:6px;background:#DCE7FB;color:#3565C7;font-size:10px;font-weight:800;letter-spacing:1.6px;">SCHOOL</span>
+          <span style="display:inline-block;padding:6px 12px;border-radius:6px;background:#F4E6EE;color:#8B4A6B;font-size:10px;font-weight:800;letter-spacing:1.6px;">SOCIAL</span>
+          <span style="display:inline-block;padding:6px 12px;border-radius:6px;background:#E6F1ED;color:#2D6A4F;font-size:10px;font-weight:800;letter-spacing:1.6px;">SPORTS</span>
+          <span style="display:inline-block;padding:6px 12px;border-radius:6px;background:#F4EFDA;color:#8A6914;font-size:10px;font-weight:800;letter-spacing:1.6px;">DANCE</span>
+          <span style="margin-left: auto; font-size: 13px; color: var(--text-mute);">Used in digests to sort items by kind</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 03 · Typography ═══ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-num">03</div>
+      <div>
+        <div class="section-label">Typography</div>
+        <h2>Two typefaces. <em>One clear rhythm.</em></h2>
+      </div>
+    </div>
+    <div class="section-body">
+      <p class="section-intro">
+        Fraunces for headlines — especially italic, especially in blue. Nunito for everything that needs to be read quickly. The italic-blue-on-coral pairing is the signature headline move.
+      </p>
+
+      <!-- Fraunces specimen -->
+      <div class="type-specimen">
+        <div class="specimen-title">Serif · Fraunces</div>
+        <h3 class="specimen-sample serif">
+          Every kid email.<br>
+          <em>One daily briefing.</em>
+        </h3>
+        <dl class="type-meta">
+          <div>
+            <dt>Weights</dt>
+            <div class="weights">
+              <div class="weight-tick">
+                <div class="w-num">400</div>
+                <div class="w-sample" style="font-family: var(--serif); font-weight: 400;">Regular</div>
+              </div>
+              <div class="weight-tick">
+                <div class="w-num">400 italic</div>
+                <div class="w-sample" style="font-family: var(--serif); font-weight: 400; font-style: italic;">Italic</div>
+              </div>
+              <div class="weight-tick">
+                <div class="w-num">700</div>
+                <div class="w-sample" style="font-family: var(--serif); font-weight: 700;">Bold</div>
+              </div>
+              <div class="weight-tick">
+                <div class="w-num">700 italic</div>
+                <div class="w-sample" style="font-family: var(--serif); font-weight: 700; font-style: italic;">Bold italic</div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <dt>When to use</dt>
+            <dd>Hero headlines, section titles, emotional moments, editorial pullquotes, signatures. <strong>Lead with coral regular, accent with blue italic</strong> — that's the recurring rhythm.</dd>
+            <dt>Source</dt>
+            <dd><code>Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400;1,9..144,700</code></dd>
+          </div>
+        </dl>
+      </div>
+
+      <!-- Nunito specimen -->
+      <div class="type-specimen">
+        <div class="specimen-title">Sans · Nunito</div>
+        <p class="specimen-sample sans">
+          DailyNest scans your Gmail for school and kid-related emails and sends you one organized daily briefing with events, deadlines, and to-dos — sorted by child.
+        </p>
+        <dl class="type-meta">
+          <div>
+            <dt>Weights</dt>
+            <div class="weights">
+              <div class="weight-tick"><div class="w-num">400</div><div class="w-sample" style="font-weight: 400;">Regular</div></div>
+              <div class="weight-tick"><div class="w-num">500</div><div class="w-sample" style="font-weight: 500;">Medium</div></div>
+              <div class="weight-tick"><div class="w-num">600</div><div class="w-sample" style="font-weight: 600;">Semibold</div></div>
+              <div class="weight-tick"><div class="w-num">700</div><div class="w-sample" style="font-weight: 700;">Bold</div></div>
+              <div class="weight-tick"><div class="w-num">800</div><div class="w-sample" style="font-weight: 800;">Extra Bold</div></div>
+            </div>
+          </div>
+          <div>
+            <dt>When to use</dt>
+            <dd>Body copy, UI labels, buttons, navigation, meta info, eyebrows (uppercase + tracking). Weights 700–800 for the wordmark and button text.</dd>
+            <dt>Source</dt>
+            <dd><code>Nunito:wght@400;500;600;700;800</code></dd>
+          </div>
+        </dl>
+      </div>
+
+      <!-- Scale -->
+      <div class="scale">
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--serif); font-size: 56px; font-weight: 400; line-height: 1;">Every kid email. <em>Sorted.</em></div>
+          <div class="scale-label">Hero headline</div>
+          <div class="scale-meta">Fraunces · 88 / 1.02</div>
+          <div class="scale-meta">-2.4px tracking</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--serif); font-size: 40px; font-weight: 400; line-height: 1.05;">A few <em>questions.</em></div>
+          <div class="scale-label">Section headline</div>
+          <div class="scale-meta">Fraunces · 48 / 1.08</div>
+          <div class="scale-meta">-1.2px tracking</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--serif); font-style: italic; font-size: 26px; color: var(--ink);">No more digging through 47 emails.</div>
+          <div class="scale-label">Pullquote / italic emphasis</div>
+          <div class="scale-meta">Fraunces italic · 22</div>
+          <div class="scale-meta">1.45 leading</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview eyebrow">Brand Kit · Updated April 2026</div>
+          <div class="scale-label">Eyebrow</div>
+          <div class="scale-meta">Nunito · 12 / 800</div>
+          <div class="scale-meta">2.4px tracking · uppercase</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--sans); font-size: 18px; font-weight: 500; color: var(--text);">One email, every morning, sorted by kid.</div>
+          <div class="scale-label">Body large</div>
+          <div class="scale-meta">Nunito · 18 / 500</div>
+          <div class="scale-meta">1.55 leading</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--sans); font-size: 16px; color: var(--text-dim);">Everything in the daily briefing, nothing you don't need.</div>
+          <div class="scale-label">Body</div>
+          <div class="scale-meta">Nunito · 15–16 / 400–500</div>
+          <div class="scale-meta">1.6 leading</div>
+        </div>
+        <div class="scale-row">
+          <div class="scale-preview" style="font-family: var(--sans); font-size: 13px; font-weight: 500; color: var(--text-mute);">Mon · 8:30 AM</div>
+          <div class="scale-label">Meta / caption</div>
+          <div class="scale-meta">Nunito · 13 / 500</div>
+          <div class="scale-meta">1.5 leading</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 04 · Voice ═══ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-num">04</div>
+      <div>
+        <div class="section-label">Voice &amp; tone</div>
+        <h2>A calm, capable friend <em>who gets it.</em></h2>
+      </div>
+    </div>
+    <div class="section-body">
+      <p class="section-intro">
+        Short. Confident. Specific. DailyNest isn't a product manager or a caretaker — it's the friend who remembers what you forgot and hands it to you warm.
+      </p>
+
+      <div class="voice-grid">
+        <div class="voice-col">
+          <h3 class="blue">Do <em>lean in.</em></h3>
+          <ul>
+            <li>Speak in short, confident sentences.</li>
+            <li>Use specific parent scenarios (picture day, permission slip, snack rules).</li>
+            <li>Be warm but not saccharine.</li>
+            <li>Give the user credit — they're busy, not helpless.</li>
+            <li>Use contractions (you're, don't, we'll).</li>
+            <li>Lead with the benefit, not the feature.</li>
+          </ul>
+        </div>
+        <div class="voice-col dont">
+          <h3 class="coral">Don't <em>perform.</em></h3>
+          <ul>
+            <li>No corporate phrases ("leverage", "optimize", "solution").</li>
+            <li>No exclamation points stacked on every line.</li>
+            <li>Don't talk down ("Don't worry — we've got you!").</li>
+            <li>No AI buzzwords for their own sake.</li>
+            <li>No long paragraphs on the landing page.</li>
+            <li>No emojis in body copy (okay sparingly in the product).</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="rewrites">
+        <div class="rewrite-row">
+          <div class="rewrite-before">"Our AI-powered solution optimizes your inbox"</div>
+          <div class="rewrite-arrow">→</div>
+          <div class="rewrite-after">Every kid email. <em>One daily briefing.</em></div>
+        </div>
+        <div class="rewrite-row">
+          <div class="rewrite-before">"Don't worry, we've got you!"</div>
+          <div class="rewrite-arrow">→</div>
+          <div class="rewrite-after">You're on top of it. <em>Enjoy your evening.</em></div>
+        </div>
+        <div class="rewrite-row">
+          <div class="rewrite-before">"Revolutionize how you manage school communication"</div>
+          <div class="rewrite-arrow">→</div>
+          <div class="rewrite-after">Stop forgetting <em>picture day.</em></div>
+        </div>
+        <div class="rewrite-row">
+          <div class="rewrite-before">"Sign up for our exclusive early-access beta!"</div>
+          <div class="rewrite-arrow">→</div>
+          <div class="rewrite-after">Be first in line when <em>DailyNest opens.</em></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 05 · Usage ═══ -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-num">05</div>
+      <div>
+        <div class="section-label">Usage</div>
+        <h2>How it comes <em>together.</em></h2>
+      </div>
+    </div>
+    <div class="section-body">
+      <p class="section-intro">
+        The system at work: cream page, two-tone headlines, blue pill CTAs, coral accents, italic serif for emphasis. Pair these patterns — don't invent new ones.
+      </p>
+
+      <div class="code-block"><span class="c">/* templates/base.html — CSS variables */</span>
+<span class="k">:root</span> {
+  <span class="k">--blue</span>: <span class="v">#4A7AE5</span>;
+  <span class="k">--blue-deep</span>: <span class="v">#3565C7</span>;
+  <span class="k">--coral</span>: <span class="v">#E8726A</span>;
+  <span class="k">--coral-deep</span>: <span class="v">#D55A53</span>;
+  <span class="k">--coral-soft</span>: <span class="v">#FBE6E1</span>;
+  <span class="k">--cream</span>: <span class="v">#FDF8F3</span>;         <span class="c">/* was #FAFBFF */</span>
+  <span class="k">--paper</span>: <span class="v">#FFFFFF</span>;
+  <span class="k">--ink</span>: <span class="v">#1A1A1F</span>;
+  <span class="k">--text</span>: <span class="v">#2A2A33</span>;
+  <span class="k">--text-dim</span>: <span class="v">#4A4A52</span>;
+  <span class="k">--text-mute</span>: <span class="v">#8A8A94</span>;
+  <span class="k">--line</span>: <span class="v">#E4DCD0</span>;            <span class="c">/* was #EDF2F7 */</span>
+  <span class="k">--serif</span>: <span class="v">'Fraunces'</span>, Georgia, serif;
+  <span class="k">--sans</span>: <span class="v">'Nunito'</span>, system-ui, sans-serif;
+}</div>
+
+      <div class="applied-grid">
+        <div class="applied-card">
+          <div class="preview">
+            <h4 class="pill-headline">
+              Every kid email.
+              <em>One daily briefing.</em>
+            </h4>
+          </div>
+          <div class="label">
+            <span class="name">Hero headline</span>
+            <span class="hint">Coral regular · blue italic</span>
+          </div>
+        </div>
+        <div class="applied-card">
+          <div class="preview">
+            <span class="cta-demo">Join the Waitlist</span>
+          </div>
+          <div class="label">
+            <span class="name">Primary CTA</span>
+            <span class="hint">Blue pill · white text · Nunito 700</span>
+          </div>
+        </div>
+        <div class="applied-card">
+          <div class="preview">
+            <div class="pullquote-demo">
+              No more digging through 47 emails to find picture day.
+            </div>
+          </div>
+          <div class="label">
+            <span class="name">Pullquote</span>
+            <span class="hint">Coral 3px rule · Fraunces italic</span>
+          </div>
+        </div>
+        <div class="applied-card">
+          <div class="preview">
+            <div class="pills-demo">
+              <span class="pill-sample medical">MEDICAL</span>
+              <span class="pill-sample school">SCHOOL</span>
+              <span class="pill-sample social">SOCIAL</span>
+            </div>
+          </div>
+          <div class="label">
+            <span class="name">Category pills</span>
+            <span class="hint">Tinted bg · dark tinted text</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ Foot ═══ -->
+  <footer class="foot">
+    <div>DailyNest Brand Kit · v2 · April 2026</div>
+    <div><a href="https://dailynest.io">dailynest.io</a> · <a href="https://join.dailynest.io">join.dailynest.io</a></div>
+  </footer>
+
+</div>
 </body>
 </html>

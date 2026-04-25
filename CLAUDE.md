@@ -6,6 +6,50 @@
 
 A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year, 14-day free trial. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
 
+## Brand
+
+**Always follow `static/brand/BRAND.md`.** It's the source of truth for colors, typography, logos, and voice.
+
+Quick rules to keep in working memory:
+
+- **Page background is cream `#FDF8F3`** — never cool white. The old `#FAFBFF` and `#EDF2F7` tokens are deprecated.
+- **Headlines use Fraunces.** Signature pattern: coral upright (`#E8726A`) + blue italic (`#4A7AE5`) emphasis. Example: `Every kid email. <em>One daily briefing.</em>`
+- **Body uses Nunito.** Weights 400–800.
+- **Logo wordmark is two-tone:** "Daily" blue, "Nest" coral. Never reverse, never recolor. Use SVGs from `static/brand/` — never recreate.
+- **CTAs are blue pill buttons** with white text, Nunito 700, fully rounded.
+- **Voice:** calm, capable friend. Short, confident sentences. Use contractions. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
+
+### CSS variables
+
+All colors defined in `templates/base.html` as CSS variables. Reference them — don't hardcode hex values. The full token list:
+
+```
+--blue, --blue-deep, --blue-soft
+--coral, --coral-deep, --coral-soft
+--cream, --cream-deep, --paper
+--ink, --text, --text-dim, --text-mute
+--line
+```
+
+### Patterns to use
+
+- **Pullquotes:** 3px coral left rule + Fraunces italic.
+- **Eyebrows:** Nunito 12px / 800 / uppercase / 2.4px letter-spacing / coral.
+- **Category pills (digest items):** tinted bg + dark tinted text. See `BRAND.md` for the full color table per category (MEDICAL, SCHOOL, SOCIAL, SPORTS, DANCE).
+- **Cards:** white paper bg, `--line` border, 12–16px border-radius.
+
+### Anti-patterns
+
+- Cool whites or cool grays anywhere.
+- Inventing new category colors instead of using the table in BRAND.md.
+- Using the old v0 palette (plum, cream `#FFFDF9`, peach).
+- Color logo on busy backgrounds — use the mono versions instead.
+- Hardcoded hex values in components instead of CSS variables.
+
+### When in doubt
+
+Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
+
 ## Tech stack
 
 - **Web framework:** Flask (single file: `web_server.py`)

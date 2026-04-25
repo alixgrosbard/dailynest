@@ -68,7 +68,7 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
 # Brand
 BLUE = '#4A7AE5'
 CORAL = '#E8726A'
-CORAL_LIGHT = '#FFF0EF'
+CORAL_LIGHT = '#FBE6E1'
 
 # Child colors (assigned in order)
 CHILD_COLORS = [
@@ -415,7 +415,7 @@ class DigestSender:
 <!-- Summary -->
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
-    <tr><td style="border-top: 3px solid #EDF2F7; border-radius: 14px; padding: 20px 22px;">
+    <tr><td style="border-top: 3px solid #E4DCD0; border-radius: 14px; padding: 20px 22px;">
         <div style="font-size: 15px; font-weight: 600; color: {BLUE}; margin-bottom: 8px;">{today_pretty}</div>
         <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C;">{summary_text}</div>
     </td></tr>

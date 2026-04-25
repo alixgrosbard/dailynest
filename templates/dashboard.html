@@ -247,7 +247,7 @@
                         clearInterval(poll);
                         var banner = document.getElementById("digest-status-banner");
                         if (banner) {
-                            banner.style.background = "#FFF0EF";
+                            banner.style.background = "var(--coral-soft)";
                             banner.style.borderColor = "#E8726A";
                             banner.innerHTML = '<div style="font-size: 22px; flex-shrink: 0;">&#x26A0;</div><div><div style="font-weight: 600; color: #1C1C1E;">Digest failed</div><div style="font-size: 13px; color: #7C7C8A; margin-top: 2px;">' + (data.error || 'Unknown error') + '</div><div style="margin-top: 8px;"><a href="mailto:hi@dailynest.io?subject=Digest%20failed&body=Error:%20' + encodeURIComponent(data.error || '') + '" style="color: #E8726A; font-size: 13px; font-weight: 600;">Contact support</a></div></div>';
                         }
@@ -260,7 +260,7 @@
     })();
     </script>
     {% elif digest_job.status == 'failed' %}
-    <div style="background: #FFF0EF; border-radius: 14px; padding: 20px 24px; margin-bottom: 20px; border: 1px solid #E8726A; display: flex; align-items: flex-start; gap: 14px;">
+    <div style="background: var(--coral-soft); border-radius: 14px; padding: 20px 24px; margin-bottom: 20px; border: 1px solid #E8726A; display: flex; align-items: flex-start; gap: 14px;">
         <div style="font-size: 22px; flex-shrink: 0;">&#x26A0;</div>
         <div>
             <div style="font-weight: 600; color: #1C1C1E;">Your last digest failed to send</div>
@@ -280,7 +280,7 @@
 
 <!-- First digest hero card for new users -->
 {% if stats.digests_sent == 0 and (not digest_job or digest_job.status not in ['running', 'failed']) %}
-<div style="background: #FFF0EF; border-radius: 16px; padding: 36px 32px; margin-bottom: 24px; text-align: center; border: 2px solid #E8726A;">
+<div style="background: var(--coral-soft); border-radius: 16px; padding: 36px 32px; margin-bottom: 24px; text-align: center; border: 2px solid #E8726A;">
     <div style="font-size: 28px; margin-bottom: 12px;">&#x1F4EC;</div>
     <h2 style="font-size: 20px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px;">Your inbox is connected. Want to see your first digest now?</h2>
     <p style="font-size: 15px; color: #7C7C8A; margin-bottom: 24px;">We'll scan your inbox and send you a sample digest in a minute or two.</p>

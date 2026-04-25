@@ -10,6 +10,11 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/static/favicon.svg">
 
+    <!-- Brand v2 fonts: Fraunces (display serif) + Nunito (rounded sans) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400;1,9..144,700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
     <!-- Open Graph -->
     <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
     <meta property="og:description" content="{% block og_description %}DailyNest scans your Gmail for school and kid-related emails and sends one organized daily briefing with events, to-dos, and calendar sync.{% endblock %}">
@@ -45,15 +50,30 @@
     {% endblock %}
     <style>
         :root {
+            /* Brand v2 tokens — source of truth. See static/brand/BRAND.md. */
             --blue: #4A7AE5;
             --blue-deep: #3565C7;
+            --blue-soft: #DCE7FB;
             --coral: #E8726A;
-            --coral-light: #FFF0EF;
-            --bg: #FAFBFF;
-            --white: #FFFFFF;
-            --text: #2B2B35;
-            --text-secondary: #6B6B7B;
-            --border: #EDF2F7;
+            --coral-deep: #D55A53;
+            --coral-soft: #FBE6E1;
+            --cream: #FDF8F3;
+            --cream-deep: #F8F0E6;
+            --paper: #FFFFFF;
+            --ink: #1A1A1F;
+            --text: #2A2A33;
+            --text-dim: #4A4A52;
+            --text-mute: #8A8A94;
+            --line: #E4DCD0;
+
+            /* Legacy aliases — kept for one release cycle so existing components don't break */
+            --bg: var(--cream);
+            --white: var(--paper);
+            --coral-light: var(--coral-soft);
+            --text-secondary: var(--text-mute);
+            --border: var(--line);
+
+            /* Functional tokens */
             --danger: #dc2626;
             --danger-bg: #fef2f2;
         }
@@ -64,7 +84,7 @@
             padding: 0;
         }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
             color: var(--text);
             background: var(--bg);
@@ -136,12 +156,38 @@
         }
         h1, h2, h3 {
             margin-bottom: 15px;
-            color: var(--text);
             letter-spacing: -0.3px;
         }
-        h1 { font-size: 28px; font-weight: 800; color: var(--blue); }
-        h2 { font-size: 20px; font-weight: 700; }
-        h3 { font-size: 16px; font-weight: 700; }
+        h1 {
+            font-family: 'Fraunces', Georgia, serif;
+            font-size: 28px;
+            font-weight: 400;
+            color: var(--coral);
+            line-height: 1.1;
+        }
+        h1 em { color: var(--blue); font-style: italic; font-weight: 400; }
+        h2 {
+            font-family: 'Fraunces', Georgia, serif;
+            font-size: 22px;
+            font-weight: 400;
+            color: var(--ink);
+            line-height: 1.15;
+        }
+        h2 em { color: var(--blue); font-style: italic; font-weight: 400; }
+        h3 {
+            font-family: 'Nunito', sans-serif;
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text);
+        }
+        .eyebrow {
+            font-family: 'Nunito', sans-serif;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 2.4px;
+            text-transform: uppercase;
+            color: var(--coral);
+        }
         .card {
             background: white;
             border-radius: 14px;
