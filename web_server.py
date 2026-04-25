@@ -2831,6 +2831,21 @@ def admin_customer(email):
     # Children
     children = [{'name': c['name'], 'school': c.get('school')} for c in db.get_user_children(user_id)]
 
+    # Discovered kids (pending suggestions surfaced by auto-discovery)
+    try:
+        discovered = [
+            {
+                'name': d['name'],
+                'inferred_school': d.get('inferred_school'),
+                'mention_count': d.get('mention_count'),
+                'sample_subjects': d.get('sample_subjects'),
+                'last_seen': d.get('last_seen'),
+            }
+            for d in db.list_pending_discovered_kids(user_id)
+        ]
+    except Exception:
+        discovered = []
+
     # Recipients
     recipients = [{'email': r['email'], 'name': r.get('name')} for r in db.get_user_recipients(user_id)]
 
@@ -2860,6 +2875,7 @@ def admin_customer(email):
         'billing': billing,
         'token_status': token_status,
         'children': children,
+        'discovered_kids': discovered,
         'recipients': recipients,
         'digest_history': digest_history,
         'digest_jobs': digest_jobs,
