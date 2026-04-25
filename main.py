@@ -249,6 +249,25 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
+            # Auto-discovery: scan the same emails for kid names that aren't
+            # registered yet, store as suggestions for Settings → Children.
+            # Failures here never break the digest.
+            try:
+                from kid_discovery import discover_kids_from_emails
+                existing_names = {c['name'] for c in known_children if c.get('name')}
+                discoveries = discover_kids_from_emails(emails, existing_names)
+                for d in discoveries:
+                    db.upsert_discovered_kid(
+                        user_id=user_id,
+                        name=d['name'],
+                        inferred_school=d.get('inferred_school'),
+                        sample_subjects=d.get('sample_subjects') or [],
+                    )
+                if discoveries:
+                    print(f"[Discovery] Found {len(discoveries)} kid suggestion(s) for user {user.get('email')}")
+            except Exception as e:
+                print(f"[Discovery] Skipped (non-fatal): {e}")
+
         # Persist action items and filter out done ones (before summary generation)
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
         try:

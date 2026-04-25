@@ -340,6 +340,27 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Discovered kids — auto-detected from email patterns.
+            # The parser scans school/activity emails for first names that
+            # appear in kid-context ("Daniel's class", "Daniel was great").
+            # We store these as suggestions; the user confirms or dismisses
+            # in Settings. Once confirmed, future emails route correctly via
+            # the school-mapping logic in claude_parser.py.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS discovered_kids (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    name TEXT NOT NULL,
+                    inferred_school TEXT,
+                    mention_count INTEGER DEFAULT 1,
+                    sample_subjects TEXT,
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    status TEXT DEFAULT 'pending',
+                    UNIQUE(user_id, name)
+                )
+            """)
+
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_jobs_user ON scan_jobs(user_id)")
 
             # Create indexes for user_id lookups
@@ -714,6 +735,117 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM children WHERE id = ?", (child_id,))
             conn.commit()
+
+    # ============ DISCOVERED KIDS (auto-detected from email patterns) ============
+
+    def upsert_discovered_kid(self, user_id: str, name: str,
+                              inferred_school: str = None,
+                              sample_subjects: List[str] = None) -> str:
+        """
+        Upsert a discovered kid suggestion.
+
+        - If (user_id, name) already exists with status='pending':
+          - increment mention_count
+          - update last_seen
+          - merge sample_subjects (cap at 5)
+          - upgrade inferred_school if it's now non-empty and was empty before
+        - If status='dismissed' or 'added': leave alone (don't re-suggest dismissed names)
+        - Otherwise insert a new row.
+        """
+        name = (name or '').strip()
+        if not name:
+            return ''
+        norm_name = name.lower()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM discovered_kids WHERE user_id = ? AND LOWER(name) = ?",
+                (user_id, norm_name),
+            )
+            row = cursor.fetchone()
+            if row:
+                row = dict(row)
+                if row['status'] != 'pending':
+                    # Don't reopen a dismissed/added suggestion
+                    return row['id']
+                # Merge sample_subjects (cap at 5 to keep the row small)
+                existing_samples = []
+                if row.get('sample_subjects'):
+                    try:
+                        existing_samples = json.loads(row['sample_subjects'])
+                    except (TypeError, ValueError):
+                        existing_samples = []
+                merged = list(dict.fromkeys(existing_samples + (sample_subjects or [])))[:5]
+                # Upgrade school if we now have one and didn't before
+                new_school = row.get('inferred_school')
+                if not new_school and inferred_school:
+                    new_school = inferred_school
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET mention_count = mention_count + 1,
+                           last_seen = CURRENT_TIMESTAMP,
+                           sample_subjects = ?,
+                           inferred_school = ?
+                       WHERE id = ?""",
+                    (json.dumps(merged) if merged else None, new_school, row['id']),
+                )
+                conn.commit()
+                return row['id']
+            else:
+                new_id = str(uuid.uuid4())
+                cursor.execute(
+                    """INSERT INTO discovered_kids
+                          (id, user_id, name, inferred_school, mention_count, sample_subjects)
+                       VALUES (?, ?, ?, ?, 1, ?)""",
+                    (new_id, user_id, name, inferred_school,
+                     json.dumps(sample_subjects[:5]) if sample_subjects else None),
+                )
+                conn.commit()
+                return new_id
+
+    def list_pending_discovered_kids(self, user_id: str) -> List[Dict]:
+        """Return pending suggestions sorted by mention_count descending."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM discovered_kids
+                   WHERE user_id = ? AND status = 'pending'
+                   ORDER BY mention_count DESC, last_seen DESC""",
+                (user_id,),
+            )
+            results = []
+            for row in cursor.fetchall():
+                d = dict(row)
+                if d.get('sample_subjects'):
+                    try:
+                        d['sample_subjects'] = json.loads(d['sample_subjects'])
+                    except (TypeError, ValueError):
+                        d['sample_subjects'] = []
+                results.append(d)
+            return results
+
+    def mark_discovered_kid(self, suggestion_id: str, status: str):
+        """Mark a discovered kid suggestion as 'added' or 'dismissed'."""
+        if status not in ('added', 'dismissed', 'pending'):
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE discovered_kids SET status = ? WHERE id = ?",
+                (status, suggestion_id),
+            )
+            conn.commit()
+
+    def get_discovered_kid(self, suggestion_id: str) -> Optional[Dict]:
+        """Get a single discovered_kid row by id (any status)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM discovered_kids WHERE id = ?", (suggestion_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     # ============ WATCHED SENDERS MANAGEMENT ============
 

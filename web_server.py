@@ -1033,7 +1033,50 @@ def settings_children():
         return redirect(url_for('settings_children'))
 
     children = db.get_user_children(user_id)
-    return render_template('settings_children.html', children=children)
+    suggestions = db.list_pending_discovered_kids(user_id)
+    return render_template(
+        'settings_children.html',
+        children=children,
+        suggestions=suggestions,
+    )
+
+
+@app.route('/settings/children/accept-suggestion/<suggestion_id>', methods=['POST'])
+@onboarding_required
+def accept_discovered_kid(suggestion_id):
+    """Add a discovered-kid suggestion as a real child, in one click."""
+    db = Database()
+    user_id = session['user_id']
+    suggestion = db.get_discovered_kid(suggestion_id)
+    if not suggestion or suggestion.get('user_id') != user_id:
+        flash('Suggestion not found.', 'error')
+        return redirect(url_for('settings_children'))
+    if suggestion.get('status') != 'pending':
+        flash('That suggestion was already handled.', 'info')
+        return redirect(url_for('settings_children'))
+    db.add_child(
+        user_id,
+        suggestion['name'],
+        school=suggestion.get('inferred_school') or None,
+    )
+    db.mark_discovered_kid(suggestion_id, 'added')
+    flash(f"Added {suggestion['name']}. We'll route their emails correctly going forward.", 'success')
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/settings/children/dismiss-suggestion/<suggestion_id>', methods=['POST'])
+@onboarding_required
+def dismiss_discovered_kid(suggestion_id):
+    """Mark a discovered-kid suggestion as dismissed (won't be re-suggested)."""
+    db = Database()
+    user_id = session['user_id']
+    suggestion = db.get_discovered_kid(suggestion_id)
+    if not suggestion or suggestion.get('user_id') != user_id:
+        flash('Suggestion not found.', 'error')
+        return redirect(url_for('settings_children'))
+    db.mark_discovered_kid(suggestion_id, 'dismissed')
+    flash(f"Got it, we won't suggest {suggestion['name']} again.", 'info')
+    return redirect(url_for('settings_children'))
 
 
 @app.route('/settings/priorities', methods=['GET', 'POST'])
@@ -2865,6 +2908,57 @@ def admin_delete_user(email):
         conn.commit()
 
     return {'status': 'deleted', 'email': email, 'user_id': user_id}
+
+
+@app.route('/admin/add-child/<email>')
+def admin_add_child(email):
+    """Add a child to a customer's account on their behalf. Requires admin key.
+
+    Query params: name (required), school, class_identifier, keywords (csv),
+                  allergies (csv), activities (csv).
+
+    Example:
+      /admin/add-child/allisonrothbart@gmail.com
+        ?key=dailynest-admin-2026&name=Daniel&school=Brownstone%20School
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    name = (request.args.get('name') or '').strip()
+    if not name:
+        return {'error': 'missing required param: name'}, 400
+
+    school = (request.args.get('school') or '').strip() or None
+    class_identifier = (request.args.get('class_identifier') or '').strip() or None
+    keywords = _csv_to_list(request.args.get('keywords', ''))
+    allergies = _csv_to_list(request.args.get('allergies', ''))
+    activities = _csv_to_list(request.args.get('activities', ''))
+
+    child_id = db.add_child(
+        user['id'], name,
+        school=school,
+        class_identifier=class_identifier,
+        keywords=keywords or None,
+        allergies=allergies or None,
+        activities=activities or None,
+    )
+    return {
+        'status': 'ok',
+        'user_email': email,
+        'child_id': child_id,
+        'name': name,
+        'school': school,
+        'class_identifier': class_identifier,
+        'keywords': keywords,
+        'allergies': allergies,
+        'activities': activities,
+    }
 
 
 @app.route('/admin/send-digest/<email>')

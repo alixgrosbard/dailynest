@@ -8,6 +8,39 @@
     <p>Add or remove children so DailyNest can organize emails by child.</p>
 </div>
 
+{% if suggestions %}
+<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF;">
+    <h3 style="margin-top: 0;">Suggested children from your inbox</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 16px;">
+        We noticed these names in your school and activity emails. Add them so we can route their emails correctly going forward.
+    </p>
+    {% for s in suggestions %}
+    <div class="list-item" style="align-items: flex-start;">
+        <div style="flex: 1;">
+            <strong>{{ s.name }}</strong>
+            {% if s.inferred_school %}
+                <span class="text-muted"> - {{ s.inferred_school }}</span>
+            {% endif %}
+            <div class="text-muted" style="font-size: 13px; margin-top: 4px;">
+                Mentioned in {{ s.mention_count }} email{% if s.mention_count != 1 %}s{% endif %}
+                {% if s.sample_subjects %}
+                    (e.g. {{ s.sample_subjects[:2]|join('; ') }})
+                {% endif %}
+            </div>
+        </div>
+        <div style="display: flex; gap: 8px;">
+            <form action="{{ url_for('accept_discovered_kid', suggestion_id=s.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-primary">Add {{ s.name }}</button>
+            </form>
+            <form action="{{ url_for('dismiss_discovered_kid', suggestion_id=s.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-secondary">Not my kid</button>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
 {% if children %}
 <div class="card">
     {% for child in children %}
