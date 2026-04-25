@@ -249,13 +249,72 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
-            # Auto-discovery: scan the same emails for kid names that aren't
-            # registered yet, store as suggestions for Settings → Children.
-            # Failures here never break the digest.
+            # Auto-discovery, two paths:
+            #   1. PARSER-PROMOTED: any child name the parser already assigned
+            #      to an event/action/item that's NOT in the registered list.
+            #      Highest signal — the parser already saw context and decided.
+            #   2. CLAUDE DISCOVERY: separate Claude call against institutional
+            #      emails for names that even the parser didn't surface (rare).
+            # Failures in either path never break the digest.
+            existing_names_lower = {(c['name'] or '').strip().lower()
+                                    for c in known_children if c.get('name')}
             try:
+                from collections import Counter, defaultdict
+                # Path 1 — promote parser-assigned names
+                promoted_counts = Counter()
+                promoted_subjects = defaultdict(list)
+                promoted_schools = {}  # name -> first non-empty school inference
+                bucket = (
+                    parsed_data.get('events', [])
+                    + parsed_data.get('action_items', [])
+                    + parsed_data.get('schedule_changes', [])
+                    + parsed_data.get('items_to_bring', [])
+                )
+                for item in bucket:
+                    raw = (item.get('child') or '').strip()
+                    if not raw:
+                        continue
+                    if raw.lower() in ('family', 'both', 'unknown', ''):
+                        continue
+                    if raw.lower() in existing_names_lower:
+                        continue
+                    promoted_counts[raw] += 1
+                    subj = (item.get('source_subject_full')
+                            or item.get('source_subject')
+                            or item.get('title')
+                            or item.get('task')
+                            or '').strip()
+                    if subj and subj not in promoted_subjects[raw]:
+                        promoted_subjects[raw].append(subj)
+                    # Cheap school inference from sender domain when available
+                    sender = (item.get('source_sender') or '').lower()
+                    if raw not in promoted_schools and sender:
+                        # Pull the domain root word as the inferred school
+                        import re as _re
+                        m = _re.search(r'@([\w.-]+)', sender)
+                        if m:
+                            domain = m.group(1)
+                            # Drop common TLDs and "school"/"academy" tokens
+                            label = domain.split('.')[0]
+                            if label and label not in ('mail', 'no', 'noreply', 'info'):
+                                promoted_schools[raw] = label.replace('-', ' ').title()
+
+                for name, count in promoted_counts.items():
+                    db.upsert_discovered_kid(
+                        user_id=user_id,
+                        name=name,
+                        inferred_school=promoted_schools.get(name),
+                        sample_subjects=promoted_subjects[name][:3],
+                    )
+                if promoted_counts:
+                    print(f"[Discovery] Promoted {len(promoted_counts)} parser-assigned kid name(s) for {user.get('email')}: {list(promoted_counts.keys())}")
+
+                # Path 2 — Claude discovery on institutional emails (covers
+                # cases where the parser didn't pull out a kid name itself).
                 from kid_discovery import discover_kids_from_emails
-                existing_names = {c['name'] for c in known_children if c.get('name')}
-                discoveries = discover_kids_from_emails(emails, existing_names)
+                # Skip names already promoted in path 1 to avoid duplicate Claude work
+                skip_set = existing_names_lower | {n.lower() for n in promoted_counts}
+                discoveries = discover_kids_from_emails(emails, skip_set)
                 for d in discoveries:
                     db.upsert_discovered_kid(
                         user_id=user_id,
@@ -264,7 +323,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                         sample_subjects=d.get('sample_subjects') or [],
                     )
                 if discoveries:
-                    print(f"[Discovery] Found {len(discoveries)} kid suggestion(s) for user {user.get('email')}")
+                    print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
             except Exception as e:
                 print(f"[Discovery] Skipped (non-fatal): {e}")
 
