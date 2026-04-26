@@ -697,7 +697,13 @@ class Database:
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None) -> str:
-        """Add a child for a user."""
+        """Add a child for a user.
+
+        Also auto-dismisses any pending discovered_kid suggestion with the
+        same name (case-insensitive). Without this, a kid who was first
+        surfaced as a suggestion and then registered would keep re-appearing
+        in the discovery card of every future digest.
+        """
         child_id = str(uuid.uuid4())
         keywords_json = json.dumps(keywords) if keywords else None
         allergies_json = json.dumps(allergies) if allergies else None
@@ -710,6 +716,14 @@ class Database:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
                  keywords_json, allergies_json, activities_json)
+            )
+            # Sweep any pending suggestion for this name so it doesn't
+            # re-surface in the digest's discovery card.
+            cursor.execute(
+                """UPDATE discovered_kids
+                   SET status = 'added'
+                   WHERE user_id = ? AND status = 'pending' AND LOWER(name) = LOWER(?)""",
+                (user_id, name),
             )
             conn.commit()
         return child_id

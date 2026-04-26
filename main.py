@@ -267,6 +267,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 print(f"[Discovery] Expiry skipped (non-fatal): {e}")
             existing_names_lower = {(c['name'] or '').strip().lower()
                                     for c in known_children if c.get('name')}
+            # Also skip the parent's OWN first name — they're the user, not a
+            # kid. Without this, "Alix" mentions in inbox emails ("Hi Alix")
+            # surfaced as a discovery suggestion for the parent's own account.
+            user_first_name = (user.get('display_name') or '').strip().split()[0:1]
+            if user_first_name:
+                existing_names_lower.add(user_first_name[0].lower())
             try:
                 from collections import Counter, defaultdict
                 # Path 1 — promote parser-assigned names
