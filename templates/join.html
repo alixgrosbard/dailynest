@@ -63,9 +63,8 @@
 
     /* Hero */
     .hp-hero { padding: 72px 56px 88px; max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: 1.05fr 1fr; gap: 72px; align-items: center; }
-    .hp-hero h1 { font-family: var(--hp-serif); font-size: 68px; font-weight: 700; line-height: 1.04; letter-spacing: -2px; color: var(--hp-ink); margin: 0; text-wrap: balance; }
-    .hp-hero h1 .coral { color: var(--hp-coral); }
-    .hp-hero h1 .blue-italic { font-style: italic; font-weight: 400; color: var(--hp-blue); }
+    .hp-hero h1 { font-family: var(--hp-serif); font-size: 68px; font-weight: 400; line-height: 1.04; letter-spacing: -2px; color: var(--hp-coral); margin: 0; text-wrap: balance; }
+    .hp-hero h1 em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
     .hp-hero p.lede { font-size: 19px; line-height: 1.55; color: var(--hp-text-dim); margin: 24px 0 36px; font-weight: 500; max-width: 480px; }
     .hp-hero .hp-batch-note { font-size: 13px; color: var(--hp-text-mute); font-weight: 500; margin-top: 12px; max-width: 460px; line-height: 1.5; }
     .hp-hero .hp-trust { display: flex; align-items: center; gap: 8px; margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--hp-border-warm); max-width: 460px; }
@@ -139,7 +138,7 @@
     .hp-how-inner { max-width: 1080px; margin: 0 auto; }
     .hp-how-head { text-align: center; margin-bottom: 56px; }
     .hp-how-head h2 { font-family: var(--hp-serif); font-size: 42px; color: var(--hp-ink); margin: 0; letter-spacing: -0.8px; font-weight: 700; }
-    .hp-how-head h2 em { font-style: italic; font-weight: 400; }
+    .hp-how-head h2 em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
     .hp-how-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; }
     .hp-how-col { padding: 32px; }
     .hp-how-col + .hp-how-col { border-left: 1px solid var(--hp-border-warm); }
@@ -151,7 +150,7 @@
     .hp-faq-inner { max-width: 760px; margin: 0 auto; }
     .hp-faq-head { text-align: center; margin-bottom: 48px; }
     .hp-faq-head h2 { font-family: var(--hp-serif); font-size: 36px; color: var(--hp-ink); margin: 0; letter-spacing: -0.6px; font-weight: 700; }
-    .hp-faq-head h2 em { font-style: italic; font-weight: 400; }
+    .hp-faq-head h2 em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
     .hp-faq-item { padding: 24px 4px; border-bottom: 1px solid var(--hp-border-warm); display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: start; }
     .hp-faq-item:first-child { border-top: 1px solid var(--hp-border-warm); }
     .hp-faq-q { font-family: var(--hp-serif); font-size: 20px; font-weight: 700; color: var(--hp-ink); margin-bottom: 8px; letter-spacing: -0.2px; }
@@ -162,7 +161,7 @@
 
     .hp-pre { padding: 96px 56px; background: var(--hp-cream); text-align: center; }
     .hp-pre h2 { font-family: var(--hp-serif); font-size: 42px; color: var(--hp-ink); margin: 0 0 12px; letter-spacing: -0.8px; font-weight: 700; }
-    .hp-pre h2 em { font-style: italic; font-weight: 400; }
+    .hp-pre h2 em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
     .hp-pre > p { font-size: 16px; color: var(--hp-text-dim); margin: 0 auto 48px; max-width: 460px; line-height: 1.6; font-weight: 500; }
     .hp-card { max-width: 460px; margin: 0 auto; background: #fff; border: 1px solid var(--hp-border-warm); border-radius: 22px; padding: 40px; text-align: left; box-shadow: 0 24px 60px rgba(42,32,20,0.08); }
     .hp-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
@@ -177,7 +176,7 @@
 
     .hp-bottom { padding: 96px 56px; text-align: center; color: #fff; background: linear-gradient(160deg, var(--hp-coral) 0%, var(--hp-coral-2) 100%); }
     .hp-bottom h2 { font-family: var(--hp-serif); font-size: 46px; color: #fff; margin: 0 0 14px; letter-spacing: -1px; line-height: 1.1; font-weight: 700; }
-    .hp-bottom h2 em { font-style: italic; font-weight: 400; }
+    .hp-bottom h2 em { font-style: italic; font-weight: 400; color: rgba(255,255,255,0.85); }
     .hp-bottom > p { font-size: 17px; color: rgba(255,255,255,0.88); font-weight: 500; max-width: 520px; margin: 0 auto 32px; }
     .hp-bottom-note { font-size: 13px; color: rgba(255,255,255,0.78); margin-top: 20px; font-weight: 500; }
 
@@ -231,8 +230,8 @@
 <section class="hp-hero">
     <div>
         <h1>
-            <span class="coral">Every kid email.</span><br>
-            <span class="blue-italic">One daily briefing.</span>
+            Every kid email.<br>
+            <em>One daily briefing.</em>
         </h1>
         <p class="lede">School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one daily briefing.</p>
         <form class="hp-form" id="hero-form" novalidate>
