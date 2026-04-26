@@ -125,9 +125,7 @@ class NotionClient:
         target = property_name.strip().lower()
         for block in self._fetch_all_blocks(page_id):
             block_type = block.get('type')
-            payload = block.get(block_type, {}) if block_type else {}
-            rich_text = payload.get('rich_text', []) if isinstance(payload, dict) else []
-            plain = ''.join(rt.get('plain_text', '') for rt in rich_text)
+            plain = self._block_to_plain_text(block)
             m = PROPERTY_RE.match(plain)
             if m and m.group(1).strip().lower() == target:
                 # Rebuild the rich_text: bold "Name:" + space + plain value
@@ -161,7 +159,11 @@ class NotionClient:
         return out
 
     def _block_to_plain_text(self, block: Dict) -> str:
-        """Best-effort plain-text extraction for a single block."""
+        """
+        Render a block's rich_text back to markdown-flavored text so callers
+        that parse for **bold** prefixes (e.g. PROPERTY_RE) keep working.
+        Notion's API delivers bold via annotations, not literal asterisks.
+        """
         block_type = block.get('type')
         if not block_type:
             return ''
@@ -169,7 +171,16 @@ class NotionClient:
         if not isinstance(payload, dict):
             return ''
         rt = payload.get('rich_text', [])
-        return ''.join(part.get('plain_text', '') for part in rt)
+        parts = []
+        for part in rt:
+            text = part.get('plain_text', '')
+            if not text:
+                continue
+            if part.get('annotations', {}).get('bold'):
+                parts.append(f'**{text}**')
+            else:
+                parts.append(text)
+        return ''.join(parts)
 
     def _blocks_to_markdown(self, blocks: List[Dict]) -> str:
         """Render a list of blocks back to markdown. Minimal, lossy."""
