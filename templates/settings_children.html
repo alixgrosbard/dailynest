@@ -44,10 +44,14 @@
 {% if children %}
 <div class="card">
     {% for child in children %}
-    <div class="list-item">
-        <div>
+    {# Sanitize a bad inferred school like "Gmail" so the edit form opens
+       blank instead of pre-populated with the wrong value. #}
+    {% set bad_schools = ['Gmail', 'Yahoo', 'Hotmail', 'Outlook', 'Aol', 'Icloud', 'Mail', 'Noreply', 'Info', 'Admin'] %}
+    {% set clean_school = '' if child.school in bad_schools else (child.school or '') %}
+    <div class="list-item" style="align-items: flex-start;">
+        <div style="flex: 1;">
             <strong>{{ child.name }}</strong>
-            {% if child.school %}<span class="text-muted"> - {{ child.school }}</span>{% endif %}
+            {% if clean_school %}<span class="text-muted"> - {{ clean_school }}</span>{% endif %}
             {% if child.class_identifier %}<span class="text-muted"> ({{ child.class_identifier }})</span>{% endif %}
             {% if child.activities %}
               <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Activities: {{ child.activities|join(', ') }}</div>
@@ -59,10 +63,46 @@
               <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Keywords: {{ child.keywords|join(', ') }}</div>
             {% endif %}
         </div>
-        <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-danger">Remove</button>
+        <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('edit-{{ child.id }}').style.display = (document.getElementById('edit-{{ child.id }}').style.display === 'block' ? 'none' : 'block');">Edit</button>
+            <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn btn-danger">Remove</button>
+            </form>
+        </div>
+    </div>
+    <div id="edit-{{ child.id }}" style="display: none; padding: 16px 4px 4px; border-top: 1px solid var(--line); margin-top: 12px;">
+        <form action="{{ url_for('update_child', child_id=child.id) }}" method="POST">
+            <div class="form-group">
+                <label for="name-{{ child.id }}">Name</label>
+                <input type="text" id="name-{{ child.id }}" name="name" required value="{{ child.name }}">
+            </div>
+            <div class="form-group">
+                <label for="school-{{ child.id }}">School</label>
+                <input type="text" id="school-{{ child.id }}" name="school" placeholder="e.g., PS 234" value="{{ clean_school }}">
+            </div>
+            <div class="form-group">
+                <label for="class-{{ child.id }}">Class or grade</label>
+                <input type="text" id="class-{{ child.id }}" name="class_identifier" placeholder="e.g., 3rd Grade" value="{{ child.class_identifier or '' }}">
+            </div>
+            <div class="form-group">
+                <label for="activities-{{ child.id }}">Activities</label>
+                <input type="text" id="activities-{{ child.id }}" name="activities" placeholder="e.g., ballet, soccer, piano" value="{{ child.activities|join(', ') if child.activities else '' }}">
+                <small class="text-muted">Comma-separated.</small>
+            </div>
+            <div class="form-group">
+                <label for="allergies-{{ child.id }}">Allergies</label>
+                <input type="text" id="allergies-{{ child.id }}" name="allergies" placeholder="e.g., peanuts, dairy" value="{{ child.allergies|join(', ') if child.allergies else '' }}">
+                <small class="text-muted">Comma-separated. We'll flag school emails that mention these.</small>
+            </div>
+            <div class="form-group">
+                <label for="keywords-{{ child.id }}">Other keywords</label>
+                <input type="text" id="keywords-{{ child.id }}" name="keywords" placeholder="e.g., Mrs. Lee, Oak Room, Room 12" value="{{ child.keywords|join(', ') if child.keywords else '' }}">
+                <small class="text-muted">Teacher names, room names, anything else that identifies this kid.</small>
+            </div>
+            <button type="submit" class="btn btn-primary">Save changes</button>
         </form>
     </div>
+    {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 16px 0;">{% endif %}
     {% endfor %}
 </div>
 {% endif %}

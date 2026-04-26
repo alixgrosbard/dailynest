@@ -1116,6 +1116,41 @@ def accept_discovered_kid(suggestion_id):
         flash('That suggestion was already handled.', 'info')
         return redirect(url_for('settings_children'))
     return redirect(url_for('settings_children', accept_suggestion=suggestion_id))
+
+
+@app.route('/settings/children/<child_id>/update', methods=['POST'])
+@onboarding_required
+def update_child(child_id):
+    """Update an existing child's profile (school, grade, activities, allergies, keywords)."""
+    db = Database()
+    user_id = session['user_id']
+
+    # Verify ownership before touching anything
+    if not db.verify_ownership('children', child_id, user_id):
+        flash('Child not found.', 'error')
+        return redirect(url_for('settings_children'))
+
+    name = (request.form.get('name') or '').strip()
+    school = (request.form.get('school') or '').strip()
+    class_identifier = (request.form.get('class_identifier') or '').strip()
+    keywords = _csv_to_list(request.form.get('keywords', ''))
+    allergies = _csv_to_list(request.form.get('allergies', ''))
+    activities = _csv_to_list(request.form.get('activities', ''))
+
+    if not name:
+        flash("Name can't be blank.", 'error')
+        return redirect(url_for('settings_children'))
+
+    db.update_child(
+        child_id,
+        name=name,
+        school=school or None,
+        class_identifier=class_identifier or None,
+        keywords=keywords,
+        allergies=allergies,
+        activities=activities,
+    )
+    flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))
 
 
