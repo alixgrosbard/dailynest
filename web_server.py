@@ -2856,6 +2856,59 @@ def admin_blog_draft_next():
         return {'error': f'Blog draft failed: {e}'}, 500
 
 
+@app.route('/admin/blog/debug')
+def admin_blog_debug():
+    """
+    Diagnostic: shows what the integration can actually see in Notion.
+    Used to figure out whether dashboard 0s are a "no children visible"
+    problem or a "children visible but properties unreadable" problem.
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+    try:
+        from notion_api import NotionClient
+        from blog_drafter import BLOG_PIPELINE_PARENT_ID, VOICE_DOC_ID, STRATEGY_DOC_ID
+        notion = NotionClient()
+        diagnostics = {
+            'notion_api_key_set': bool(os.environ.get('NOTION_API_KEY')),
+            'parent_page_id': BLOG_PIPELINE_PARENT_ID,
+        }
+        try:
+            children = notion.list_child_pages(BLOG_PIPELINE_PARENT_ID)
+            diagnostics['child_pages_visible'] = len(children)
+            diagnostics['children'] = []
+            for c in children[:15]:
+                try:
+                    status = notion.get_page_property(c['id'], 'Status')
+                    diagnostics['children'].append({
+                        'id': c['id'],
+                        'title': c['title'],
+                        'status_raw': status,
+                    })
+                except Exception as e:
+                    diagnostics['children'].append({
+                        'id': c['id'],
+                        'title': c['title'],
+                        'status_error': str(e),
+                    })
+        except Exception as e:
+            diagnostics['list_child_pages_error'] = str(e)
+
+        for label, page_id in [('voice_doc', VOICE_DOC_ID), ('strategy_doc', STRATEGY_DOC_ID)]:
+            try:
+                content = notion.get_page_content(page_id)
+                diagnostics[label] = {'readable': True, 'chars': len(content)}
+            except Exception as e:
+                diagnostics[label] = {'readable': False, 'error': str(e)}
+
+        return diagnostics, 200
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'debug failed: {e}'}, 500
+
+
 @app.route('/admin/blog/publish-reminders')
 def admin_blog_publish_reminders():
     """
