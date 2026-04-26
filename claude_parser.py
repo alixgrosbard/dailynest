@@ -225,6 +225,26 @@ STRICT RULES:
    Sunday — you have a bug, recompute. The day-of-week in the email body MUST match the date in
    the JSON output. If they don't match, you have an error and should re-derive the date or skip.
 
+2d. NEVER FALL BACK TO TODAY'S DATE OR THE EMAIL'S SEND DATE FOR A NEW EVENT.
+   Today's date is for FILTERING out past events ONLY — never for assigning to an extracted event.
+   The email's send date is when the email was sent — the event might be weeks or months later.
+   If an email mentions an event but you cannot find an explicit Month Day for when the event
+   takes place, SKIP THE EVENT. Do not create a placeholder event with today's date.
+
+   Common fail case: Paperless Post / Evite / Partiful invitations. These ALWAYS contain an
+   explicit event date — usually formatted as "Sun, May 24, 2026" or "Sunday, May 24, 2026" —
+   often inside a styled card after the host names. Look hard for it. If the body has been
+   truncated or styled in a way you can't parse the date, SKIP the event rather than guess.
+
+   WORKED EXAMPLE — Paperless Post invite:
+     SENT DATE: 2026-04-25 (Saturday)
+     Body: "Natasha and Eddie sent you an invitation for Areef's Birthday Celebration!
+            Sunday, May 24, 2026
+            Please join us for Areef's surprise party..."
+     CORRECT extraction: event date 2026-05-24 (Sunday), title "Areef's Birthday Celebration".
+     WRONG extraction: event date 2026-04-25 (today). The May 24 date IS in the body — find it.
+     If you cannot find ANY explicit Month Day in such an email, SKIP — do not default to today.
+
 2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
    These are follow-ups to invitations that the parent already received separately. Examples:
      - Subject: "Reminder: see you on Sunday!" with no Month Day in the body — SKIP.

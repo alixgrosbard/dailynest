@@ -3143,6 +3143,92 @@ def admin_dismiss_discovered(email):
             'remaining_pending': [p['name'] for p in db.list_pending_discovered_kids(user['id'])]}
 
 
+@app.route('/admin/email-body/<email>')
+def admin_email_body(email):
+    """Show the body html2text gives us for emails matching a subject filter.
+
+    Used to debug date-extraction failures: when Claude misreads the date,
+    is it because the date is missing from what we send (HTML→text loss),
+    or because Claude's prompt isn't strong enough?
+
+    Query params:
+      key (required): admin key
+      subject_contains (required): substring to match in Subject (case-insensitive)
+      hours (optional, default 48): how far back to scan
+    """
+    admin_key = request.args.get('key', '')
+    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+        return {'error': 'unauthorized'}, 403
+
+    needle = (request.args.get('subject_contains') or '').strip().lower()
+    if not needle:
+        return {'error': 'missing required param: subject_contains'}, 400
+
+    try:
+        hours = int(request.args.get('hours', '48'))
+    except ValueError:
+        hours = 48
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    # Build a Gmail client for the user
+    try:
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'No OAuth credentials for this user'}, 500
+
+        from googleapiclient.discovery import build
+        from gmail_client import GmailClient
+        import google_auth_httplib2, httplib2
+
+        gmail_client = GmailClient.__new__(GmailClient)
+        gmail_client.credentials_dir = None
+        gmail_client.creds = creds
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
+        gmail_client.service = build('gmail', 'v1', http=http)
+
+        from datetime import datetime, timedelta
+        after = int((datetime.now() - timedelta(hours=hours)).timestamp())
+        results = gmail_client.service.users().messages().list(
+            userId='me', q=f'after:{after}', maxResults=100,
+        ).execute()
+        msgs = results.get('messages', []) or []
+
+        matches = []
+        for m in msgs:
+            details = gmail_client._get_email_details(m['id'])
+            if not details:
+                continue
+            subj = (details.get('subject') or '').lower()
+            if needle not in subj:
+                continue
+            body = details.get('body') or details.get('snippet') or ''
+            # Also show what the parser's compaction would do
+            try:
+                from claude_parser import ClaudeParser
+                compacted = ClaudeParser._compact_body(body)
+            except Exception:
+                compacted = '(compaction failed)'
+            matches.append({
+                'gmail_id': details['id'],
+                'sender': details.get('sender'),
+                'subject': details.get('subject'),
+                'date': details.get('date'),
+                'body_chars': len(body),
+                'compacted_chars': len(compacted),
+                'body_first_3000': body[:3000],
+                'compacted_first_3000': compacted[:3000],
+            })
+
+        return {'matches': matches[:5], 'searched': len(msgs), 'needle': needle}
+    except Exception as e:
+        import traceback
+        return {'error': str(e), 'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest/<email>')
 def admin_last_digest(email):
     """View a customer's most recent digest HTML — for debugging routing.
