@@ -51,6 +51,9 @@ PERSONAL_DOMAINS = {
 INVITATION_DOMAINS = {
     'paperlesspost.com', 'evite.com', 'partiful.com', 'punchbowl.com',
     'rsvpify.com', 'mail.evite.com', 'evitemail.com',
+    # Greenvelope notifications go through invitation.greenvelope.com — same
+    # pattern (host names + party title + link, but NO event date in the body).
+    'greenvelope.com', 'invitation.greenvelope.com',
 }
 
 # Subject patterns that indicate a parent forum / mailing list / reply

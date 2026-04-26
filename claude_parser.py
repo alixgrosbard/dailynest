@@ -229,21 +229,29 @@ STRICT RULES:
    Today's date is for FILTERING out past events ONLY — never for assigning to an extracted event.
    The email's send date is when the email was sent — the event might be weeks or months later.
    If an email mentions an event but you cannot find an explicit Month Day for when the event
-   takes place, SKIP THE EVENT. Do not create a placeholder event with today's date.
+   takes place, DO NOT CREATE AN EVENT with a guessed date. Either skip it or surface it as an
+   action item per rule 2e below.
 
-   Common fail case: Paperless Post / Evite / Partiful invitations. These ALWAYS contain an
-   explicit event date — usually formatted as "Sun, May 24, 2026" or "Sunday, May 24, 2026" —
-   often inside a styled card after the host names. Look hard for it. If the body has been
-   truncated or styled in a way you can't parse the date, SKIP the event rather than guess.
+2e. INVITATION EMAILS WITHOUT A DATE IN THE BODY → ACTION ITEM, NOT EVENT.
+   Some invitation services (Greenvelope is the worst offender, but Paperless Post / Evite /
+   Partiful / Punchbowl can do this too) send a NOTIFICATION email with the host names + party
+   title + a LINK to the actual invitation card. The event date lives on the invitation website,
+   not in the email body. We only see something like:
+       "Natasha and Eddie sent you an invitation for Areef's Birthday Celebration!
+        Please join us for Areef's surprise party.
+        Please click on the below link to continue to your envelope: https://greenvelope.com/..."
+   Notice: NO Month Day anywhere in the body. The date is behind the link.
 
-   WORKED EXAMPLE — Paperless Post invite:
-     SENT DATE: 2026-04-25 (Saturday)
-     Body: "Natasha and Eddie sent you an invitation for Areef's Birthday Celebration!
-            Sunday, May 24, 2026
-            Please join us for Areef's surprise party..."
-     CORRECT extraction: event date 2026-05-24 (Sunday), title "Areef's Birthday Celebration".
-     WRONG extraction: event date 2026-04-25 (today). The May 24 date IS in the body — find it.
-     If you cannot find ANY explicit Month Day in such an email, SKIP — do not default to today.
+   In this case:
+     - DO NOT create an event with today's date or any guessed date.
+     - DO create an ACTION ITEM with the form: "Open <service> invitation to RSVP for <title>"
+       Example: task = "Open Greenvelope invitation to RSVP for Areef's Birthday Celebration"
+     - Set urgency = medium, deadline = null (we don't know the date).
+     - Set source_subject from the email's subject so the parent can find it.
+   This way the parent sees a clear "you have an invitation to open" reminder instead of a
+   fake event on the wrong day.
+
+   IF the invitation body DOES contain an explicit Month Day, extract a real event normally.
 
 2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
    These are follow-ups to invitations that the parent already received separately. Examples:
