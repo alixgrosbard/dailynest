@@ -10,10 +10,10 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/static/favicon.svg">
 
-    <!-- Brand v2 fonts: Fraunces (display serif) + Nunito (rounded sans) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <!-- Brand v2 fonts: Fraunces (display serif) + Nunito (rounded sans).
+         Served via same-origin proxy at /static/fonts.css to satisfy SRI requirements. -->
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400;1,9..144,700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="/static/fonts.css" rel="stylesheet">
 
     <!-- Open Graph -->
     <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">

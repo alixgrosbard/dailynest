@@ -23,9 +23,9 @@
 <meta name="twitter:description" content="Every kid email. One daily briefing.">
 <meta name="twitter:image" content="https://join.dailynest.io/static/og-image-join.png">
 
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;0,700;1,400;1,700&family=Nunito:wght@400;500;600;700;800&display=swap">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+
+<link rel="stylesheet" href="/static/fonts.css">
 <style>
     :root {
         --hp-blue: #4A7AE5;
@@ -234,7 +234,8 @@
             <em>One daily briefing.</em>
         </h1>
         <p class="lede">School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one daily briefing.</p>
-        <form class="hp-form" id="hero-form" novalidate>
+        <form class="hp-form" id="hero-form" novalidate action="/waitlist" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="source" value="join_page_hero">
             <input type="email" name="email" placeholder="you@email.com" aria-label="Email address" autocomplete="email" inputmode="email" required>
             <button type="submit">Join the Waitlist</button>
@@ -443,7 +444,8 @@
             <li>Unlimited recipients</li>
             <li>Read-only Gmail access</li>
         </ul>
-        <form class="hp-form compact" id="card-form" novalidate>
+        <form class="hp-form compact" id="card-form" novalidate action="/waitlist" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="source" value="join_page_card">
             <input type="email" name="email" placeholder="you@email.com" aria-label="Email address" autocomplete="email" inputmode="email" required>
             <button type="submit">Join the Waitlist</button>
@@ -456,7 +458,8 @@
 <section class="hp-bottom">
     <h2>Be first in line when <em>DailyNest opens.</em></h2>
     <p>We're onboarding parents in small batches. Leave your email and we'll reach out when your spot opens.</p>
-    <form class="hp-form dark" id="cta-form" novalidate>
+    <form class="hp-form dark" id="cta-form" novalidate action="/waitlist" method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="source" value="join_page_bottom">
         <input type="email" name="email" placeholder="you@email.com" aria-label="Email address" autocomplete="email" inputmode="email" required>
         <button type="submit">Join the Waitlist</button>
@@ -515,10 +518,12 @@ function setupForm(formId, msgId, source, defaultLabel) {
         msg.textContent = '';
 
         try {
+            var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            var csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
             var res = await fetch('https://dailynest.io/waitlist', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify({ email: email, source: source })
+                body: JSON.stringify({ email: email, source: source, csrf_token: csrfToken })
             });
             var data = await res.json();
             if (res.ok && data.ok) {
