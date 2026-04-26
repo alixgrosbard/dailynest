@@ -346,7 +346,12 @@ class DigestSender:
                 confirm_url = None
 
                 if event_date:
-                    # Has a date — save to pending_events for tracking
+                    # Has a date — save to pending_events for tracking.
+                    # Also persist source_subject + source_sender so the
+                    # school-routing validator can re-check this event the
+                    # next time it appears in the Coming Up section, even
+                    # if the original source email is no longer in the scan
+                    # window.
                     self.db.add_pending_event(
                         event_id=str(uuid.uuid4()),
                         title=title,
@@ -356,6 +361,8 @@ class DigestSender:
                         all_day=event.get('all_day', True),
                         child_name=event.get('child'),
                         source_email_id=event.get('gmail_id') or '',
+                        source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                        source_sender=event.get('source_sender') or '',
                         user_id=self.user_id
                     )
                     # Direct Google Calendar link — opens pre-filled event form

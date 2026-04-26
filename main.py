@@ -497,6 +497,26 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 return False
 
             coming_up = [e for e in upcoming if not _is_dup_of_today(e)]
+
+            # Re-apply school routing to Coming Up. Old pending_events rows
+            # may have been tagged for the wrong kid back when the parser
+            # wasn't strict about cross-school routing — this catches them
+            # at display time using the persisted source_subject /
+            # source_sender (newly-saved rows have these; legacy rows are
+            # left alone since the validator can't second-guess without
+            # source data). Works even on quiet days when the main parser
+            # never instantiated, by creating a lightweight validator
+            # instance on demand.
+            try:
+                kids_for_validator = [c for c in db.get_user_children(user_id) if c.get('name')]
+                if kids_for_validator and any(
+                    (e.get('source_subject') or e.get('source_sender')) for e in coming_up
+                ):
+                    validator = ClaudeParser(known_children=kids_for_validator)
+                    coming_up = validator._enforce_school_routing(coming_up)
+            except Exception as e:
+                print(f"[Digest] Coming Up school-routing skipped: {e}")
+
             coming_up.sort(key=lambda e: e.get('start_time') or '')
             parsed_data['coming_up'] = coming_up[:10]
         except Exception as e:

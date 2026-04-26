@@ -368,6 +368,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Add source_subject + source_sender columns to pending_events.
+            # Without these, the school-routing validator can't run on the
+            # Coming Up section because we'd have no idea which school sent
+            # the original email. Newly-saved events will populate these;
+            # historical rows stay NULL and are routed conservatively at
+            # display time (left as-is rather than retroactively demoted).
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN source_subject TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN source_sender TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
             # appear in kid-context ("Daniel's class", "Daniel was great").
@@ -984,7 +999,8 @@ class Database:
     def add_pending_event(self, event_id: str, title: str, start_time: str,
                           end_time: str = None, description: str = None,
                           all_day: bool = False, child_name: str = None,
-                          source_email_id: str = None, user_id: str = None) -> str:
+                          source_email_id: str = None, user_id: str = None,
+                          source_subject: str = None, source_sender: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -1010,6 +1026,9 @@ class Database:
                     if _events_are_similar(_normalize_event_title(row['title']), normalized_new):
                         # Duplicate found — if the new version has a longer/better description
                         # OR a longer/more descriptive title, update the existing row.
+                        # Also backfill source_subject / source_sender if the new
+                        # version has them and the existing row doesn't (helps
+                        # the school-routing validator at display time).
                         existing_desc = row['description'] or ''
                         new_desc = description or ''
                         updates = {}
@@ -1017,6 +1036,15 @@ class Database:
                             updates['description'] = new_desc
                         if len(title or '') > len(row['title'] or ''):
                             updates['title'] = title
+                        try:
+                            if source_subject and not row['source_subject']:
+                                updates['source_subject'] = source_subject
+                            if source_sender and not row['source_sender']:
+                                updates['source_sender'] = source_sender
+                        except (KeyError, IndexError):
+                            # Old schema (pre-migration) — those columns
+                            # don't exist yet. Skip the backfill.
+                            pass
                         if updates:
                             set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
                             cursor.execute(
@@ -1031,10 +1059,11 @@ class Database:
             cursor.execute(
                 """INSERT INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
-                    all_day, child_name, source_email_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    all_day, child_name, source_email_id, source_subject, source_sender)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
-                 1 if all_day else 0, child_name, source_email_id)
+                 1 if all_day else 0, child_name, source_email_id,
+                 source_subject, source_sender)
             )
             conn.commit()
             return event_id

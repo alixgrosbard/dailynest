@@ -992,7 +992,11 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             all_kid_school_tokens.update(toks)
 
         for item in items:
-            child = (item.get('child') or '').strip()
+            # Accept either 'child' (parser items) or 'child_name'
+            # (pending_events rows) so the validator can also run on the
+            # Coming Up section at digest assembly time.
+            child_field = 'child' if item.get('child') is not None else 'child_name'
+            child = (item.get(child_field) or '').strip()
             child_lower = child.lower()
             if not child or child_lower in ('family', 'both', 'unknown', ''):
                 continue
@@ -1019,7 +1023,7 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             )
             if mentions_other_known_school:
                 # Source clearly references a different family kid's school
-                item['child'] = 'Family'
+                item[child_field] = 'Family'
                 continue
 
             # Heuristic: the haystack mentions a school context (sender ends
@@ -1035,7 +1039,7 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                 'classroom', 'parent teacher',
             ))
             if (sender_looks_school or haystack_school_signal) and not mentions_their_school:
-                item['child'] = 'Family'
+                item[child_field] = 'Family'
 
         return items
 
