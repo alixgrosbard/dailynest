@@ -463,20 +463,42 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
             upcoming = db.get_week_ahead_events(user_id)
-            # Filter out events already in today's digest to avoid duplicates
-            today_titles = set()
+            # Build per-date sets of normalized titles + word-sets for today's
+            # events so we can suppress fuzzy duplicates in Coming Up. The old
+            # version used strict-string match, which let "VV's 8th Birthday
+            # Party" and "VV's 8th Birthday at climbing gym" both render on
+            # the same day. Now we collapse anything with substring or 60%+
+            # word-overlap on the same date.
+            from database import _normalize_event_title
+            stop = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
+            today_by_date = {}  # date -> list of (norm_title, word_set)
             for e in parsed_data.get('events', []):
-                title = (e.get('title') or '').strip().lower()
                 date = (e.get('date') or '').strip()[:10]
-                today_titles.add(f"{title}|{date}")
-            coming_up = []
-            for e in upcoming:
-                title = (e.get('title') or '').strip().lower()
-                date = (e.get('start_time') or '').strip()[:10]
-                if f"{title}|{date}" not in today_titles:
-                    coming_up.append(e)
+                norm = _normalize_event_title(e.get('title') or '')
+                words = set(norm.split()) - stop
+                today_by_date.setdefault(date, []).append((norm, words))
+
+            def _is_dup_of_today(upcoming_event):
+                date = (upcoming_event.get('start_time') or '').strip()[:10]
+                if date not in today_by_date:
+                    return False
+                norm = _normalize_event_title(upcoming_event.get('title') or '')
+                words = set(norm.split()) - stop
+                for tnorm, twords in today_by_date[date]:
+                    if not tnorm or not norm:
+                        continue
+                    if tnorm in norm or norm in tnorm:
+                        return True
+                    if not words or not twords:
+                        continue
+                    shorter = min(len(words), len(twords))
+                    if len(words & twords) >= max(2, shorter * 0.6):
+                        return True
+                return False
+
+            coming_up = [e for e in upcoming if not _is_dup_of_today(e)]
             coming_up.sort(key=lambda e: e.get('start_time') or '')
-            parsed_data['coming_up'] = coming_up[:10]  # Cap at 10 to keep email digestible
+            parsed_data['coming_up'] = coming_up[:10]
         except Exception as e:
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []
