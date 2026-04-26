@@ -964,12 +964,24 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
         # Collect every distinct school token across all registered kids,
         # broken into normalized lower-case "primary words" so that we can
         # detect "Brearly" inside "Brearley School Newsletter" too.
+        # Keep short numeric tokens (e.g. "234", "87") because NYC public
+        # schools are named like "PS 234" / "MS 51" — without this, every
+        # event for those families would silently get demoted to "Family".
         def school_tokens(school_name: str) -> set:
             tokens = set()
             for w in school_name.replace('-', ' ').split():
                 w = w.strip().lower()
-                if len(w) >= 4 and w not in ('school', 'academy', 'elementary', 'middle', 'high'):
+                if w in ('school', 'academy', 'elementary', 'middle', 'high'):
+                    continue
+                if len(w) >= 4 or w.isdigit() or (len(w) >= 2 and any(ch.isdigit() for ch in w)):
                     tokens.add(w)
+            # Fallback: if we ended up with no tokens (very short school name
+            # like "BCS"), use the whole school name as a single token so
+            # substring matching still has something to work with.
+            if not tokens:
+                whole = school_name.lower().strip()
+                if whole:
+                    tokens.add(whole)
             return tokens
 
         all_kid_school_tokens = set()

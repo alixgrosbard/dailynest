@@ -270,6 +270,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                     + parsed_data.get('schedule_changes', [])
                     + parsed_data.get('items_to_bring', [])
                 )
+                # Defensive: only promote names that came from institutional
+                # source emails. If the parser ever misattributes an event
+                # to a classmate's name (despite prompt rules saying not to),
+                # we don't want that name surfacing as a child suggestion.
+                from kid_discovery import PERSONAL_DOMAINS, INVITATION_DOMAINS
+                import re as _re_inst
+                def _source_is_institutional(it):
+                    sender = (it.get('source_sender') or '').lower()
+                    if not sender:
+                        # No sender info — be conservative, don't promote
+                        return False
+                    m = _re_inst.search(r'@([\w.-]+)', sender)
+                    if not m:
+                        return False
+                    domain = m.group(1).strip('>').strip()
+                    if domain in PERSONAL_DOMAINS:
+                        return False
+                    if any(domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS):
+                        return False
+                    return True
+
                 for item in bucket:
                     raw = (item.get('child') or '').strip()
                     if not raw:
@@ -277,6 +298,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                     if raw.lower() in ('family', 'both', 'unknown', ''):
                         continue
                     if raw.lower() in existing_names_lower:
+                        continue
+                    if not _source_is_institutional(item):
                         continue
                     promoted_counts[raw] += 1
                     subj = (item.get('source_subject_full')
@@ -319,19 +342,26 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
 
                 # Path 2 — Claude discovery on institutional emails (covers
                 # cases where the parser didn't pull out a kid name itself).
-                from kid_discovery import discover_kids_from_emails
-                # Skip names already promoted in path 1 to avoid duplicate Claude work
-                skip_set = existing_names_lower | {n.lower() for n in promoted_counts}
-                discoveries = discover_kids_from_emails(emails, skip_set)
-                for d in discoveries:
-                    db.upsert_discovered_kid(
-                        user_id=user_id,
-                        name=d['name'],
-                        inferred_school=d.get('inferred_school'),
-                        sample_subjects=d.get('sample_subjects') or [],
-                    )
-                if discoveries:
-                    print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
+                # SKIP this path when Path 1 already produced suggestions:
+                # in practice Path 1 covers the vast majority of cases, and
+                # avoiding the extra Claude call (~30s) keeps the per-digest
+                # latency safely under gunicorn's 240s worker timeout.
+                discoveries = []
+                if not promoted_counts:
+                    from kid_discovery import discover_kids_from_emails
+                    skip_set = existing_names_lower
+                    discoveries = discover_kids_from_emails(emails, skip_set)
+                    for d in discoveries:
+                        db.upsert_discovered_kid(
+                            user_id=user_id,
+                            name=d['name'],
+                            inferred_school=d.get('inferred_school'),
+                            sample_subjects=d.get('sample_subjects') or [],
+                        )
+                    if discoveries:
+                        print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
+                else:
+                    print(f"[Discovery] Path 2 skipped (Path 1 already produced {len(promoted_counts)} suggestion(s))")
 
                 # Path 3 — historical pending_events. Catches kids whose
                 # names appeared in events from previous digest runs but
@@ -348,11 +378,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 for name in historical_names:
                     if name.lower() in already_known:
                         continue
+                    # Pass empty sample_subjects so the settings UI doesn't
+                    # render a fake "Past event: X's activities" line as if
+                    # it were a real email subject. Mention_count starts at
+                    # 1 (from the upsert default) which understates the
+                    # historical evidence — the existence of the suggestion
+                    # is signal enough.
                     db.upsert_discovered_kid(
                         user_id=user_id,
                         name=name,
                         inferred_school=None,  # we don't keep school context on pending_events
-                        sample_subjects=[f"Past event: {name}'s activities"],
+                        sample_subjects=[],
                     )
                     historical_added.append(name)
                 if historical_added:

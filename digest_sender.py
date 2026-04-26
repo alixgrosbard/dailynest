@@ -598,14 +598,14 @@ class DigestSender:
 
         # Phrasing depends on how many we're showing
         if len(top) == 1:
-            heading = "Heads up &mdash; a name we don't recognize"
+            heading = "Heads up: a name we don't recognize"
             intro = "We noticed this name in your school or activity emails. Is this one of your kids?"
         else:
-            heading = "Heads up &mdash; new names in your inbox"
+            heading = "Heads up: new names in your inbox"
             intro = (
                 f"We noticed {len(top)} names in your school and activity emails. "
-                f"Which (if any) are your kids? Tap one to add them &mdash; "
-                f"future emails will route to the right kid automatically."
+                f"Which (if any) are your kids? Tap one to add them. "
+                f"Future emails will route to the right kid automatically."
             )
 
         rows_html = ''
@@ -785,10 +785,10 @@ class DigestSender:
                 top = suggestions[:3]
                 lines.append("")
                 if len(top) == 1:
-                    lines.append("HEADS UP — a name we don't recognize")
+                    lines.append("HEADS UP: a name we don't recognize")
                     lines.append("Is this one of your kids?")
                 else:
-                    lines.append("HEADS UP — new names in your inbox")
+                    lines.append("HEADS UP: new names in your inbox")
                     lines.append(f"We noticed {len(top)} names. Which (if any) are your kids?")
                 for s in top:
                     name = s.get('name', '')

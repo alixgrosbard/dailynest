@@ -565,7 +565,7 @@ def onboard_children():
                 allergies=allergies or None,
                 activities=activities or None,
             )
-            flash(f'Added {name}!', 'success')
+            flash(f'Added {name}.', 'success')
 
         return redirect(url_for('onboard_children'))
 
