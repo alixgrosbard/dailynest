@@ -46,7 +46,126 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 
+# CASA hardening: treat /foo and /foo/ as the same route so the session cookie
+# has a demonstrable effect on protected pages (fixes Cookie Slack Detector).
+app.url_map.strict_slashes = False
+
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+
+
+# ============ CASA SECURITY HARDENING ============
+
+# Per-session CSRF token. Generated lazily and persisted in the Flask session.
+def _get_csrf_token() -> str:
+    token = session.get('csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['csrf_token'] = token
+    return token
+
+
+def _csrf_token_valid(submitted: str) -> bool:
+    expected = session.get('csrf_token') or ''
+    if not expected or not submitted:
+        return False
+    return secrets.compare_digest(str(expected), str(submitted))
+
+
+# Expose csrf_token() to all Jinja templates.
+app.jinja_env.globals['csrf_token'] = _get_csrf_token
+
+
+# Reject HTTP methods that proxies use to fingerprint the stack.
+@app.before_request
+def _reject_trace_methods():
+    if request.method in ('TRACE', 'TRACK'):
+        return Response('Method Not Allowed', status=405, mimetype='text/plain')
+
+
+# Routes whose responses are safe to cache publicly.
+_CACHEABLE_PATH_PREFIXES = ('/static/',)
+_CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/favicon.ico'}
+
+
+@app.after_request
+def _apply_security_headers(resp):
+    # Anti-clickjacking (CASA #3)
+    resp.headers.setdefault('X-Frame-Options', 'DENY')
+    # Anti-MIME-sniffing (CASA #6)
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    # HSTS (CASA #9)
+    resp.headers.setdefault(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains; preload',
+    )
+    # Frame-ancestors via CSP plus referrer + permissions hardening
+    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    resp.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    resp.headers.setdefault(
+        'Permissions-Policy',
+        'geolocation=(), microphone=(), camera=(), payment=()',
+    )
+    # Cache-Control (CASA #10 + #12). Static assets stay cacheable; everything
+    # else gets a no-store directive so secret-bearing HTML never lands in a
+    # shared cache.
+    path = request.path or ''
+    is_cacheable = (
+        path in _CACHEABLE_EXACT_PATHS
+        or any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
+    )
+    if is_cacheable:
+        resp.headers.setdefault('Cache-Control', 'public, max-age=86400')
+    else:
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
+        resp.headers['Pragma'] = 'no-cache'
+        resp.headers['Expires'] = '0'
+    # Reduce proxy/server fingerprinting (CASA #4 — origin side only).
+    for h in ('Server', 'X-Powered-By'):
+        if h in resp.headers:
+            del resp.headers[h]
+    return resp
+
+
+# Same-origin Google Fonts proxy (CASA #5 — Sub Resource Integrity).
+# Fetch the CSS once and cache it in memory; the browser then sees a
+# same-origin <link> and the SRI requirement no longer applies.
+_FONTS_CSS_URL = (
+    'https://fonts.googleapis.com/css2'
+    '?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,700;1,9..144,400;1,9..144,700'
+    '&family=Nunito:wght@400;500;600;700;800'
+    '&display=swap'
+)
+_FONTS_CSS_CACHE = {'css': None}
+
+
+def _fetch_google_fonts_css() -> str:
+    try:
+        import requests as _req
+        # Pin a modern UA so Google returns woff2 @font-face rules.
+        ua = (
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) '
+            'Chrome/124.0 Safari/537.36'
+        )
+        r = _req.get(_FONTS_CSS_URL, headers={'User-Agent': ua}, timeout=8)
+        if r.status_code == 200:
+            return r.text
+    except Exception as e:
+        print(f'[Fonts] Failed to fetch Google Fonts CSS: {e}')
+    return ''
+
+
+@app.route('/static/fonts.css')
+def proxy_fonts_css():
+    """Serve Google Fonts CSS through our origin (CASA SRI fix)."""
+    if not _FONTS_CSS_CACHE['css']:
+        _FONTS_CSS_CACHE['css'] = _fetch_google_fonts_css()
+    css = _FONTS_CSS_CACHE['css'] or '/* fonts unavailable; system fallback in use */'
+    resp = make_response(css)
+    resp.headers['Content-Type'] = 'text/css; charset=utf-8'
+    # Override the default no-store so the browser caches the font CSS.
+    resp.headers['Cache-Control'] = 'public, max-age=86400'
+    return resp
 
 
 def _csv_to_list(raw: str) -> list:
@@ -364,11 +483,27 @@ def waitlist_signup():
     # Determine if this is a JSON request (from join.dailynest.io) or form POST (from main site)
     is_json = request.is_json or request.headers.get('Accept') == 'application/json'
 
+    # CSRF protection (CASA #1).
+    # - Same-origin form POST: validate the hidden csrf_token field against
+    #   the per-session token.
+    # - JSON POST (fetch from join page): require either a valid Origin in
+    #   the CORS allowlist OR a valid CSRF token in the JSON body. Pages
+    #   loaded from join.dailynest.io can't share a session with dailynest.io,
+    #   so Origin is the meaningful CSRF defense for that path.
     if is_json:
         data = request.get_json(silent=True) or {}
+        origin = request.headers.get('Origin', '')
+        origin_ok = origin in WAITLIST_CORS_ORIGINS
+        token_ok = _csrf_token_valid(data.get('csrf_token', ''))
+        if not origin_ok and not token_ok:
+            return jsonify({'ok': False, 'error': 'Forbidden'}), 403, _waitlist_cors_headers()
         email = (data.get('email') or '').strip().lower()
         source = data.get('source', 'unknown')
     else:
+        submitted_token = request.form.get('csrf_token', '')
+        if not _csrf_token_valid(submitted_token):
+            flash('Your session expired. Please try again.', 'error')
+            return redirect(url_for('index'))
         email = (request.form.get('email') or '').strip().lower()
         source = 'main_site'
 
@@ -439,9 +574,17 @@ def auth_login():
 
 @app.route('/auth/google')
 def auth_google():
-    """Initiate Google OAuth login (actual redirect to Google)."""
+    """Initiate Google OAuth login (actual redirect to Google).
+
+    Returns an empty-body 302 (CASA #7 — Big Redirect). Flask's default
+    redirect() ships ~1KB of HTML in the body that scanners flag as a
+    potential information leak.
+    """
     authorization_url, state = get_authorization_url()
-    return redirect(authorization_url)
+    resp = make_response('', 302)
+    resp.headers['Location'] = authorization_url
+    resp.headers['Content-Length'] = '0'
+    return resp
 
 
 @app.route('/fix-account')
@@ -1533,7 +1676,7 @@ def admin_stripe_status():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     import stripe
     from billing import STRIPE_PRICE_ID, STRIPE_SECRET_KEY
@@ -2369,7 +2512,7 @@ def debug_last_error():
     """Show the last server error for debugging. Requires admin key."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
@@ -2381,7 +2524,7 @@ def admin_preview_drips():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
     if not email_target:
@@ -2442,7 +2585,7 @@ def admin_send_reconnect():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
     if not email_target:
@@ -2485,7 +2628,7 @@ def admin_set_frequency():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
     freq_value = request.args.get('frequency', '').strip()
@@ -2535,7 +2678,7 @@ def admin_user_drips():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     import sqlite3
@@ -2559,7 +2702,7 @@ def debug_scheduler():
     """Show scheduler state and user digest schedules. Requires admin key."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     db = Database()
     info = {}
 
@@ -2609,7 +2752,7 @@ def debug_check():
     """Check if key dependencies are available. Requires admin key."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     checks = {}
     try:
         import requests
@@ -2647,7 +2790,7 @@ def admin_dashboard():
     """Clean admin dashboard showing all customers at a glance."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     from billing import get_subscription_status
@@ -2861,7 +3004,7 @@ def admin_briefing_regenerate():
     """Generate a new briefing snapshot on demand, then bounce back to /admin."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     try:
         from briefing_generator import generate_briefing
         generate_briefing()
@@ -2881,7 +3024,7 @@ def admin_blog_draft_next():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     try:
         from blog_drafter import draft_next_post
         return draft_next_post(), 200
@@ -2900,7 +3043,7 @@ def admin_blog_debug():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     try:
         from notion_api import NotionClient
         from blog_drafter import BLOG_PIPELINE_PARENT_ID, VOICE_DOC_ID, STRATEGY_DOC_ID
@@ -2952,7 +3095,7 @@ def admin_blog_publish_reminders():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     try:
         from blog_drafter import send_publish_reminders
         return send_publish_reminders(), 200
@@ -2966,7 +3109,7 @@ def admin_blog_publish_reminders():
 def admin_waitlist_csv():
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
     import io, csv
@@ -2985,7 +3128,7 @@ def admin_waitlist_csv():
 def admin_waitlist_delete():
     admin_key = request.args.get('key', '') or request.form.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     email = (request.form.get('email') or '').strip()
     if not email:
         return {'error': 'email required'}, 400
@@ -2999,7 +3142,7 @@ def admin_waitlist_clean():
     """Delete waitlist entries whose email fails the strict validation (scanner payloads, garbage)."""
     admin_key = request.args.get('key', '') or request.form.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
     bad = [w['email'] for w in entries if not _is_valid_email((w.get('email') or '').strip().lower())]
@@ -3012,7 +3155,7 @@ def admin_waitlist_clean():
 def admin_customers_csv():
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
     db = Database()
     from billing import get_subscription_status
     with db._connection() as conn:
@@ -3054,7 +3197,7 @@ def admin_customer(email):
     """View a customer's account status, digest history, and config. Requires admin key."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3153,7 +3296,7 @@ def admin_delete_user(email):
     Add ?confirm=yes to actually delete (without it, shows what would be deleted)."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3204,7 +3347,7 @@ def admin_dismiss_discovered(email):
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3241,16 +3384,21 @@ def admin_email_body(email):
 
     Query params:
       key (required): admin key
-      subject_contains (required): substring to match in Subject (case-insensitive)
+      subject_contains (one of these is required): substring to match in Subject
+      sender_contains (one of these is required): substring to match in From header
+      list_only (optional): if 'yes', return just sender+subject for ALL recent emails
+        (no body, no filter) so we can scan the inbox for what's actually there
       hours (optional, default 48): how far back to scan
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     needle = (request.args.get('subject_contains') or '').strip().lower()
-    if not needle:
-        return {'error': 'missing required param: subject_contains'}, 400
+    sender_needle = (request.args.get('sender_contains') or '').strip().lower()
+    list_only = request.args.get('list_only') == 'yes'
+    if not needle and not sender_needle and not list_only:
+        return {'error': 'need one of subject_contains / sender_contains / list_only=yes'}, 400
 
     try:
         hours = int(request.args.get('hours', '48'))
@@ -3285,13 +3433,39 @@ def admin_email_body(email):
         ).execute()
         msgs = results.get('messages', []) or []
 
+        # list_only mode: cheap metadata-only dump of every recent email so we
+        # can see what senders are actually there (useful when a customer
+        # claims emails from school X aren't reaching their digest).
+        if list_only:
+            summaries = []
+            for m in msgs[:200]:
+                try:
+                    msg = gmail_client.service.users().messages().get(
+                        userId='me', id=m['id'], format='metadata',
+                        metadataHeaders=['From', 'Subject', 'Date'],
+                    ).execute()
+                    headers = msg.get('payload', {}).get('headers', [])
+                    s = sub = dt = ''
+                    for h in headers:
+                        n = h.get('name', '').lower()
+                        if n == 'from': s = h.get('value', '')
+                        elif n == 'subject': sub = h.get('value', '')
+                        elif n == 'date': dt = h.get('value', '')
+                    summaries.append({'from': s, 'subject': sub, 'date': dt})
+                except Exception:
+                    continue
+            return {'list_only': True, 'count': len(summaries), 'inbox': summaries}
+
         matches = []
         for m in msgs:
             details = gmail_client._get_email_details(m['id'])
             if not details:
                 continue
             subj = (details.get('subject') or '').lower()
-            if needle not in subj:
+            sender_str = (details.get('sender') or '').lower()
+            if needle and needle not in subj:
+                continue
+            if sender_needle and sender_needle not in sender_str:
                 continue
             body = details.get('body') or details.get('snippet') or ''
             # Also show what the parser's compaction would do
@@ -3326,7 +3500,7 @@ def admin_last_digest(email):
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3372,7 +3546,7 @@ def admin_cleanup_pending_events(email):
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3468,7 +3642,7 @@ def admin_cleanup_stale_jobs():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     try:
         minutes = int(request.args.get('minutes', '10'))
@@ -3511,7 +3685,7 @@ def admin_add_child(email):
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3555,7 +3729,7 @@ def admin_send_digest(email):
     Add ?sync=1 to run synchronously and see errors inline."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3599,7 +3773,7 @@ def admin_send_week_ahead(email):
     Add ?sync=1 to run synchronously and see errors inline."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -3643,7 +3817,7 @@ def admin_health():
     """
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     issues = []
@@ -3756,7 +3930,7 @@ def admin_digest_errors():
     """View recent digest errors across all users. Requires admin key."""
     admin_key = request.args.get('key', '')
     if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
-        return {'error': 'unauthorized'}, 403
+        return {'error': 'not found'}, 404
 
     db = Database()
     limit = int(request.args.get('limit', 20))
