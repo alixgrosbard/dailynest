@@ -249,13 +249,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
-            # Auto-discovery, two paths:
+            # Auto-discovery, three paths:
             #   1. PARSER-PROMOTED: any child name the parser already assigned
             #      to an event/action/item that's NOT in the registered list.
             #      Highest signal — the parser already saw context and decided.
             #   2. CLAUDE DISCOVERY: separate Claude call against institutional
             #      emails for names that even the parser didn't surface (rare).
-            # Failures in either path never break the digest.
+            #   3. HISTORICAL: pending_events from past runs.
+            # Before any of those, expire stale pending suggestions so a name
+            # that's been ignored for 2+ weeks stops sitting at the top of
+            # every digest.
+            try:
+                expired_count = db.expire_old_discovered_kids(user_id, days=14)
+                if expired_count:
+                    print(f"[Discovery] Auto-expired {expired_count} stale pending suggestion(s) for {user.get('email')}")
+            except Exception as e:
+                print(f"[Discovery] Expiry skipped (non-fatal): {e}")
             existing_names_lower = {(c['name'] or '').strip().lower()
                                     for c in known_children if c.get('name')}
             try:

@@ -875,6 +875,35 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def expire_old_discovered_kids(self, user_id: str, days: int = 14) -> int:
+        """Auto-dismiss pending discovered_kid suggestions older than N days.
+
+        Uses first_seen as the anchor — measures from the first time we
+        surfaced this name to the user. If they haven't clicked "That's my
+        kid" or "Not my kid" within the window, treat their inaction as
+        an implicit "no" so the suggestion stops sitting at the top of
+        every digest forever.
+
+        If the name reappears later, a new row will not be created
+        (upsert respects the dismissed status). The user can still
+        manually add the kid via Settings -> Children at any time.
+
+        Returns the number of rows expired.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE discovered_kids
+                   SET status = 'dismissed'
+                   WHERE user_id = ?
+                     AND status = 'pending'
+                     AND first_seen <= datetime('now', ?)""",
+                (user_id, f'-{int(days)} days'),
+            )
+            count = cursor.rowcount
+            conn.commit()
+            return count
+
     # ============ WATCHED SENDERS MANAGEMENT ============
 
     def add_watched_sender(self, user_id: str, sender_pattern: str, label: str = None) -> int:
