@@ -136,16 +136,18 @@ A second loop, layered on top of the briefing system. It drafts blog posts on a 
 
 ## Manually triggering things
 
+All admin endpoints require the `ADMIN_KEY` env var (set in Render). The hardcoded fallback was retired in commit `4deb2e8`. Don't paste the key into chat with any AI tool — pasting puts the secret in transcripts.
+
 ### Force a draft right now (no waiting for Sunday)
-Visit:
+From a terminal that has `ADMIN_KEY` set in its env:
+```bash
+curl "https://dailynest.io/admin/blog/draft-next?key=$ADMIN_KEY"
 ```
-https://dailynest.io/admin/blog/draft-next?key=dailynest-admin-2026
-```
-Or click "Trigger Run" on the `dailynest-blog-drafter` cron service in Render. Watch the cron logs for the resulting JSON.
+Or click "Trigger Run" on the `dailynest-blog-drafter` cron service in Render — its env var is already wired up. Watch the cron logs for the resulting JSON.
 
 ### Force the publish reminder check
-```
-https://dailynest.io/admin/blog/publish-reminders?key=dailynest-admin-2026
+```bash
+curl "https://dailynest.io/admin/blog/publish-reminders?key=$ADMIN_KEY"
 ```
 Or "Trigger Run" on `dailynest-publish-reminder`.
 
@@ -155,6 +157,21 @@ NOTION_API_KEY=ntn_... python cron_blog_drafter.py
 NOTION_API_KEY=ntn_... python cron_publish_reminder.py
 ```
 Without `BLOG_DRAFTER_TRIGGER_URL` or `PUBLISH_REMINDER_TRIGGER_URL` set, the scripts call the function directly. Useful for testing prompt changes without redeploying.
+
+## How to add a new blog post to the pipeline
+
+The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Notion database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded in the DailyNest Blog Pipeline page).
+
+**Add a row:**
+1. Click `+ New` in the database
+2. Set: Title with leading number (e.g. `13. Why DailyNest beats Cozi`), Status (`Queued` to sit, `Draft Next` to push to the front), Layer, Priority, Target word count
+3. Optional but recommended: open the row, add `## Strategic role`, `## What to include`, `## What to avoid` sections in the body. The drafter reads these to shape the post.
+
+**Trigger drafting on demand** — see "Force a draft right now" above. The drafter picks any `Draft Next` row first, otherwise the lowest-numbered `Queued`.
+
+**Notes for AI agents (Cowork, Code, etc.):**
+- Don't bypass this workflow by calling Notion API to draft directly. The production drafter is the source of truth and uses the right voice/strategy context.
+- Don't ask Alix for the `ADMIN_KEY` in chat. Ask her to run the curl from her terminal where `ADMIN_KEY` is in her local env.
 
 ## How to skip a post
 
