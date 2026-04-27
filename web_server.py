@@ -2477,6 +2477,11 @@ def view_email(message_id):
                 extract_body(payload)
 
                 content = body_html if body_html else f'<pre style="white-space: pre-wrap; font-family: inherit;">{body_text}</pre>'
+                # Make every link in the email body open in a new tab
+                # instead of trying to navigate the iframe itself. Combined
+                # with sandbox="allow-popups", this is what makes "click
+                # HERE to sign up" actually work for the user.
+                content = '<base target="_blank">' + content
 
                 return render_template_string("""
 <!DOCTYPE html>
@@ -2517,8 +2522,19 @@ def view_email(message_id):
         {# content_escaped is HTML-escaped in Python; |safe tells Jinja not to
            escape it again. The iframe attribute parser unescapes once, then
            the iframe renders the resulting HTML. Without |safe we
-           double-escape and the email body shows as raw HTML source text. #}
-        <iframe srcdoc="{{ content_escaped|safe }}" sandbox="" style="height:80vh"></iframe>
+           double-escape and the email body shows as raw HTML source text.
+
+           sandbox="allow-popups allow-popups-to-escape-sandbox" lets links
+           inside the email actually open when tapped (e.g. "click HERE to
+           sign up" on a Brearley signup page). The previous sandbox=""
+           blocked every navigation — Allison reported this. We still don't
+           allow scripts or forms — link clicks open a fresh tab that is
+           NOT sandboxed, so the destination signup page works normally.
+           A <base target="_blank"> tag is injected at extract time so every
+           link opens in a new tab regardless of how it was authored. #}
+        <iframe srcdoc="{{ content_escaped|safe }}"
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                style="height:80vh"></iframe>
     </div>
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
