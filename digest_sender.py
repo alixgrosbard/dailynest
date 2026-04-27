@@ -4,6 +4,8 @@ Simple, scannable daily email grouped by child with emoji markers.
 """
 
 import hashlib
+import hmac
+import os
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, List, Any
@@ -11,6 +13,35 @@ from collections import defaultdict
 from urllib.parse import quote as url_quote
 
 from database import Database
+
+
+def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
+    """
+    Build a tamper-proof View-Source-Email URL that works on any device,
+    no session login required.
+
+    URL format: {base_url}/email/{gmail_id}?u={user_id}&t={hmac}
+
+    The HMAC ties (user_id, gmail_id) to the server's SECRET_KEY so a
+    stolen link can't be used to view OTHER emails for that user, and
+    can't be forged for users you don't own.
+    """
+    if not user_id or not gmail_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"{user_id}:{gmail_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/email/{gmail_id}?u={user_id}&t={sig}"
+
+
+def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
+    """Counterpart used by the /email/<gmail_id> route on the server side."""
+    if not user_id or not gmail_id or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"{user_id}:{gmail_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
 
 
 def _gcal_url(title: str, start: str, end: str = None, description: str = None,
@@ -687,13 +718,16 @@ class DigestSender:
         source_subject = item.get('source_subject_full', '')
         text_content = f'{item["emoji"]} {item["text"]}'
 
-        if gmail_id:
-            # Link to message in Gmail — use #all instead of #inbox so it works
-            # even if the email was categorized or archived
-            source_url = f'https://mail.google.com/mail/#all/{gmail_id}'
+        if gmail_id and self.user_id:
+            # Mobile-safe: link to our own /email/<gmail_id> route with a
+            # signed token. Renders the email content on dailynest.io
+            # consistently across desktop, iOS, and Android — instead of
+            # Gmail's hash-fragment URL which doesn't deep-link reliably
+            # on mobile devices.
+            source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a>'
         elif source_subject:
-            # Fallback: Gmail search by subject
+            # Fallback: Gmail search by subject (when no gmail_id was captured)
             from urllib.parse import quote
             search_query = quote(f'subject:({source_subject})')
             gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
