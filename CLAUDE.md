@@ -57,7 +57,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 - **Scheduling:** APScheduler in-process inside the web service, plus one Render cron job for the briefing system.
 - **Email send:** Resend API (`email_service.py`). Function name `sendgrid_send` is a misleading alias — it's Resend.
 - **AI:** Anthropic Python SDK. Two callers: `claude_parser.py` (digest extraction) and `smart_scanner.py` (email classification). Both pinned to `claude-sonnet-4-20250514`. The Chief of Staff briefing uses `claude-opus-4-7`.
-- **Hosting:** Render (web service + cron). DNS via Vercel for marketing pages only — the app itself runs entirely on Render.
+- **Hosting:** Render (web service + cron). DNS is managed at Namecheap. Both `dailynest.io` and `join.dailynest.io` are CNAMEd to the same Render web service — no other host or CDN sits in front of the app.
 - **Auth:** Google OAuth (currently in Google's verification review).
 - **Payments:** Stripe (subscription + customer portal).
 
@@ -134,7 +134,7 @@ Web service:
 - `STRIPE_SECRET_KEY` / `STRIPE_PRICE_ID` / `STRIPE_WEBHOOK_SECRET`
 - `ENCRYPTION_KEY` (per-user OAuth token encryption)
 - `RESEND_API_KEY`
-- `ADMIN_KEY` — currently using the hardcoded default `dailynest-admin-2026` from `web_server.py`. Rotate eventually (tracked in Notion roadmap).
+- `ADMIN_KEY` — required. Set in Render env vars to a high-entropy random string (64+ chars from `secrets.token_urlsafe(48)`). The hardcoded fallback was removed Apr 2026; if this env var is unset, every admin route returns 404 (fail-closed). Never commit this value to git.
 - `DATABASE_PATH` — set in dashboard to `/var/data/dailynest.db`.
 - `NOTION_API_KEY` — internal integration secret from Notion. Required for the Content Pipeline card on `/admin` and for the blog drafter cron.
 - `NOTIFY_EMAIL` (optional) — recipient for Chief of Staff notifications; defaults to `alixgrosbard@gmail.com`.
@@ -150,7 +150,7 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 
 - **Site:** https://dailynest.io
 - **Customer dashboard:** https://dailynest.io/dashboard (logged-in)
-- **Admin dashboard:** https://dailynest.io/admin?key=dailynest-admin-2026
+- **Admin dashboard:** https://dailynest.io/admin?key=$ADMIN_KEY  (value lives only in Render env vars and your password manager — never paste it into git or chat)
 - **Briefing regenerate:** https://dailynest.io/admin/briefing/regenerate?key=...
 - **Blog draft trigger:** https://dailynest.io/admin/blog/draft-next?key=...
 - **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
@@ -166,7 +166,7 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 
 - **Migrations** live inline inside `database.py:_init_db()`. Pattern: `CREATE TABLE IF NOT EXISTS` + `try/except SELECT col` for column additions. Don't add a separate migrations framework.
 - **Per-user timezones:** the digest scheduler runs each user in their own `users.timezone`. The Chief of Staff briefing is the only thing pinned to `America/New_York` (it's the founder's view).
-- **Admin routes** all live in `web_server.py` and gate on `request.args.get('key') == os.environ.get('ADMIN_KEY', 'dailynest-admin-2026')`.
+- **Admin routes** all live in `web_server.py` and gate on `request.args.get('key') == os.environ.get('ADMIN_KEY', '')` (with an explicit empty-key check so a missing env var fails closed).
 - **Render disks are 1:1 with a service.** Two services cannot share a disk. The Chief of Staff cron deliberately avoids this constraint by calling the web service over HTTP instead of touching the SQLite file directly.
 - **Don't reformat unrelated code.** The web_server.py file is long but flat — keep it that way unless asked.
 
@@ -188,5 +188,5 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 
 ## Known to-dos / hygiene (not urgent)
 
-- Rotate `ADMIN_KEY` away from the hardcoded `dailynest-admin-2026` (in Notion roadmap → Next Up).
+- (done Apr 2026) `ADMIN_KEY` rotated to a 64-character CSPRNG-generated secret and the hardcoded fallback removed from `web_server.py`.
 - Two `claude_parser.py` / `smart_scanner.py` callers are pinned to the older `claude-sonnet-4-20250514`. Consider upgrading to `claude-sonnet-4-6`.

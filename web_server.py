@@ -1675,7 +1675,8 @@ def admin_stripe_status():
     and confirms the price is configured for recurring subscription billing.
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     import stripe
@@ -2536,7 +2537,8 @@ def health():
 def debug_last_error():
     """Show the last server error for debugging. Requires admin key."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
@@ -2548,7 +2550,8 @@ def admin_preview_drips():
     Usage: /admin/preview-drips?key=...&email=you@example.com
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -2609,7 +2612,8 @@ def admin_send_reconnect():
     Usage: /admin/send-reconnect?key=...&email=user@example.com
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -2652,7 +2656,8 @@ def admin_set_frequency():
     Valid frequency values: daily, weekdays, twice_daily, weekly
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -2702,7 +2707,8 @@ def admin_user_drips():
     Usage: /admin/user-drips?key=...
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -2726,7 +2732,8 @@ def admin_user_drips():
 def debug_scheduler():
     """Show scheduler state and user digest schedules. Requires admin key."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
     info = {}
@@ -2776,7 +2783,8 @@ def debug_scheduler():
 def debug_check():
     """Check if key dependencies are available. Requires admin key."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     checks = {}
     try:
@@ -2814,7 +2822,8 @@ def debug_check():
 def admin_dashboard():
     """Clean admin dashboard showing all customers at a glance."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3028,7 +3037,8 @@ def _prepare_briefing_for_template(row):
 def admin_briefing_regenerate():
     """Generate a new briefing snapshot on demand, then bounce back to /admin."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     try:
         from briefing_generator import generate_briefing
@@ -3048,7 +3058,8 @@ def admin_blog_draft_next():
     logs are useful.
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     try:
         from blog_drafter import draft_next_post
@@ -3067,7 +3078,8 @@ def admin_blog_debug():
     problem or a "children visible but properties unreadable" problem.
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     try:
         from notion_api import NotionClient
@@ -3119,7 +3131,8 @@ def admin_blog_publish_reminders():
     hasn't already received one. Called by the daily Render cron.
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     try:
         from blog_drafter import send_publish_reminders
@@ -3133,7 +3146,8 @@ def admin_blog_publish_reminders():
 @app.route('/admin/waitlist.csv')
 def admin_waitlist_csv():
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
@@ -3152,7 +3166,8 @@ def admin_waitlist_csv():
 @app.route('/admin/waitlist/delete', methods=['POST'])
 def admin_waitlist_delete():
     admin_key = request.args.get('key', '') or request.form.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     email = (request.form.get('email') or '').strip()
     if not email:
@@ -3166,7 +3181,8 @@ def admin_waitlist_delete():
 def admin_waitlist_clean():
     """Delete waitlist entries whose email fails the strict validation (scanner payloads, garbage)."""
     admin_key = request.args.get('key', '') or request.form.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
@@ -3179,7 +3195,8 @@ def admin_waitlist_clean():
 @app.route('/admin/customers.csv')
 def admin_customers_csv():
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
     from billing import get_subscription_status
@@ -3221,7 +3238,8 @@ def admin_customers_csv():
 def admin_customer(email):
     """View a customer's account status, digest history, and config. Requires admin key."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3320,7 +3338,8 @@ def admin_delete_user(email):
     """Permanently delete a user and all their data. Requires admin key.
     Add ?confirm=yes to actually delete (without it, shows what would be deleted)."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3371,7 +3390,8 @@ def admin_dismiss_discovered(email):
       all (optional): if 'yes', dismiss every pending suggestion for this user
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3416,7 +3436,8 @@ def admin_email_body(email):
       hours (optional, default 48): how far back to scan
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     needle = (request.args.get('subject_contains') or '').strip().lower()
@@ -3524,7 +3545,8 @@ def admin_last_digest(email):
     Query param 'text=1' returns just stripped text useful for grepping.
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3570,7 +3592,8 @@ def admin_cleanup_pending_events(email):
       dry_run (optional): if 'yes', return what would be deleted without deleting
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3666,7 +3689,8 @@ def admin_cleanup_stale_jobs():
       minutes (optional, default 10): minimum age in minutes for "stale"
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     try:
@@ -3706,10 +3730,11 @@ def admin_add_child(email):
 
     Example:
       /admin/add-child/allisonrothbart@gmail.com
-        ?key=dailynest-admin-2026&name=Daniel&school=Brownstone%20School
+        ?key=$ADMIN_KEY&name=Daniel&school=Brownstone%20School
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3753,7 +3778,8 @@ def admin_send_digest(email):
     """Trigger a digest for any user by email. Requires admin key.
     Add ?sync=1 to run synchronously and see errors inline."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3797,7 +3823,8 @@ def admin_send_week_ahead(email):
     Add ?test=1 to prepend TEST to subject line.
     Add ?sync=1 to run synchronously and see errors inline."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3841,7 +3868,8 @@ def admin_health():
     Usage: /admin/health?key=...
     """
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -3954,7 +3982,8 @@ def admin_health():
 def admin_digest_errors():
     """View recent digest errors across all users. Requires admin key."""
     admin_key = request.args.get('key', '')
-    if admin_key != os.environ.get('ADMIN_KEY', 'dailynest-admin-2026'):
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
     db = Database()
