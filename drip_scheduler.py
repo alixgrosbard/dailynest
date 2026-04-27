@@ -63,20 +63,50 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         print(f"[Drip] User {user_id} has received 0 digests, skipping drip {drip_number}")
         return False  # Don't mark sent — retry later when they get a digest
 
-    # Check if user already has a paid subscription (skip drip if so)
-    if user.get('stripe_subscription_id'):
-        print(f"[Drip] User {user_id} already subscribed, skipping drip {drip_number}")
+    # Grandfathered users (free forever, pre-Apr-28 signups) skip drips —
+    # the sequence is built around conversion + retention for paying
+    # customers and would feel out of place for free-forever accounts.
+    if user.get('grandfathered'):
+        print(f"[Drip] User {user_id} is grandfathered, skipping drip {drip_number}")
         db.mark_drip_sent(user_id, drip_number)
         return False
 
-    # Pull real stats from the database
-    user_stats = _get_user_stats(user_id, db)
+    # Subscription gate. Under the new card-required flow EVERY active
+    # user has a stripe_subscription_id from signup; the question is its
+    # current Stripe status. Skip only if the subscription is gone or
+    # in a failed/abandoned state.
+    sub_id = user.get('stripe_subscription_id')
+    if sub_id:
+        try:
+            import stripe
+            sub = stripe.Subscription.retrieve(sub_id)
+            if sub.status in ('canceled', 'unpaid', 'incomplete_expired'):
+                print(f"[Drip] User {user_id} subscription={sub.status}, skipping drip {drip_number}")
+                db.mark_drip_sent(user_id, drip_number)
+                return False
+        except Exception as e:
+            print(f"[Drip] Stripe status check failed for user {user_id}: {e}")
+            return False  # Retry later, don't risk a misfire
+
+    # Drip 4 has two variants based on whether the user has added any
+    # digest recipients. With recipients = reflective alt copy. Without
+    # recipients = the conversion ask (Luckie's most important email).
+    has_recipients = False
+    if drip_number == 4:
+        try:
+            recipients = db.get_user_recipients(user_id)
+            has_recipients = any(r.get('is_active') for r in recipients)
+        except Exception as e:
+            print(f"[Drip] Recipient check failed for user {user_id}: {e}")
+            # Default to the conversion ask if we can't tell
+            has_recipients = False
 
     # Generate the email content
     email = get_drip_email(
         drip_number=drip_number,
         user_stats=user_stats,
-        user_name=user.get('display_name', '')
+        user_name=user.get('display_name', ''),
+        has_recipients=has_recipients,
     )
 
     if not email:

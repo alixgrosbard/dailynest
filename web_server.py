@@ -226,11 +226,11 @@ def _start_scheduler():
         app._scheduler = scheduler
         print("[Scheduler] Multi-user digest scheduler started")
 
-        # Add drip email processing to the scheduler (check every 15 minutes)
-        from drip_scheduler import (
-            process_pending_drips, process_coparent_reminders,
-            process_customization_nudges, process_abandoned_billing_emails,
-        )
+        # Drip email processing (check every 15 minutes). The standalone
+        # co-parent reminder and customization nudge cron jobs were removed
+        # when Luckie's Apr 24 rewrite folded both into the main 6-email
+        # sequence (drips 2 and 4).
+        from drip_scheduler import process_pending_drips, process_abandoned_billing_emails
         from apscheduler.triggers.interval import IntervalTrigger
         scheduler.scheduler.add_job(
             func=process_pending_drips,
@@ -250,26 +250,6 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Abandoned-billing follow-up processor started (every 1 hour)")
-
-        # Add co-parent reminder processing (check once per hour)
-        scheduler.scheduler.add_job(
-            func=process_coparent_reminders,
-            trigger=IntervalTrigger(hours=1),
-            id='coparent_reminder_processor',
-            name='Co-parent reminder processor',
-            replace_existing=True
-        )
-        print("[Scheduler] Co-parent reminder processor started (every 1 hour)")
-
-        # Add customization nudge processing (check once per hour)
-        scheduler.scheduler.add_job(
-            func=process_customization_nudges,
-            trigger=IntervalTrigger(hours=1),
-            id='customization_nudge_processor',
-            name='Customization nudge processor',
-            replace_existing=True
-        )
-        print("[Scheduler] Customization nudge processor started (every 1 hour)")
 
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
