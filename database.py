@@ -315,13 +315,22 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
-            # Grandfather all users who signed up before April 17, 2026.
-            # Anyone signing up after this date goes through the normal 14-day
-            # trial → paid flow. Friends can use the "DAILYNEST-FRIENDS" promo
-            # code at checkout for free access.
+            # Track when the "you set up an account but didn't finish billing"
+            # follow-up email was sent so we don't double-send.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN abandoned_billing_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # Grandfather all users who signed up before April 28, 2026.
+            # Bumped from April 17 -> April 28 when the policy changed to
+            # require a credit card at signup; everyone who signed up under
+            # the no-card-required policy keeps using DailyNest free forever.
+            # Anyone signing up after this date goes through Stripe Checkout
+            # before they can complete onboarding.
             cursor.execute("""
                 UPDATE users SET grandfathered = 1
-                WHERE created_at < '2026-04-17' AND grandfathered = 0
+                WHERE created_at < '2026-04-28' AND grandfathered = 0
             """)
 
             # Fix any users with bad digest_days values.
@@ -2027,6 +2036,41 @@ class Database:
                    (user_id, drip_number, scheduled_at, sent_at, status)
                    VALUES (?, 98, ?, ?, 'sent')""",
                 (user_id, datetime.now(), datetime.now())
+            )
+
+    def get_abandoned_billing_eligible_users(self) -> List[Dict]:
+        """Find users who completed onboarding 24+ hours ago but bailed on
+        Stripe Checkout. Eligible if:
+          - Account active
+          - Onboarding complete
+          - Created 24+ hours ago
+          - NOT grandfathered
+          - NO stripe_customer_id (means they never finished Checkout)
+          - abandoned_billing_email_sent_at IS NULL (only send once)
+        """
+        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, email, display_name
+                FROM users
+                WHERE is_active = 1
+                  AND onboarding_complete = 1
+                  AND created_at <= ?
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND (stripe_customer_id IS NULL OR stripe_customer_id = '')
+                  AND abandoned_billing_email_sent_at IS NULL
+            """, (cutoff,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_abandoned_billing_email_sent(self, user_id: str):
+        """Record that the abandoned-billing follow-up email was sent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET abandoned_billing_email_sent_at = ? WHERE id = ?",
+                (datetime.now().isoformat(), user_id)
             )
 
     # ============ WAITLIST ============

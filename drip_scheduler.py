@@ -152,6 +152,39 @@ def process_coparent_reminders(db: Database = None):
             print(f"[CoparentReminder] Failed to send to {user['email']}: {e}")
 
 
+def process_abandoned_billing_emails(db: Database = None):
+    """Send the abandoned-billing follow-up email.
+
+    Sends once to users who completed onboarding 24+ hours ago, are not
+    grandfathered, and never finished Stripe Checkout (no stripe_customer_id).
+    Called periodically by the scheduler alongside drip processing.
+    """
+    db = db or Database()
+
+    try:
+        eligible_users = db.get_abandoned_billing_eligible_users()
+    except Exception as e:
+        print(f"[AbandonedBilling] Error querying eligible users: {e}")
+        return
+
+    if not eligible_users:
+        return
+
+    print(f"[AbandonedBilling] Found {len(eligible_users)} eligible user(s)")
+
+    from email_service import send_abandoned_billing_email
+
+    for user in eligible_users:
+        try:
+            send_abandoned_billing_email(
+                to_email=user['email'],
+                user_name=user.get('display_name', '')
+            )
+            db.mark_abandoned_billing_email_sent(user['id'])
+        except Exception as e:
+            print(f"[AbandonedBilling] Failed to send to {user['email']}: {e}")
+
+
 def process_customization_nudges(db: Database = None):
     """Check for and send 'Make DailyNest Yours' customization nudges.
 

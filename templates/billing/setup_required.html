@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block title %}Finish setting up DailyNest{% endblock %}
+
+{% block content %}
+<div style="padding: 40px 0; text-align: center;">
+    <img src="/static/logo.svg" alt="DailyNest" style="height: 44px; margin-bottom: 20px;">
+    <div class="step-indicator">Almost there</div>
+    <h1>One more step</h1>
+    <p class="text-muted mb-20">Add a card to start your free 14-day trial. We don't charge until day 14, and you can cancel anytime from Settings.</p>
+</div>
+
+<div class="card" style="text-align: center;">
+    <p style="color: var(--text); font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
+        DailyNest reads the school emails, sorts them by kid, and sends you one briefing in the morning.
+    </p>
+    <p style="color: #7C7C8A; font-size: 14px; margin-bottom: 24px; line-height: 1.6;">
+        Picture day, permission slips, half-days, the room parent's group thread — pulled out and laid out so you can read it with coffee. That's the whole thing.
+    </p>
+    <form action="{{ url_for('billing_checkout') }}" method="POST">
+        <button type="submit" class="btn btn-primary">Add card and start free trial</button>
+    </form>
+    <p style="color: #AEAEB2; font-size: 12px; margin-top: 16px;">
+        14 days free. $20/month after. Cancel anytime in Settings.
+    </p>
+</div>
+{% endblock %}

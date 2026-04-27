@@ -227,7 +227,10 @@ def _start_scheduler():
         print("[Scheduler] Multi-user digest scheduler started")
 
         # Add drip email processing to the scheduler (check every 15 minutes)
-        from drip_scheduler import process_pending_drips, process_coparent_reminders, process_customization_nudges
+        from drip_scheduler import (
+            process_pending_drips, process_coparent_reminders,
+            process_customization_nudges, process_abandoned_billing_emails,
+        )
         from apscheduler.triggers.interval import IntervalTrigger
         scheduler.scheduler.add_job(
             func=process_pending_drips,
@@ -237,6 +240,16 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Drip email processor started (every 15 min)")
+
+        # Abandoned-billing follow-up: hourly check, one-shot send per user.
+        scheduler.scheduler.add_job(
+            func=process_abandoned_billing_emails,
+            trigger=IntervalTrigger(hours=1),
+            id='abandoned_billing_processor',
+            name='Abandoned-billing follow-up processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Abandoned-billing follow-up processor started (every 1 hour)")
 
         # Add co-parent reminder processing (check once per hour)
         scheduler.scheduler.add_job(
@@ -834,40 +847,41 @@ def onboard_schedule():
             flash('Something went wrong saving your preferences. Please try again.', 'error')
             return redirect(url_for('onboard_schedule'))
 
-        # Auto-send first digest immediately so user sees value right away
-        onboard_job_id = db.create_digest_job(user_id, trigger_source='onboarding')
-
-        def send_first_digest(app_context, uid, jid):
-            with app_context:
-                try:
-                    from main import run_digest_for_user
-                    run_digest_for_user(uid, job_id=jid)
-                except Exception:
-                    pass  # Error already logged to digest_jobs
-
-        thread = threading.Thread(
-            target=send_first_digest,
-            args=(app.app_context(), user_id, onboard_job_id),
-            daemon=True
-        )
-        thread.start()
-
-        # Grandfathered users (internal testing, OAuth reviewers, early supporters)
-        # skip Stripe checkout entirely — they never get charged.
+        # Grandfathered users (internal testing, OAuth reviewers, pre-Apr-28
+        # signups) skip Stripe checkout entirely — they never get charged.
+        # They also get their first digest auto-fired here for instant value.
         user = db.get_user(user_id)
         if user and user.get('grandfathered'):
+            onboard_job_id = db.create_digest_job(user_id, trigger_source='onboarding')
+
+            def send_first_digest(app_context, uid, jid):
+                with app_context:
+                    try:
+                        from main import run_digest_for_user
+                        run_digest_for_user(uid, job_id=jid)
+                    except Exception:
+                        pass  # Error already logged to digest_jobs
+
+            thread = threading.Thread(
+                target=send_first_digest,
+                args=(app.app_context(), user_id, onboard_job_id),
+                daemon=True
+            )
+            thread.start()
             flash('Setup complete! Your first digest is being generated.', 'success')
             return redirect(url_for('dashboard'))
 
-        # Redirect to Stripe checkout to collect payment info (14-day free trial)
+        # Non-grandfathered users: redirect to Stripe Checkout. Card is
+        # required up front. The first digest auto-fires from the
+        # /billing/success callback only after Stripe confirms payment.
         try:
             from billing import create_checkout_session
             checkout_url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
             return redirect(checkout_url)
         except Exception as e:
-            print(f"[Onboarding] Stripe checkout failed, skipping to dashboard: {e}")
-            flash('Setup complete! Your first digest is being generated.', 'success')
-            return redirect(url_for('dashboard'))
+            print(f"[Onboarding] Stripe checkout failed: {e}")
+            flash('Could not open billing setup. Please try again.', 'error')
+            return redirect(url_for('billing_setup_required'))
 
     user = db.get_user(user_id)
     return render_template('onboard/schedule.html', user=user)
@@ -1717,11 +1731,37 @@ def admin_stripe_status():
 @app.route('/billing/success')
 @onboarding_required
 def billing_success():
-    """Handle successful checkout return. Trigger first digest."""
+    """
+    Handle successful checkout return. Synchronously links the Stripe
+    customer to the user (so they don't bounce back through the billing
+    gate while the async webhook is still in flight) and fires the first
+    digest in the background.
+    """
     user_id = session['user_id']
+    db = Database()
+
+    # Synchronously pull the session from Stripe and link the customer
+    # in case the webhook is delayed or never fires. Idempotent with the
+    # webhook handler.
+    session_id = request.args.get('session_id')
+    if session_id:
+        try:
+            import stripe
+            checkout_session = stripe.checkout.Session.retrieve(session_id)
+            customer_id = checkout_session.get('customer')
+            subscription_id = checkout_session.get('subscription')
+            if customer_id:
+                db.update_user_billing(
+                    user_id,
+                    stripe_customer_id=customer_id,
+                    stripe_subscription_id=subscription_id,
+                )
+                print(f"[Billing] Linked customer {customer_id} to user {user_id} (sync via success URL)")
+        except Exception as e:
+            print(f"[Billing] Could not link customer via success URL: {e}")
+            # Webhook will pick this up. User can still proceed.
 
     # Send first digest in background with job tracking
-    db = Database()
     billing_job_id = db.create_digest_job(user_id, trigger_source='billing_success')
 
     def send_first(app_context, uid, jid):
@@ -1736,6 +1776,27 @@ def billing_success():
     thread.start()
 
     return redirect(url_for('dashboard', first_digest='1'))
+
+
+@app.route('/billing/setup-required')
+@login_required
+def billing_setup_required():
+    """
+    Page shown to users who completed onboarding but bailed on Stripe Checkout.
+    Has a single CTA that re-opens Stripe Checkout. Login-required (not
+    onboarding_required) so the billing gate redirect doesn't loop.
+    """
+    db = Database()
+    user = db.get_user(session['user_id'])
+    if not user:
+        session.clear()
+        return redirect(url_for('index'))
+
+    # If they're already paid up or grandfathered, send them to the dashboard.
+    if user.get('grandfathered') or user.get('stripe_customer_id'):
+        return redirect(url_for('dashboard'))
+
+    return render_template('billing/setup_required.html', user=user)
 
 
 @app.route('/billing/portal', methods=['POST'])

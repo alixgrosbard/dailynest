@@ -410,3 +410,125 @@ def send_customization_nudge(to_email: str, user_name: str):
         }
     )
     print(f"[CustomizationNudge] Nudge sent to {to_email}")
+
+
+def send_abandoned_billing_email(to_email: str, user_name: str):
+    """
+    Sent ~24h after a user finishes onboarding but bails on Stripe Checkout.
+    Reminds them why DailyNest exists and points them at the retry link.
+    Sent at most once per user (tracked via abandoned_billing_email_sent_at).
+    """
+    BLUE = '#4A7AE5'
+    CORAL = '#E8726A'
+
+    first_name = (user_name or '').split()[0] if user_name else ''
+    greeting = f"Hi {first_name}," if first_name else "Hi there,"
+    subject = "Your DailyNest setup is almost done"
+
+    text_body = (
+        f"{greeting}\n\n"
+        "You set DailyNest up yesterday but didn't finish billing.\n\n"
+        "Here's what you're a card-entry away from: DailyNest reads the "
+        "school emails, the soccer practice emails, the ballet schedule "
+        "changes, sorts them by kid, and sends you one briefing in the "
+        "morning. Picture day, permission slips, half-days, the room "
+        "parent's group thread. All pulled out and laid out so you can "
+        "read it with coffee.\n\n"
+        "14 days free. $20/month after. Cancel anytime in Settings.\n\n"
+        "Finish setup: https://dailynest.io/billing/setup-required\n\n"
+        "If you decided DailyNest isn't for you, no need to do anything. "
+        "We won't email you about this again.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin: 0; padding: 0; background-color: #F2F2F7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F2F2F7;">
+<tr><td align="center" style="padding: 0;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
+
+<tr><td style="height: 4px; background-color: {BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
+<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
+
+<tr><td style="padding: 0 20px 16px 20px;">
+    <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
+</td></tr>
+
+<tr><td style="padding: 0 16px 24px 16px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
+    <tr><td style="border-top: 3px solid {CORAL}; border-radius: 14px; padding: 28px 24px;">
+
+        <div style="font-size: 20px; font-weight: 700; color: #1C1C1E; margin-bottom: 16px;">
+            {greeting}
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
+            You set DailyNest up yesterday but didn't finish billing.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
+            Here's what you're a card-entry away from: DailyNest reads the school emails, the soccer practice emails, the ballet schedule changes, sorts them by kid, and sends you one briefing in the morning.
+        </div>
+
+        <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 24px;">
+            Picture day, permission slips, half-days, the room parent's group thread. All pulled out and laid out so you can read it with coffee.
+        </div>
+
+        <div style="text-align: center; margin: 8px 0 16px;">
+            <a href="https://dailynest.io/billing/setup-required" style="display: inline-block; background-color: {BLUE}; color: #FFFFFF; font-size: 15px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">Finish setup</a>
+        </div>
+
+        <div style="font-size: 13px; line-height: 1.6; color: #7C7C8A; text-align: center; margin-bottom: 20px;">
+            14 days free. $20/month after. Cancel anytime in Settings.
+        </div>
+
+        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-top: 24px;">
+            If you decided DailyNest isn't for you, no need to do anything. We won't email you about this again.
+        </div>
+
+        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-top: 16px;">
+            <span style="font-weight: 600;">Alix</span>
+        </div>
+
+    </td></tr>
+    </table>
+</td></tr>
+
+<tr><td style="padding: 4px 20px 0 20px;">
+    <div style="height: 1px; background-color: #D1D1D6;"></div>
+</td></tr>
+
+<tr><td style="padding: 12px 20px 8px 20px;">
+    <span style="font-size: 12px; font-weight: 700; color: {BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {CORAL};">Nest</span>
+    <span style="font-size: 12px; color: #AEAEB2;"> &middot; Your daily parent briefing</span>
+    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;"><a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences or unsubscribe</a></div>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+
+</body>
+</html>"""
+
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[AbandonedBilling] Reminder sent to {to_email}")

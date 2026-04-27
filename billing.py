@@ -35,11 +35,16 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str) -> str
             'trial_period_days': 14,
         },
         allow_promotion_codes=True,
-        payment_method_collection='if_required',
+        # Card required up front. Stripe still honors the 14-day trial period
+        # set above, so users aren't charged until day 14, but the card has
+        # to be on file before the trial starts.
+        payment_method_collection='always',
         client_reference_id=str(user_id),
         customer_email=user_email,
         success_url=f'{base_url}billing/success?session_id={{CHECKOUT_SESSION_ID}}',
-        cancel_url=f'{base_url}dashboard',
+        # If the user bails on Checkout, route them to the "complete your
+        # setup" page rather than letting them slip into the dashboard.
+        cancel_url=f'{base_url}billing/setup-required',
     )
     return session.url
 

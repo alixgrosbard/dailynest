@@ -66,15 +66,23 @@ class MultiUserScheduler:
         for user in users:
             onboarded = user.get('onboarding_complete')
             print(f"[Scheduler] User {user.get('email')}: onboarding_complete={onboarded}, digest_time={user.get('digest_time')}")
-            if onboarded:
-                try:
-                    self.schedule_user_digest(user)
-                    scheduled_count += 1
-                    print(f"[Scheduler] Scheduled digest for {user.get('email')}")
-                except Exception as e:
-                    print(f"[Scheduler] FAILED to schedule for {user.get('email')}: {e}")
-                    import traceback
-                    traceback.print_exc()
+            if not onboarded:
+                continue
+            # Billing gate: non-grandfathered users who haven't completed
+            # Stripe Checkout (no stripe_customer_id) get nothing until they
+            # finish billing setup. The /billing/setup-required page nudges
+            # them, and the abandoned-billing follow-up email reminds them.
+            if not user.get('grandfathered') and not user.get('stripe_customer_id'):
+                print(f"[Scheduler] Skipping {user.get('email')}: billing not set up")
+                continue
+            try:
+                self.schedule_user_digest(user)
+                scheduled_count += 1
+                print(f"[Scheduler] Scheduled digest for {user.get('email')}")
+            except Exception as e:
+                print(f"[Scheduler] FAILED to schedule for {user.get('email')}: {e}")
+                import traceback
+                traceback.print_exc()
 
         print(f"[Scheduler] Scheduled digests for {scheduled_count} users")
 
@@ -85,6 +93,10 @@ class MultiUserScheduler:
         """Check each user and fire digest immediately if they missed their last one."""
         for user in users:
             if not user.get('onboarding_complete'):
+                continue
+            # Billing gate: same skip rule as scheduling. Bailed users
+            # don't get catch-up digests.
+            if not user.get('grandfathered') and not user.get('stripe_customer_id'):
                 continue
             try:
                 user_id = user['id']

@@ -67,7 +67,15 @@ def login_required(f):
 
 
 def onboarding_required(f):
-    """Decorator to require completed onboarding."""
+    """
+    Decorator to require completed onboarding AND completed billing setup.
+
+    Billing gate (added Apr 28, 2026): users who finished Step 4 of
+    onboarding but bailed on Stripe Checkout are not grandfathered and have
+    no stripe_customer_id. They get redirected to /billing/setup-required
+    until they complete payment. /billing/* routes are exempt from the gate
+    so they can complete or retry checkout.
+    """
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
@@ -83,6 +91,17 @@ def onboarding_required(f):
                 return redirect(url_for('index'))
             if not user.get('onboarding_complete'):
                 return redirect(url_for('onboard'))
+
+            # Billing gate. Skip for grandfathered users and for any
+            # request to a /billing/* route (so Checkout retry, success
+            # callback, portal, etc. can still complete).
+            needs_billing = (
+                not user.get('grandfathered')
+                and not user.get('stripe_customer_id')
+                and not request.path.startswith('/billing/')
+            )
+            if needs_billing:
+                return redirect(url_for('billing_setup_required'))
         except Exception:
             # DB error, clear session to prevent loops
             session.clear()
