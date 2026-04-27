@@ -2632,16 +2632,35 @@ def admin_audit_evidence():
         render_yaml_text = f'(error reading render.yaml: {e})'
 
     git_log_text = ''
+    # Primary source: file written by render.yaml buildCommand at deploy
+    # time. Render's runtime strips .git so we can't shell out at request
+    # time once the app is running.
+    deploy_history_path = os.path.join(os.path.dirname(__file__), '.deploy_history.txt')
     try:
-        import subprocess
-        result = subprocess.run(
-            ['git', 'log', '--oneline', '-15'],
-            cwd=os.path.dirname(__file__),
-            capture_output=True, text=True, timeout=5,
+        if os.path.exists(deploy_history_path):
+            with open(deploy_history_path, 'r') as f:
+                lines = [ln for ln in f.read().splitlines() if ln.strip()]
+            git_log_text = '\n'.join(lines[:15])
+    except Exception:
+        pass
+    # Fallback: subprocess. Works locally with .git present.
+    if not git_log_text:
+        try:
+            import subprocess
+            result = subprocess.run(
+                ['git', 'log', '--oneline', '-15'],
+                cwd=os.path.dirname(__file__),
+                capture_output=True, text=True, timeout=5,
+            )
+            git_log_text = result.stdout or ''
+        except Exception:
+            pass
+    if not git_log_text:
+        git_log_text = (
+            '(deploy history file not yet populated by build. The full '
+            'commit log for this repository is publicly visible at '
+            'https://github.com/alixgrosbard/dailynest/commits/main)'
         )
-        git_log_text = result.stdout or '(git log not available in this environment)'
-    except Exception as e:
-        git_log_text = f'(git log unavailable: {e})'
 
     # ---- HTML page ---------------------------------------------
     page = f"""<!doctype html>

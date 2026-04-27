@@ -2,7 +2,10 @@ services:
   - type: web
     name: dailynest
     runtime: python
-    buildCommand: pip install -r requirements.txt
+    # Capture the last 25 commits at build time so /admin/audit-evidence
+    # can show real deploy history even though Render's runtime strips
+    # the .git directory.
+    buildCommand: (git log --oneline -25 > .deploy_history.txt 2>&1 || echo "git log unavailable" > .deploy_history.txt) && pip install -r requirements.txt
     startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240
     disk:
       name: dailynest-data
