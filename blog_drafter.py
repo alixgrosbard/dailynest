@@ -2,7 +2,7 @@
 DailyNest blog drafter.
 
 Picks the next Queued blog topic from the Notion pipeline, writes a draft
-using Claude (with Luckie's voice doc + Maya's strategy doc as guardrails),
+using Claude (with Luckie's voice doc + strategy doc as guardrails),
 appends the draft to the Notion page, and flips the Status to
 "Ready for Review".
 
