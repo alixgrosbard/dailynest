@@ -969,12 +969,22 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
         # event for those families would silently get demoted to "Family".
         def school_tokens(school_name: str) -> set:
             tokens = set()
-            for w in school_name.replace('-', ' ').split():
-                w = w.strip().lower()
+            words = [w.strip().lower() for w in school_name.replace('-', ' ').split()]
+            for w in words:
                 if w in ('school', 'academy', 'elementary', 'middle', 'high'):
                     continue
                 if len(w) >= 4 or w.isdigit() or (len(w) >= 2 and any(ch.isdigit() for ch in w)):
                     tokens.add(w)
+            # Acronym derivation: "Ethical Culture Fieldston School" -> "ecfs"
+            # Catches the common case where customers/emails refer to the
+            # school by abbreviation rather than full name.
+            significant = [w for w in words
+                           if w and w not in ('school', 'academy', 'elementary',
+                                              'middle', 'high', 'the', 'of', 'and')]
+            if len(significant) >= 2:
+                acronym = ''.join(w[0] for w in significant if w)
+                if len(acronym) >= 2:
+                    tokens.add(acronym)
             # Fallback: if we ended up with no tokens (very short school name
             # like "BCS"), use the whole school name as a single token so
             # substring matching still has something to work with.
@@ -991,6 +1001,25 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             per_kid_tokens[kid] = toks
             all_kid_school_tokens.update(toks)
 
+        # Helper: build the source-email haystack we search for school cues
+        def _haystack_for(item):
+            return ' '.join([
+                str(item.get('source_subject', '') or ''),
+                str(item.get('source_subject_full', '') or ''),
+                str(item.get('source_sender', '') or ''),
+                str(item.get('title', '') or ''),
+                str(item.get('description', '') or ''),
+            ]).lower()
+
+        # Helper: which registered kids' schools does this haystack mention?
+        # Returns a list of kid names whose school tokens appear in the source.
+        def _matching_kids(haystack):
+            matches = []
+            for kid, toks in per_kid_tokens.items():
+                if any(t in haystack for t in toks):
+                    matches.append(kid)
+            return matches
+
         for item in items:
             # Accept either 'child' (parser items) or 'child_name'
             # (pending_events rows) so the validator can also run on the
@@ -1000,8 +1029,38 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             child_lower = child.lower()
             if not child or child_lower in ('family', 'both', 'unknown', ''):
                 continue
+
+            # Set of all registered kid names (lowercase) so we can tell a
+            # real-kid label from a non-kid label like "Oak Room"
+            registered_names_lower = {(c.get('name') or '').strip().lower()
+                                      for c in self.known_children
+                                      if c.get('name')}
+
+            # NEW: child label not in registered kids list (e.g. "Oak Room",
+            # "Willow Room") — the parser invented a non-kid label, usually
+            # a classroom name. If the source email comes from one of the
+            # registered kids' schools, re-tag for that kid instead.
+            if child_lower not in registered_names_lower:
+                if not kid_schools:
+                    continue  # nothing to bind to
+                haystack = _haystack_for(item)
+                source_kids = _matching_kids(haystack)
+                if len(source_kids) == 1:
+                    # Exactly one registered kid attends the school in the
+                    # source email — tag for them, preserving stored case.
+                    target = next((c.get('name') for c in self.known_children
+                                   if (c.get('name') or '').strip().lower() == source_kids[0]),
+                                  source_kids[0].title())
+                    item[child_field] = target
+                elif len(source_kids) > 1:
+                    # Multiple registered kids could match — be safe, use Family
+                    item[child_field] = 'Family'
+                # else: source doesn't mention any registered kid's school,
+                # leave the parser's label alone
+                continue
+
             if child_lower not in kid_schools:
-                continue  # kid not in our records or has no school listed
+                continue  # registered kid but no school listed — nothing to validate against
 
             haystack = ' '.join([
                 str(item.get('source_subject', '') or ''),
