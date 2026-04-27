@@ -2472,7 +2472,11 @@ def view_email(message_id):
         Some images may not display. <a href="https://mail.google.com/mail/u/0/#all/{{ message_id }}" target="_blank" style="color: #4A7AE5; font-weight: 500;">Open in Gmail</a> for the full version.
     </div>
     <div class="body-frame">
-        <iframe srcdoc="{{ content_escaped }}" sandbox="" style="height:80vh"></iframe>
+        {# content_escaped is HTML-escaped in Python; |safe tells Jinja not to
+           escape it again. The iframe attribute parser unescapes once, then
+           the iframe renders the resulting HTML. Without |safe we
+           double-escape and the email body shows as raw HTML source text. #}
+        <iframe srcdoc="{{ content_escaped|safe }}" sandbox="" style="height:80vh"></iframe>
     </div>
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
