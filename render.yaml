@@ -4,8 +4,9 @@ services:
     runtime: python
     # Capture the last 25 commits at build time so /admin/audit-evidence
     # can show real deploy history even though Render's runtime strips
-    # the .git directory.
-    buildCommand: (git log --oneline -25 > .deploy_history.txt 2>&1 || echo "git log unavailable" > .deploy_history.txt) && pip install -r requirements.txt
+    # the .git directory. Render clones shallow by default, so we
+    # unshallow first.
+    buildCommand: (git fetch --unshallow 2>/dev/null || git fetch --depth=100 2>/dev/null || true; git log --oneline -25 > .deploy_history.txt 2>&1 || echo "git log unavailable" > .deploy_history.txt) && pip install -r requirements.txt
     startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240
     disk:
       name: dailynest-data
