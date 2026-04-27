@@ -104,12 +104,15 @@ A second loop, layered on top of the briefing system. It drafts blog posts on a 
 
 ## End-to-end workflow
 
-1. **Pipeline lives in Notion.** The DailyNest Blog Pipeline page (id `34d4f2f99ec58123a56bee1ed30d2a10`) has 11 child pages, one per blog topic. Each child page has strategic guidance in the body and a `**Status:**` line under "## Status tracking". Status values: `Queued`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`.
+1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`.
 
 2. **Weekly draft (Sunday 18:00 UTC).** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service:
-   - Calls `get_next_queued_post()` — returns the first child whose Status starts with "Queued", in display order. Skips Blocked.
-   - If nothing queued, returns `{status: nothing_to_draft}`. No email, no event.
-   - If found: pulls the voice doc + strategy doc + topic guidance, calls Claude Opus 4.7 to write the draft, appends `## Current Draft (YYYY-MM-DD)` + body to the Notion page, flips Status to "Ready for Review", stamps Draft assigned date.
+   - Calls `get_next_queued_post()`. Selection order:
+     1. **First** any row with Status `Draft Next` — Alix's manual jump-the-line flag.
+     2. **Otherwise** the first `Queued` row, sorted by the leading number in the title (1, 2, 3, ..., 11). Notion sorts strings alphabetically by default, so the code sorts numerically.
+     - Skips `Blocked`, `Drafting`, `Ready for Review`, etc.
+   - If nothing matches, returns `{status: nothing_to_draft}`. No email, no event.
+   - If found: pulls the voice doc + strategy doc + topic guidance, calls Claude Opus 4.7 to write the draft, appends `## Current Draft (YYYY-MM-DD)` to the row's page body, sets Status property to `Ready for Review`, sets Draft assigned date property to today.
    - Logs a `drafted` event in `draft_events`.
    - Sends Alix an email (`send_draft_ready_email`) with subject `New draft ready: "<title>"`.
 
@@ -124,8 +127,8 @@ A second loop, layered on top of the briefing system. It drafts blog posts on a 
 
 | File | Role |
 |---|---|
-| `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, handles the `**Property:** value` pattern used throughout DailyNest pipeline pages. |
-| `blog_drafter.py` | The brain. `draft_next_post()`, `send_publish_reminders()`, `get_pipeline_summary()` (for the dashboard), `draft_blog_post(page_id)` (lower-level). |
+| `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, queries databases via `query_database_pages()`, updates typed properties via `set_db_property()`. |
+| `blog_drafter.py` | The brain. `draft_next_post()`, `send_publish_reminders()`, `get_pipeline_summary()` (for the dashboard), `draft_blog_post(post_dict)` (lower-level). Reads from the `Blog posts` database via `BLOG_POSTS_DATABASE_ID`. |
 | `notifications.py` | Email senders via Resend. Plain text, no marketing voice. Recipient defaults to `alixgrosbard@gmail.com`, override via `NOTIFY_EMAIL` env. |
 | `cron_blog_drafter.py` | Render cron entry point. HTTP trigger on Render, direct call locally. |
 | `cron_publish_reminder.py` | Same pattern, daily. |
@@ -155,16 +158,22 @@ Without `BLOG_DRAFTER_TRIGGER_URL` or `PUBLISH_REMINDER_TRIGGER_URL` set, the sc
 
 ## How to skip a post
 
-Open the post in Notion, change its `**Status:**` line from `Queued` to `Blocked`. Optionally add a `Block reason` line under it. The drafter will skip it on the next Sunday run and pick the next-in-line Queued post.
+Open the row in the `Blog posts` Notion database, change Status from `Queued` to `Blocked` via the dropdown. Optionally add a sentence under Notes explaining why. The drafter will skip it on the next Sunday run and pick the next-in-line Queued post.
 
 To unskip later, change Status back to `Queued`.
 
+## How to jump the line on a specific post
+
+Open the row in `Blog posts`, change Status to `Draft Next`. The next time the drafter runs (Sunday at 18:00 UTC, or anytime via "Trigger Run" on `dailynest-blog-drafter`), it will pick that row first regardless of which numbered position it's in. After drafting, Status auto-flips to `Ready for Review`.
+
+If multiple rows are `Draft Next`, the lowest-numbered one wins (the rest stay flagged for next run).
+
 ## What happens after Alix approves a post
 
-1. Alix opens the Notion page, reads the draft, makes edits if needed.
-2. When ready: Alix sets `**Status:**` to `Approved` and adds a `**Target publish date:**` line in `YYYY-MM-DD` format.
+1. Alix opens the row in the database, reads the `## Current Draft` section in the page body, edits inline.
+2. When ready: change Status dropdown to `Approved` and pick a date in the `Target publish date` field.
 3. The morning of that date (12:00 UTC ≈ 8 AM ET in summer), the publish reminder cron emails Alix with the post title and a Notion deeplink.
-4. Alix manually publishes the post (auto-publish is a future build), changes Status to `Published`, fills in `Live URL`.
+4. Alix manually publishes the post (auto-publish is a future build), changes Status to `Published`, pastes the live URL into `Live URL`.
 
 ## Render services for content production
 
@@ -193,3 +202,42 @@ In `notifications.py`:
 - **Notion API:** free up to a generous rate limit. ~30 reads per dashboard load (cached at the page level), ~5 writes per draft.
 - **Render cron:** Starter tier, ~30 seconds compute per week (drafter) + ~5 seconds per day (reminder).
 - **Resend:** within the existing $20/mo plan.
+
+---
+
+# Email Drips
+
+A Notion-based mirror of all the automated emails DailyNest sends users (excluding the daily digest itself). Lets Alix read and edit copy from one place, with edits flowing back to production through Claude.
+
+The actual production emails live in code (`drip_emails.py` for the 4 trial drips, `email_service.py` for the 2 conditional nudges). Notion is the editorial surface.
+
+## The 6 emails
+
+| # | Title | Type | When |
+|---|---|---|---|
+| 1 | First digest follow-up | Drip | ~2 hours after first digest sends |
+| 2 | 3-day check-in | Drip | 3 days after signup |
+| 3 | One-week recap | Drip | 7 days after signup |
+| 4 | Co-parent + sender tip | Drip | 10 days after signup |
+| 5 | Co-parent reminder | Conditional Nudge | 5+ days after signup, only if user has 0 digest recipients |
+| 6 | Customization nudge | Conditional Nudge | 3+ days after signup, only if user hasn't added kids/priorities |
+
+## Where it lives
+
+- Notion database: `Email drips` (data source `4cb17bc4-08a7-4195-9422-66e2db625b30`), placed under the top-level DailyNest workspace page.
+- Open URL: https://www.notion.so/e7e0fefef90c4fdd929e2f3cc745999d
+
+## How edits flow back to production
+
+1. **Edit in Notion.** Open a row, change Subject Line and/or Body. The Body field is plain-text — keep `{placeholders}` intact (e.g. `{greeting}`, `{emails_processed}`, `{display_name}`); the system substitutes real values at send time.
+2. **Flag it.** Flip Sync Status from `Synced` to `Edited - needs sync`.
+3. **Ask Claude to sync.** In the Claude Code session: "sync the email drips."
+4. **Claude pulls from Notion** via the Notion API, updates the matching string literals in `drip_emails.py` or `email_service.py`, pushes the change to GitHub, Render redeploys.
+5. **Sync Status flips back to `Synced`** automatically.
+
+## Caveats
+
+- The HTML versions of these emails have brand styling baked into the code (colors, logo, button shapes, layouts). Claude's sync only updates the **plain-text body** and **subject** in code, then mirrors those into the existing HTML structure. Structural HTML changes require a separate code edit.
+- Drips 2 and 3 include user-specific stats (`{emails_processed}`, `{events_found}`, etc.). If a placeholder is deleted, the email will still send but the stats sentence will read weird. Claude warns when it sees a placeholder removed.
+- `Disabled` rows are skipped at send time — but only after a code change to honor the flag (not yet wired up; the rows currently send regardless).
+- Notion is the editing surface only, not the runtime source. The web service does not query Notion at email-send time. This keeps the send path simple and avoids a runtime dependency on Notion's API.

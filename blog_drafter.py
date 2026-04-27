@@ -42,14 +42,17 @@ TITLE_NUMBER_RE = re.compile(r'^\s*(\d+)\.')
 BLOG_DRAFTING_MODEL = "claude-opus-4-7"
 
 # All known pipeline statuses, in the order shown on the dashboard.
+# "Draft Next" is the manual jump-the-line flag: when set on any row, the
+# drafter picks that row first, ahead of Queued posts.
 KNOWN_STATUSES = [
-    'Queued', 'Drafting', 'Ready for Review',
+    'Queued', 'Draft Next', 'Drafting', 'Ready for Review',
     'Approved', 'Scheduled', 'Published', 'Blocked',
 ]
 
 # Status values per the spec. Comparison is case-insensitive and tolerates
 # parenthetical context like "Blocked (pending Alix's decision)".
 STATUS_QUEUED = "queued"
+STATUS_DRAFT_NEXT = "draft next"
 STATUS_DRAFTING = "drafting"
 STATUS_READY = "ready for review"
 STATUS_BLOCKED = "blocked"
@@ -60,13 +63,23 @@ DASHBOARD_TZ = pytz.timezone('America/New_York')
 
 def get_next_queued_post(notion: Optional[NotionClient] = None) -> Optional[Dict]:
     """
-    Walk the Blog posts database in numeric title order. Return the first
-    row whose Status starts with "Queued". Skips Blocked, Drafting, etc.
+    Pick the next blog post to draft. Selection order:
+      1. Any row with Status = "Draft Next" (manual override / jump the line)
+      2. Otherwise the first Queued row in numeric title order
+
     Returns {'id', 'title', 'url'} or None if nothing is ready to draft.
     """
     notion = notion or NotionClient()
-    rows = notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
-    for row in _sorted_by_number(rows):
+    rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+
+    # Pass 1: manual override.
+    for row in rows:
+        status = (row['properties'].get('Status') or '').strip().lower()
+        if status == STATUS_DRAFT_NEXT:
+            return {'id': row['id'], 'title': row['title'], 'url': row['url']}
+
+    # Pass 2: first Queued in numeric order.
+    for row in rows:
         status = (row['properties'].get('Status') or '').strip().lower()
         if status.startswith(STATUS_QUEUED):
             return {'id': row['id'], 'title': row['title'], 'url': row['url']}
