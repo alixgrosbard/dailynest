@@ -2539,6 +2539,110 @@ def view_email(message_id):
     return redirect('https://mail.google.com/mail/u/0/#inbox')
 
 
+@app.route('/admin/encryption-evidence')
+def admin_encryption_evidence():
+    """Render a single redacted user_tokens row so the application owner
+    can screenshot it as evidence-of-encryption for security audits
+    (e.g. CASA Tier 2 follow-up questions on data protection).
+
+    Shows only one row, with the user_id and email truncated. The
+    encrypted_token field is shown in full because it is already
+    indistinguishable from random data without the encryption key.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    sample = None
+    try:
+        with db._connection() as conn:
+            import sqlite3
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT t.user_id, u.email,
+                       t.access_token, t.refresh_token,
+                       t.token_expiry, t.scopes, t.updated_at
+                  FROM user_tokens t
+             LEFT JOIN users u ON u.id = t.user_id
+              ORDER BY t.updated_at DESC
+                 LIMIT 1
+            """)
+            row = cur.fetchone()
+            if row:
+                sample = dict(row)
+    except Exception as e:
+        return {'error': f'db error: {e}'}, 500
+
+    def _redact_user_id(uid: str) -> str:
+        if not uid:
+            return ''
+        return uid[:6] + '…(redacted)…' + uid[-4:] if len(uid) > 12 else '…(redacted)…'
+
+    def _redact_email(email: str) -> str:
+        if not email or '@' not in email:
+            return '(redacted)'
+        local, _, domain = email.partition('@')
+        shown_local = (local[:1] + '***') if local else '***'
+        return f'{shown_local}@{domain}'
+
+    if not sample:
+        body = '<p>No tokens stored yet.</p>'
+    else:
+        body = f"""
+        <table>
+          <tr><th>Field</th><th>Value (as stored on disk)</th></tr>
+          <tr><td>user_id</td><td><code>{html.escape(_redact_user_id(sample.get('user_id') or ''))}</code></td></tr>
+          <tr><td>email (from joined users row)</td><td><code>{html.escape(_redact_email(sample.get('email') or ''))}</code></td></tr>
+          <tr><td>access_token (encrypted)</td><td><code class="ct">{html.escape(sample.get('access_token') or '')}</code></td></tr>
+          <tr><td>refresh_token (encrypted)</td><td><code class="ct">{html.escape(sample.get('refresh_token') or '')}</code></td></tr>
+          <tr><td>token_expiry</td><td><code>{html.escape(str(sample.get('token_expiry') or ''))}</code></td></tr>
+          <tr><td>scopes</td><td><code>{html.escape(str(sample.get('scopes') or ''))}</code></td></tr>
+          <tr><td>updated_at</td><td><code>{html.escape(str(sample.get('updated_at') or ''))}</code></td></tr>
+        </table>
+        """
+
+    page = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>DailyNest — Encryption Evidence</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 980px; margin: 32px auto; padding: 0 24px; color: #1A1A1F; }}
+  h1 {{ font-size: 22px; margin-bottom: 4px; }}
+  p.lead {{ color: #4A4A52; margin-top: 0; }}
+  h2 {{ font-size: 16px; margin-top: 28px; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
+  th, td {{ border: 1px solid #E4DCD0; padding: 8px 10px; text-align: left; vertical-align: top; word-break: break-all; }}
+  th {{ background: #FDF8F3; }}
+  code.ct {{ background: #FBE6E1; padding: 2px 4px; border-radius: 4px; }}
+  ul {{ font-size: 14px; }}
+  li {{ margin-bottom: 4px; }}
+</style></head>
+<body>
+  <h1>DailyNest — OAuth Token Storage Evidence</h1>
+  <p class="lead">Single sample row from the production <code>user_tokens</code> table, with personally-identifying fields redacted. The <code>access_token</code> and <code>refresh_token</code> columns are shown in full because the values are already opaque (Fernet ciphertext) and reveal nothing without the encryption key.</p>
+
+  <h2>Encryption stack</h2>
+  <ul>
+    <li><strong>Library:</strong> <code>cryptography</code> (Python, BSD-licensed, audited)</li>
+    <li><strong>Implementation:</strong> Fernet symmetric encryption</li>
+    <li><strong>Encryption algorithm:</strong> AES-128 in CBC mode</li>
+    <li><strong>Authentication:</strong> HMAC-SHA256</li>
+    <li><strong>Key source:</strong> <code>ENCRYPTION_KEY</code> environment variable in Render's encrypted env-var store</li>
+    <li><strong>IV:</strong> cryptographically random per encryption operation</li>
+    <li><strong>Disk-level:</strong> AES-256 full-disk encryption on Render's managed persistent disk</li>
+    <li><strong>In transit:</strong> TLS 1.2+ with HSTS preload</li>
+    <li><strong>Spec:</strong> <a href="https://github.com/fernet/spec/blob/master/Spec.md">github.com/fernet/spec</a></li>
+  </ul>
+
+  <h2>Sample stored row (redacted)</h2>
+  {body}
+
+  <p style="margin-top: 24px; font-size: 12px; color: #8A8A94;">Generated: {html.escape(datetime.utcnow().isoformat())}Z · For audit use only.</p>
+</body></html>"""
+    return Response(page, mimetype='text/html')
+
+
 @app.route('/sitemap.xml')
 def sitemap():
     """Serve sitemap for search engines."""
