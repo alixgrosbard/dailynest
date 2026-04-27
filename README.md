@@ -167,33 +167,18 @@ python main.py --server-bg
 - Or use a tunnel like ngrok: `ngrok http 5000`
 - Update `base_url` in config.yaml to your public URL
 
-## Deployment (Optional - Run 24/7)
+## Deployment
 
-### Deploy to Railway (Free Tier)
+DailyNest runs on **Render**. The full live setup (web service + 3 cron services) is documented in `render.yaml` and in `CLAUDE.md`.
 
-1. Push code to GitHub
-2. Connect to [Railway](https://railway.app)
-3. Add environment variables:
-   - `ANTHROPIC_API_KEY`
-   - Paste contents of `credentials.json` as `GOOGLE_CREDENTIALS_JSON`
-4. Deploy!
+In short:
+- Web service: `gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240` on a 1GB persistent disk at `/var/data` (SQLite lives there).
+- Cron services: `dailynest-briefing` (hourly), `dailynest-blog-drafter` (weekly), `dailynest-publish-reminder` (daily). All call HTTP endpoints on the web service.
+- All env vars (`ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_ID`, `STRIPE_SECRET_KEY`, etc.) are set in the Render dashboard, not in source.
 
-### Deploy to a VPS (DigitalOcean, etc.)
+`git push` to `main` triggers an auto-deploy on Render. There is no staging environment.
 
-```bash
-# On your server
-git clone your-repo
-cd dailynest
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-
-# Copy your credentials
-scp credentials/credentials.json server:/path/to/dailynest/credentials/
-
-# Run with systemd or pm2
-pm2 start "python main.py --server-bg" --name dailynest
-```
+If you're rebuilding from scratch, `render.yaml` documents every service and env var the project needs.
 
 ## File Structure
 
