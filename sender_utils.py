@@ -1,0 +1,104 @@
+"""
+Shared utilities for working with email sender strings.
+
+The Gmail API gives us senders in mixed formats:
+    "Brownstone School <newsletter@brownstoneschool.org>"
+    "office@ecfs.org"
+    "<no-reply@hisawyer.com>"
+
+These helpers extract a normalized lowercase domain consistently and
+classify it for downstream routing.
+"""
+
+import re
+
+# Third-party platform domains we will NEVER auto-bind to a school or kid.
+# These domains carry email for many different schools/families, so a
+# learned binding from one observation would be wrong for everyone else
+# who happens to use the same platform.
+PLATFORM_DENYLIST = {
+    # Invitation services
+    'paperlesspost.com', 'evite.com', 'partiful.com', 'punchbowl.com',
+    'rsvpify.com', 'mail.evite.com', 'evitemail.com',
+    'greenvelope.com', 'invitation.greenvelope.com',
+    # Payments / class signup platforms
+    'hisawyer.com', 'sawyer.com',
+    # Generic mailing list / school comm platforms
+    'mailchimp.com', 'list-manage.com', 'campaign-archive.com',
+    'sendgrid.net', 'amazonses.com', 'mailgun.org',
+    'parentsquare.com', 'classdojo.com', 'konstella.com',
+    'remind.com', 'bloomz.net', 'seesaw.me',
+    # Calendar / signup
+    'signupgenius.com', 'eventbrite.com',
+    # Personal email providers (already filtered elsewhere but extra safety)
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
+    'icloud.com', 'aol.com', 'live.com', 'me.com',
+    # Real estate (excluded upstream too)
+    'zillow.com', 'redfin.com', 'streeteasy.com', 'trulia.com',
+}
+
+
+def extract_domain(sender: str) -> str:
+    """
+    Pull the lowercase domain out of any reasonable sender string.
+
+    Examples:
+        'Brownstone School <newsletter@brownstoneschool.org>'
+            -> 'brownstoneschool.org'
+        'office@ecfs.org'  -> 'ecfs.org'
+        ''                 -> ''
+    """
+    if not sender:
+        return ''
+    m = re.search(r'@([\w.-]+)', sender.lower())
+    if not m:
+        return ''
+    domain = m.group(1).strip('>').strip().rstrip('.')
+    # Drop common email-route subdomains that obscure the real org
+    # ("mg.brownstoneschool.org" -> "brownstoneschool.org",
+    #  "mail.ecfs.org" -> "ecfs.org"). Only collapse one level — keep
+    # multi-tld names like "k12.ny.us" intact.
+    parts = domain.split('.')
+    if len(parts) >= 3 and parts[0] in ('mail', 'mg', 'em', 'send', 'mx',
+                                        'mailer', 'newsletter', 'invitation',
+                                        'reply', 'list-manage'):
+        domain = '.'.join(parts[1:])
+    return domain
+
+
+def is_platform_domain(domain: str) -> bool:
+    """True if this domain belongs to a multi-tenant platform we should
+    never auto-bind to a school or kid."""
+    domain = (domain or '').lower().strip('>').strip()
+    if not domain:
+        return False
+    if domain in PLATFORM_DENYLIST:
+        return True
+    # Match a parent platform (e.g. 'click.list-manage.com' under 'list-manage.com')
+    return any(domain == p or domain.endswith('.' + p) for p in PLATFORM_DENYLIST)
+
+
+def is_school_like_domain(domain: str) -> bool:
+    """Heuristic: does this domain look like an institutional school sender?
+    Used to gate auto-binding of school: classifications. We do NOT auto-bind
+    domains that aren't school-like (Substack, NYTimes, etc. shouldn't get
+    school bindings even if a kid's name happens to appear once).
+    """
+    domain = (domain or '').lower()
+    if not domain:
+        return False
+    if is_platform_domain(domain):
+        return False
+    # .edu and .school are obvious school-like TLDs
+    if domain.endswith('.edu') or domain.endswith('.school'):
+        return True
+    # .org is school-likely-ish — many school domains are .org, but also
+    # plenty of non-school .orgs. Caller still needs a positive signal
+    # (e.g. school name token match) before binding. Just don't reject .org
+    # on its face.
+    if domain.endswith('.org'):
+        return True
+    # k12.* is always a public school
+    if 'k12.' in domain or '.school.' in domain:
+        return True
+    return False

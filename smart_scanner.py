@@ -20,12 +20,19 @@ class SmartScanner:
     No configuration needed - it just figures it out.
     """
 
-    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-20250514"):
+    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-20250514",
+                 user_id: str = None, db=None):
         self.gmail = gmail_client
         self.service = gmail_client.service
         self.client = anthropic.Anthropic(timeout=120.0)
         self.model = model
         self.batch_size = 50  # Emails to classify at once
+        # Optional: when provided, the scanner consults learned_senders
+        # to fast-path emails from known schools (auto-include) and
+        # skip emails from domains the user has implicitly classified
+        # as not-kid-related.
+        self.user_id = user_id
+        self.db = db
 
     def scan(self, hours_back: int = 24) -> List[Dict]:
         """
@@ -313,20 +320,51 @@ Return ONLY the JSON, no other text."""
 
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
-        Two-tier keyword filter:
-        - AUTO_INCLUDE: high-confidence kid keywords, bypass AI
-        - BOOST: medium-confidence, always sent to AI (never skipped)
-        - NEGATIVE: demotes auto-include back to AI review
+        Three-tier filter:
+        - LEARNED bindings (per user): fastest path, zero AI cost
+            * skip:  drop the email
+            * school: auto-include
+        - AUTO_INCLUDE keywords: high-confidence kid keywords, bypass AI
+        - Everything else: BOOST or send to AI for classification
         """
         auto_include_ids = []
         needs_classification = []
+
+        # Build a per-user lookup of learned sender bindings (one DB call)
+        learned = {}
+        if self.user_id and self.db:
+            try:
+                for row in self.db.list_learned_senders(self.user_id):
+                    d = (row.get('domain') or '').lower()
+                    if d:
+                        learned[d] = (row.get('classification') or '',
+                                      row.get('confidence') or 0)
+            except Exception as e:
+                print(f"[Scanner] Could not load learned_senders: {e}")
+
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = lambda s: ''
 
         for email in emails:
             sender = (email.get('sender', '') or '').lower()
             text = f"{sender} {email.get('subject', '')} {email.get('snippet', '')}".lower()
 
-            # Skip known non-kid sender domains entirely
-            if any(domain in sender for domain in self.EXCLUDE_SENDER_DOMAINS):
+            # Tier 1: per-user learned binding takes precedence
+            domain = extract_domain(sender)
+            if domain and domain in learned:
+                cls, conf = learned[domain]
+                if cls == 'skip' and conf >= 2:
+                    # Confident skip — don't even consider this email
+                    continue
+                if cls.startswith('school:') and conf >= 1:
+                    # Trusted school — auto-include without AI judgment
+                    auto_include_ids.append(email['id'])
+                    continue
+
+            # Skip known non-kid sender domains entirely (hardcoded denylist)
+            if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
 
             # Check for negative keywords
@@ -494,7 +532,37 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                         response_text = '\n'.join(lines[1:])
 
                 result = json.loads(response_text)
-                kid_related_ids.extend(result.get('kid_related', []))
+                positive_ids = set(result.get('kid_related', []))
+                kid_related_ids.extend(positive_ids)
+
+                # Auto-learn skip bindings: any email in this batch that
+                # was NOT classified as kid-related gets a +1 to its
+                # sender domain's skip confidence. After 2 observations
+                # of the same domain coming back not-kid-related, future
+                # emails from that domain skip the AI classifier entirely.
+                # Saves ~5-10s per repeated NYTimes/Saks/etc. email per
+                # day per user.
+                if self.user_id and self.db:
+                    try:
+                        from sender_utils import (
+                            extract_domain, is_platform_domain,
+                        )
+                    except Exception:
+                        extract_domain = lambda s: ''
+                        is_platform_domain = lambda d: False
+                    for em in batch:
+                        if em.get('id') in positive_ids:
+                            continue  # was kid-related; don't increment skip
+                        sender = em.get('sender') or ''
+                        domain = extract_domain(sender)
+                        if not domain or is_platform_domain(domain):
+                            continue
+                        try:
+                            self.db.upsert_learned_sender(
+                                self.user_id, domain, 'skip',
+                            )
+                        except Exception as _e:
+                            print(f"    [LearnedSenders] skip upsert failed: {_e}")
 
             except Exception as e:
                 print(f"    Classification error: {e}")

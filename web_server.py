@@ -4225,6 +4225,46 @@ def admin_send_digest(email):
     return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id}
 
 
+@app.route('/admin/learned-senders/<email>')
+def admin_learned_senders(email):
+    """Inspect or clear what the system has learned for a customer's
+    sender domains. Helpful for debugging routing decisions.
+
+    Usage:
+      GET  /admin/learned-senders/<email>?key=...           # list bindings
+      GET  /admin/learned-senders/<email>?key=...&delete=DOMAIN  # delete one
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    delete_domain = (request.args.get('delete') or '').strip().lower()
+    if delete_domain:
+        n = db.delete_learned_sender(user['id'], delete_domain)
+        return {'status': 'deleted', 'domain': delete_domain, 'rows': n}
+
+    rows = db.list_learned_senders(user['id'])
+    return {
+        'count': len(rows),
+        'bindings': [
+            {
+                'domain': r.get('domain'),
+                'classification': r.get('classification'),
+                'confidence': r.get('confidence'),
+                'first_seen': r.get('first_seen'),
+                'last_seen': r.get('last_seen'),
+            }
+            for r in rows
+        ],
+    }
+
+
 @app.route('/admin/initial-scan/<email>')
 def admin_initial_scan(email):
     """One-time deep scan that backfills pending_events from the user's

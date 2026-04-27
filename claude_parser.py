@@ -15,12 +15,18 @@ import anthropic
 class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
-                 skip_topics: List[str] = None, known_children=None):
+                 skip_topics: List[str] = None, known_children=None,
+                 user_id: str = None, db=None):
         """
         known_children accepts either:
           - list of names (legacy): ["Chloe", "Dan"]
           - list of full dicts (preferred): [{"name": "Chloe", "school": "Brearly", ...}]
         Full dicts let us route school newsletters to the right kid.
+
+        user_id + db are optional. When provided, the school-routing
+        validator reads/writes the learned_senders table so observed
+        sender domains get bound to schools and re-used on subsequent
+        digests instead of being re-derived from text every time.
         """
         self.client = anthropic.Anthropic(timeout=120.0)  # Uses ANTHROPIC_API_KEY env var
         self.model = model
@@ -29,6 +35,8 @@ class ClaudeParser:
         self.watch_keywords = watch_keywords or []
         self.skip_topics = skip_topics or []
         self.known_children = self._normalize_children(known_children or [])
+        self.user_id = user_id
+        self.db = db
         # Truncation tuned for: enough room for long school newsletters AFTER
         # body compaction strips URL noise (~30-50% reduction). 12k strikes a
         # balance — original 3k was dropping bottom-of-newsletter events,
@@ -1020,6 +1028,73 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                     matches.append(kid)
             return matches
 
+        # Tier-1 lookup: does the sender's domain already have a learned
+        # school binding for this user? If yes we trust it without
+        # re-deriving from text. Returns the bound school name or None.
+        def _learned_school_for(item):
+            if not (self.user_id and self.db):
+                return None
+            sender = item.get('source_sender') or ''
+            if not sender:
+                return None
+            try:
+                from sender_utils import extract_domain
+                domain = extract_domain(sender)
+            except Exception:
+                return None
+            if not domain:
+                return None
+            try:
+                row = self.db.get_learned_sender(self.user_id, domain)
+            except Exception:
+                return None
+            if not row:
+                return None
+            cls = row.get('classification') or ''
+            if cls.startswith('school:') and (row.get('confidence') or 0) >= 1:
+                return cls[len('school:'):].strip()
+            return None
+
+        # Auto-learn: when text-token matching positively identifies an
+        # event as belonging to a registered kid's school, and the sender
+        # domain looks school-like AND isn't a multi-tenant platform,
+        # bind the domain to that school for future fast lookups.
+        def _maybe_learn_binding(item, school_name):
+            if not (self.user_id and self.db and school_name):
+                return
+            sender = item.get('source_sender') or ''
+            if not sender:
+                return
+            try:
+                from sender_utils import extract_domain, is_school_like_domain, is_platform_domain
+                domain = extract_domain(sender)
+            except Exception:
+                return
+            if not domain or is_platform_domain(domain) or not is_school_like_domain(domain):
+                return
+            try:
+                self.db.upsert_learned_sender(
+                    self.user_id, domain, f'school:{school_name}',
+                )
+            except Exception as _e:
+                # Don't let storage failures break routing
+                print(f"[LearnedSenders] upsert failed: {_e}")
+
+        # Map kid_lower -> registered kid (for stored-case lookups + school)
+        kid_by_lower = {(c.get('name') or '').strip().lower(): c
+                        for c in self.known_children if c.get('name')}
+
+        # Reverse map: school name (lowercase) -> kid (used for Tier-1
+        # learned-binding routing — once a domain is bound to "Brownstone
+        # School" we want to find which kid attends Brownstone).
+        kids_by_school = {}
+        for c in self.known_children:
+            sch = (c.get('school') or '').strip().lower()
+            if sch:
+                kids_by_school.setdefault(sch, []).append(c)
+
+        registered_names_lower = set(kid_by_lower.keys())
+
         for item in items:
             # Accept either 'child' (parser items) or 'child_name'
             # (pending_events rows) so the validator can also run on the
@@ -1030,33 +1105,41 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             if not child or child_lower in ('family', 'both', 'unknown', ''):
                 continue
 
-            # Set of all registered kid names (lowercase) so we can tell a
-            # real-kid label from a non-kid label like "Oak Room"
-            registered_names_lower = {(c.get('name') or '').strip().lower()
-                                      for c in self.known_children
-                                      if c.get('name')}
+            # ============ TIER 1: LEARNED-SENDER FAST PATH ============
+            # If the sender's domain has a learned school binding, use it.
+            # Faster and more reliable than text-token matching, and stays
+            # right even when emails don't repeat the school name in body.
+            learned_school = _learned_school_for(item)
+            if learned_school:
+                lsch = learned_school.strip().lower()
+                kids_at_school = kids_by_school.get(lsch, [])
+                if len(kids_at_school) == 1:
+                    item[child_field] = kids_at_school[0].get('name') or item[child_field]
+                elif len(kids_at_school) > 1:
+                    item[child_field] = 'Family'
+                # If 0 kids at this school (config drift), leave alone
+                continue
 
-            # NEW: child label not in registered kids list (e.g. "Oak Room",
-            # "Willow Room") — the parser invented a non-kid label, usually
-            # a classroom name. If the source email comes from one of the
-            # registered kids' schools, re-tag for that kid instead.
+            # ============ TIER 2: TEXT-TOKEN MATCHING (existing) ============
+
+            # Child label is NOT a registered kid name (e.g. "Oak Room") —
+            # parser invented a non-kid label, usually a classroom name.
+            # If the source email comes from one of the registered kids'
+            # schools, re-tag for that kid AND learn the binding.
             if child_lower not in registered_names_lower:
                 if not kid_schools:
                     continue  # nothing to bind to
                 haystack = _haystack_for(item)
                 source_kids = _matching_kids(haystack)
                 if len(source_kids) == 1:
-                    # Exactly one registered kid attends the school in the
-                    # source email — tag for them, preserving stored case.
-                    target = next((c.get('name') for c in self.known_children
-                                   if (c.get('name') or '').strip().lower() == source_kids[0]),
-                                  source_kids[0].title())
-                    item[child_field] = target
+                    target_kid_lower = source_kids[0]
+                    target_kid = kid_by_lower.get(target_kid_lower, {})
+                    target_name = target_kid.get('name') or target_kid_lower.title()
+                    target_school = target_kid.get('school') or ''
+                    item[child_field] = target_name
+                    _maybe_learn_binding(item, target_school)
                 elif len(source_kids) > 1:
-                    # Multiple registered kids could match — be safe, use Family
                     item[child_field] = 'Family'
-                # else: source doesn't mention any registered kid's school,
-                # leave the parser's label alone
                 continue
 
             if child_lower not in kid_schools:
@@ -1074,6 +1157,10 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             this_kid_tokens = per_kid_tokens.get(child_lower, set())
             mentions_their_school = any(t in haystack for t in this_kid_tokens)
             if mentions_their_school:
+                # Auto-learn: bind sender domain to this kid's school for
+                # faster Tier-1 lookups on future emails.
+                this_kid_school = kid_by_lower.get(child_lower, {}).get('school') or ''
+                _maybe_learn_binding(item, this_kid_school)
                 continue  # all good — Brearley email tagged for the Brearley kid
 
             # Does the source mention some OTHER school we know about?

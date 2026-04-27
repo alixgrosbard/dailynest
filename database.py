@@ -392,6 +392,36 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Learned senders — persistent per-user mapping from email
+            # sender DOMAIN to a classification. Lets the system stop
+            # re-deriving the same answer every digest run.
+            #
+            # classification values:
+            #   'school:<School Name>'  e.g. 'school:Brownstone School'
+            #   'skip'                  this domain has been classified as
+            #                            not-kid-related N+ times; future
+            #                            emails skip the AI classifier
+            #
+            # The same domain can have only ONE classification per user
+            # (UNIQUE constraint). Confidence increments on repeat
+            # observations and crosses thresholds to start being trusted.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS learned_senders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    domain TEXT NOT NULL,
+                    classification TEXT NOT NULL,
+                    confidence INTEGER DEFAULT 1,
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, domain)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_learned_senders_user_domain "
+                "ON learned_senders(user_id, domain)"
+            )
+
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
             # appear in kid-context ("Daniel's class", "Daniel was great").
@@ -912,6 +942,96 @@ class Database:
             cursor.execute("SELECT * FROM discovered_kids WHERE id = ?", (suggestion_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # ============ LEARNED SENDERS (sender domain -> classification) ============
+
+    def upsert_learned_sender(self, user_id: str, domain: str,
+                              classification: str) -> None:
+        """Bind a sender domain to a classification, or increment its
+        confidence if the same binding already exists.
+
+        classification examples:
+          'school:Ethical Culture Fieldston School'
+          'skip'
+
+        If a different classification already exists for this domain
+        (e.g. switching from 'skip' to 'school:Foo'), the existing row's
+        classification is REPLACED and confidence reset to 1. This keeps
+        bindings adaptable when the system or user updates their mind.
+        """
+        domain = (domain or '').strip().lower()
+        if not domain or not classification:
+            return
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, classification FROM learned_senders WHERE user_id = ? AND domain = ?",
+                (user_id, domain),
+            )
+            row = cursor.fetchone()
+            if row:
+                if row['classification'] == classification:
+                    cursor.execute(
+                        "UPDATE learned_senders SET confidence = confidence + 1, "
+                        "last_seen = CURRENT_TIMESTAMP WHERE id = ?",
+                        (row['id'],),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE learned_senders SET classification = ?, confidence = 1, "
+                        "last_seen = CURRENT_TIMESTAMP WHERE id = ?",
+                        (classification, row['id']),
+                    )
+            else:
+                cursor.execute(
+                    "INSERT INTO learned_senders (user_id, domain, classification) "
+                    "VALUES (?, ?, ?)",
+                    (user_id, domain, classification),
+                )
+            conn.commit()
+
+    def get_learned_sender(self, user_id: str, domain: str) -> Optional[Dict]:
+        """Look up a binding by exact domain (case-insensitive)."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM learned_senders WHERE user_id = ? AND domain = ?",
+                (user_id, domain),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def list_learned_senders(self, user_id: str) -> List[Dict]:
+        """Return every learned sender binding for a user, newest first."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM learned_senders WHERE user_id = ? "
+                "ORDER BY last_seen DESC",
+                (user_id,),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def delete_learned_sender(self, user_id: str, domain: str) -> int:
+        """Remove a single binding (admin tool). Returns rows deleted."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM learned_senders WHERE user_id = ? AND domain = ?",
+                (user_id, domain),
+            )
+            count = cursor.rowcount
+            conn.commit()
+            return count
 
     def expire_old_discovered_kids(self, user_id: str, days: int = 14) -> int:
         """Auto-dismiss pending discovered_kid suggestions older than N days.

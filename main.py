@@ -95,7 +95,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         # Smart scan
         scanner = SmartScanner(
             gmail_client=gmail_client,
-            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            user_id=user_id,
+            db=db,
         )
         emails = scanner.scan(hours_back=config.get('scan_hours', 24))
         print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
@@ -119,6 +121,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 watch_keywords=prefs.get('watch_keywords'),
                 skip_topics=prefs.get('skip_topics'),
                 known_children=known_children,
+                user_id=user_id,
+                db=db,
             )
             parsed_data = parser.parse_emails(emails)
 
@@ -385,7 +389,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
                 if kids_for_validator and any(
                     (e.get('source_subject') or e.get('source_sender')) for e in coming_up
                 ):
-                    validator = ClaudeParser(known_children=kids_for_validator)
+                    validator = ClaudeParser(
+                        known_children=kids_for_validator,
+                        user_id=user_id,
+                        db=db,
+                    )
                     coming_up = validator._enforce_school_routing(coming_up)
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
@@ -488,6 +496,8 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
         scanner = SmartScanner(
             gmail_client=gmail_client,
             model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            user_id=user_id,
+            db=db,
         )
         emails = scanner.scan(hours_back=hours_back)
         counts['emails_scanned'] = len(emails)
@@ -639,7 +649,9 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
 
                 scanner = SmartScanner(
                     gmail_client=gmail_client,
-                    model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+                    model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                    user_id=user_id,
+                    db=db,
                 )
                 emails = scanner.scan(hours_back=168)  # 7 days back
 
@@ -655,6 +667,8 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                         watch_keywords=prefs.get('watch_keywords'),
                         skip_topics=prefs.get('skip_topics'),
                         known_children=known_children_full,
+                        user_id=user_id,
+                        db=db,
                     )
                     parsed_data = parser.parse_emails(emails)
                     action_items = parsed_data.get('action_items', [])
