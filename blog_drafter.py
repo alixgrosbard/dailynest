@@ -8,12 +8,12 @@ appends the draft to the Notion page, and flips the Status to
 
 Entry points:
     get_next_queued_post() -> Optional[dict]
-    draft_blog_post(blog_page_id) -> dict
+    draft_blog_post(post_dict) -> dict
 
-The Render cron job (cron_blog_drafter.py — added in Phase 3) wraps these.
+The Render cron job (cron_blog_drafter.py) wraps these.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -23,10 +23,18 @@ import pytz
 from notion_api import NotionClient
 
 
-# Notion page IDs (constants, not secrets — fine to have in code).
+# Notion IDs (constants, not secrets — fine to have in code).
+# Legacy plain-page parent (kept for reference/cleanup; pipeline now lives
+# in the Blog posts database below).
 BLOG_PIPELINE_PARENT_ID = "34d4f2f99ec58123a56bee1ed30d2a10"
+# The Blog posts database created Apr 26 2026.
+BLOG_POSTS_DATABASE_ID = "524287e64eca44aea3e08dbc0ac2b3fd"
 VOICE_DOC_ID = "34d4f2f99ec581f18d67ee51f4920145"
 STRATEGY_DOC_ID = "34d4f2f99ec581aa97c2c103c6707f73"
+
+# "1. What is..." → 1. Used to keep the pipeline in display order even
+# though Notion sorts row titles alphabetically (1, 10, 11, 2, 3, ...).
+TITLE_NUMBER_RE = re.compile(r'^\s*(\d+)\.')
 
 # Same Opus 4.7 the briefing uses (matches BRIEFING_MODEL in briefing_generator.py).
 # The Phase 2 spec named claude-opus-4-5-20250929, which doesn't exist as a public
@@ -52,36 +60,49 @@ DASHBOARD_TZ = pytz.timezone('America/New_York')
 
 def get_next_queued_post(notion: Optional[NotionClient] = None) -> Optional[Dict]:
     """
-    Walk the blog pipeline parent in display order. Return the first child
-    page whose Status starts with "Queued". Skips Blocked, Drafting, etc.
-    Returns {'id': ..., 'title': ...} or None if nothing is ready to draft.
+    Walk the Blog posts database in numeric title order. Return the first
+    row whose Status starts with "Queued". Skips Blocked, Drafting, etc.
+    Returns {'id', 'title', 'url'} or None if nothing is ready to draft.
     """
     notion = notion or NotionClient()
-    for child in notion.list_child_pages(BLOG_PIPELINE_PARENT_ID):
-        status = (notion.get_page_property(child['id'], 'Status') or '').strip().lower()
+    rows = notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
+    for row in _sorted_by_number(rows):
+        status = (row['properties'].get('Status') or '').strip().lower()
         if status.startswith(STATUS_QUEUED):
-            return child
+            return {'id': row['id'], 'title': row['title'], 'url': row['url']}
     return None
 
 
-def draft_blog_post(blog_page_id: str, notion: Optional[NotionClient] = None) -> Dict:
-    """
-    Generate a draft for the given blog page and write it back to Notion.
+def _sorted_by_number(rows: List[Dict]) -> List[Dict]:
+    """Sort database rows by the leading number in the title (1, 2, ..., 11)."""
+    def key(row: Dict) -> int:
+        m = TITLE_NUMBER_RE.match(row.get('title', ''))
+        return int(m.group(1)) if m else 9999
+    return sorted(rows, key=key)
 
-    Returns {'status': 'drafted'|'skipped'|'error', 'title': ..., 'detail': ...}.
+
+def draft_blog_post(post: Dict, notion: Optional[NotionClient] = None) -> Dict:
+    """
+    Generate a draft for the given blog post (database row) and write the
+    draft back to Notion.
+
+    `post` is the dict returned by get_next_queued_post: {'id', 'title', 'url'}.
+
+    Returns {'status': 'drafted'|'error', 'title': ..., 'detail': ...}.
 
     Side effects on the Notion page:
         - Appends "## Current Draft (YYYY-MM-DD)" + body
-        - Sets Status to "Ready for Review"
-        - Sets Draft assigned date to today (UTC date)
+        - Sets Status property to "Ready for Review"
+        - Sets Draft assigned date property to today (UTC date)
     """
     notion = notion or NotionClient()
+    blog_page_id = post['id']
+    title = post['title']
 
     # Pull all the inputs we need: the topic guidance, plus voice + strategy docs.
     blog_guidance = notion.get_page_content(blog_page_id)
     voice_rules = notion.get_page_content(VOICE_DOC_ID)
     strategy = notion.get_page_content(STRATEGY_DOC_ID)
-    title = _extract_title(blog_guidance)
 
     prompt = _build_prompt(title, blog_guidance, voice_rules, strategy)
 
@@ -97,8 +118,8 @@ def draft_blog_post(blog_page_id: str, notion: Optional[NotionClient] = None) ->
     draft_section = f"\n---\n## Current Draft ({today})\n\n{body}\n"
     notion.update_page_content(blog_page_id, draft_section)
 
-    notion.set_page_property(blog_page_id, 'Status', 'Ready for Review')
-    notion.set_page_property(blog_page_id, 'Draft assigned date', today)
+    notion.set_db_property(blog_page_id, 'Status', 'Ready for Review', 'select')
+    notion.set_db_property(blog_page_id, 'Draft assigned date', today, 'date')
 
     return {
         'status': 'drafted',
@@ -121,7 +142,7 @@ def draft_next_post() -> Dict:
     if not next_post:
         return {'status': 'nothing_to_draft', 'message': 'No queued posts.'}
 
-    result = draft_blog_post(next_post['id'], notion)
+    result = draft_blog_post(next_post, notion)
 
     # Log the draft event regardless of email outcome — the draft is real.
     from database import Database
@@ -132,7 +153,7 @@ def draft_next_post() -> Dict:
         notes=result.get('detail'),
     )
 
-    page_url = f"https://www.notion.so/{next_post['id'].replace('-', '')}"
+    page_url = next_post.get('url') or f"https://www.notion.so/{next_post['id'].replace('-', '')}"
     email_status = 'sent'
     try:
         from notifications import send_draft_ready_email
@@ -209,73 +230,48 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
             'available': True,
             'total': int,
             'counts': {'Queued': N, 'Drafting': N, ...},   # all known statuses
-            'ready_for_review': [{'id', 'title', 'url'}, ...],   # up to 3, newest-ish first
+            'ready_for_review': [{'id', 'title', 'url'}, ...],   # up to 3
             'publishing_today': [{'id', 'title', 'url', 'status'}, ...],
         }
 
-    On any Notion error (missing key, network failure, page access revoked)
-    returns {'available': False, 'error': '...'} so the dashboard renders a
-    quiet fallback instead of 500'ing.
+    On any Notion error (missing key, database access revoked) returns
+    {'available': False, 'error': '...'} so the dashboard renders a quiet
+    fallback instead of 500'ing.
     """
     try:
         notion = notion or NotionClient()
-        children = notion.list_child_pages(BLOG_PIPELINE_PARENT_ID)
+        rows = notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
     except Exception as e:
         return {'available': False, 'error': str(e)}
 
-    # Fetch Status + Target publish date for all 11 pages in parallel.
-    pages: List[Dict] = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {
-            pool.submit(
-                notion.get_page_properties,
-                child['id'],
-                ['Status', 'Target publish date'],
-            ): child for child in children
-        }
-        for fut in as_completed(futures):
-            child = futures[fut]
-            try:
-                props = fut.result()
-            except Exception:
-                props = {'Status': None, 'Target publish date': None}
-            pages.append({
-                'id': child['id'],
-                'title': child['title'],
-                'url': f"https://www.notion.so/{child['id'].replace('-', '')}",
-                'status_raw': props.get('Status'),
-                'status': _normalize_status(props.get('Status')),
-                'target_date_raw': props.get('Target publish date'),
-            })
-
-    # Restore display order (parallel fetches lose it).
-    order = {c['id']: i for i, c in enumerate(children)}
-    pages.sort(key=lambda p: order.get(p['id'], 9999))
+    rows = _sorted_by_number(rows)
 
     counts = {s: 0 for s in KNOWN_STATUSES}
-    for p in pages:
-        if p['status'] in counts:
-            counts[p['status']] += 1
-
-    ready_for_review = [
-        {'id': p['id'], 'title': p['title'], 'url': p['url']}
-        for p in pages if p['status'] == 'Ready for Review'
-    ][:3]
-
+    ready_for_review: List[Dict] = []
+    publishing_today: List[Dict] = []
     today_str = datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')
-    publishing_today = [
-        {'id': p['id'], 'title': p['title'], 'url': p['url'], 'status': p['status']}
-        for p in pages
-        if p['target_date_raw']
-        and today_str in p['target_date_raw']
-        and p['status'] in ('Approved', 'Scheduled')
-    ]
+
+    for row in rows:
+        props = row.get('properties', {})
+        status = _normalize_status(props.get('Status'))
+        if status in counts:
+            counts[status] += 1
+        if status == 'Ready for Review':
+            ready_for_review.append({
+                'id': row['id'], 'title': row['title'], 'url': row['url'],
+            })
+        target = props.get('Target publish date')
+        if target and today_str in target and status in ('Approved', 'Scheduled'):
+            publishing_today.append({
+                'id': row['id'], 'title': row['title'],
+                'url': row['url'], 'status': status,
+            })
 
     return {
         'available': True,
-        'total': len(pages),
+        'total': len(rows),
         'counts': counts,
-        'ready_for_review': ready_for_review,
+        'ready_for_review': ready_for_review[:3],
         'publishing_today': publishing_today,
     }
 
@@ -292,15 +288,6 @@ def _normalize_status(value: Optional[str]) -> str:
         if cleaned == status.lower():
             return status
     return value.strip().split('(')[0].strip() or 'Unknown'
-
-
-def _extract_title(blog_guidance: str) -> str:
-    """Pull a usable title out of the page content (best-effort, optional)."""
-    for line in blog_guidance.split('\n'):
-        line = line.strip()
-        if line.startswith('# '):
-            return line[2:].strip()
-    return ''
 
 
 def _build_prompt(title: str, blog_guidance: str, voice_rules: str, strategy: str) -> str:

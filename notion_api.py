@@ -6,17 +6,17 @@ imports as `notion_client` — using the same name would create an import loop.
 
 Public surface:
     NotionClient(api_key=None)
-        .get_page_content(page_id) -> str           # markdown
+        .get_page_content(page_id) -> str           # markdown body
         .list_child_pages(parent_page_id) -> list   # [{id, title}, ...]
         .update_page_content(page_id, new_content)  # appends markdown as blocks
-        .get_page_property(page_id, name) -> str    # parses "**Name:** value"
-        .set_page_property(page_id, name, value)    # rewrites the matching block
+        .query_database_pages(database_id) -> list  # [{id, url, title, properties}, ...]
+        .set_db_property(page_id, name, value, type) # update typed db property
+        .get_page_property(page_id, name) -> str    # legacy: "**Name:** value" body parse
+        .set_page_property(page_id, name, value)    # legacy: rewrites the matching block
 
-Property convention used by DailyNest blog pages:
-    Properties live as bullet items in the page body, like:
-        - **Status:** Queued
-        - **Layer:** Trust
-    The bold prefix is the property name; everything after is the value.
+The blog pipeline uses a Notion database (data source 308dc15b-bb54-...)
+where Status, Layer, etc. are typed properties. The legacy body-text
+property pattern is still supported for any page that uses it.
 """
 
 import os
@@ -114,6 +114,92 @@ class NotionClient:
         for i in range(0, len(new_blocks), 100):
             chunk = new_blocks[i:i + 100]
             self._client.blocks.children.append(block_id=page_id, children=chunk)
+
+    # ============ DATABASE OPERATIONS ============
+
+    def query_database_pages(self, database_id: str) -> List[Dict]:
+        """
+        Query every row in a Notion database. Returns a list of
+        {'id', 'url', 'title', 'properties'} dicts where 'properties' is a
+        flattened {name: value} map. Pagination handled internally.
+        """
+        out: List[Dict] = []
+        cursor = None
+        while True:
+            kwargs = {'database_id': database_id, 'page_size': 100}
+            if cursor:
+                kwargs['start_cursor'] = cursor
+            resp = self._client.databases.query(**kwargs)
+            for page in resp.get('results', []):
+                out.append(self._parse_database_row(page))
+            if not resp.get('has_more'):
+                break
+            cursor = resp.get('next_cursor')
+        return out
+
+    def _parse_database_row(self, page: Dict) -> Dict:
+        """Flatten a Notion database row into {id, url, title, properties}."""
+        props = page.get('properties', {}) or {}
+        flat: Dict[str, Optional[str]] = {}
+        title = ''
+        for name, prop in props.items():
+            ptype = prop.get('type')
+            if ptype == 'title':
+                title_text = ''.join(t.get('plain_text', '') for t in prop.get('title', []))
+                flat[name] = title_text
+                if not title:
+                    title = title_text
+            elif ptype == 'rich_text':
+                flat[name] = ''.join(t.get('plain_text', '') for t in prop.get('rich_text', []))
+            elif ptype == 'select':
+                sel = prop.get('select')
+                flat[name] = sel.get('name') if sel else None
+            elif ptype == 'multi_select':
+                opts = prop.get('multi_select', []) or []
+                flat[name] = ', '.join(o.get('name', '') for o in opts) or None
+            elif ptype == 'date':
+                d = prop.get('date')
+                flat[name] = d.get('start') if d else None
+            elif ptype == 'url':
+                flat[name] = prop.get('url')
+            elif ptype == 'checkbox':
+                flat[name] = prop.get('checkbox')
+            elif ptype == 'number':
+                flat[name] = prop.get('number')
+            elif ptype == 'status':
+                s = prop.get('status')
+                flat[name] = s.get('name') if s else None
+            else:
+                flat[name] = None
+        return {
+            'id': page['id'],
+            'url': page.get('url', ''),
+            'title': title,
+            'properties': flat,
+        }
+
+    def set_db_property(self, page_id: str, property_name: str, value, prop_type: str = 'select') -> None:
+        """
+        Update a single typed property on a database row.
+        Supported prop_type values: 'select', 'date', 'rich_text', 'url', 'status'.
+        """
+        if prop_type == 'select':
+            payload = {property_name: {'select': {'name': value} if value else None}}
+        elif prop_type == 'status':
+            payload = {property_name: {'status': {'name': value} if value else None}}
+        elif prop_type == 'date':
+            payload = {property_name: {'date': {'start': value} if value else None}}
+        elif prop_type == 'rich_text':
+            payload = {property_name: {
+                'rich_text': [{'type': 'text', 'text': {'content': str(value)}}] if value else []
+            }}
+        elif prop_type == 'url':
+            payload = {property_name: {'url': value or None}}
+        else:
+            raise ValueError(f"Unsupported prop_type: {prop_type}")
+        self._client.pages.update(page_id=page_id, properties=payload)
+
+    # ============ LEGACY: BODY-TEXT PROPERTY PARSE ============
 
     def set_page_property(self, page_id: str, property_name: str, value: str) -> bool:
         """

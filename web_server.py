@@ -3083,32 +3083,41 @@ def admin_blog_debug():
         return {'error': 'not found'}, 404
     try:
         from notion_api import NotionClient
-        from blog_drafter import BLOG_PIPELINE_PARENT_ID, VOICE_DOC_ID, STRATEGY_DOC_ID
+        from blog_drafter import (
+            BLOG_PIPELINE_PARENT_ID, BLOG_POSTS_DATABASE_ID,
+            VOICE_DOC_ID, STRATEGY_DOC_ID,
+        )
         notion = NotionClient()
         diagnostics = {
             'notion_api_key_set': bool(os.environ.get('NOTION_API_KEY')),
-            'parent_page_id': BLOG_PIPELINE_PARENT_ID,
+            'database_id': BLOG_POSTS_DATABASE_ID,
+            'legacy_parent_id': BLOG_PIPELINE_PARENT_ID,
         }
+
+        # Primary source of truth: the new Blog posts database.
         try:
-            children = notion.list_child_pages(BLOG_PIPELINE_PARENT_ID)
-            diagnostics['child_pages_visible'] = len(children)
-            diagnostics['children'] = []
-            for c in children[:15]:
-                try:
-                    status = notion.get_page_property(c['id'], 'Status')
-                    diagnostics['children'].append({
-                        'id': c['id'],
-                        'title': c['title'],
-                        'status_raw': status,
-                    })
-                except Exception as e:
-                    diagnostics['children'].append({
-                        'id': c['id'],
-                        'title': c['title'],
-                        'status_error': str(e),
-                    })
+            rows = notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
+            diagnostics['database_rows_visible'] = len(rows)
+            diagnostics['rows'] = []
+            for r in rows[:15]:
+                props = r.get('properties', {})
+                diagnostics['rows'].append({
+                    'id': r['id'],
+                    'title': r['title'],
+                    'status': props.get('Status'),
+                    'layer': props.get('Layer'),
+                    'priority': props.get('Priority'),
+                    'target_publish_date': props.get('Target publish date'),
+                })
         except Exception as e:
-            diagnostics['list_child_pages_error'] = str(e)
+            diagnostics['database_query_error'] = str(e)
+
+        # Legacy plain-page child count (should go to 0 after cleanup).
+        try:
+            legacy_children = notion.list_child_pages(BLOG_PIPELINE_PARENT_ID)
+            diagnostics['legacy_plain_pages_visible'] = len(legacy_children)
+        except Exception as e:
+            diagnostics['legacy_list_error'] = str(e)
 
         for label, page_id in [('voice_doc', VOICE_DOC_ID), ('strategy_doc', STRATEGY_DOC_ID)]:
             try:
