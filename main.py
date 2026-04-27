@@ -437,6 +437,157 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         raise
 
 
+def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str = None) -> dict:
+    """
+    One-time deep scan that backfills pending_events from the user's last
+    N days of email (default 30). Used:
+      1. At signup completion, so a new customer's first digest already
+         has a populated Coming Up section instead of being empty for the
+         first 24 hours of their account.
+      2. As an admin-triggered backfill for existing customers when
+         events appear to be missing (e.g. an email arrived before they
+         connected, or a row got deleted by cleanup).
+
+    Does NOT send a digest email. Just runs the smart scanner + parser
+    over the longer window, then persists every dated event to
+    pending_events. Action items, schedule changes, items_to_bring are
+    written too via add_action_item so they show up in the next digest.
+
+    Returns a dict with counts so callers can report back.
+    """
+    from auth import get_user_credentials
+
+    config = load_config()
+    db = Database()
+
+    if not job_id:
+        job_id = db.create_digest_job(user_id, trigger_source='initial_scan')
+
+    counts = {'emails_scanned': 0, 'events_persisted': 0,
+              'action_items_persisted': 0, 'days_back': hours_back // 24}
+
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            raise ValueError(f"User {user_id} not found")
+
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(f"Could not load OAuth credentials for user {user_id}")
+
+        # Build a Gmail client with OAuth creds (no file-based auth)
+        from googleapiclient.discovery import build
+        gmail_client = GmailClient.__new__(GmailClient)
+        gmail_client.credentials_dir = None
+        gmail_client.creds = creds
+        import google_auth_httplib2, httplib2
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
+        gmail_client.service = build('gmail', 'v1', http=http)
+
+        # Smart scan with the LONGER window
+        scanner = SmartScanner(
+            gmail_client=gmail_client,
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+        )
+        emails = scanner.scan(hours_back=hours_back)
+        counts['emails_scanned'] = len(emails)
+        print(f"[InitialScan] {len(emails)} kid-related emails found in last {hours_back}h for {user.get('email')}")
+
+        if not emails:
+            db.complete_digest_job(job_id, status='success')
+            return counts
+
+        # Parse with full child context
+        user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+        prefs = db.get_user_priorities(user_id)
+        known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
+        parser = ClaudeParser(
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            user_name=user_name,
+            priorities=prefs.get('priorities'),
+            watch_keywords=prefs.get('watch_keywords'),
+            skip_topics=prefs.get('skip_topics'),
+            known_children=known_children,
+        )
+        parsed_data = parser.parse_emails(emails)
+
+        # Persist events directly — no digest_sender, no email
+        from datetime import datetime as _dt
+        today_str = _dt.now().strftime('%Y-%m-%d')
+        for event in parsed_data.get('events', []):
+            try:
+                event_date = (event.get('date') or '').strip()
+                if not event_date:
+                    continue
+                # Skip past events — pending_events is for upcoming only
+                if event_date[:10] < today_str:
+                    continue
+                title = (event.get('title') or '').strip() or 'Event'
+                db.add_pending_event(
+                    event_id=str(uuid.uuid4()),
+                    title=title,
+                    start_time=event_date,
+                    end_time=event.get('end_date'),
+                    description=event.get('description') or '',
+                    all_day=event.get('all_day', True),
+                    child_name=event.get('child'),
+                    source_email_id=event.get('gmail_id') or '',
+                    source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                    source_sender=event.get('source_sender') or '',
+                    user_id=user_id,
+                )
+                counts['events_persisted'] += 1
+            except Exception as e:
+                print(f"[InitialScan] Skipping event due to error: {e}")
+                continue
+
+        # Persist action items so they show in the next digest
+        for item in parsed_data.get('action_items', []):
+            try:
+                task = (item.get('task') or '').strip()
+                if not task:
+                    continue
+                db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=task,
+                    user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency', 'low'),
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject_full') or '',
+                    item_type='action',
+                )
+                counts['action_items_persisted'] += 1
+            except Exception as e:
+                print(f"[InitialScan] Skipping action item due to error: {e}")
+                continue
+
+        # Save to child history timeline for permanent record
+        try:
+            db.save_history_items(user_id, parsed_data)
+        except Exception as e:
+            print(f"[InitialScan] history items save failed: {e}")
+
+        print(f"[InitialScan] Persisted {counts['events_persisted']} event(s) "
+              f"and {counts['action_items_persisted']} action(s) for {user.get('email')}")
+
+        db.complete_digest_job(job_id, status='success')
+        return counts
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{type(e).__name__}: {e}"
+        full_tb = traceback.format_exc()
+        print(f"[InitialScan] FAILED for user {user_id}: {error_msg}")
+        print(full_tb)
+        try:
+            db.complete_digest_job(job_id, status='failed', error=error_msg)
+        except Exception:
+            pass
+        raise
+
+
 def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = False):
     """
     Run the Week Ahead workflow for a specific user.

@@ -4225,6 +4225,66 @@ def admin_send_digest(email):
     return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id}
 
 
+@app.route('/admin/initial-scan/<email>')
+def admin_initial_scan(email):
+    """One-time deep scan that backfills pending_events from the user's
+    last N days of email (default 30). Doesn't send a digest.
+
+    Usage:
+      /admin/initial-scan/<email>?key=...                # 30 days, async
+      /admin/initial-scan/<email>?key=...&days=14        # custom window
+      /admin/initial-scan/<email>?key=...&sync=1         # block + see counts
+
+    Useful when a customer reports missing events from emails older than
+    24 hours (e.g. they signed up after the email arrived, or a prior
+    digest run failed silently).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    try:
+        days = int(request.args.get('days', '30'))
+    except ValueError:
+        days = 30
+    hours_back = max(24, min(days * 24, 90 * 24))  # clamp to 1-90 days
+
+    user_id = user['id']
+
+    if request.args.get('sync'):
+        try:
+            from main import run_initial_scan_for_user
+            counts = run_initial_scan_for_user(user_id, hours_back=hours_back)
+            return {'status': 'done', 'email': email, **counts}
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            app._last_error = tb
+            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb}, 500
+
+    def run_bg(app_context, uid, hb):
+        with app_context:
+            try:
+                from main import run_initial_scan_for_user
+                run_initial_scan_for_user(uid, hours_back=hb)
+            except Exception as e:
+                import traceback
+                app._last_error = traceback.format_exc()
+
+    thread = threading.Thread(
+        target=run_bg, args=(app.app_context(), user_id, hours_back), daemon=True,
+    )
+    thread.start()
+
+    return {'status': 'scanning', 'email': email, 'user_id': user_id, 'days_back': hours_back // 24}
+
+
 @app.route('/admin/send-week-ahead/<email>')
 def admin_send_week_ahead(email):
     """Trigger a Week Ahead email for any user by email. Requires admin key.
