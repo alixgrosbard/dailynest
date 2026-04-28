@@ -1441,6 +1441,25 @@ class DigestSender:
             ev['title'] = sc.get('change') or sc.get('title')
             all_events.append(ev)
 
+        # Persisted historical events from pending_events. main.py loads these
+        # into parsed_data['coming_up'] using the pending_events table schema:
+        # start_time, child_name, end_time, source_email_id (different field
+        # names than the freshly-parsed events). Normalize so the renderer
+        # uses one shape.
+        for cu in parsed_data.get('coming_up', []) or []:
+            if not (cu.get('title') or '').strip():
+                continue
+            ev = dict(cu)
+            if 'date' not in ev or not ev.get('date'):
+                ev['date'] = cu.get('start_time') or ''
+            if 'child' not in ev or not ev.get('child'):
+                ev['child'] = cu.get('child_name') or 'Family'
+            if 'gmail_id' not in ev or not ev.get('gmail_id'):
+                ev['gmail_id'] = cu.get('source_email_id') or ''
+            if 'end_date' not in ev:
+                ev['end_date'] = cu.get('end_time') or None
+            all_events.append(ev)
+
         this_week_events = []
         coming_up_events = []
         for ev in all_events:
