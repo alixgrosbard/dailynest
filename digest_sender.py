@@ -15,6 +15,23 @@ from urllib.parse import quote as url_quote
 from database import Database
 
 
+# === V2 layout (alpha) — flag-gated rollout =================================
+# Recipients in this set get the new structural digest layout (Action Needed /
+# This week / Coming up / Reminders + Fraunces brand chrome). Every other user
+# sees the existing format unchanged.
+EXPERIMENTAL_DIGEST_EMAILS = {'alixgrosbard@gmail.com'}
+
+# Kid badge: ONE neutral style for every kid. Color is reserved in BRAND.md
+# for action (coral), brand (blue), and content categories (the five pill
+# tints). Kid attribution is by NAME, not color. Cream-deep bg + ink text +
+# line border — all existing BRAND.md tokens.
+KID_BADGE_BG = '#F8F0E6'      # cream-deep
+KID_BADGE_FG = '#1A1A1F'      # ink
+KID_BADGE_BORDER = '#E4DCD0'  # line
+# ============================================================================
+
+
+
 def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
     """
     Build a tamper-proof View-Source-Email URL that works on any device,
@@ -181,6 +198,13 @@ class DigestSender:
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
+        # V2 alpha flag — only set if any recipient is in the experimental list.
+        # Reset every call so a stale flag from a previous send can't leak.
+        self._use_v2_layout = any(
+            (e or '').strip().lower() in EXPERIMENTAL_DIGEST_EMAILS
+            for e in to_emails
+        )
+
         html_content = self._generate_html(parsed_data, email_count)
         text_content = self._generate_text(parsed_data, email_count)
         subject = self._generate_subject(parsed_data)
@@ -224,6 +248,11 @@ class DigestSender:
 
 
     def _generate_subject(self, parsed_data: Dict) -> str:
+        if getattr(self, '_use_v2_layout', False):
+            try:
+                return self._generate_subject_v2(parsed_data)
+            except Exception as e:
+                print(f"[digest v2] Subject error, falling back to v1: {e}")
         today = datetime.now().strftime('%b %-d')
         schedule_changes = len(parsed_data.get('schedule_changes', []))
         high_urgency = sum(
@@ -259,6 +288,13 @@ class DigestSender:
         return child_map[name]
 
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
+        if getattr(self, '_use_v2_layout', False):
+            try:
+                return self._generate_html_v2(parsed_data, email_count)
+            except Exception as e:
+                import traceback
+                print(f"[digest v2] HTML render error, falling back to v1: {e}")
+                traceback.print_exc()
         day = datetime.now().day
         if 4 <= day <= 20 or 24 <= day <= 30:
             suffix = "th"
@@ -1185,3 +1221,344 @@ class DigestSender:
         lines.append("--")
         lines.append("DailyNest")
         return '\n'.join(lines)
+
+    # === V2 layout methods (alpha) ============================================
+    # Flag-gated to EXPERIMENTAL_DIGEST_EMAILS. Wraps the existing parsed_data
+    # in a new structural layout: Action Needed / This week / Coming up + brand
+    # chrome (cream bg, Fraunces, neutral kid pills). All affordance URLs
+    # (calendar, source email, mark done) reuse the existing helpers.
+
+    def _generate_subject_v2(self, parsed_data: Dict) -> str:
+        """Subject in 'DailyNest: <sentence>' format. Rule-based for v1."""
+        today = datetime.now()
+        today_str = today.strftime('%Y-%m-%d')
+
+        actions = parsed_data.get('action_items', []) or []
+        items_to_bring = parsed_data.get('items_to_bring', []) or []
+        events = parsed_data.get('events', []) or []
+        schedule_changes = parsed_data.get('schedule_changes', []) or []
+
+        actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+        bring_today = [b for b in items_to_bring if (b.get('date_needed') or '')[:10] == today_str]
+        changes_today = [c for c in schedule_changes if (c.get('date') or '')[:10] == today_str]
+
+        if changes_today:
+            text = (changes_today[0].get('change') or '').strip()[:80]
+            return f"DailyNest: {text}"
+
+        today_count = len(actions_today) + len(bring_today)
+        if today_count == 1:
+            if actions_today:
+                task = (actions_today[0].get('task') or '').strip()
+            else:
+                task = f"Bring {(bring_today[0].get('item') or '').strip()}"
+            return f"DailyNest: {task[:80]} today."
+        if today_count > 1:
+            return f"DailyNest: {today_count} things to remember today."
+
+        upcoming = sorted(
+            [e for e in events if (e.get('date') or '')[:10] >= today_str],
+            key=lambda e: (e.get('date') or ''),
+        )
+        if upcoming:
+            next_ev = upcoming[0]
+            title = (next_ev.get('title') or 'event').strip()[:60]
+            iso = (next_ev.get('date') or '')[:10]
+            try:
+                ev_dt = datetime.strptime(iso, '%Y-%m-%d')
+                return f"DailyNest: {title} on {ev_dt.strftime('%b %-d')}."
+            except Exception:
+                return f"DailyNest: {title} is coming up."
+
+        if actions or items_to_bring or events or schedule_changes:
+            return "DailyNest: Quiet day."
+        return "DailyNest: All quiet."
+
+    def _v2_kid_pill(self, kid_name: str) -> str:
+        name = (kid_name or 'Family').strip()
+        if name.lower() in ('', 'unknown'):
+            name = 'Family'
+        return (
+            f'<span style="display:inline-block;background:{KID_BADGE_BG};'
+            f'color:{KID_BADGE_FG};border:1px solid {KID_BADGE_BORDER};'
+            f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:11px;font-weight:700;letter-spacing:0.5px;'
+            f'padding:2px 9px;border-radius:100px;text-transform:uppercase;'
+            f'vertical-align:1px;">{name}</span>'
+        )
+
+    def _v2_eyebrow(self, label: str) -> str:
+        return (
+            f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            f'text-transform:uppercase;margin:34px 0 14px 0;">{label}</div>'
+        )
+
+    def _v2_blue_link(self, href: str, label: str) -> str:
+        return (
+            f'<a href="{href}" style="display:inline-block;'
+            f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+            f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
+        )
+
+    def _v2_coral_link(self, href: str, label: str) -> str:
+        return (
+            f'<a href="{href}" style="display:inline-block;'
+            f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:11px;font-weight:700;color:#E8726A;text-decoration:none;'
+            f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
+        )
+
+    def _v2_format_date(self, iso_date: str) -> str:
+        if not iso_date:
+            return 'Ongoing'
+        try:
+            dt = datetime.strptime(iso_date[:10], '%Y-%m-%d')
+            today = datetime.now()
+            if dt.date() == today.date():
+                return 'Today'
+            if dt.date() == (today + timedelta(days=1)).date():
+                return 'Tomorrow'
+            return dt.strftime('%a, %b %-d')
+        except Exception:
+            return iso_date[:10]
+
+    def _v2_source_url(self, gmail_id: str) -> str:
+        if gmail_id and self.user_id:
+            try:
+                return signed_email_url(self.base_url, self.user_id, gmail_id)
+            except Exception:
+                pass
+        return ''
+
+    def _v2_render_action_row(self, action_dict: Dict) -> str:
+        kid = action_dict.get('child') or 'Family'
+        task = (action_dict.get('task') or '').strip()
+        deadline = action_dict.get('deadline') or ''
+        date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
+        gmail_id = action_dict.get('gmail_id', '')
+        source_url = self._v2_source_url(gmail_id)
+        done_url = action_dict.get('_done_url') or ''
+        affordances = []
+        if done_url:
+            affordances.append(self._v2_coral_link(done_url, 'Mark done'))
+        if source_url:
+            affordances.append(self._v2_blue_link(source_url, 'Source email'))
+        affordances_html = ''.join(affordances)
+        return (
+            f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
+            f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
+            f'width:108px;white-space:nowrap;">{date_label}</td>'
+            f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
+            f'{self._v2_kid_pill(kid)} &nbsp;{task}</div>'
+            f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
+        )
+
+    def _v2_render_event_row(self, event_dict: Dict) -> str:
+        kid = event_dict.get('child') or 'Family'
+        title = (event_dict.get('title') or '').strip()
+        date_iso = (event_dict.get('date') or '')[:10]
+        full_date = event_dict.get('date') or ''
+        all_day = bool(event_dict.get('all_day', False))
+
+        time_label = ''
+        if not all_day and len(full_date) > 10 and ':' in full_date:
+            try:
+                dt = datetime.strptime(full_date[:16], '%Y-%m-%d %H:%M')
+                time_label = dt.strftime('%-I:%M %p').lower().replace(':00', '')
+            except Exception:
+                pass
+
+        date_label = self._v2_format_date(date_iso)
+        cal_url = ''
+        try:
+            cal_url = _gcal_url(
+                title=title,
+                start=full_date,
+                end=event_dict.get('end_date'),
+                description=event_dict.get('description', ''),
+                all_day=all_day,
+                child_name=kid if kid not in ('Family', '', 'Unknown') else None,
+            )
+        except Exception as e:
+            print(f"[v2] gcal URL error for {title!r}: {e}")
+
+        gmail_id = event_dict.get('gmail_id', '')
+        source_url = self._v2_source_url(gmail_id)
+        time_html = (
+            f' <span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+            f'font-size:14px;">&middot; {time_label}</span>'
+        ) if time_label else ''
+        affordances = []
+        if cal_url:
+            affordances.append(self._v2_blue_link(cal_url, '+ Add to calendar'))
+        if source_url:
+            affordances.append(self._v2_blue_link(source_url, 'Source email'))
+        affordances_html = ''.join(affordances)
+
+        return (
+            f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
+            f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
+            f'width:108px;white-space:nowrap;">{date_label}</td>'
+            f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
+            f'{self._v2_kid_pill(kid)} &nbsp;{title}{time_html}</div>'
+            f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
+        )
+
+    def _v2_bucket_items(self, parsed_data: Dict):
+        today = datetime.now()
+        today_str = today.strftime('%Y-%m-%d')
+        end_of_week = (today + timedelta(days=(6 - today.weekday()))).strftime('%Y-%m-%d')
+
+        actions = []
+        for a in parsed_data.get('action_items', []) or []:
+            if not (a.get('task') or '').strip():
+                continue
+            actions.append(dict(a))
+        for b in parsed_data.get('items_to_bring', []) or []:
+            if not (b.get('item') or '').strip():
+                continue
+            ba = dict(b)
+            ba['task'] = f"Bring: {b.get('item').strip()}"
+            ba['deadline'] = b.get('date_needed') or ''
+            actions.append(ba)
+
+        def action_sort_key(a):
+            d = a.get('deadline') or ''
+            return (1, '') if not d else (0, d[:10])
+        actions.sort(key=action_sort_key)
+
+        all_events = list(parsed_data.get('events', []) or [])
+        for sc in parsed_data.get('schedule_changes', []) or []:
+            if not (sc.get('change') or sc.get('title')):
+                continue
+            ev = dict(sc)
+            ev['title'] = sc.get('change') or sc.get('title')
+            all_events.append(ev)
+
+        this_week_events = []
+        coming_up_events = []
+        for ev in all_events:
+            ev_date = (ev.get('date') or '')[:10]
+            if not ev_date or ev_date < today_str:
+                continue
+            if ev_date <= end_of_week:
+                this_week_events.append(ev)
+            else:
+                coming_up_events.append(ev)
+
+        this_week_events.sort(key=lambda e: (e.get('date') or ''))
+        coming_up_events.sort(key=lambda e: (e.get('date') or ''))
+        return actions, this_week_events, coming_up_events
+
+    def _v2_verdict(self, parsed_data: Dict, actions: list, this_week: list, coming_up: list):
+        today = datetime.now()
+        today_str = today.strftime('%Y-%m-%d')
+        actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+
+        if actions_today:
+            if len(actions_today) == 1:
+                task = (actions_today[0].get('task') or '').strip()
+                kid = actions_today[0].get('child') or 'the family'
+                return ("Just one thing today.", f"{task} for {kid}.")
+            return (f"{len(actions_today)} things to remember today.", "")
+        if this_week:
+            if len(this_week) == 1:
+                ev = this_week[0]
+                title = (ev.get('title') or 'an event').strip()
+                kid = ev.get('child') or 'the family'
+                date_label = self._v2_format_date((ev.get('date') or '')[:10]).lower()
+                return ("Quiet today.", f"{title} for {kid} {date_label}.")
+            return ("A few things this week.", "")
+        if coming_up:
+            return ("Quiet week.", "Nothing on the radar until next week.")
+        return ("All quiet today.", "")
+
+    def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        today = datetime.now()
+        date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
+
+        actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
+        verdict_lead, verdict_followup = self._v2_verdict(parsed_data, actions, this_week, coming_up)
+
+        action_rows = ''.join(self._v2_render_action_row(a) for a in actions)
+        this_week_rows = ''.join(self._v2_render_event_row(e) for e in this_week)
+        coming_up_rows = ''.join(self._v2_render_event_row(e) for e in coming_up)
+
+        sections = []
+        if actions:
+            sections.append(self._v2_eyebrow('Action needed'))
+            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{action_rows}</table>')
+        if this_week:
+            sections.append(self._v2_eyebrow('This week'))
+            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{this_week_rows}</table>')
+        if coming_up:
+            sections.append(self._v2_eyebrow('Coming up'))
+            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{coming_up_rows}</table>')
+
+        sections_html = ''.join(sections) or (
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
+        )
+
+        followup_html = (
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+            f'font-size:16px;line-height:1.65;color:#4a4a52;margin:0 0 6px 0;">{verdict_followup}</p>'
+        ) if verdict_followup else ''
+
+        preheader = verdict_lead
+
+        return (
+            '<!doctype html>\n<html lang="en"><head>\n'
+            '<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
+            '<meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="light only">\n'
+            '<meta name="supported-color-schemes" content="light only">\n'
+            '<title>DailyNest</title>\n'
+            '<link rel="preconnect" href="https://fonts.googleapis.com">\n'
+            '<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;0,700;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">\n'
+            '<style>\n'
+            '  body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }\n'
+            '  table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }\n'
+            '  body { margin: 0 !important; padding: 0 !important; width: 100% !important; }\n'
+            '  @media only screen and (max-width: 600px) {\n'
+            '    .dn-container { width: 100% !important; }\n'
+            '    .dn-pad { padding-left: 24px !important; padding-right: 24px !important; }\n'
+            '    .dn-headline { font-size: 24px !important; }\n'
+            '  }\n'
+            '</style></head>\n'
+            '<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
+            f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{preheader}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
+            '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
+            '<tr><td class="dn-pad" style="padding:0 28px;">\n'
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 32px;">\n'
+            '  <tr><td style="vertical-align:middle;padding-right:8px;line-height:0;">\n'
+            '    <img src="https://join.dailynest.io/static/email-icon.png" alt="" width="26" height="26" style="display:block;width:26px;height:26px;" /></td>\n'
+            '    <td style="vertical-align:middle;font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;font-size:18px;font-weight:800;color:#1a1a1f;line-height:1;letter-spacing:-0.5px;">\n'
+            '    <span style="color:#4A7AE5;">Daily</span><span style="color:#E8726A;">Nest</span></td>\n'
+            '  </tr>\n'
+            '</table>\n'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
+            f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 18px 0;letter-spacing:-0.3px;">{verdict_lead}</h1>\n'
+            f'{followup_html}\n'
+            '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n'
+            f'{sections_html}\n'
+            '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:40px 0 22px;">&nbsp;</div>\n'
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">\n'
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">\n'
+            f'    <a href="{self.base_url}/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>\n'
+            '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
+            f'    <a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;">Digest Settings</a>\n'
+            '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
+            f'    <a href="{self.base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>\n'
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">\n'
+            '    <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>\n'
+            '</table>\n'
+            '</td></tr></table></td></tr></table>\n'
+            '</body></html>'
+        )
