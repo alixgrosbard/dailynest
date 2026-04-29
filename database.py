@@ -901,10 +901,35 @@ class Database:
                 return new_id
 
     def list_pending_discovered_kids(self, user_id: str) -> List[Dict]:
-        """Return pending suggestions sorted by mention_count descending."""
+        """Return pending suggestions sorted by mention_count descending.
+
+        Filters out any suggestion whose name shares ANY word (lowercase)
+        with a registered kid's name. This catches:
+        - direct matches (registered "Oliver" vs discovered "Oliver")
+        - full-name variants (registered "Oliver" vs discovered "Oliver
+          Davis"; registered "Mary Jane" vs discovered "Mary")
+        - the rare case where a pending row pre-dates registration and
+          add_child's auto-dismiss didn't catch it (e.g., registered via
+          a code path that bypassed add_child, or registered with extra
+          whitespace, etc.)
+
+        Without this guard, parents would see kids they've already
+        registered re-surface in the discovery card.
+        """
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
+
+            # Build the set of words used in any registered kid's name
+            cursor.execute(
+                "SELECT name FROM children WHERE user_id = ?", (user_id,)
+            )
+            registered_word_sets = []
+            for row in cursor.fetchall():
+                name = (row['name'] or '').strip().lower()
+                if name:
+                    registered_word_sets.append(set(name.split()))
+
             cursor.execute(
                 """SELECT * FROM discovered_kids
                    WHERE user_id = ? AND status = 'pending'
@@ -914,6 +939,14 @@ class Database:
             results = []
             for row in cursor.fetchall():
                 d = dict(row)
+                disc_name = (d.get('name') or '').strip().lower()
+                if not disc_name:
+                    continue
+                disc_words = set(disc_name.split())
+                # Skip if this discovery shares any word with a registered
+                # kid's name.
+                if any(reg_words & disc_words for reg_words in registered_word_sets):
+                    continue
                 if d.get('sample_subjects'):
                     try:
                         d['sample_subjects'] = json.loads(d['sample_subjects'])
