@@ -12,12 +12,16 @@ from typing import List, Dict, Any
 import anthropic
 
 
-# === Hallucination guard (alpha) ===========================================
-# Users in this set get a per-event verification pass after extraction:
-# each extracted event's date is checked against its source email body via
-# a cheap Haiku call. Events not grounded in the source are dropped before
-# they reach pending_events / the digest.
-EXPERIMENTAL_VERIFIER_EMAILS = {'alixgrosbard@gmail.com'}
+# === Hallucination guard ====================================================
+# Every extracted event / action / schedule_change / item_to_bring is
+# checked against its source email body via a cheap Haiku call. Events
+# not grounded in the source are dropped before they reach pending_events
+# / the digest. Verifier runs for ALL users (rolled out from alpha
+# pre-launch). Fail-open on errors / UNSURE answers.
+#
+# EXPERIMENTAL_VERIFIER_EMAILS is kept for backwards-compat in case any
+# code still imports it. It's no longer consulted at runtime.
+EXPERIMENTAL_VERIFIER_EMAILS = set()
 VERIFIER_MODEL = 'claude-haiku-4-5-20251001'
 # ============================================================================
 

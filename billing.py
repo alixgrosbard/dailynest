@@ -122,25 +122,28 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
     """
     Verify and process a Stripe webhook event.
     Returns (response_body, status_code).
+
+    Fail-closed: if STRIPE_WEBHOOK_SECRET is not configured, reject the
+    request rather than processing an unverified event. An unverified
+    webhook handler is a forgeable subscription-state primitive — never
+    OK in production.
     """
     if not STRIPE_WEBHOOK_SECRET:
-        # No webhook secret configured, accept but log
-        print("[Billing] Warning: STRIPE_WEBHOOK_SECRET not set, skipping signature verification")
-        try:
-            event = stripe.Event.construct_from(
-                stripe.util.json.loads(payload), stripe.api_key
-            )
-        except Exception:
-            return {'error': 'Invalid payload'}, 400
-    else:
-        try:
-            event = stripe.Webhook.construct_event(
-                payload, sig_header, STRIPE_WEBHOOK_SECRET
-            )
-        except ValueError:
-            return {'error': 'Invalid payload'}, 400
-        except stripe.error.SignatureVerificationError:
-            return {'error': 'Invalid signature'}, 400
+        # Refuse to process unverified webhooks. Log loudly so this is
+        # noticed during deploys instead of silently accepting forgeries.
+        print("[Billing] CRITICAL: STRIPE_WEBHOOK_SECRET not configured. "
+              "Refusing webhook to avoid signature bypass. Set the env var "
+              "in Render dashboard before re-enabling webhook delivery.")
+        return {'error': 'webhook signing not configured'}, 503
+
+    try:
+        event = stripe.Webhook.construct_event(
+            payload, sig_header, STRIPE_WEBHOOK_SECRET
+        )
+    except ValueError:
+        return {'error': 'Invalid payload'}, 400
+    except stripe.error.SignatureVerificationError:
+        return {'error': 'Invalid signature'}, 400
 
     event_type = event['type']
     data = event['data']['object']

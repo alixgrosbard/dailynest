@@ -634,7 +634,10 @@ class Database:
         Returns True if the user row was deleted. Skips tables that don't exist
         (logs a warning) so this is safe across schema drift.
         """
-        # Tables with a user_id column — deleted by user_id
+        # Tables with a user_id column — deleted by user_id.
+        # IMPORTANT: keep this list complete to avoid orphan rows after
+        # account deletion. Verified via:
+        #   grep "user_id.*REFERENCES users" database.py
         user_id_tables = [
             'watched_senders',
             'digest_recipients',
@@ -649,6 +652,8 @@ class Database:
             'content_categories',
             'user_drips',
             'user_tokens',
+            'learned_senders',
+            'discovered_kids',
         ]
 
         with self._connection() as conn:

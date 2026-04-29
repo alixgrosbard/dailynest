@@ -126,14 +126,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
-            # Hallucination guard (alpha): verify each extracted item
-            # is grounded in its source email body. Flag-gated by email
-            # so other customers' digests are unaffected.
+            # Hallucination guard: verify each extracted event/action/etc.
+            # is grounded in its source email body. Runs for every user.
+            # Verifier is fail-open — if the Haiku call errors or answers
+            # UNSURE, the item is kept. Adds ~$0.001 of API cost per item;
+            # ~$0.01 per typical digest. Worth it for the trust win.
             try:
-                from claude_parser import EXPERIMENTAL_VERIFIER_EMAILS
-                user_email_lower = (user.get('email') or '').strip().lower()
-                if user_email_lower in EXPERIMENTAL_VERIFIER_EMAILS:
-                    parsed_data = parser.verify_extractions(parsed_data, emails)
+                parsed_data = parser.verify_extractions(parsed_data, emails)
             except Exception as e:
                 print(f"[Digest] Verifier pass error (continuing without): {e}")
 

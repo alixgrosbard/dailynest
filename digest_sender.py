@@ -5,12 +5,30 @@ Simple, scannable daily email grouped by child with emoji markers.
 
 import hashlib
 import hmac
+import html
 import os
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, List, Any
 from collections import defaultdict
 from urllib.parse import quote as url_quote
+
+
+def _esc(value) -> str:
+    """HTML-escape a value for safe interpolation into digest HTML.
+
+    User-controlled content (kid names, email subjects, parsed event titles,
+    teacher-written text) reaches the digest via parsed_data and must be
+    escaped before insertion into HTML email templates. Anything from a
+    school/camp email is effectively attacker-controlled — a compromised
+    teacher account could inject <script> tags, or a malicious sender name
+    could break the digest layout.
+
+    Escapes <, >, &, " and ' (quote=True). Returns empty string for None.
+    """
+    if value is None:
+        return ''
+    return html.escape(str(value), quote=True)
 
 from database import Database
 
@@ -752,7 +770,10 @@ class DigestSender:
         # Link to original email
         gmail_id = item.get('gmail_id', '')
         source_subject = item.get('source_subject_full', '')
-        text_content = f'{item["emoji"]} {item["text"]}'
+        # Escape user-controlled fields. emoji is system-derived (small dict
+        # of constants in EMOJI[]), so safe to interpolate raw. text/meta/detail
+        # come from email content and need escaping to prevent XSS.
+        text_content = f'{item["emoji"]} {_esc(item["text"])}'
 
         if gmail_id and self.user_id:
             # Mobile-safe: link to our own /email/<gmail_id> route with a
@@ -790,8 +811,8 @@ class DigestSender:
         <tr>
             <td style="vertical-align: top;">
                 <div style="font-size: 14px; font-weight: {weight}; line-height: 1.4;">{text_html}</div>
-                {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{item["meta"]}</div>' if item.get('meta') else ''}
-                {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{item["detail"]}</div>' if item.get('detail') else ''}
+                {f'<div style="font-size: 12px; color: #8E8E93; margin-top: 3px;">{_esc(item["meta"])}</div>' if item.get('meta') else ''}
+                {f'<div style="font-size: 12px; color: {CORAL}; font-weight: 500; margin-top: 2px;">{_esc(item["detail"])}</div>' if item.get('detail') else ''}
                 {links_html}
             </td>
             {confirm_html}
@@ -1284,14 +1305,14 @@ class DigestSender:
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:11px;font-weight:700;letter-spacing:0.5px;'
             f'padding:2px 9px;border-radius:100px;text-transform:uppercase;'
-            f'vertical-align:1px;">{name}</span>'
+            f'vertical-align:1px;">{_esc(name)}</span>'
         )
 
     def _v2_eyebrow(self, label: str) -> str:
         return (
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
-            f'text-transform:uppercase;margin:34px 0 14px 0;">{label}</div>'
+            f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
         )
 
     def _v2_blue_link(self, href: str, label: str) -> str:
@@ -1349,11 +1370,11 @@ class DigestSender:
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
             f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
-            f'width:108px;white-space:nowrap;">{date_label}</td>'
+            f'width:108px;white-space:nowrap;">{_esc(date_label)}</td>'
             f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
-            f'{self._v2_kid_pill(kid)} &nbsp;{task}</div>'
+            f'{self._v2_kid_pill(kid)} &nbsp;{_esc(task)}</div>'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
@@ -1390,7 +1411,7 @@ class DigestSender:
         source_url = self._v2_source_url(gmail_id)
         time_html = (
             f' <span style="color:#8a8a94;font-family:Nunito,sans-serif;'
-            f'font-size:14px;">&middot; {time_label}</span>'
+            f'font-size:14px;">&middot; {_esc(time_label)}</span>'
         ) if time_label else ''
         affordances = []
         if cal_url:
@@ -1402,11 +1423,11 @@ class DigestSender:
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
             f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
-            f'width:108px;white-space:nowrap;">{date_label}</td>'
+            f'width:108px;white-space:nowrap;">{_esc(date_label)}</td>'
             f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
-            f'{self._v2_kid_pill(kid)} &nbsp;{title}{time_html}</div>'
+            f'{self._v2_kid_pill(kid)} &nbsp;{_esc(title)}{time_html}</div>'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
