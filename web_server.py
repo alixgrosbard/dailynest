@@ -4181,6 +4181,61 @@ def admin_add_child(email):
     }
 
 
+@app.route('/admin/pending-events/<email>')
+def admin_list_pending_events(email):
+    """List pending_events rows for a user. Read-only diagnostic.
+    Use to find phantom event_ids before deleting them."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    with db._connection() as conn:
+        import sqlite3
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT event_id, title, child_name, start_time, source_subject,
+                      source_sender, created_at
+               FROM pending_events
+               WHERE user_id = ?
+               AND start_time >= date('now', '-2 days')
+               ORDER BY start_time ASC""",
+            (user['id'],)
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    return {'count': len(rows), 'events': rows}
+
+
+@app.route('/admin/clean-pending-event/<event_id>', methods=['POST', 'GET'])
+def admin_clean_pending_event(event_id):
+    """Delete a single pending_events row by event_id. Used to clean up
+    parser hallucinations (rows that should never have been stored).
+    Logs the row before deletion for safety."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    with db._connection() as conn:
+        import sqlite3
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM pending_events WHERE event_id = ?", (event_id,))
+        row = cur.fetchone()
+        if not row:
+            return {'error': 'not found', 'event_id': event_id}, 404
+        row_dict = dict(row)
+        print(f"[admin clean] Deleting phantom event {event_id}: title={row_dict.get('title')!r} "
+              f"date={row_dict.get('start_time')!r} child={row_dict.get('child_name')!r} "
+              f"user={row_dict.get('user_id')}")
+        cur.execute("DELETE FROM pending_events WHERE event_id = ?", (event_id,))
+    return {'status': 'deleted', 'event_id': event_id, 'deleted_row': row_dict}
+
+
 @app.route('/admin/send-digest/<email>')
 def admin_send_digest(email):
     """Trigger a digest for any user by email. Requires admin key.

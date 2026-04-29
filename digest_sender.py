@@ -1539,21 +1539,41 @@ class DigestSender:
                 seen.append((kid, words))
         return deduped
 
+    @staticmethod
+    def _v2_effective_kid(event_dict: Dict) -> str:
+        """Derive a stable kid identifier for dedup. The parser is
+        unreliable about the 'child' field — sometimes it stores 'Family'
+        when the title clearly says 'Jack -- ...'. We trust the title
+        prefix when the child field is generic."""
+        kid = ((event_dict.get('child') or '') or '').strip().lower()
+        if kid and kid not in ('family', 'unknown', 'both'):
+            return kid
+        title = event_dict.get('title', '') or ''
+        # Pattern: "Jack -- Event Title" → effective kid is "Jack"
+        if '--' in title:
+            prefix = title.split('--', 1)[0].strip().lower()
+            # Drop bracketed family tag if present: "[Family] Jack" → "jack"
+            import re as _re
+            prefix = _re.sub(r'\[family\]\s*', '', prefix).strip()
+            if prefix and prefix not in ('family', 'unknown', 'both'):
+                return prefix
+        return 'family'
+
     def _v2_dedup_events(self, events: list) -> list:
-        """Same kid + fuzzy-similar title within 3 days → keep earliest.
-        Catches parser hallucinations that invent neighboring dates with
-        slightly different titles (e.g. "Ethical Culture Talent Show" vs
-        "ECFS Talent Show" on consecutive days)."""
+        """Same effective-kid + fuzzy-similar title within 3 days → keep
+        earliest. Catches parser hallucinations that invent neighboring
+        dates with slightly different titles or inconsistent kid
+        attribution."""
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
-            'family', 'jack', 'lucie',  # kid names + family — already match by kid
+            'family', 'jack', 'lucie',  # already matched via effective_kid
         }
         events_sorted = sorted(events, key=lambda e: (e.get('date') or ''))
-        kept = []  # list of (kid_lower, word_set, date_iso, title)
+        kept = []  # list of (effective_kid, word_set, date_iso, title)
         deduped = []
         for ev in events_sorted:
-            kid = ((ev.get('child') or '') or 'family').lower()
+            kid = self._v2_effective_kid(ev)
             words = set(self._v2_normalize_text(ev.get('title')).split()) - STOP
             date_iso = (ev.get('date') or '')[:10]
             if not words or not date_iso:
