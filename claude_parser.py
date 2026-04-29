@@ -12,6 +12,16 @@ from typing import List, Dict, Any
 import anthropic
 
 
+# === Hallucination guard (alpha) ===========================================
+# Users in this set get a per-event verification pass after extraction:
+# each extracted event's date is checked against its source email body via
+# a cheap Haiku call. Events not grounded in the source are dropped before
+# they reach pending_events / the digest.
+EXPERIMENTAL_VERIFIER_EMAILS = {'alixgrosbard@gmail.com'}
+VERIFIER_MODEL = 'claude-haiku-4-5-20251001'
+# ============================================================================
+
+
 class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
@@ -1188,6 +1198,96 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                 item[child_field] = 'Family'
 
         return items
+
+    # === Hallucination guard ================================================
+
+    def verify_extractions(self, parsed_data: Dict[str, Any], emails: List[Dict]) -> Dict[str, Any]:
+        """Filter parsed events / action items / schedule changes / items to
+        bring by verifying each is grounded in its source email body.
+        Drops items whose dates can't be verified. Fails open on errors —
+        an extraction we can't verify is kept rather than dropped.
+
+        Caller is responsible for the email-allowlist gate; this method
+        verifies whatever it's handed.
+        """
+        if not emails:
+            return parsed_data
+        email_by_id = {e.get('id'): e for e in emails if e.get('id')}
+
+        def filter_list(items: list, date_field: str, label_field: str) -> list:
+            kept = []
+            for item in items or []:
+                gmail_id = item.get('gmail_id', '')
+                source = email_by_id.get(gmail_id)
+                if not source:
+                    kept.append(item)
+                    continue
+                title = (item.get(label_field) or item.get('title') or '').strip()
+                date_str = (item.get(date_field) or '').strip()
+                if not title or not date_str:
+                    kept.append(item)
+                    continue
+                if self._verify_grounding(title, date_str, source):
+                    kept.append(item)
+                else:
+                    print(f"[verifier] dropping ungrounded {label_field}: {title!r} on {date_str}")
+            return kept
+
+        out = dict(parsed_data)
+        out['events'] = filter_list(parsed_data.get('events', []), 'date', 'title')
+        out['schedule_changes'] = filter_list(parsed_data.get('schedule_changes', []), 'date', 'change')
+        out['action_items'] = filter_list(parsed_data.get('action_items', []), 'deadline', 'task')
+        out['items_to_bring'] = filter_list(parsed_data.get('items_to_bring', []), 'date_needed', 'item')
+        return out
+
+    def _verify_grounding(self, title: str, date_str: str, source_email: Dict) -> bool:
+        """Single-event verification via Haiku. Returns True if grounded
+        (or if uncertain — fail-open on UNSURE/errors)."""
+        body = source_email.get('body') or source_email.get('snippet') or ''
+        body = self._compact_body(body)[:6000]
+        sent = source_email.get('date', '')
+
+        prompt = f"""You are verifying that an extracted item is grounded in its source email.
+
+EMAIL SENT: {sent}
+
+EMAIL BODY (truncated):
+---
+{body}
+---
+
+EXTRACTED ITEM:
+Title/Task: {title}
+Date: {date_str}
+
+Question: Does the email body actually state that "{title}" happens on the date {date_str}?
+
+Consider:
+- Direct date references (e.g. "April 29", "4/29", "Wed Apr 29")
+- Day-of-week references that resolve to that date based on when the email was sent
+- Multi-date listings (e.g. "practice Mon, Wed, Fri" — true if the date matches one of those)
+- The item could be reasonably extracted from the source as-stated
+
+Answer with EXACTLY one word — YES, NO, or UNSURE.
+- YES: the email clearly states this on this date
+- NO: the email does NOT state this on this date (the extraction was hallucinated)
+- UNSURE: the email is genuinely ambiguous
+
+Answer:"""
+        try:
+            resp = self.client.messages.create(
+                model=VERIFIER_MODEL,
+                max_tokens=8,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            answer = resp.content[0].text.strip().upper().split()[0] if resp.content else ''
+            if answer.startswith('NO'):
+                return False
+            # YES or UNSURE or anything weird → keep
+            return True
+        except Exception as e:
+            print(f"[verifier] error verifying {title!r} on {date_str}: {e}")
+            return True  # fail-open
 
 
 def test_parser():

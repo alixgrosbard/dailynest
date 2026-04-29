@@ -1428,6 +1428,13 @@ class DigestSender:
             ba['deadline'] = b.get('date_needed') or ''
             actions.append(ba)
 
+        # Cross-table fuzzy dedup: drop items_to_bring whose text overlaps
+        # heavily with an existing action_item for the same kid. Catches
+        # parser over-extraction like:
+        #   action_items: "Send Lucie to school with a dollar or two..."
+        #   items_to_bring: "A dollar or two for bracelet purchase"
+        actions = self._v2_dedup_actions(actions)
+
         def action_sort_key(a):
             d = a.get('deadline') or ''
             return (1, '') if not d else (0, d[:10])
@@ -1471,9 +1478,110 @@ class DigestSender:
             else:
                 coming_up_events.append(ev)
 
+        # Fuzzy dedup across the merged event pool: same kid + same
+        # normalized title within 3 days → keep the earliest. Catches
+        # parser hallucinations that invent neighboring dates (e.g.
+        # baseball Apr 28 + phantom Apr 29; talent show Apr 29 + phantom
+        # K-1st Apr 30).
+        merged = self._v2_dedup_events(this_week_events + coming_up_events)
+        this_week_events = [
+            e for e in merged
+            if today_str <= (e.get('date') or '')[:10] <= end_of_week
+        ]
+        coming_up_events = [
+            e for e in merged
+            if (e.get('date') or '')[:10] > end_of_week
+        ]
+
         this_week_events.sort(key=lambda e: (e.get('date') or ''))
         coming_up_events.sort(key=lambda e: (e.get('date') or ''))
         return actions, this_week_events, coming_up_events
+
+    @staticmethod
+    def _v2_normalize_text(text: str) -> str:
+        """Lowercase, strip 'bring:' prefixes, collapse to alpha-numeric words."""
+        import re
+        t = (text or '').lower()
+        t = re.sub(r'^\s*bring:\s*', '', t)
+        t = re.sub(r'[^a-z0-9 ]', ' ', t)
+        t = re.sub(r'\s+', ' ', t).strip()
+        return t
+
+    def _v2_dedup_actions(self, actions: list) -> list:
+        """Drop later actions whose word-set overlaps ≥60% with an earlier
+        action for the same kid. Order-preserving: action_items come first,
+        items_to_bring second, so action_items always 'win'."""
+        STOP = {
+            'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+            'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+        }
+        seen = []  # (kid_lower, word_set)
+        deduped = []
+        for a in actions:
+            kid = ((a.get('child') or '') or 'family').lower()
+            words = set(self._v2_normalize_text(a.get('task')).split()) - STOP
+            if not words:
+                deduped.append(a)
+                continue
+            is_dup = False
+            for prev_kid, prev_words in seen:
+                if prev_kid != kid:
+                    continue
+                shorter = min(len(words), len(prev_words))
+                if shorter < 2:
+                    continue
+                overlap = len(words & prev_words)
+                if overlap >= max(2, int(shorter * 0.6)):
+                    is_dup = True
+                    break
+            if not is_dup:
+                deduped.append(a)
+                seen.append((kid, words))
+        return deduped
+
+    def _v2_dedup_events(self, events: list) -> list:
+        """Same kid + fuzzy-similar title within 3 days → keep earliest.
+        Catches parser hallucinations that invent neighboring dates with
+        slightly different titles (e.g. "Ethical Culture Talent Show" vs
+        "ECFS Talent Show" on consecutive days)."""
+        STOP = {
+            'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+            'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+            'family', 'jack', 'lucie',  # kid names + family — already match by kid
+        }
+        events_sorted = sorted(events, key=lambda e: (e.get('date') or ''))
+        kept = []  # list of (kid_lower, word_set, date_iso, title)
+        deduped = []
+        for ev in events_sorted:
+            kid = ((ev.get('child') or '') or 'family').lower()
+            words = set(self._v2_normalize_text(ev.get('title')).split()) - STOP
+            date_iso = (ev.get('date') or '')[:10]
+            if not words or not date_iso:
+                deduped.append(ev)
+                continue
+            is_dup = False
+            for kk, kw, kd, kt in kept:
+                if kk != kid:
+                    continue
+                shorter = min(len(words), len(kw))
+                if shorter < 2:
+                    continue
+                overlap = len(words & kw)
+                if overlap < max(2, int(shorter * 0.5)):
+                    continue
+                try:
+                    d1 = datetime.strptime(date_iso, '%Y-%m-%d').date()
+                    d2 = datetime.strptime(kd, '%Y-%m-%d').date()
+                    if abs((d1 - d2).days) <= 3:
+                        is_dup = True
+                        print(f"[v2 dedup] dropping {ev.get('title')!r} on {date_iso} (duplicate of {kt!r} on {kd})")
+                        break
+                except Exception:
+                    continue
+            if not is_dup:
+                deduped.append(ev)
+                kept.append((kid, words, date_iso, ev.get('title') or ''))
+        return deduped
 
     def _v2_verdict(self, parsed_data: Dict, actions: list, this_week: list, coming_up: list):
         today = datetime.now()

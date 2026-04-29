@@ -126,6 +126,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             )
             parsed_data = parser.parse_emails(emails)
 
+            # Hallucination guard (alpha): verify each extracted item
+            # is grounded in its source email body. Flag-gated by email
+            # so other customers' digests are unaffected.
+            try:
+                from claude_parser import EXPERIMENTAL_VERIFIER_EMAILS
+                user_email_lower = (user.get('email') or '').strip().lower()
+                if user_email_lower in EXPERIMENTAL_VERIFIER_EMAILS:
+                    parsed_data = parser.verify_extractions(parsed_data, emails)
+            except Exception as e:
+                print(f"[Digest] Verifier pass error (continuing without): {e}")
+
             # Auto-discovery, three paths:
             #   1. PARSER-PROMOTED: any child name the parser already assigned
             #      to an event/action/item that's NOT in the registered list.
