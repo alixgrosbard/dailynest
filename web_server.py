@@ -468,6 +468,30 @@ def index():
     return render_template('landing.html')
 
 
+@app.route('/picture-day')
+def landing_picture_day():
+    """Alt landing variant — 'Never forget picture day again' headline.
+    Shares the same body, sections, pricing, footer; only the hero copy
+    + meta tags differ. Useful for paid-ad campaigns and A/B testing."""
+    if 'user_id' in session:
+        # Logged-in users go straight to dashboard — landing variants
+        # are for unauth visitors.
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    # Capture referral parameter (same as the main landing)
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    return render_template('landing.html', hero_variant='picture-day')
+
+
 WAITLIST_CORS_ORIGINS = ['https://join.dailynest.io', 'http://localhost:9999']
 
 def _waitlist_cors_headers():

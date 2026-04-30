@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}DailyNest — Every kid email. One daily briefing.{% endblock %}
+{% block title %}{% if hero_variant == 'picture-day' %}Never forget picture day again — DailyNest{% else %}DailyNest — Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing. Start your 14-day free trial.{% endblock %}
+{% block meta_description %}{% if hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
-{% block canonical_url %}https://dailynest.io{% endblock %}
+{% block canonical_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% endif %}{% endblock %}
 
-{% block og_title %}DailyNest — Every kid email. One daily briefing.{% endblock %}
-{% block og_description %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endblock %}
-{% block og_url %}https://dailynest.io{% endblock %}
+{% block og_title %}{% if hero_variant == 'picture-day' %}Never forget picture day again — DailyNest{% else %}DailyNest — Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block og_description %}{% if hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment — so the things you'd never forgive yourself for don't slip through.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
+{% block og_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% endif %}{% endblock %}
 
-{% block twitter_title %}DailyNest — Every kid email. One daily briefing.{% endblock %}
-{% block twitter_description %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endblock %}
+{% block twitter_title %}{% if hero_variant == 'picture-day' %}Never forget picture day again — DailyNest{% else %}DailyNest — Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block twitter_description %}{% if hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
 
 {% block container_class %}landing-container{% endblock %}
 
@@ -259,11 +259,16 @@
 <!-- Hero -->
 <section class="hp-hero">
     <div>
+        {% if hero_variant == 'picture-day' %}
+        <h1>Never forget <em>picture day</em> again.</h1>
+        <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment — so the things you'd never forgive yourself for don't slip through.</p>
+        {% else %}
         <h1>
             Every kid email.<br>
             <em>One daily briefing.</em>
         </h1>
         <p class="lede">School, sports, doctors, dance, daycare. DailyNest reads them all and sends you one daily briefing.</p>
+        {% endif %}
         <a href="{{ url_for('auth_login') }}" class="hp-cta-btn">Start your 14-day free trial</a>
         <div class="hp-trust">
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
