@@ -5046,7 +5046,10 @@ def kid_timeline(name):
                 label = ym_dt.strftime('%B %Y')
             except Exception:
                 label = ym
-        timeline_groups.append({'label': label, 'items': items})
+        # Use 'rows' (not 'items') as the inner key — Jinja2 resolves
+        # `group.items` to the dict.items() method, not the dict key.
+        # Renaming to 'rows' avoids the collision.
+        timeline_groups.append({'label': label, 'rows': items})
 
     stats = {
         'this_year': this_year,

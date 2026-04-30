@@ -362,7 +362,7 @@
             {% for group in timeline_groups %}
             <div class="kt-month-group">
                 <div class="kt-month-label">{{ group.label }}</div>
-                {% for item in group.items %}
+                {% for item in group.rows %}
                 <div class="kt-row">
                     <div class="kt-row-date">
                         {% if item.item_date %}
