@@ -7,7 +7,11 @@ services:
     # the .git directory. Render clones shallow by default, so we
     # unshallow first.
     buildCommand: (git fetch --unshallow 2>/dev/null || git fetch --depth=100 2>/dev/null || true; git log --oneline -25 > .deploy_history.txt 2>&1 || echo "git log unavailable" > .deploy_history.txt) && pip install -r requirements.txt
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240
+    # Timeout 600s (10 min) — covers first-time digests on big inboxes
+    # (5,000+ unread school emails) where the parser walks many batches.
+    # Steady-state digests finish in <60s; this is headroom for cold
+    # starts and power users.
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600
     disk:
       name: dailynest-data
       mountPath: /var/data

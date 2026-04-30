@@ -519,6 +519,32 @@ class Database:
                 )
             """)
 
+            # Stripe webhook idempotency. Stripe retries on timeout, so the
+            # same event_id can arrive multiple times. Recording each
+            # processed event lets handle_webhook short-circuit duplicates.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS processed_stripe_events (
+                    event_id TEXT PRIMARY KEY,
+                    event_type TEXT,
+                    processed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Pending events fuzzy-dedup index. The (user_id, date,
+            # normalized_title) tuple is what add_pending_event already
+            # checks before inserting; making it a UNIQUE INDEX turns the
+            # check-then-insert into an atomic "INSERT OR IGNORE" so two
+            # concurrent digests can't both insert the same row.
+            try:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
+                    "ON pending_events(user_id, "
+                    "  substr(coalesce(start_time, ''), 1, 10), "
+                    "  lower(replace(replace(replace(title, '''', ''), '\"', ''), '  ', ' ')))"
+                )
+            except Exception as e:
+                print(f"[DB Migration] pending_events dedup index warning: {e}")
+
             # Migration: add source column on pre-existing waitlist tables
             try:
                 cursor.execute("SELECT source FROM waitlist LIMIT 1")
@@ -743,6 +769,33 @@ class Database:
             cursor.execute("SELECT * FROM user_tokens WHERE user_id = ?", (user_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # ============ STRIPE WEBHOOK IDEMPOTENCY ============
+
+    def is_stripe_event_processed(self, event_id: str) -> bool:
+        """True if we've already processed this Stripe event_id."""
+        if not event_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM processed_stripe_events WHERE event_id = ?",
+                (event_id,)
+            )
+            return cursor.fetchone() is not None
+
+    def mark_stripe_event_processed(self, event_id: str, event_type: str = None):
+        """Record that we processed this Stripe event_id so retries can
+        be detected and skipped."""
+        if not event_id:
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO processed_stripe_events "
+                "(event_id, event_type) VALUES (?, ?)",
+                (event_id, event_type or '')
+            )
 
     def delete_user_tokens(self, user_id: str):
         """Delete OAuth tokens for a user."""
@@ -1223,8 +1276,14 @@ class Database:
 
         with self._connection() as conn:
             cursor = conn.cursor()
+            # INSERT OR IGNORE: the unique index on
+            # (user_id, date, normalized_title) prevents racy duplicate
+            # inserts from two concurrent digest runs. The pre-INSERT
+            # SELECT above is still a useful fast-path (it returns the
+            # existing event_id so callers get a stable identifier),
+            # but the index is the actual correctness guarantee.
             cursor.execute(
-                """INSERT INTO pending_events
+                """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject, source_sender)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",

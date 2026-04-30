@@ -251,6 +251,29 @@ def _start_scheduler():
         )
         print("[Scheduler] Abandoned-billing follow-up processor started (every 1 hour)")
 
+        # Stale digest sweep: when Render rolls a restart mid-digest, the
+        # APScheduler in-flight job dies and digest_jobs.status stays
+        # 'running' forever. Customer never gets their digest, no error
+        # surfaces. Existing expire_stale_digest_jobs() is only called
+        # lazily by other digest_jobs ops; running it on a 5-min timer
+        # ensures Alix sees abandoned jobs even on quiet days. The
+        # method itself sends an admin email alert per stale job.
+        def _sweep_stale_digests():
+            try:
+                from database import Database
+                Database().expire_stale_digest_jobs(max_age_minutes=10)
+            except Exception as e:
+                print(f"[StaleSweep] Error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_sweep_stale_digests,
+            trigger=IntervalTrigger(minutes=5),
+            id='stale_digest_sweep',
+            name='Stale digest job sweep',
+            replace_existing=True
+        )
+        print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
+
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
@@ -4179,6 +4202,64 @@ def admin_add_child(email):
         'allergies': allergies,
         'activities': activities,
     }
+
+
+@app.route('/admin/learned-senders/<email>')
+def admin_list_learned_senders(email):
+    """List learned sender→school mappings for a user. Useful when a
+    parent reports a sender being mis-attributed to the wrong school
+    (cache poisoning) — Alix can see what was learned and reset it."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    with db._connection() as conn:
+        import sqlite3
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, domain, classification, confidence, first_seen, last_seen "
+            "FROM learned_senders WHERE user_id = ? "
+            "ORDER BY last_seen DESC",
+            (user['id'],)
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    return {'count': len(rows), 'user_id': user['id'], 'learned_senders': rows}
+
+
+@app.route('/admin/learned-senders/<email>/reset', methods=['POST', 'GET'])
+def admin_reset_learned_sender(email):
+    """Delete a learned sender→school mapping. Pass `?domain=foo.com` to
+    target one row; pass `?all=1` to clear every learned mapping for
+    this user. Use after a customer reports cache poisoning."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    domain = (request.args.get('domain') or '').strip().lower()
+    clear_all = request.args.get('all') == '1'
+    if not domain and not clear_all:
+        return {'error': 'pass ?domain=<domain> or ?all=1'}, 400
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if clear_all:
+            cur.execute("DELETE FROM learned_senders WHERE user_id = ?", (user['id'],))
+            print(f"[admin] Cleared ALL learned_senders for user={user['id']} ({email}); deleted={cur.rowcount}")
+        else:
+            cur.execute(
+                "DELETE FROM learned_senders WHERE user_id = ? AND domain = ?",
+                (user['id'], domain)
+            )
+            print(f"[admin] Cleared learned_senders for user={user['id']} domain={domain}; deleted={cur.rowcount}")
+    return {'status': 'cleared', 'deleted': cur.rowcount, 'domain': domain or 'ALL'}
 
 
 @app.route('/admin/pending-events/<email>')

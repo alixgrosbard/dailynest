@@ -414,6 +414,21 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []
 
+        # Account-deletion guard: a parse + extraction can take 60+ seconds.
+        # If the customer hit "delete account" mid-flight, their user row
+        # is gone but the digest is about to fire to the now-orphaned email.
+        # Re-check the user exists right before send and bail if not.
+        latest_user = db.get_user(user_id)
+        if not latest_user:
+            print(f"[Digest] User {user_id} no longer exists; aborting send (account deletion race)")
+            if job_id:
+                try:
+                    db.complete_digest_job(job_id, status='cancelled',
+                                           error='user deleted during digest')
+                except Exception:
+                    pass
+            return parsed_data
+
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))

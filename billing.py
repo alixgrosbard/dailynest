@@ -88,13 +88,32 @@ def get_subscription_status(user_id: str) -> dict:
     if not stripe_subscription_id:
         if trial_ends_at:
             try:
+                # Parse stored value (naive ISO; treat as UTC)
                 trial_end = datetime.fromisoformat(trial_ends_at) if isinstance(trial_ends_at, str) else trial_ends_at
                 if datetime.now() < trial_end:
+                    # Compute days left from a timestamp comparison, then
+                    # format the trial_end date in the USER'S timezone so a
+                    # late-night Pacific signup doesn't see "April 15" while
+                    # the charge actually hits on April 14 Pacific (when
+                    # April 15 UTC begins). Falls back to UTC formatting if
+                    # the user's timezone is missing or invalid.
                     days_left = (trial_end - datetime.now()).days
+                    trial_end_display = trial_end.strftime('%B %d, %Y')
+                    user_tz_name = (user.get('timezone') or '').strip()
+                    if user_tz_name:
+                        try:
+                            import pytz
+                            user_tz = pytz.timezone(user_tz_name)
+                            # trial_end is naive UTC — make it aware, then localize
+                            utc_aware = pytz.utc.localize(trial_end) if trial_end.tzinfo is None else trial_end
+                            local_end = utc_aware.astimezone(user_tz)
+                            trial_end_display = local_end.strftime('%B %d, %Y')
+                        except Exception:
+                            pass
                     return {
                         'status': 'trialing',
                         'plan': 'DailyNest (Trial)',
-                        'trial_end': trial_end.strftime('%B %d, %Y'),
+                        'trial_end': trial_end_display,
                         'days_left': max(days_left, 0),
                         'customer_id': stripe_customer_id,
                     }
@@ -146,9 +165,19 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
         return {'error': 'Invalid signature'}, 400
 
     event_type = event['type']
+    event_id = event.get('id', '')
     data = event['data']['object']
 
-    print(f"[Billing] Received event: {event_type}")
+    # Idempotency: Stripe retries delivery on timeout, so the same event
+    # can arrive multiple times. Skip if we've already processed this
+    # event_id. The DB call is also the de-facto retry receipt.
+    from database import Database as _Database
+    _db = _Database()
+    if event_id and _db.is_stripe_event_processed(event_id):
+        print(f"[Billing] Skipping already-processed event {event_id} ({event_type})")
+        return {'status': 'duplicate'}, 200
+
+    print(f"[Billing] Received event: {event_type} (id={event_id})")
 
     if event_type == 'checkout.session.completed':
         _on_checkout_completed(data)
@@ -158,6 +187,14 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
         _on_subscription_updated(data)
     elif event_type == 'customer.subscription.deleted':
         _on_subscription_cancelled(data)
+
+    # Record the event after processing so a crash mid-handler retries
+    # cleanly on the next delivery.
+    if event_id:
+        try:
+            _db.mark_stripe_event_processed(event_id, event_type)
+        except Exception as e:
+            print(f"[Billing] Could not record event {event_id}: {e}")
 
     return {'status': 'ok'}, 200
 
