@@ -124,6 +124,17 @@
     .hp-how-col h3 { font-family: var(--hp-serif); font-size: 22px; font-weight: 700; color: var(--hp-ink); margin: 0 0 10px 0; letter-spacing: -0.3px; }
     .hp-how-col p { font-size: 15px; line-height: 1.6; color: var(--hp-text-dim); margin: 0; font-weight: 500; }
 
+    /* Testimonials — pull-quote style per BRAND.md (3px coral rule + Fraunces italic) */
+    .hp-testimonials { padding: 96px 56px; background: var(--hp-cream); border-top: 1px solid var(--hp-border-warm); }
+    .hp-testimonials-inner { max-width: 1080px; margin: 0 auto; }
+    .hp-testimonials-head { text-align: center; margin-bottom: 56px; }
+    .hp-testimonials-head h2 { font-family: var(--hp-serif); font-size: 42px; color: var(--hp-ink); margin: 0; letter-spacing: -0.8px; font-weight: 700; }
+    .hp-testimonials-head h2 em { font-style: italic; font-weight: 400; color: var(--hp-blue); }
+    .hp-quotes { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; }
+    .hp-quote { margin: 0; padding: 4px 0 4px 24px; border-left: 3px solid var(--hp-coral); }
+    .hp-quote p { font-family: var(--hp-serif); font-style: italic; font-size: 22px; line-height: 1.5; color: var(--hp-ink); font-weight: 400; margin: 0 0 16px 0; letter-spacing: -0.2px; }
+    .hp-quote footer { font-family: var(--hp-sans); font-size: 14px; color: var(--hp-text-mute); font-weight: 600; font-style: normal; }
+
     /* FAQ */
     .hp-faq { padding: 96px 56px; background: #fff; border-top: 1px solid var(--hp-border-warm); }
     .hp-faq-inner { max-width: 760px; margin: 0 auto; }
@@ -198,7 +209,10 @@
         .hp-hero { grid-template-columns: 1fr; padding: 48px 24px 64px; gap: 48px; }
         .hp-hero h1 { font-size: 44px; letter-spacing: -1.2px; }
         .hp-nav { padding: 16px 24px; }
-        .hp-how, .hp-faq, .hp-pre, .hp-bottom-blue { padding: 72px 24px; }
+        .hp-how, .hp-faq, .hp-pre, .hp-bottom-blue, .hp-testimonials { padding: 72px 24px; }
+        .hp-testimonials-head h2 { font-size: 32px; letter-spacing: -0.6px; }
+        .hp-quotes { grid-template-columns: 1fr; gap: 36px; }
+        .hp-quote p { font-size: 19px; }
         .hp-how-grid { grid-template-columns: 1fr; }
         .hp-how-col + .hp-how-col { border-left: none; border-top: 1px solid var(--hp-border-warm); }
         .hp-how-head h2, .hp-pre-head h2 { font-size: 32px; letter-spacing: -0.6px; }
@@ -405,6 +419,37 @@
                 <h3>Read with coffee</h3>
                 <p>One email every morning at the time you choose. Events, to-dos, calendar buttons. Done.</p>
             </div>
+        </div>
+    </div>
+</section>
+
+<!-- Testimonials -->
+<section id="testimonials" class="hp-testimonials">
+    <div class="hp-testimonials-inner">
+        <div class="hp-testimonials-head">
+            <div class="hp-section-cta-label">What parents say</div>
+            <h2>Real parents. <em>Real mornings.</em></h2>
+        </div>
+        <div class="hp-quotes">
+            {% if hero_variant == 'picture-day' %}
+            <blockquote class="hp-quote">
+                <p>&ldquo;I didn&rsquo;t realize it was picture day until I read DailyNest with my coffee. By the time the bus came, my daughter was dressed and ready.&rdquo;</p>
+                <footer>Laura, mom of 3</footer>
+            </blockquote>
+            <blockquote class="hp-quote">
+                <p>&ldquo;I used to attempt to keep track of everything in my head for my three kids, but inevitably would always forget something. Now, I have coffee and read one email.&rdquo;</p>
+                <footer>Becky, mom of 3 &middot; Greenwich, CT</footer>
+            </blockquote>
+            {% else %}
+            <blockquote class="hp-quote">
+                <p>&ldquo;I used to attempt to keep track of everything in my head for my three kids, but inevitably would always forget something. Now, I have coffee and read one email.&rdquo;</p>
+                <footer>Becky, mom of 3 &middot; Greenwich, CT</footer>
+            </blockquote>
+            <blockquote class="hp-quote">
+                <p>&ldquo;I didn&rsquo;t realize it was picture day until I read DailyNest with my coffee. By the time the bus came, my daughter was dressed and ready.&rdquo;</p>
+                <footer>Laura, mom of 3</footer>
+            </blockquote>
+            {% endif %}
         </div>
     </div>
 </section>
