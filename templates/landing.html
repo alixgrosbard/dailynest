@@ -527,7 +527,7 @@
             <li>Unlimited recipients</li>
             <li>Read-only Gmail access</li>
         </ul>
-        <a href="{{ url_for('auth_login') }}" class="hp-card-cta">Start your 14-day free trial</a>
+        <a href="{{ url_for('auth_login') }}" id="hp-card-cta" class="hp-card-cta">Start your 14-day free trial</a>
         <div class="hp-card-microcopy">Credit card required to start trial. Cancel anytime.</div>
     </div>
 </section>
@@ -574,6 +574,12 @@
     var priceAmount = document.getElementById('hp-price-amount');
     var priceCadence = document.getElementById('hp-price-cadence');
     var priceSavings = document.getElementById('hp-price-savings');
+    var cardCta = document.getElementById('hp-card-cta');
+    // Capture the base /auth/login URL once so we can append/remove the
+    // ?plan=monthly param cleanly when the toggle flips. Server-side,
+    // /auth/login reads ?plan and stashes it in session so the eventual
+    // Stripe Checkout uses STRIPE_PRICE_ID_MONTHLY.
+    var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
 
     function setAnnual() {
         btnAnnual.classList.add('active');
@@ -583,6 +589,7 @@
         priceAmount.textContent = '$20';
         priceCadence.textContent = '$240/year, billed annually';
         priceSavings.classList.remove('hidden');
+        if (cardCta) cardCta.setAttribute('href', cardCtaBase);
     }
     function setMonthly() {
         btnMonthly.classList.add('active');
@@ -592,6 +599,10 @@
         priceAmount.textContent = '$24';
         priceCadence.textContent = 'Billed monthly';
         priceSavings.classList.add('hidden');
+        if (cardCta) {
+            var sep = cardCtaBase.indexOf('?') === -1 ? '?' : '&';
+            cardCta.setAttribute('href', cardCtaBase + sep + 'plan=monthly');
+        }
     }
     if (btnAnnual && btnMonthly) {
         btnAnnual.addEventListener('click', setAnnual);

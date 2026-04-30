@@ -14,21 +14,38 @@ from database import Database
 
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
-STRIPE_PRICE_ID = os.environ.get('STRIPE_PRICE_ID', '')
+STRIPE_PRICE_ID = os.environ.get('STRIPE_PRICE_ID', '')                  # annual default
+STRIPE_PRICE_ID_MONTHLY = os.environ.get('STRIPE_PRICE_ID_MONTHLY', '')  # monthly opt-in
 STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
 
 stripe.api_key = STRIPE_SECRET_KEY
 
 
-def create_checkout_session(user_id: str, user_email: str, base_url: str) -> str:
+def _resolve_price_id(plan: str = None) -> str:
+    """Pick the Stripe Price ID based on the plan choice.
+
+    plan='monthly' → STRIPE_PRICE_ID_MONTHLY (if set).
+    Anything else (None, 'annual', empty, missing env var) → STRIPE_PRICE_ID.
+    Falls back to the annual price when monthly is requested but not configured,
+    so a misconfigured env var doesn't 500 the checkout flow.
+    """
+    if (plan or '').strip().lower() == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
+        return STRIPE_PRICE_ID_MONTHLY
+    return STRIPE_PRICE_ID
+
+
+def create_checkout_session(user_id: str, user_email: str, base_url: str,
+                            plan: str = None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
+    `plan` accepts 'annual' (default) or 'monthly' to pick the price ID.
     Returns the checkout URL to redirect the user to.
     """
+    price_id = _resolve_price_id(plan)
     session = stripe.checkout.Session.create(
         mode='subscription',
         line_items=[{
-            'price': STRIPE_PRICE_ID,
+            'price': price_id,
             'quantity': 1,
         }],
         subscription_data={

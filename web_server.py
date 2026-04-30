@@ -608,7 +608,20 @@ def join_waitlist():
 
 @app.route('/auth/login')
 def auth_login():
-    """Show the login interstitial page."""
+    """Show the login interstitial page.
+
+    Captures an optional ?plan=monthly query param into the session so
+    the eventual Stripe Checkout uses the monthly price ID instead of
+    the default annual one. Anything else (annual, missing, garbage) is
+    ignored — the checkout helper falls back to the annual default.
+    """
+    plan_choice = (request.args.get('plan') or '').strip().lower()
+    if plan_choice == 'monthly':
+        session['signup_plan'] = 'monthly'
+    elif plan_choice in ('annual', 'yearly', 'year'):
+        # Explicit annual choice — clear any prior monthly stash so a
+        # user who toggled monthly then back to annual ends up on annual.
+        session.pop('signup_plan', None)
     return render_template('login.html')
 
 
@@ -903,7 +916,10 @@ def onboard_schedule():
         # /billing/success callback only after Stripe confirms payment.
         try:
             from billing import create_checkout_session
-            checkout_url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
+            checkout_url = create_checkout_session(
+                user_id, user.get('email', ''), request.host_url,
+                plan=session.get('signup_plan'),
+            )
             return redirect(checkout_url)
         except Exception as e:
             print(f"[Onboarding] Stripe checkout failed: {e}")
@@ -1685,13 +1701,18 @@ def settings_delete_account():
 @app.route('/billing/checkout', methods=['POST'])
 @onboarding_required
 def billing_checkout():
-    """Start a Stripe checkout session."""
+    """Start a Stripe checkout session.
+
+    Honors `plan` from POST form data (e.g. 'monthly' or 'annual') OR a
+    previously-stashed signup_plan in session. Falls back to annual.
+    """
     from billing import create_checkout_session
     user_id = session['user_id']
     db = Database()
     user = db.get_user(user_id)
+    plan_choice = (request.form.get('plan') or session.get('signup_plan') or '').strip().lower()
     try:
-        url = create_checkout_session(user_id, user.get('email', ''), request.host_url)
+        url = create_checkout_session(user_id, user.get('email', ''), request.host_url, plan=plan_choice)
         return redirect(url)
     except Exception as e:
         # Log full Stripe error to server logs (visible in Render dashboard)
