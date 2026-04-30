@@ -1075,6 +1075,21 @@ def dashboard():
     user = db.get_user(user_id)
     digests = db.get_user_digest_history(user_id, limit=5)
     recipients = db.get_user_recipients(user_id)
+    children = db.get_user_children(user_id)
+
+    # Build a possessive list of kid names for the hero headline:
+    # one kid → "Jack's week.", two → "Jack and Lucie's week.",
+    # three+ → "Jack, Lucie and Mia's week.". Falls back to the user's
+    # display name when no children are registered.
+    kid_names = [c.get('name', '').strip() for c in children if c.get('name', '').strip()]
+    if len(kid_names) == 0:
+        hero_possessive = (user.get('display_name') or user.get('email', '').split('@')[0])
+    elif len(kid_names) == 1:
+        hero_possessive = kid_names[0]
+    elif len(kid_names) == 2:
+        hero_possessive = f"{kid_names[0]} and {kid_names[1]}"
+    else:
+        hero_possessive = ", ".join(kid_names[:-1]) + f" and {kid_names[-1]}"
 
     # Build stats
     with db._connection() as conn:
@@ -1131,6 +1146,8 @@ def dashboard():
                           user=user,
                           digests=digests,
                           recipients=recipients,
+                          children=children,
+                          hero_possessive=hero_possessive,
                           stats=stats,
                           scan_senders=scan_senders,
                           digest_job=latest_digest_job,

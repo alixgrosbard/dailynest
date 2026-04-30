@@ -437,6 +437,9 @@ class DigestSender:
                     # next time it appears in the Coming Up section, even
                     # if the original source email is no longer in the scan
                     # window.
+                    memory_type = (event.get('memory_type') or 'durable').strip().lower()
+                    if memory_type not in ('durable', 'milestone', 'transactional'):
+                        memory_type = 'durable'
                     self.db.add_pending_event(
                         event_id=str(uuid.uuid4()),
                         title=title,
@@ -448,7 +451,8 @@ class DigestSender:
                         source_email_id=event.get('gmail_id') or '',
                         source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
                         source_sender=event.get('source_sender') or '',
-                        user_id=self.user_id
+                        user_id=self.user_id,
+                        memory_type=memory_type,
                     )
                     # Direct Google Calendar link — opens pre-filled event form
                     confirm_url = _gcal_url(
@@ -1250,50 +1254,21 @@ class DigestSender:
     # (calendar, source email, mark done) reuse the existing helpers.
 
     def _generate_subject_v2(self, parsed_data: Dict) -> str:
-        """Subject in 'DailyNest: <sentence>' format. Rule-based for v1."""
-        today = datetime.now()
-        today_str = today.strftime('%Y-%m-%d')
+        """Subject leads with the most specific upcoming item, never a count.
 
-        actions = parsed_data.get('action_items', []) or []
-        items_to_bring = parsed_data.get('items_to_bring', []) or []
-        events = parsed_data.get('events', []) or []
-        schedule_changes = parsed_data.get('schedule_changes', []) or []
-
-        actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
-        bring_today = [b for b in items_to_bring if (b.get('date_needed') or '')[:10] == today_str]
-        changes_today = [c for c in schedule_changes if (c.get('date') or '')[:10] == today_str]
-
-        if changes_today:
-            text = (changes_today[0].get('change') or '').strip()[:80]
-            return f"DailyNest: {text}"
-
-        today_count = len(actions_today) + len(bring_today)
-        if today_count == 1:
-            if actions_today:
-                task = (actions_today[0].get('task') or '').strip()
-            else:
-                task = f"Bring {(bring_today[0].get('item') or '').strip()}"
-            return f"DailyNest: {task[:80]} today."
-        if today_count > 1:
-            return f"DailyNest: {today_count} things to remember today."
-
-        upcoming = sorted(
-            [e for e in events if (e.get('date') or '')[:10] >= today_str],
-            key=lambda e: (e.get('date') or ''),
+        Reuses the bucket result the HTML generator already computed (cached
+        on self._v2_last_buckets) so we don't re-run the parser. Falls back
+        to recomputing if that cache isn't present (subject called before
+        HTML, or in a unit test).
+        """
+        cached = getattr(self, '_v2_last_buckets', None)
+        if cached and len(cached) == 4:
+            schedule_changes, actions, this_week, coming_up = cached
+        else:
+            schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
+        return self._v2_subject_for_combined(
+            schedule_changes, actions, this_week, coming_up,
         )
-        if upcoming:
-            next_ev = upcoming[0]
-            title = (next_ev.get('title') or 'event').strip()[:60]
-            iso = (next_ev.get('date') or '')[:10]
-            try:
-                ev_dt = datetime.strptime(iso, '%Y-%m-%d')
-                return f"DailyNest: {title} on {ev_dt.strftime('%b %-d')}."
-            except Exception:
-                return f"DailyNest: {title} is coming up."
-
-        if actions or items_to_bring or events or schedule_changes:
-            return "DailyNest: Quiet day."
-        return "DailyNest: All quiet."
 
     def _v2_kid_pill(self, kid_name: str) -> str:
         name = (kid_name or 'Family').strip()
@@ -1432,6 +1407,16 @@ class DigestSender:
         )
 
     def _v2_bucket_items(self, parsed_data: Dict):
+        """Bucket parsed_data into four lists for the combined format:
+          schedule_changes — today + future, rendered as a red-flag block
+          actions — action_items + items_to_bring, deduped, sorted by deadline
+          this_week_events — events today→end of week (excluding past)
+          coming_up_events — events after this week
+
+        Schedule changes are intentionally kept separate from events
+        (different visual treatment in the digest) so the renderer can
+        give them top placement and red-flag styling.
+        """
         today = datetime.now()
         today_str = today.strftime('%Y-%m-%d')
         end_of_week = (today + timedelta(days=(6 - today.weekday()))).strftime('%Y-%m-%d')
@@ -1461,13 +1446,22 @@ class DigestSender:
             return (1, '') if not d else (0, d[:10])
         actions.sort(key=action_sort_key)
 
-        all_events = list(parsed_data.get('events', []) or [])
+        # Schedule changes — today + future only. Kept separate from events
+        # because they get red-flag styling in the digest.
+        schedule_changes = []
         for sc in parsed_data.get('schedule_changes', []) or []:
-            if not (sc.get('change') or sc.get('title')):
+            change_text = (sc.get('change') or sc.get('title') or '').strip()
+            if not change_text:
                 continue
-            ev = dict(sc)
-            ev['title'] = sc.get('change') or sc.get('title')
-            all_events.append(ev)
+            sc_date = (sc.get('date') or '')[:10]
+            if sc_date and sc_date < today_str:
+                continue
+            row = dict(sc)
+            row['change'] = change_text
+            schedule_changes.append(row)
+        schedule_changes.sort(key=lambda s: (s.get('date') or ''))
+
+        all_events = list(parsed_data.get('events', []) or [])
 
         # Persisted historical events from pending_events. main.py loads these
         # into parsed_data['coming_up'] using the pending_events table schema:
@@ -1516,7 +1510,7 @@ class DigestSender:
 
         this_week_events.sort(key=lambda e: (e.get('date') or ''))
         coming_up_events.sort(key=lambda e: (e.get('date') or ''))
-        return actions, this_week_events, coming_up_events
+        return schedule_changes, actions, this_week_events, coming_up_events
 
     @staticmethod
     def _v2_normalize_text(text: str) -> str:
@@ -1624,62 +1618,321 @@ class DigestSender:
                 kept.append((kid, words, date_iso, ev.get('title') or ''))
         return deduped
 
-    def _v2_verdict(self, parsed_data: Dict, actions: list, this_week: list, coming_up: list):
-        today = datetime.now()
-        today_str = today.strftime('%Y-%m-%d')
-        actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+    def _v2_greeting(self) -> str:
+        """Time-of-day greeting for the headline. Uses the user's first name
+        when known. Falls back to 'there' if we don't have one."""
+        hour = datetime.now().hour
+        if hour < 12:
+            tod = 'morning'
+        elif hour < 17:
+            tod = 'afternoon'
+        else:
+            tod = 'evening'
+        first_name = ''
+        try:
+            user = self.db.get_user(self.user_id) if self.user_id else None
+            if user:
+                disp = (user.get('display_name') or '').strip()
+                if disp:
+                    first_name = disp.split()[0]
+                else:
+                    em = (user.get('email') or '').split('@')[0]
+                    if em:
+                        first_name = em.split('.')[0].capitalize()
+        except Exception:
+            pass
+        if first_name:
+            return f"Good {tod}, {_esc(first_name)}."
+        return f"Good {tod}."
 
+    def _v2_narrative_html(self, parsed_data: Dict, schedule_changes: list,
+                           actions: list, this_week: list, coming_up: list) -> str:
+        """Render the warm narrative paragraph (Fraunces, 2-3 sentences).
+
+        Prefers parsed_data['summary'] (already generated by claude_parser),
+        which is written in a warm conversational tone. Falls back to a
+        rule-based one-liner if summary is missing.
+        """
+        summary = (parsed_data.get('summary') or '').strip()
+        if summary and len(summary) >= 20:
+            text = summary
+        else:
+            today = datetime.now()
+            today_str = today.strftime('%Y-%m-%d')
+            actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+            events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+            if schedule_changes:
+                text = "Schedule change to flag at the top — please skim the alert below before the day gets going."
+            elif actions_today or events_today:
+                count = len(actions_today) + len(events_today)
+                text = f"{count} thing{'s' if count != 1 else ''} on your radar today, plus a quick look at the rest of the week."
+            elif this_week:
+                text = "Quiet today, but a few things to know about later this week."
+            elif coming_up:
+                text = "Nothing on the radar this week. Just a couple of dates further out."
+            else:
+                text = "Inbox is quiet today. Enjoy it."
+        return (
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+            f'font-size:17px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'
+            f'{_esc(text)}</p>'
+        )
+
+    def _v2_render_new_names_block(self, parsed_data: Dict) -> str:
+        """Heads-up block for new senders or first-time-mentioned people.
+
+        parsed_data['new_names'] is populated by main.py with a list of dicts:
+          [{'name': 'Coach Mike', 'kid': 'Jack', 'kind': 'sender'|'person'},
+           ...]
+        Rendered above the schedule-changes / events sections. Only shows
+        when there's at least one entry.
+        """
+        items = parsed_data.get('new_names') or []
+        if not items:
+            return ''
+        # Cap at 4 to avoid overwhelming the digest
+        items = items[:4]
+        parts = []
+        for it in items:
+            name = (it.get('name') or '').strip()
+            if not name:
+                continue
+            kid = (it.get('kid') or '').strip()
+            if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
+                parts.append(f'<strong style="color:#1a1a1f;">{_esc(name)}</strong> ({_esc(kid)})')
+            else:
+                parts.append(f'<strong style="color:#1a1a1f;">{_esc(name)}</strong>')
+        if not parts:
+            return ''
+        if len(parts) == 1:
+            joined = parts[0]
+        elif len(parts) == 2:
+            joined = parts[0] + ' and ' + parts[1]
+        else:
+            joined = ', '.join(parts[:-1]) + ' and ' + parts[-1]
+        copy = (
+            f"First time we've seen {joined} — "
+            f"<a href=\"{self.base_url}/settings\" style=\"color:#4A7AE5;text-decoration:none;\">flag if these aren't real</a>."
+        )
+        return (
+            f'<div style="background:#FDF8F3;border:1px solid #E4DCD0;border-radius:10px;'
+            f'padding:14px 16px;margin:24px 0 0 0;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#8a8a94;letter-spacing:2px;text-transform:uppercase;margin-bottom:6px;">New names</div>'
+            f'<div style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.55;color:#4a4a52;">'
+            f'{copy}</div></div>'
+        )
+
+    def _v2_render_schedule_changes_block(self, schedule_changes: list) -> str:
+        """Red-flag schedule-change block. Rendered at the top of the body
+        when there's at least one change. 3px coral left rule + bold copy."""
+        if not schedule_changes:
+            return ''
+        rows = []
+        for sc in schedule_changes:
+            change = (sc.get('change') or '').strip()
+            date_iso = (sc.get('date') or '')[:10]
+            date_label = self._v2_format_date(date_iso) if date_iso else ''
+            kid = sc.get('child') or 'Family'
+            new_time = (sc.get('new_time') or '').strip()
+            extra = f' &middot; new time: <strong>{_esc(new_time)}</strong>' if new_time else ''
+            date_html = (
+                f'<span style="color:#8a8a94;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;">'
+                f'{_esc(date_label)}{extra}</span>'
+            ) if date_label else ''
+            rows.append(
+                f'<div style="margin-bottom:10px;">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;line-height:1.45;'
+                f'color:#1a1a1f;font-weight:500;">{self._v2_kid_pill(kid)} &nbsp;{_esc(change)}</div>'
+                f'<div style="margin-top:4px;">{date_html}</div></div>'
+            )
+        rows_html = ''.join(rows)
+        return (
+            f'<div style="background:#FBE6E1;border-left:3px solid #E8726A;border-radius:6px;'
+            f'padding:16px 18px;margin:24px 0 0 0;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px;">Schedule change</div>'
+            f'{rows_html}</div>'
+        )
+
+    def _v2_render_memory_hook_footer(self, this_week: list, coming_up: list) -> str:
+        """Memory hook footer: per-kid CTA linking to their timeline page.
+
+        Counts 'durable' items per kid for today's digest. For now (Phase A),
+        durable means events (not actions/brings). Phase B's memory_type
+        field will let us be more precise. Items with kid='Family' are
+        excluded — Family-tagged items don't belong to any one kid timeline.
+        """
+        from collections import Counter
+        counts = Counter()
+        for ev in (this_week or []) + (coming_up or []):
+            kid = self._v2_effective_kid(ev)
+            if not kid or kid in ('family', 'unknown', 'both', ''):
+                continue
+            counts[kid] += 1
+        if not counts:
+            return ''
+        rows = []
+        for kid_lower, count in counts.most_common():
+            kid_display = kid_lower.capitalize()
+            slug = ''.join(c for c in kid_lower if c.isalnum() or c == '-')
+            href = f"{self.base_url}/k/{slug}"
+            label = f"{count} moment{'s' if count != 1 else ''}"
+            rows.append(
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
+                f'line-height:1.55;color:#4a4a52;margin-bottom:6px;">'
+                f'We added <strong style="color:#1a1a1f;">{label}</strong> to '
+                f'<strong style="color:#1a1a1f;">{_esc(kid_display)}</strong>\'s timeline today. &nbsp;'
+                f'<a href="{href}" style="color:#E8726A;text-decoration:none;font-weight:700;'
+                f'font-family:Nunito,sans-serif;font-size:13px;">View timeline &rarr;</a></div>'
+            )
+        rows_html = ''.join(rows)
+        return (
+            f'<div style="margin:36px 0 0 0;padding:20px 22px;background:#FDF8F3;'
+            f'border:1px solid #E4DCD0;border-radius:10px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#4A7AE5;letter-spacing:2px;text-transform:uppercase;margin-bottom:10px;">'
+            f'Memory kept</div>{rows_html}</div>'
+        )
+
+    def _v2_subject_for_combined(self, schedule_changes: list, actions: list,
+                                  this_week: list, coming_up: list) -> str:
+        """Subject line that leads with the most specific upcoming item,
+        not a count. Falls back through schedule changes → today's most
+        urgent action → next event → quiet day."""
+        today_str = datetime.now().strftime('%Y-%m-%d')
+
+        # 1. Schedule change today wins — highest signal.
+        sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
+        if sc_today:
+            text = (sc_today[0].get('change') or '').strip()
+            return f"DailyNest: {text[:90]}"
+
+        # 2. Today's most urgent action.
+        actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
         if actions_today:
-            if len(actions_today) == 1:
-                task = (actions_today[0].get('task') or '').strip()
-                kid = actions_today[0].get('child') or 'the family'
-                return ("Just one thing today.", f"{task} for {kid}.")
-            return (f"{len(actions_today)} things to remember today.", "")
-        if this_week:
-            if len(this_week) == 1:
-                ev = this_week[0]
-                title = (ev.get('title') or 'an event').strip()
-                kid = ev.get('child') or 'the family'
-                date_label = self._v2_format_date((ev.get('date') or '')[:10]).lower()
-                return ("Quiet today.", f"{title} for {kid} {date_label}.")
-            return ("A few things this week.", "")
-        if coming_up:
-            return ("Quiet week.", "Nothing on the radar until next week.")
-        return ("All quiet today.", "")
+            high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
+            pick = (high or actions_today)[0]
+            task = (pick.get('task') or '').strip()
+            kid = pick.get('child') or ''
+            if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
+                return f"DailyNest: {task[:80]} for {kid} today."
+            return f"DailyNest: {task[:80]} today."
+
+        # 3. Today's events.
+        events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+        if events_today:
+            ev = events_today[0]
+            title = (ev.get('title') or '').strip()
+            return f"DailyNest: {title[:90]} today."
+
+        # 4. Next upcoming event (this week then beyond).
+        upcoming = list(this_week) + list(coming_up)
+        upcoming.sort(key=lambda e: (e.get('date') or ''))
+        if upcoming:
+            ev = upcoming[0]
+            title = (ev.get('title') or '').strip()
+            iso = (ev.get('date') or '')[:10]
+            try:
+                ev_dt = datetime.strptime(iso, '%Y-%m-%d')
+                return f"DailyNest: {title[:80]} on {ev_dt.strftime('%b %-d')}."
+            except Exception:
+                return f"DailyNest: {title[:90]} is coming up."
+
+        # 5. Pending action with no deadline.
+        if actions:
+            task = (actions[0].get('task') or '').strip()
+            return f"DailyNest: {task[:90]}"
+
+        return "DailyNest: Quiet day."
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         today = datetime.now()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
 
-        actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
-        verdict_lead, verdict_followup = self._v2_verdict(parsed_data, actions, this_week, coming_up)
+        schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
-        action_rows = ''.join(self._v2_render_action_row(a) for a in actions)
-        this_week_rows = ''.join(self._v2_render_event_row(e) for e in this_week)
-        coming_up_rows = ''.join(self._v2_render_event_row(e) for e in coming_up)
+        # Stash the bucket on self so _generate_subject_v2 can reuse it
+        # without re-running the bucketing pipeline.
+        self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+
+        # Cap today's items at 15 (5-10 ideal). Coming-up has no hard cap
+        # because school newsletters legitimately list 10+ upcoming dates.
+        today_str = today.strftime('%Y-%m-%d')
+        today_actions = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+        today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+        rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_str]
+        rest_this_week = [e for e in this_week if (e.get('date') or '')[:10] != today_str]
+        today_combined = today_actions + today_events
+        if len(today_combined) > 15:
+            today_combined = today_combined[:15]
+            today_actions = [x for x in today_combined if 'task' in x]
+            today_events = [x for x in today_combined if x not in today_actions]
+
+        # Section: today
+        today_rows_html = ''.join(
+            self._v2_render_action_row(a) for a in today_actions
+        ) + ''.join(
+            self._v2_render_event_row(e) for e in today_events
+        )
+
+        # Section: rest of week (actions + events)
+        rest_actions_html = ''.join(self._v2_render_action_row(a) for a in rest_actions)
+        rest_events_html = ''.join(self._v2_render_event_row(e) for e in rest_this_week)
+        rest_html = rest_actions_html + rest_events_html
+
+        # Section: looking ahead (events beyond this week)
+        coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up)
 
         sections = []
-        if actions:
-            sections.append(self._v2_eyebrow('Action needed'))
-            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{action_rows}</table>')
-        if this_week:
-            sections.append(self._v2_eyebrow('This week'))
-            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{this_week_rows}</table>')
-        if coming_up:
-            sections.append(self._v2_eyebrow('Coming up'))
-            sections.append(f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">{coming_up_rows}</table>')
+        if today_combined:
+            sections.append(self._v2_eyebrow('Today'))
+            sections.append(
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
+            )
+        if rest_html:
+            sections.append(self._v2_eyebrow('Coming up this week'))
+            sections.append(
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
+            )
+        if coming_up_html:
+            sections.append(self._v2_eyebrow('Looking ahead'))
+            sections.append(
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
+            )
 
         sections_html = ''.join(sections) or (
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
         )
 
-        followup_html = (
-            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
-            f'font-size:16px;line-height:1.65;color:#4a4a52;margin:0 0 6px 0;">{verdict_followup}</p>'
-        ) if verdict_followup else ''
+        # Greeting + narrative
+        greeting = self._v2_greeting()
+        narrative_html = self._v2_narrative_html(
+            parsed_data, schedule_changes, actions, this_week, coming_up,
+        )
 
-        preheader = verdict_lead
+        # Above-the-fold conditional blocks
+        new_names_html = self._v2_render_new_names_block(parsed_data)
+        schedule_changes_html = self._v2_render_schedule_changes_block(schedule_changes)
+
+        # Memory hook footer (per-kid timeline links)
+        memory_hook_html = self._v2_render_memory_hook_footer(this_week, coming_up)
+
+        # Preheader: prefer the schedule change or first today-action;
+        # fall back to the narrative summary.
+        preheader = ''
+        if schedule_changes:
+            preheader = (schedule_changes[0].get('change') or '')[:120]
+        elif today_actions:
+            preheader = (today_actions[0].get('task') or '')[:120]
+        elif parsed_data.get('summary'):
+            preheader = (parsed_data.get('summary') or '')[:120]
+        else:
+            preheader = greeting
 
         return (
             '<!doctype html>\n<html lang="en"><head>\n'
@@ -1700,7 +1953,7 @@ class DigestSender:
             '  }\n'
             '</style></head>\n'
             '<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
-            f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{preheader}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
+            f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{_esc(preheader)}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
             '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
             '<tr><td class="dn-pad" style="padding:0 28px;">\n'
@@ -1712,10 +1965,13 @@ class DigestSender:
             '  </tr>\n'
             '</table>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
-            f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 18px 0;letter-spacing:-0.3px;">{verdict_lead}</h1>\n'
-            f'{followup_html}\n'
+            f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 14px 0;letter-spacing:-0.3px;">{greeting}</h1>\n'
+            f'{narrative_html}\n'
+            f'{new_names_html}\n'
+            f'{schedule_changes_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n'
             f'{sections_html}\n'
+            f'{memory_hook_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:40px 0 22px;">&nbsp;</div>\n'
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">\n'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">\n'

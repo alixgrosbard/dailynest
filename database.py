@@ -555,6 +555,86 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] waitlist.source warning: {e}")
 
+            # === Memory product wiring (Apr 2026) ============================
+            # The North Star reframe: DailyNest is a memory product, not a
+            # digest tool. Events live forever in a per-kid timeline; actions
+            # expire when complete. These three migrations capture that
+            # distinction in the data model.
+            #
+            # 1. memory_type column on items that flow into the timeline.
+            # 2. extracted_entities — people/places/activities/seasons. The
+            #    parser pulls these out of email bodies. They power "People
+            #    in your world" and the per-kid sidebar.
+            # 3. kid_profiles — auto-updating snapshot of each kid's current
+            #    school/teacher/grade/classroom. Latest signal wins.
+
+            # 1. memory_type on pending_events and child_history.
+            # Values: 'transactional' (expires), 'durable' (timeline),
+            # 'milestone' (durable + extra weight at year-end).
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN memory_type TEXT DEFAULT 'durable'")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE child_history ADD COLUMN memory_type TEXT DEFAULT 'durable'")
+            except sqlite3.OperationalError:
+                pass
+
+            # 2. extracted_entities: per-user, per-kid mentions of people,
+            # places, activities, and season periods. Auto-deduped by
+            # (user_id, child_name, entity_type, lowercased name). Mention
+            # count increments on every digest where the entity recurs.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS extracted_entities (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    child_name TEXT,
+                    entity_type TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    name_normalized TEXT NOT NULL,
+                    role_hint TEXT,
+                    source_email_id TEXT,
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    mention_count INTEGER DEFAULT 1,
+                    UNIQUE(user_id, child_name, entity_type, name_normalized)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entities_user_child "
+                "ON extracted_entities(user_id, child_name)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entities_user_type "
+                "ON extracted_entities(user_id, entity_type)"
+            )
+
+            # 3. kid_profiles: one row per (user_id, child_name). Stores the
+            # latest known school/teacher/grade/classroom + an activities
+            # JSON array. Updated_at on every parser pass that surfaces a
+            # signal. Latest signal wins; we keep last_source_email_id so
+            # a wrong value can be back-traced.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS kid_profiles (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    child_name TEXT NOT NULL,
+                    current_school TEXT,
+                    current_teacher TEXT,
+                    current_grade TEXT,
+                    current_classroom TEXT,
+                    current_activities TEXT,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_source_email_id TEXT,
+                    UNIQUE(user_id, child_name)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kid_profiles_user "
+                "ON kid_profiles(user_id)"
+            )
+            # === End memory product wiring ====================================
+
             # Chief of Staff: hourly briefing snapshots
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS briefing_snapshots (
@@ -680,6 +760,8 @@ class Database:
             'user_tokens',
             'learned_senders',
             'discovered_kids',
+            'extracted_entities',
+            'kid_profiles',
         ]
 
         with self._connection() as conn:
@@ -1220,7 +1302,8 @@ class Database:
                           end_time: str = None, description: str = None,
                           all_day: bool = False, child_name: str = None,
                           source_email_id: str = None, user_id: str = None,
-                          source_subject: str = None, source_sender: str = None) -> str:
+                          source_subject: str = None, source_sender: str = None,
+                          memory_type: str = 'durable') -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -1285,11 +1368,13 @@ class Database:
             cursor.execute(
                 """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
-                    all_day, child_name, source_email_id, source_subject, source_sender)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    all_day, child_name, source_email_id, source_subject,
+                    source_sender, memory_type)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
-                 source_subject, source_sender)
+                 source_subject, source_sender,
+                 memory_type if memory_type in ('transactional', 'durable', 'milestone') else 'durable')
             )
             conn.commit()
             return event_id
@@ -1864,13 +1949,23 @@ class Database:
     def save_history_items(self, user_id: str, parsed_data: dict):
         """Save parsed digest items to child_history for the timeline.
 
+        Each item carries a memory_type:
+          - events default to 'durable' (or 'milestone' if the parser flagged it)
+          - schedule changes default to 'durable'
+          - action_items and items_to_bring default to 'transactional'
+            (they expire when the action is complete)
+
         Deduplicates by (user_id, title, item_date) so re-running a digest
         won't create duplicate rows.
         """
         items_to_insert = []
 
-        # Events → type 'event'
+        # Events → type 'event'. Honors parser-supplied memory_type when present
+        # so milestones (lost tooth, first day, graduation) get tagged at extraction.
         for event in parsed_data.get('events', []):
+            mtype = (event.get('memory_type') or '').strip().lower()
+            if mtype not in ('durable', 'milestone', 'transactional'):
+                mtype = 'durable'
             items_to_insert.append({
                 'child_name': event.get('child', 'Family'),
                 'item_type': 'event',
@@ -1878,9 +1973,11 @@ class Database:
                 'detail': event.get('description', ''),
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
+                'memory_type': mtype,
             })
 
-        # Action items → type 'action'
+        # Action items → type 'action'. Always transactional — actions
+        # expire when complete and don't belong on the permanent timeline.
         for item in parsed_data.get('action_items', []):
             items_to_insert.append({
                 'child_name': item.get('child', 'Family'),
@@ -1889,9 +1986,11 @@ class Database:
                 'detail': item.get('details', ''),
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
+                'memory_type': 'transactional',
             })
 
-        # Schedule changes → type 'change'
+        # Schedule changes → type 'change'. Durable: a closure or early
+        # dismissal IS part of the kid's record (school year cadence).
         for change in parsed_data.get('schedule_changes', []):
             items_to_insert.append({
                 'child_name': change.get('child', 'Family'),
@@ -1900,9 +1999,10 @@ class Database:
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else '',
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
+                'memory_type': 'durable',
             })
 
-        # Items to bring → type 'bring'
+        # Items to bring → type 'bring'. Always transactional.
         for item in parsed_data.get('items_to_bring', []):
             items_to_insert.append({
                 'child_name': item.get('child', 'Family'),
@@ -1911,6 +2011,7 @@ class Database:
                 'detail': '',
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
+                'memory_type': 'transactional',
             })
 
         if not items_to_insert:
@@ -1933,8 +2034,9 @@ class Database:
                     continue
                 cursor.execute(
                     """INSERT INTO child_history
-                       (id, user_id, child_name, item_type, title, detail, item_date, source_email_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (id, user_id, child_name, item_type, title, detail,
+                        item_date, source_email_id, memory_type)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -1944,6 +2046,7 @@ class Database:
                         item['detail'],
                         item['item_date'],
                         item['source_email_id'],
+                        item['memory_type'],
                     )
                 )
                 inserted += 1
@@ -1977,6 +2080,207 @@ class Database:
 
             cursor.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
+
+    # === Memory product wiring helpers ====================================
+    # Backed by extracted_entities and kid_profiles. Populated by main.py
+    # after each parser pass. Read by /k/<name> (built in Chunk C) and the
+    # dashboard (Phase 1 brand-language sweep).
+
+    def upsert_extracted_entity(self, user_id: str, child_name: str,
+                                entity_type: str, name: str,
+                                role_hint: str = None,
+                                source_email_id: str = None) -> str:
+        """Insert or update an entity row (person/place/activity/season).
+
+        Dedup key: (user_id, child_name, entity_type, lowercased name).
+        On duplicate: increments mention_count and bumps last_seen.
+        """
+        if not name or not entity_type:
+            return ''
+        if entity_type not in ('person', 'place', 'activity', 'season_period'):
+            return ''
+        name_clean = name.strip()
+        if not name_clean:
+            return ''
+        normalized = name_clean.lower()
+        kid = (child_name or 'Family').strip() or 'Family'
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT id FROM extracted_entities
+                   WHERE user_id = ? AND child_name = ?
+                     AND entity_type = ? AND name_normalized = ?""",
+                (user_id, kid, entity_type, normalized),
+            )
+            row = cursor.fetchone()
+            if row:
+                cursor.execute(
+                    """UPDATE extracted_entities
+                       SET mention_count = mention_count + 1,
+                           last_seen = CURRENT_TIMESTAMP,
+                           role_hint = COALESCE(?, role_hint),
+                           source_email_id = COALESCE(?, source_email_id)
+                       WHERE id = ?""",
+                    (role_hint, source_email_id, row[0]),
+                )
+                conn.commit()
+                return row[0]
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO extracted_entities
+                   (id, user_id, child_name, entity_type, name, name_normalized,
+                    role_hint, source_email_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (new_id, user_id, kid, entity_type, name_clean, normalized,
+                 role_hint, source_email_id),
+            )
+            conn.commit()
+            return new_id
+
+    def list_entities_for_child(self, user_id: str, child_name: str,
+                                entity_type: str = None,
+                                limit: int = 50) -> List[Dict]:
+        """Return entities for a child, ordered by mention_count desc.
+
+        Pass entity_type to filter (e.g. 'person'); omit for all types.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            query = "SELECT * FROM extracted_entities WHERE user_id = ? AND child_name = ?"
+            params: list = [user_id, child_name]
+            if entity_type:
+                query += " AND entity_type = ?"
+                params.append(entity_type)
+            query += " ORDER BY mention_count DESC, last_seen DESC LIMIT ?"
+            params.append(limit)
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def count_entities_for_child(self, user_id: str, child_name: str) -> Dict:
+        """Return a dict {entity_type: count} for a child."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT entity_type, COUNT(*) FROM extracted_entities
+                   WHERE user_id = ? AND child_name = ?
+                   GROUP BY entity_type""",
+                (user_id, child_name),
+            )
+            return {row[0]: row[1] for row in cursor.fetchall()}
+
+    def update_kid_profile(self, user_id: str, child_name: str,
+                           school: str = None, teacher: str = None,
+                           grade: str = None, classroom: str = None,
+                           activities: list = None,
+                           source_email_id: str = None) -> str:
+        """Upsert a kid_profiles row. Latest non-empty signal wins.
+
+        For activities, merges with the existing JSON list (deduped,
+        case-insensitive) instead of replacing — kids' activities accrue
+        over time. Other fields take the latest value provided.
+        """
+        import json as _json
+        kid = (child_name or '').strip()
+        if not kid:
+            return ''
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM kid_profiles WHERE user_id = ? AND child_name = ?",
+                (user_id, kid),
+            )
+            row = cursor.fetchone()
+            if row:
+                existing_activities = []
+                if row['current_activities']:
+                    try:
+                        existing_activities = _json.loads(row['current_activities']) or []
+                    except Exception:
+                        existing_activities = []
+                merged_activities = list(existing_activities)
+                if activities:
+                    seen = {a.lower() for a in merged_activities}
+                    for a in activities:
+                        a_clean = (a or '').strip()
+                        if a_clean and a_clean.lower() not in seen:
+                            merged_activities.append(a_clean)
+                            seen.add(a_clean.lower())
+                updates = {}
+                if school and school.strip():
+                    updates['current_school'] = school.strip()
+                if teacher and teacher.strip():
+                    updates['current_teacher'] = teacher.strip()
+                if grade and grade.strip():
+                    updates['current_grade'] = grade.strip()
+                if classroom and classroom.strip():
+                    updates['current_classroom'] = classroom.strip()
+                if merged_activities != existing_activities:
+                    updates['current_activities'] = _json.dumps(merged_activities)
+                if source_email_id:
+                    updates['last_source_email_id'] = source_email_id
+                if updates:
+                    updates['updated_at'] = 'CURRENT_TIMESTAMP_PLACEHOLDER'
+                    set_parts = []
+                    values = []
+                    for k, v in updates.items():
+                        if k == 'updated_at':
+                            set_parts.append("updated_at = CURRENT_TIMESTAMP")
+                        else:
+                            set_parts.append(f"{k} = ?")
+                            values.append(v)
+                    cursor.execute(
+                        f"UPDATE kid_profiles SET {', '.join(set_parts)} WHERE id = ?",
+                        values + [row['id']],
+                    )
+                    conn.commit()
+                return row['id']
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO kid_profiles
+                   (id, user_id, child_name, current_school, current_teacher,
+                    current_grade, current_classroom, current_activities,
+                    last_source_email_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (new_id, user_id, kid,
+                 (school or '').strip() or None,
+                 (teacher or '').strip() or None,
+                 (grade or '').strip() or None,
+                 (classroom or '').strip() or None,
+                 _json.dumps(activities or []) if activities else None,
+                 source_email_id),
+            )
+            conn.commit()
+            return new_id
+
+    def get_kid_profile(self, user_id: str, child_name: str) -> Optional[Dict]:
+        """Return the kid_profiles row for a kid, or None if not yet built."""
+        import json as _json
+        kid = (child_name or '').strip()
+        if not kid:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM kid_profiles WHERE user_id = ? AND child_name = ?",
+                (user_id, kid),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if d.get('current_activities'):
+                try:
+                    d['current_activities'] = _json.loads(d['current_activities']) or []
+                except Exception:
+                    d['current_activities'] = []
+            else:
+                d['current_activities'] = []
+            return d
+
+    # === End memory product wiring helpers ================================
 
     def get_history_stats(self, user_id: str) -> Dict:
         """Return counts per child and per item type for the history timeline."""

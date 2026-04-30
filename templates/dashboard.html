@@ -192,7 +192,7 @@
 <!-- Hero welcome card with logo -->
 <div class="dash-hero">
     <img src="/static/logo.svg" alt="DailyNest">
-    <h1>{% if stats.digests_sent == 0 %}Welcome, {{ user.display_name or user.email.split('@')[0] }}{% else %}Welcome back, {{ user.display_name or user.email.split('@')[0] }}{% endif %}</h1>
+    <h1>{% if children and children|length > 0 %}{{ hero_possessive }}'s week.{% elif stats.digests_sent == 0 %}Welcome, {{ user.display_name or user.email.split('@')[0] }}{% else %}Welcome back, {{ user.display_name or user.email.split('@')[0] }}{% endif %}</h1>
     <p>DailyNest scans your inbox for school updates, kid activities, and events, then delivers one organized digest so nothing slips through.</p>
     <span class="status-pill {{ 'status-active' if user.is_active else 'status-paused' }}">
         {{ 'Digests active' if user.is_active else 'Digests paused' }}

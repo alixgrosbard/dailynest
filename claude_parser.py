@@ -90,6 +90,8 @@ class ClaudeParser:
             'action_items': [],
             'schedule_changes': [],
             'items_to_bring': [],
+            'entities': [],
+            'kid_profile_signals': [],
         }
 
         total_batches = (len(emails) + self.batch_size - 1) // self.batch_size
@@ -102,8 +104,11 @@ class ClaudeParser:
             try:
                 batch_result = self._parse_batch(batch)
 
-                # Attach Gmail message IDs and source info for each item
-                for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+                # Attach Gmail message IDs and source info for each item.
+                # Entities and kid_profile_signals also get gmail_id stitched
+                # in so main.py can pass source_email_id when persisting.
+                for key in ('events', 'action_items', 'schedule_changes',
+                            'items_to_bring', 'entities', 'kid_profile_signals'):
                     for item in batch_result.get(key, []):
                         email_num = item.get('source_email_num')
                         try:
@@ -139,6 +144,8 @@ class ClaudeParser:
                 all_results['action_items'].extend(batch_result.get('action_items', []))
                 all_results['schedule_changes'].extend(batch_result.get('schedule_changes', []))
                 all_results['items_to_bring'].extend(batch_result.get('items_to_bring', []))
+                all_results['entities'].extend(batch_result.get('entities', []))
+                all_results['kid_profile_signals'].extend(batch_result.get('kid_profile_signals', []))
             except Exception as e:
                 print(f"  Error processing batch {batch_num}: {e}")
                 continue
@@ -149,6 +156,52 @@ class ClaudeParser:
         all_results['action_items'] = self._dedupe_by_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_by_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_by_key(all_results['items_to_bring'], 'item')
+
+        # Entities are deduped per (child, entity_type, lowercased name).
+        # Cross-batch dedup here keeps the kid-profile-signal merge below
+        # from re-applying the same fact multiple times.
+        seen_entities = set()
+        deduped_entities = []
+        for ent in all_results['entities']:
+            name = (ent.get('name') or '').strip()
+            etype = (ent.get('type') or '').strip().lower()
+            kid = (ent.get('child') or 'Family').strip()
+            if not name or not etype:
+                continue
+            key = (kid.lower(), etype, name.lower())
+            if key in seen_entities:
+                continue
+            seen_entities.add(key)
+            deduped_entities.append(ent)
+        all_results['entities'] = deduped_entities
+
+        # Kid profile signals: merge across batches. Last-non-empty wins for
+        # scalar fields (school, teacher, grade, classroom). Activities is
+        # additive (combined lowercased set).
+        merged_signals = {}
+        for sig in all_results['kid_profile_signals']:
+            kid = (sig.get('child') or '').strip()
+            if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                continue
+            row = merged_signals.setdefault(kid, {
+                'child': kid, 'school': None, 'teacher': None, 'grade': None,
+                'classroom': None, 'activities': [],
+                'source_email_num': sig.get('source_email_num'),
+                'gmail_id': sig.get('gmail_id', ''),
+            })
+            for f in ('school', 'teacher', 'grade', 'classroom'):
+                v = (sig.get(f) or '').strip() if isinstance(sig.get(f), str) else None
+                if v:
+                    row[f] = v
+            for a in (sig.get('activities') or []):
+                if isinstance(a, str):
+                    a_clean = a.strip()
+                    if a_clean and a_clean.lower() not in {x.lower() for x in row['activities']}:
+                        row['activities'].append(a_clean)
+            # Update gmail_id to the latest one we have (used as last_source_email_id)
+            if sig.get('gmail_id'):
+                row['gmail_id'] = sig.get('gmail_id')
+        all_results['kid_profile_signals'] = list(merged_signals.values())
 
         # Belt-and-suspenders: even if Claude attributed a Brownstone email to
         # "Chloe at Brearly", strip the wrong child name in post-processing.
@@ -356,6 +409,7 @@ Return your response as a JSON object with this exact structure:
             "all_day": true/false,
             "child": "Child's name or Family",
             "category": "SCHOOL/MEDICAL/SOCIAL/ACTIVITY/ADMIN/OTHER",
+            "memory_type": "durable" or "milestone" — see MEMORY TYPE rules below,
             "location": "Location if mentioned, include full address if available",
             "description": "Brief description",
             "priority": true/false (true if it matches the parent's priorities/watch keywords above),
@@ -394,8 +448,80 @@ Return your response as a JSON object with this exact structure:
             "source_subject": "Original email subject",
             "source_email_num": 1
         }}
+    ],
+    "entities": [
+        {{
+            "type": "person" | "place" | "activity" | "season_period",
+            "name": "Mrs. Sarah Shugar" | "Bronx Zoo" | "chess club" | "spring concert season",
+            "role_hint": "teacher" | "coach" | "friend" | "doctor" | null,
+            "child": "Jack" | "Lucie" | "Family",
+            "source_email_num": 1
+        }}
+    ],
+    "kid_profile_signals": [
+        {{
+            "child": "Jack",
+            "school": "ECFS" or null,
+            "teacher": "Mrs. Sarah Shugar" or null,
+            "grade": "first grade" or null,
+            "classroom": "Room 12" or null,
+            "activities": ["chess club", "swim lessons"] or [],
+            "source_email_num": 1
+        }}
     ]
 }}
+
+MEMORY TYPE rules (events only — actions, brings, and schedule changes don't need this field):
+- "milestone" = events that mark a one-time-in-childhood moment. Use SPARINGLY.
+  Examples: first day of kindergarten, last day of elementary school, graduation,
+  lost first tooth, first communion, kid's birthday, school promotion ceremony,
+  recital/performance/concert/play they're IN (not just attending), ribbon-cutting,
+  award/honor/recognition ceremony, first time on a sports team, naming-day,
+  baptism, bar/bat mitzvah. If the email celebrates or commemorates a moment
+  that the parent will want to remember years later, mark it "milestone".
+- "durable" = everything else that's an event. Default. Field trips, parent
+  meetings, school closures, regular practices, doctor appointments, parties,
+  birthday-party-of-someone-else, regular school events. These go on the
+  timeline but aren't milestones.
+- DO NOT mark routine activities as milestones. A weekly chess club meeting is
+  durable. A chess tournament where the kid competes for the first time is a
+  milestone. A regular dentist appointment is durable. The kid's first ever
+  filling is a milestone if explicitly framed that way in the email.
+
+ENTITY EXTRACTION rules:
+- Extract every NAMED PERSON mentioned in the email body who relates to the kid:
+  teachers, coaches, doctors, classmates/friends (when named), tutors, instructors.
+  Use the most complete name available ("Mrs. Sarah Shugar" not "Mrs. Shugar"
+  if both appear in the email).
+- Extract every NAMED PLACE: schools, museums, parks, restaurants, fields,
+  studios, offices, addresses if specific. Skip generic phrases ("the gym",
+  "outside") — only proper nouns or specific locations.
+- Extract every NAMED ACTIVITY the kid does: chess club, swim, ballet, soccer.
+  Don't list one-time events as activities (a single field trip is an event,
+  not an activity). Only ongoing recurring practices/clubs/lessons.
+- Extract season_period when the email refers to a school-year cadence:
+  "spring concert season", "fall semester", "winter break", "summer camp".
+- Always assign each entity to a specific child OR "Family". Don't guess —
+  use the same school-routing rules above.
+- DO NOT extract: brand names of products, generic words ("school" alone),
+  obvious system/email-platform names ("greenvelope", "gmail"), or the
+  parent's own name.
+- DO NOT extract names already in the family's known children list as people
+  — those are the kids themselves, not entities about them.
+
+KID PROFILE SIGNAL rules:
+- Emit one entry per kid mentioned in the email IF the email reveals any
+  current school/teacher/grade/classroom/activity fact. Skip if the email is
+  silent on those.
+- "school" = the institution name (e.g. "ECFS", "Brownstone").
+- "teacher" = current homeroom or primary teacher (most newsletters sign off
+  with the teacher's name).
+- "grade" = "Pre-K", "Kindergarten", "first grade", "5th grade", etc.
+- "classroom" = a specific room name or number if the email mentions one.
+- "activities" = a list of currently-attended activities pulled from this
+  email. Don't speculate — only what the email actually says.
+- A school-newsletter signature like "Sincerely, Mrs. Shugar — 1st Grade Teacher"
+  is enough to emit {{"child": "Jack", "teacher": "Mrs. Shugar", "grade": "first grade"}}.
 
 GUIDELINES:
 1. ONLY extract events and dates that are TODAY or in the FUTURE. Skip anything that has already passed.
@@ -413,7 +539,11 @@ Return ONLY the JSON object, no other text."""
 
         response = self.client.messages.create(
             model=self.model,
-            max_tokens=8192,
+            # Bumped from 8192 → 12000 to fit the new 'entities' and
+            # 'kid_profile_signals' arrays alongside the existing
+            # events/actions/changes/brings output. School newsletters
+            # routinely produce 15+ entities across the four entity types.
+            max_tokens=12000,
             messages=[{"role": "user", "content": prompt}]
         )
 

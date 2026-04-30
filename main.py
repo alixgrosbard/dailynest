@@ -414,6 +414,38 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []
 
+        # New names heads-up: surface kids whose names FIRST appeared in
+        # this 24h window. The digest renderer shows these above the
+        # schedule-changes block as a "first time we've seen X — flag if
+        # these aren't real" line, with a link back to /settings to
+        # confirm or dismiss. Filtering on first_seen (not last_seen)
+        # keeps stale pending discoveries from re-surfacing every day.
+        # Failure is non-fatal.
+        try:
+            from datetime import datetime as _dt2, timedelta as _td2
+            cutoff = (_dt2.now() - _td2(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
+            pending_kids = db.list_pending_discovered_kids(user_id) or []
+            new_names = []
+            for k in pending_kids:
+                name = (k.get('name') or '').strip()
+                if not name:
+                    continue
+                first_seen = (k.get('first_seen') or '').strip()
+                # SQLite TIMESTAMP DEFAULT CURRENT_TIMESTAMP stores UTC-naive
+                # strings — direct lexical comparison works.
+                if first_seen and first_seen < cutoff:
+                    continue
+                school = (k.get('inferred_school') or '').strip()
+                new_names.append({
+                    'name': name,
+                    'kid': school if school else '',
+                    'kind': 'person',
+                })
+            parsed_data['new_names'] = new_names[:4]
+        except Exception as e:
+            print(f"[Digest] Warning: could not build new_names list: {e}")
+            parsed_data['new_names'] = []
+
         # Account-deletion guard: a parse + extraction can take 60+ seconds.
         # If the customer hit "delete account" mid-flight, their user row
         # is gone but the digest is about to fire to the now-orphaned email.
@@ -443,6 +475,53 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             db.save_history_items(user_id, parsed_data)
         except Exception as e:
             print(f"[History] Warning: failed to save history items: {e}")
+
+        # Persist extracted entities (people, places, activities, season periods)
+        # and kid_profile signals (current school/teacher/grade/classroom/
+        # activities). These power the per-kid timeline page and the dashboard
+        # "People in your world" stats. Failure here is non-fatal — the digest
+        # already shipped.
+        try:
+            entities_saved = 0
+            for ent in parsed_data.get('entities', []) or []:
+                etype = (ent.get('type') or '').strip().lower()
+                name = (ent.get('name') or '').strip()
+                kid = (ent.get('child') or 'Family').strip()
+                if not etype or not name:
+                    continue
+                eid = db.upsert_extracted_entity(
+                    user_id=user_id,
+                    child_name=kid,
+                    entity_type=etype,
+                    name=name,
+                    role_hint=(ent.get('role_hint') or None),
+                    source_email_id=(ent.get('gmail_id') or None),
+                )
+                if eid:
+                    entities_saved += 1
+            profiles_saved = 0
+            for sig in parsed_data.get('kid_profile_signals', []) or []:
+                kid = (sig.get('child') or '').strip()
+                if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                    continue
+                activities = sig.get('activities') or []
+                pid = db.update_kid_profile(
+                    user_id=user_id,
+                    child_name=kid,
+                    school=sig.get('school'),
+                    teacher=sig.get('teacher'),
+                    grade=sig.get('grade'),
+                    classroom=sig.get('classroom'),
+                    activities=activities if activities else None,
+                    source_email_id=(sig.get('gmail_id') or None),
+                )
+                if pid:
+                    profiles_saved += 1
+            if entities_saved or profiles_saved:
+                print(f"[Memory] Saved {entities_saved} entit(ies), "
+                      f"{profiles_saved} kid profile signal(s) for user {user_id}")
+        except Exception as e:
+            print(f"[Memory] Warning: failed to persist entities/profiles: {e}")
 
         db.complete_digest_job(job_id, status='success')
         db.cleanup_old_records(days=30)
@@ -558,6 +637,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                 if event_date[:10] < today_str:
                     continue
                 title = (event.get('title') or '').strip() or 'Event'
+                memory_type = (event.get('memory_type') or 'durable').strip().lower()
+                if memory_type not in ('durable', 'milestone', 'transactional'):
+                    memory_type = 'durable'
                 db.add_pending_event(
                     event_id=str(uuid.uuid4()),
                     title=title,
@@ -570,6 +652,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
                     source_sender=event.get('source_sender') or '',
                     user_id=user_id,
+                    memory_type=memory_type,
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
@@ -603,6 +686,41 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
             db.save_history_items(user_id, parsed_data)
         except Exception as e:
             print(f"[InitialScan] history items save failed: {e}")
+
+        # Persist extracted entities + kid_profile signals (same logic as
+        # the live digest path). Failure is non-fatal.
+        try:
+            for ent in parsed_data.get('entities', []) or []:
+                etype = (ent.get('type') or '').strip().lower()
+                name = (ent.get('name') or '').strip()
+                kid = (ent.get('child') or 'Family').strip()
+                if not etype or not name:
+                    continue
+                db.upsert_extracted_entity(
+                    user_id=user_id,
+                    child_name=kid,
+                    entity_type=etype,
+                    name=name,
+                    role_hint=(ent.get('role_hint') or None),
+                    source_email_id=(ent.get('gmail_id') or None),
+                )
+            for sig in parsed_data.get('kid_profile_signals', []) or []:
+                kid = (sig.get('child') or '').strip()
+                if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                    continue
+                activities = sig.get('activities') or []
+                db.update_kid_profile(
+                    user_id=user_id,
+                    child_name=kid,
+                    school=sig.get('school'),
+                    teacher=sig.get('teacher'),
+                    grade=sig.get('grade'),
+                    classroom=sig.get('classroom'),
+                    activities=activities if activities else None,
+                    source_email_id=(sig.get('gmail_id') or None),
+                )
+        except Exception as e:
+            print(f"[InitialScan] entity/profile save failed: {e}")
 
         print(f"[InitialScan] Persisted {counts['events_persisted']} event(s) "
               f"and {counts['action_items_persisted']} action(s) for {user.get('email')}")
