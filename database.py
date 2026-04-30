@@ -580,6 +580,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # One-time backfill: rows inserted before this migration came in
+            # with the 'durable' default. Action items and items_to_bring
+            # should be 'transactional' — they don't belong on the
+            # permanent timeline. Idempotent: subsequent runs hit zero rows
+            # because the new save path tags them correctly going forward.
+            try:
+                cursor.execute(
+                    """UPDATE child_history
+                       SET memory_type = 'transactional'
+                       WHERE memory_type = 'durable'
+                         AND item_type IN ('action', 'bring')"""
+                )
+            except sqlite3.OperationalError:
+                pass
+
             # 2. extracted_entities: per-user, per-kid mentions of people,
             # places, activities, and season periods. Auto-deduped by
             # (user_id, child_name, entity_type, lowercased name). Mention

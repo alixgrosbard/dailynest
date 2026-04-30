@@ -1775,7 +1775,14 @@ class DigestSender:
         rows = []
         for kid_lower, count in counts.most_common():
             kid_display = kid_lower.capitalize()
-            slug = ''.join(c for c in kid_lower if c.isalnum() or c == '-')
+            # Slug is first-token-only, lowercased, alphanumeric. The
+            # /k/<name> route resolver also matches on first-token, so the
+            # link works for "Mary Jane" → /k/mary as well as single-name
+            # kids like "Jack" → /k/jack.
+            first_token = kid_lower.split()[0] if kid_lower.split() else kid_lower
+            slug = ''.join(c for c in first_token if c.isalnum() or c == '-')
+            if not slug:
+                continue
             href = f"{self.base_url}/k/{slug}"
             label = f"{count} moment{'s' if count != 1 else ''}"
             rows.append(

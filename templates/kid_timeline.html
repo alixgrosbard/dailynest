@@ -1,0 +1,439 @@
+{% extends "base.html" %}
+
+{% block title %}{{ kid.name }}'s Timeline - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    /* Per-kid timeline page. Same brand chrome as the digest:
+       cream paper bg, Fraunces hairline display, Nunito body, neutral
+       kid pill, coral on action only. */
+
+    .kt-page-back {
+        display: inline-block;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--blue);
+        text-decoration: none;
+        margin-bottom: 16px;
+        letter-spacing: 0.3px;
+    }
+    .kt-page-back:hover { color: var(--coral); }
+
+    .kt-hero {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px;
+        padding: 28px 32px;
+        margin-bottom: 22px;
+        position: relative;
+    }
+    .kt-hero h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 38px;
+        line-height: 1.1;
+        color: var(--ink, #1a1a1f);
+        margin: 0 0 8px 0;
+        letter-spacing: -0.5px;
+    }
+    .kt-hero .kt-meta {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 16px;
+        color: #4a4a52;
+        line-height: 1.5;
+        margin: 0;
+    }
+    .kt-hero .kt-meta-empty {
+        font-family: Nunito, -apple-system, sans-serif;
+        font-style: normal;
+        font-size: 14px;
+        color: #8a8a94;
+    }
+    .kt-hero .kt-activities {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .kt-hero .kt-activity-chip {
+        background: #F8F0E6;
+        color: var(--ink, #1a1a1f);
+        border: 1px solid var(--line, #E4DCD0);
+        padding: 3px 10px;
+        border-radius: 100px;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        font-family: Nunito, sans-serif;
+    }
+
+    .kt-stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 12px;
+        margin-bottom: 24px;
+    }
+    @media (max-width: 700px) {
+        .kt-stats { grid-template-columns: repeat(2, 1fr); }
+    }
+    .kt-stat {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 18px 16px;
+        text-align: center;
+    }
+    .kt-stat-number {
+        display: block;
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 32px;
+        color: var(--ink, #1a1a1f);
+        line-height: 1.1;
+        letter-spacing: -0.5px;
+    }
+    .kt-stat-label {
+        display: block;
+        margin-top: 4px;
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+    }
+
+    .kt-grid {
+        display: grid;
+        grid-template-columns: 1fr 280px;
+        gap: 22px;
+    }
+    @media (max-width: 800px) {
+        .kt-grid { grid-template-columns: 1fr; }
+    }
+
+    .kt-noticed {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-left: 3px solid var(--coral, #E8726A);
+        border-radius: 10px;
+        padding: 18px 22px;
+        margin-bottom: 22px;
+    }
+    .kt-noticed-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--coral, #E8726A);
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        margin-bottom: 8px;
+    }
+    .kt-noticed-body {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 16px;
+        line-height: 1.55;
+        color: #4a4a52;
+        margin: 0;
+    }
+
+    .kt-timeline-section h2 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400;
+        font-size: 22px;
+        color: var(--ink, #1a1a1f);
+        margin: 0 0 14px 0;
+        letter-spacing: -0.2px;
+    }
+
+    .kt-month-group { margin-bottom: 28px; }
+    .kt-month-label {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 800;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 2.4px;
+        margin-bottom: 10px;
+    }
+    .kt-row {
+        display: grid;
+        grid-template-columns: 110px 1fr;
+        align-items: flex-start;
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line, #E4DCD0);
+    }
+    .kt-row:last-child { border-bottom: none; }
+    .kt-row-date {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+        color: #8a8a94;
+        white-space: nowrap;
+        padding-top: 2px;
+    }
+    .kt-row-title {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400;
+        font-size: 16px;
+        line-height: 1.45;
+        color: var(--ink, #1a1a1f);
+    }
+    .kt-row-detail {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        color: #6a6a72;
+        margin-top: 4px;
+        line-height: 1.5;
+    }
+    .kt-row-milestone {
+        display: inline-block;
+        background: #FBE6E1;
+        color: var(--coral, #E8726A);
+        font-family: Nunito, sans-serif;
+        font-size: 10px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+        padding: 2px 8px;
+        border-radius: 100px;
+        margin-left: 8px;
+        vertical-align: 2px;
+    }
+
+    .kt-side-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 18px 20px;
+        margin-bottom: 18px;
+    }
+    .kt-side-card h3 {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 800;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        margin: 0 0 12px 0;
+    }
+    .kt-entity-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+    }
+    .kt-entity-list li {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 15px;
+        color: var(--ink, #1a1a1f);
+        padding: 6px 0;
+        border-bottom: 1px solid var(--line, #E4DCD0);
+        line-height: 1.4;
+    }
+    .kt-entity-list li:last-child { border-bottom: none; }
+    .kt-entity-role {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        color: #8a8a94;
+        margin-left: 6px;
+        font-style: normal;
+    }
+    .kt-entity-empty {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        color: #8a8a94;
+        font-style: italic;
+    }
+
+    .kt-empty {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 40px 28px;
+        text-align: center;
+    }
+    .kt-empty-title {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 20px;
+        font-weight: 400;
+        color: var(--ink, #1a1a1f);
+        margin-bottom: 8px;
+    }
+    .kt-empty-sub {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: #6a6a72;
+        line-height: 1.5;
+    }
+    .kt-empty-sub a {
+        color: var(--coral, #E8726A);
+        text-decoration: none;
+        font-weight: 700;
+    }
+</style>
+
+<a href="{{ url_for('dashboard') }}" class="kt-page-back">&larr; Back to dashboard</a>
+
+{% if unknown %}
+<div class="kt-empty">
+    <div class="kt-empty-title">We don't have a kid named {{ kid.name }} yet.</div>
+    <div class="kt-empty-sub">
+        If you'd like a timeline for them, add the kid in
+        <a href="{{ url_for('settings_children') }}">Settings &rarr; Family</a>.
+    </div>
+</div>
+{% else %}
+
+<!-- Hero: name + school · grade · teacher -->
+<div class="kt-hero">
+    <h1>{{ kid.name }}</h1>
+    {% set parts = [] %}
+    {% if kid_profile and kid_profile.current_school %}{% set _ = parts.append(kid_profile.current_school) %}{% elif kid.school %}{% set _ = parts.append(kid.school) %}{% endif %}
+    {% if kid_profile and kid_profile.current_grade %}{% set _ = parts.append(kid_profile.current_grade) %}{% endif %}
+    {% if kid_profile and kid_profile.current_teacher %}{% set _ = parts.append(kid_profile.current_teacher) %}{% endif %}
+    {% if kid_profile and kid_profile.current_classroom %}{% set _ = parts.append(kid_profile.current_classroom) %}{% endif %}
+    {% if parts %}
+    <p class="kt-meta">{{ parts|join(' &middot; ')|safe }}</p>
+    {% else %}
+    <p class="kt-meta kt-meta-empty">We're still learning about {{ kid.name.split()[0] }}. School and teacher will appear here as they're mentioned in emails.</p>
+    {% endif %}
+    {% if kid_profile and kid_profile.current_activities %}
+    <div class="kt-activities">
+        {% for a in kid_profile.current_activities %}
+        <span class="kt-activity-chip">{{ a }}</span>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+
+<!-- Stats strip -->
+<div class="kt-stats">
+    <div class="kt-stat">
+        <span class="kt-stat-number">{{ stats.this_year }}</span>
+        <span class="kt-stat-label">Moments this year</span>
+    </div>
+    <div class="kt-stat">
+        <span class="kt-stat-number">{{ stats.this_month }}</span>
+        <span class="kt-stat-label">This month</span>
+    </div>
+    <div class="kt-stat">
+        <span class="kt-stat-number">{{ stats.people_count }}</span>
+        <span class="kt-stat-label">People in their world</span>
+    </div>
+    <div class="kt-stat">
+        <span class="kt-stat-number">{{ stats.places_count }}</span>
+        <span class="kt-stat-label">Places visited</span>
+    </div>
+</div>
+
+<!-- Two-column: timeline + entity sidebar -->
+<div class="kt-grid">
+    <div>
+        <!-- "What we noticed this week" placeholder. Phase 3 generates the
+             real content; for now we leave the slot reserved with a soft
+             coming-soon note. -->
+        <div class="kt-noticed">
+            <div class="kt-noticed-eyebrow">What we're noticing</div>
+            <p class="kt-noticed-body">
+                {% if stats.total == 0 %}
+                Once a few weeks of emails come in, we'll surface highlights and patterns here — the field trips, the friends, the rhythms of {{ kid.name.split()[0] }}'s year.
+                {% else %}
+                We're still building the weekly highlight feature. For now, the timeline below shows everything {{ kid.name.split()[0] }}'s emails have surfaced.
+                {% endif %}
+            </p>
+        </div>
+
+        <!-- Timeline -->
+        <div class="kt-timeline-section">
+            <h2>Timeline</h2>
+            {% if not timeline_groups %}
+            <div class="kt-empty">
+                <div class="kt-empty-title">Nothing on the timeline yet.</div>
+                <div class="kt-empty-sub">
+                    {{ kid.name.split()[0] }}'s timeline fills in automatically as DailyNest reads new school and activity emails. Make sure
+                    <a href="{{ url_for('settings_children') }}">{{ kid.name.split()[0] }}'s school and class</a>
+                    are entered so we can route the right emails to the right kid.
+                </div>
+            </div>
+            {% endif %}
+            {% for group in timeline_groups %}
+            <div class="kt-month-group">
+                <div class="kt-month-label">{{ group.label }}</div>
+                {% for item in group.items %}
+                <div class="kt-row">
+                    <div class="kt-row-date">
+                        {% if item.item_date %}
+                            {{ item.item_date[:10] }}
+                        {% else %}
+                            &mdash;
+                        {% endif %}
+                    </div>
+                    <div>
+                        <div class="kt-row-title">
+                            {{ item.title }}
+                            {% if item.memory_type == 'milestone' %}
+                            <span class="kt-row-milestone">Milestone</span>
+                            {% endif %}
+                        </div>
+                        {% if item.detail %}
+                        <div class="kt-row-detail">{{ item.detail }}</div>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Sidebar: people, places, activities -->
+    <div>
+        <div class="kt-side-card">
+            <h3>People in their world</h3>
+            {% if people %}
+            <ul class="kt-entity-list">
+                {% for p in people %}
+                <li>
+                    {{ p.name }}
+                    {% if p.role_hint %}<span class="kt-entity-role">{{ p.role_hint }}</span>{% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <div class="kt-entity-empty">Teachers, coaches, and friends will appear here as they're mentioned.</div>
+            {% endif %}
+        </div>
+
+        <div class="kt-side-card">
+            <h3>Places</h3>
+            {% if places %}
+            <ul class="kt-entity-list">
+                {% for p in places %}
+                <li>{{ p.name }}</li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <div class="kt-entity-empty">Field trip destinations and venues will collect here.</div>
+            {% endif %}
+        </div>
+
+        <div class="kt-side-card">
+            <h3>Activities</h3>
+            {% if activities %}
+            <ul class="kt-entity-list">
+                {% for a in activities %}
+                <li>{{ a.name }}</li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <div class="kt-entity-empty">Recurring clubs, lessons, and practices will show up here.</div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+{% endif %}
+{% endblock %}

@@ -1091,6 +1091,59 @@ def dashboard():
     else:
         hero_possessive = ", ".join(kid_names[:-1]) + f" and {kid_names[-1]}"
 
+    # Build per-kid card data for the "Your Family" hero block.
+    # Pulls from kid_profiles (school/teacher/grade), child_history (moments
+    # count + latest line), and extracted_entities (people count). All
+    # values gracefully empty for new kids whose data hasn't populated.
+    today_year = datetime.now().strftime('%Y')
+    kid_cards = []
+    for c in children:
+        cname = (c.get('name') or '').strip()
+        if not cname:
+            continue
+        slug = cname.split()[0].lower()
+        profile = db.get_kid_profile(user_id, cname)
+        # Durable + milestone history only — these are the moments that
+        # belong on the kid's permanent timeline. Transactional rows
+        # (actions, brings) are explicitly excluded.
+        kid_history = db.get_child_history(user_id, child_name=cname, limit=200)
+        durable = [
+            h for h in kid_history
+            if (h.get('memory_type') or 'durable') in ('durable', 'milestone')
+        ]
+        moments_year = sum(
+            1 for h in durable if (h.get('item_date') or '')[:4] == today_year
+        )
+        ent_counts = db.count_entities_for_child(user_id, cname)
+        people_count = ent_counts.get('person', 0)
+        latest_line = ''
+        if durable:
+            durable_sorted = sorted(
+                durable,
+                key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
+                reverse=True,
+            )
+            latest_line = (durable_sorted[0].get('title') or '').strip()
+        meta_parts = []
+        if profile and profile.get('current_school'):
+            meta_parts.append(profile['current_school'])
+        elif c.get('school'):
+            meta_parts.append(c['school'])
+        if profile and profile.get('current_grade'):
+            meta_parts.append(profile['current_grade'])
+        if profile and profile.get('current_teacher'):
+            meta_parts.append(profile['current_teacher'])
+        kid_cards.append({
+            'name': cname,
+            'first_name': cname.split()[0],
+            'slug': slug,
+            'meta_line': ' · '.join(meta_parts),
+            'moments_year': moments_year,
+            'moments_total': len(durable),
+            'people_count': people_count,
+            'latest_line': latest_line,
+        })
+
     # Build stats
     with db._connection() as conn:
         cursor = conn.cursor()
@@ -1147,6 +1200,7 @@ def dashboard():
                           digests=digests,
                           recipients=recipients,
                           children=children,
+                          kid_cards=kid_cards,
                           hero_possessive=hero_possessive,
                           stats=stats,
                           scan_senders=scan_senders,
@@ -4865,11 +4919,155 @@ def internal_error(e):
 @app.route('/history')
 @onboarding_required
 def history():
-    """Child history timeline page."""
+    """Child history timeline page (all kids merged — the 'family timeline').
+
+    Per-kid views live at /k/<name>. This page is still the entry point
+    when a parent wants the full cross-kid view (also wired into the top
+    nav).
+    """
     db = Database()
     user_id = session['user_id']
     stats = db.get_history_stats(user_id)
     return render_template('history.html', stats=stats)
+
+
+@app.route('/k/<name>')
+@onboarding_required
+def kid_timeline(name):
+    """Per-kid timeline page.
+
+    The slug is the kid's first name, lowercased. We resolve it back to a
+    registered child via case-insensitive match. Pulls:
+      - kid_profiles row (school/teacher/grade/classroom + activities)
+      - extracted_entities for the kid (people, places, activities, seasons)
+      - child_history rows for the kid, durable + milestone only
+        (transactional items don't belong on the permanent timeline)
+    Groups history by month for rendering. Empty states gracefully handle
+    new accounts where the new tables haven't been populated yet.
+    """
+    db = Database()
+    user_id = session['user_id']
+
+    children = db.get_user_children(user_id)
+    slug = (name or '').strip().lower()
+    if not slug:
+        return redirect(url_for('dashboard'))
+
+    # Match on first-token lowercase. Same shape as the slug we generate
+    # in digest_sender._v2_render_memory_hook_footer.
+    matched = None
+    for c in children:
+        cname = (c.get('name') or '').strip()
+        if not cname:
+            continue
+        first_token = cname.split()[0].lower()
+        if first_token == slug or cname.lower() == slug:
+            matched = c
+            break
+    if not matched:
+        # Unknown slug — render a soft empty page rather than 404 so the
+        # email memory-hook footer is forgiving (e.g. a kid name that's
+        # since been renamed/removed).
+        return render_template(
+            'kid_timeline.html',
+            kid={'name': slug.capitalize()},
+            kid_profile=None,
+            stats={'this_year': 0, 'this_month': 0, 'people_count': 0,
+                   'places_count': 0, 'activities_count': 0, 'total': 0},
+            timeline_groups=[],
+            people=[], places=[], activities=[],
+            unknown=True,
+        )
+
+    canonical_name = matched.get('name') or slug.capitalize()
+
+    # Profile (auto-updates on every digest run from kid_profile_signals)
+    profile = db.get_kid_profile(user_id, canonical_name)
+
+    # Timeline: only durable + milestone items. Transactional (actions,
+    # brings) don't belong on the permanent record. We sort by item_date
+    # descending (most recent first) and group by month for the renderer.
+    all_history = db.get_child_history(
+        user_id, child_name=canonical_name, limit=500
+    )
+    durable_history = [
+        h for h in all_history
+        if (h.get('memory_type') or 'durable') in ('durable', 'milestone')
+    ]
+
+    # Stats
+    today = datetime.now()
+    year_prefix = today.strftime('%Y')
+    month_prefix = today.strftime('%Y-%m')
+    this_year = sum(
+        1 for h in durable_history
+        if (h.get('item_date') or '')[:4] == year_prefix
+    )
+    this_month = sum(
+        1 for h in durable_history
+        if (h.get('item_date') or '')[:7] == month_prefix
+    )
+    entity_counts = db.count_entities_for_child(user_id, canonical_name)
+
+    # Entity lists (top-N by mention count)
+    people = db.list_entities_for_child(
+        user_id, canonical_name, entity_type='person', limit=10,
+    )
+    places = db.list_entities_for_child(
+        user_id, canonical_name, entity_type='place', limit=8,
+    )
+    activities = db.list_entities_for_child(
+        user_id, canonical_name, entity_type='activity', limit=8,
+    )
+
+    # Group history by month (keys: 'YYYY-MM' → list of items, ordered
+    # most-recent month first; items inside each month are also DESC).
+    from collections import OrderedDict
+    by_month = OrderedDict()
+    durable_history.sort(
+        key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
+        reverse=True,
+    )
+    for h in durable_history:
+        d = (h.get('item_date') or '')[:7]
+        if not d:
+            d = (h.get('created_at') or '')[:7]
+        if not d:
+            d = 'undated'
+        by_month.setdefault(d, []).append(h)
+
+    timeline_groups = []
+    for ym, items in by_month.items():
+        if ym == 'undated':
+            label = 'Undated'
+        else:
+            try:
+                ym_dt = datetime.strptime(ym, '%Y-%m')
+                label = ym_dt.strftime('%B %Y')
+            except Exception:
+                label = ym
+        timeline_groups.append({'label': label, 'items': items})
+
+    stats = {
+        'this_year': this_year,
+        'this_month': this_month,
+        'people_count': entity_counts.get('person', 0),
+        'places_count': entity_counts.get('place', 0),
+        'activities_count': entity_counts.get('activity', 0),
+        'total': len(durable_history),
+    }
+
+    return render_template(
+        'kid_timeline.html',
+        kid=matched,
+        kid_profile=profile,
+        stats=stats,
+        timeline_groups=timeline_groups,
+        people=people,
+        places=places,
+        activities=activities,
+        unknown=False,
+    )
 
 
 @app.route('/api/history')

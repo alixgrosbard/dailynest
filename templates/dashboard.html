@@ -4,202 +4,405 @@
 
 {% block content %}
 <style>
-    .dash-hero {
-        background: linear-gradient(135deg, var(--blue) 0%, var(--blue-deep) 100%);
-        border-radius: 14px;
-        padding: 32px 28px;
-        margin-bottom: 24px;
-        color: white;
-        margin-top: 8px;
-    }
-    .dash-hero img {
-        height: 32px;
-        margin-bottom: 16px;
-        filter: brightness(0) invert(1);
-    }
-    .dash-hero h1 {
-        color: white;
-        font-size: 24px;
-        margin-bottom: 6px;
-    }
-    .dash-hero p {
-        color: rgba(255,255,255,0.8);
-        font-size: 15px;
-        margin: 0;
-        line-height: 1.5;
-    }
-    .dash-hero .status-pill {
-        display: inline-block;
-        padding: 4px 12px;
-        border-radius: 20px;
+    /* === Dashboard v2 — memory product framing ============================
+       Reorganized from "digest tool" to "memory product." Hero is per-kid;
+       Recent Digests demoted; brand language swept (Inbox Coverage →
+       What we're remembering for you, Items extracted → Moments captured,
+       Events Found → Moments captured for [kid]). All existing surfaces
+       preserved — the dashboard now contains:
+
+         1. Date eyebrow + Fraunces hero (cream, brand-conformant)
+         2. Status banners (token error, first-digest, digest job)
+         3. First-digest CTA (new users, conditional)
+         4. Your Family — per-kid cards (NEW, the heart of the page)
+         5. What we're noticing (NEW placeholder, Phase 3 fills it)
+         6. What we're remembering for you — stats grid (rebranded labels)
+         7. Next digest card (preserved)
+         8. Family setup row — recipients + watched senders + send-test +
+            pause/resume (consolidated, all reachable)
+         9. Recent digests (DEMOTED — small list at bottom)
+        10. Completed actions (preserved)
+       =====================================================================
+    */
+
+    /* Hero */
+    .dash-eyebrow {
+        font-family: Nunito, sans-serif;
         font-size: 12px;
-        font-weight: 600;
-        margin-top: 12px;
-    }
-    .dash-hero .status-active {
-        background: rgba(255,255,255,0.2);
-        color: #fff;
-    }
-    .dash-hero .status-paused {
-        background: rgba(255,255,255,0.15);
-        color: rgba(255,255,255,0.7);
-    }
-    .stats-grid {
-        display: grid;
-        grid-template-columns: repeat(5, 1fr);
-        gap: 14px;
-        margin-bottom: 24px;
-    }
-    @media (max-width: 600px) {
-        .stats-grid {
-            grid-template-columns: repeat(2, 1fr);
-        }
-    }
-    .stat-card {
-        background: white;
-        border-radius: 14px;
-        padding: 20px;
-        text-align: center;
-        border: 1px solid var(--border);
-    }
-    .stat-card .stat-number {
-        font-size: 30px;
-        font-weight: 700;
-        color: var(--blue);
-        display: block;
-    }
-    .stat-card .stat-label {
-        font-size: 13px;
-        color: var(--text-secondary);
-        margin-top: 4px;
-    }
-    .section-title {
-        font-size: 13px;
-        font-weight: 700;
+        font-weight: 800;
+        color: #8a8a94;
+        letter-spacing: 2.4px;
         text-transform: uppercase;
-        letter-spacing: 1.5px;
-        color: var(--text-secondary);
-        margin-bottom: 12px;
-        margin-top: 8px;
+        margin-bottom: 10px;
     }
-    .digest-card {
+    .dash-hero-v2 {
         background: white;
+        border: 1px solid var(--line, #E4DCD0);
         border-radius: 14px;
-        border: 1px solid var(--border);
-        padding: 18px 20px;
-        margin-bottom: 12px;
-        text-decoration: none;
-        color: inherit;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        transition: border-color 0.15s, box-shadow 0.15s;
+        padding: 28px 32px;
+        margin-bottom: 22px;
     }
-    .digest-card:hover {
-        border-color: var(--coral);
-        box-shadow: 0 2px 8px rgba(74,122,229,0.06);
+    .dash-hero-v2 h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 38px;
+        line-height: 1.1;
+        color: var(--ink, #1a1a1f);
+        margin: 0 0 8px 0;
+        letter-spacing: -0.5px;
     }
-    .digest-card .digest-date {
-        font-weight: 600;
-        font-size: 15px;
-        color: var(--text);
-    }
-    .digest-card .digest-meta {
-        font-size: 13px;
-        color: var(--text-secondary);
-        margin-top: 3px;
-    }
-    .digest-card .digest-view {
-        color: var(--blue);
-        font-size: 13px;
-        font-weight: 600;
-        white-space: nowrap;
-    }
-    .next-digest-card {
-        background: var(--coral-light);
-        border-radius: 14px;
-        border: 1px solid var(--coral);
-        padding: 20px 22px;
-        margin-bottom: 24px;
-        display: flex;
-        align-items: center;
-        gap: 16px;
-    }
-    .next-digest-card .clock-icon {
-        font-size: 28px;
-        flex-shrink: 0;
-    }
-    .next-digest-card .next-label {
-        font-size: 12px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 1.2px;
-        color: var(--blue);
-        opacity: 0.7;
-    }
-    .next-digest-card .next-time {
-        font-size: 18px;
-        font-weight: 700;
-        color: var(--blue);
-        margin-top: 2px;
-    }
-    .action-card {
-        background: white;
-        border-radius: 14px;
-        border: 1px solid var(--border);
-        padding: 20px 22px;
-        margin-bottom: 12px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 16px;
-    }
-    .action-card .action-info h3 {
-        font-size: 15px;
-        font-weight: 600;
-        margin-bottom: 4px;
-        color: var(--text);
-    }
-    .action-card .action-info p {
-        font-size: 13px;
-        color: var(--text-secondary);
+    .dash-hero-v2 p {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 16px;
+        color: #4a4a52;
         margin: 0;
-        line-height: 1.4;
+        line-height: 1.55;
     }
-    .action-card form {
-        flex-shrink: 0;
-    }
-    .recipients-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 6px;
-    }
-    .recipient-chip {
+    .dash-hero-status {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        background: var(--coral-light);
-        border: 1px solid var(--coral);
-        border-radius: 20px;
-        padding: 5px 14px;
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--blue);
+        background: #F8F0E6;
+        border: 1px solid var(--line, #E4DCD0);
+        padding: 4px 12px;
+        border-radius: 100px;
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--ink, #1a1a1f);
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        margin-top: 14px;
     }
+    .dash-hero-status.paused { color: #8a8a94; }
+
+    /* Section eyebrow (used above stats and recent digests) */
+    .section-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 800;
+        color: #8a8a94;
+        letter-spacing: 2.4px;
+        text-transform: uppercase;
+        margin: 28px 0 12px 0;
+    }
+
+    /* Family block: per-kid cards */
+    .family-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+        margin-bottom: 22px;
+    }
+    .kid-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px;
+        padding: 22px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+    .kid-card .kid-name {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 28px;
+        color: var(--ink, #1a1a1f);
+        line-height: 1.1;
+        letter-spacing: -0.4px;
+    }
+    .kid-card .kid-meta {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 14px;
+        color: #6a6a72;
+        line-height: 1.45;
+    }
+    .kid-card .kid-meta-empty {
+        font-family: Nunito, sans-serif;
+        font-style: normal;
+        font-size: 13px;
+        color: #8a8a94;
+    }
+    .kid-card .kid-stat-row {
+        display: flex;
+        gap: 18px;
+        margin-top: 4px;
+        flex-wrap: wrap;
+    }
+    .kid-card .kid-stat {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+    }
+    .kid-card .kid-stat-num {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 22px;
+        color: var(--ink, #1a1a1f);
+        line-height: 1;
+    }
+    .kid-card .kid-stat-label {
+        font-family: Nunito, sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+    }
+    .kid-card .kid-latest {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 14px;
+        color: #6a6a72;
+        line-height: 1.5;
+        border-top: 1px solid var(--line, #E4DCD0);
+        padding-top: 10px;
+    }
+    .kid-card .kid-cta {
+        margin-top: 6px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--coral, #E8726A);
+        text-decoration: none;
+        align-self: flex-start;
+    }
+    .kid-card .kid-cta:hover { text-decoration: underline; }
+
+    /* What we're noticing placeholder */
+    .noticing-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-left: 3px solid var(--coral, #E8726A);
+        border-radius: 10px;
+        padding: 18px 22px;
+        margin-bottom: 24px;
+    }
+    .noticing-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--coral, #E8726A);
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        margin-bottom: 8px;
+    }
+    .noticing-body {
+        font-family: 'Fraunces', Georgia, serif;
+        font-style: italic;
+        font-size: 16px;
+        line-height: 1.55;
+        color: #4a4a52;
+        margin: 0;
+    }
+
+    /* Stats grid (rebranded) */
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 12px;
+        margin-bottom: 24px;
+    }
+    @media (max-width: 700px) {
+        .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .stat-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 18px 14px;
+        text-align: center;
+    }
+    .stat-card .stat-number {
+        display: block;
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 300;
+        font-size: 28px;
+        color: var(--ink, #1a1a1f);
+        line-height: 1.1;
+        letter-spacing: -0.5px;
+    }
+    .stat-card .stat-label {
+        display: block;
+        margin-top: 4px;
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+    }
+
+    /* Setup row (recipients + senders + send-test + pause) */
+    .setup-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 14px;
+        margin-bottom: 24px;
+    }
+    .setup-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 18px 20px;
+    }
+    .setup-card h3 {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 800;
+        color: #8a8a94;
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        margin: 0 0 8px 0;
+    }
+    .setup-card p {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 15px;
+        line-height: 1.45;
+        color: var(--ink, #1a1a1f);
+        margin: 0 0 10px 0;
+    }
+    .setup-card .setup-link {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--blue, #4A7AE5);
+        text-decoration: none;
+    }
+    .setup-card .setup-link:hover { color: var(--coral, #E8726A); }
+    .setup-card .recipient-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 10px;
+    }
+    .setup-card .recipient-chip {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink, #1a1a1f);
+        background: #F8F0E6;
+        border: 1px solid var(--line, #E4DCD0);
+        padding: 3px 10px;
+        border-radius: 100px;
+    }
+
+    /* Next digest banner */
+    .next-digest-card {
+        background: var(--coral-light, #FBE6E1);
+        border: 1px solid var(--coral, #E8726A);
+        border-radius: 12px;
+        padding: 16px 22px;
+        margin-bottom: 24px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+    }
+    .next-digest-card .next-label {
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--blue, #4A7AE5);
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+    }
+    .next-digest-card .next-time {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 17px;
+        font-weight: 400;
+        color: var(--ink, #1a1a1f);
+        margin-top: 2px;
+    }
+
+    /* Recent digests (demoted) */
+    .recent-digests {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .recent-digest-row {
+        background: transparent;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 10px;
+        padding: 12px 16px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        text-decoration: none;
+        color: inherit;
+        transition: border-color 0.15s;
+    }
+    .recent-digest-row:hover { border-color: var(--coral, #E8726A); }
+    .recent-digest-date {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 14px;
+        color: var(--ink, #1a1a1f);
+    }
+    .recent-digest-meta {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        color: #8a8a94;
+    }
+    .recent-digest-view {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--blue, #4A7AE5);
+    }
+
+    /* Completed list (preserved style) */
+    .completed-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 0;
+    }
+    .completed-card .row {
+        padding: 12px 18px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .completed-card .row + .row {
+        border-top: 1px solid var(--line, #E4DCD0);
+    }
+    .completed-card .task {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 14px;
+        color: #8a8a94;
+        text-decoration: line-through;
+    }
+    .completed-card .task-kid {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        color: #8a8a94;
+        margin-top: 2px;
+    }
+    .completed-card .undo {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        color: #8a8a94;
+        text-decoration: underline;
+    }
+
+    /* Inline action button styles inherited from base.html for .btn /
+       .btn-primary / .btn-secondary; nothing custom needed. */
 </style>
 
-<!-- Hero welcome card with logo -->
-<div class="dash-hero">
-    <img src="/static/logo.svg" alt="DailyNest">
-    <h1>{% if children and children|length > 0 %}{{ hero_possessive }}'s week.{% elif stats.digests_sent == 0 %}Welcome, {{ user.display_name or user.email.split('@')[0] }}{% else %}Welcome back, {{ user.display_name or user.email.split('@')[0] }}{% endif %}</h1>
-    <p>DailyNest scans your inbox for school updates, kid activities, and events, then delivers one organized digest so nothing slips through.</p>
-    <span class="status-pill {{ 'status-active' if user.is_active else 'status-paused' }}">
+<!-- ===== HERO: date eyebrow + Fraunces possessive headline ===== -->
+<div class="dash-hero-v2">
+    <h1>{% if children and children|length > 0 %}{{ hero_possessive }}'s week.{% elif stats.digests_sent == 0 %}Welcome, {{ user.display_name or user.email.split('@')[0] }}.{% else %}Welcome back, {{ user.display_name or user.email.split('@')[0] }}.{% endif %}</h1>
+    <p>{% if children and children|length > 0 %}DailyNest is reading the family's email and quietly building a record of moments worth keeping.{% else %}Add your family in <a href="{{ url_for('settings_children') }}" style="color: var(--coral, #E8726A); text-decoration: none; font-weight: 700;">Settings &rarr; Family</a> so we can route the right emails to the right kid.{% endif %}</p>
+    <span class="dash-hero-status {{ '' if user.is_active else 'paused' }}">
         {{ 'Digests active' if user.is_active else 'Digests paused' }}
     </span>
 </div>
 
-<!-- First digest welcome banner (shown after billing success) -->
+<!-- ===== STATUS BANNERS (preserved) ===== -->
+
+<!-- First digest welcome banner (post-billing celebration) -->
 {% if request.args.get('first_digest') == '1' %}
 <div style="background: #F0FDF4; border-radius: 14px; padding: 24px 28px; margin-bottom: 20px; border: 1px solid #BBF7D0; text-align: center;">
     <div style="font-size: 28px; margin-bottom: 8px;">&#127881;</div>
@@ -208,7 +411,7 @@
 </div>
 {% endif %}
 
-<!-- Token error: reconnect Gmail banner -->
+<!-- Token error: reconnect Gmail -->
 {% if token_error %}
 <div style="background: #FFF7ED; border-radius: 14px; padding: 24px 28px; margin-bottom: 20px; border: 1px solid #FED7AA;">
     <div style="display: flex; align-items: flex-start; gap: 14px;">
@@ -255,12 +458,11 @@
                 })
                 .catch(function() {});
         }, 3000);
-        // Stop polling after 5 minutes
         setTimeout(function() { clearInterval(poll); }, 300000);
     })();
     </script>
     {% elif digest_job.status == 'failed' %}
-    <div style="background: var(--coral-soft); border-radius: 14px; padding: 20px 24px; margin-bottom: 20px; border: 1px solid #E8726A; display: flex; align-items: flex-start; gap: 14px;">
+    <div style="background: var(--coral-soft, #FBE6E1); border-radius: 14px; padding: 20px 24px; margin-bottom: 20px; border: 1px solid #E8726A; display: flex; align-items: flex-start; gap: 14px;">
         <div style="font-size: 22px; flex-shrink: 0;">&#x26A0;</div>
         <div>
             <div style="font-weight: 600; color: #1C1C1E;">Your last digest failed to send</div>
@@ -278,11 +480,11 @@
     {% endif %}
 {% endif %}
 
-<!-- First digest hero card for new users -->
+<!-- ===== FIRST DIGEST CTA (new users only) ===== -->
 {% if stats.digests_sent == 0 and (not digest_job or digest_job.status not in ['running', 'failed']) %}
-<div style="background: var(--coral-soft); border-radius: 16px; padding: 36px 32px; margin-bottom: 24px; text-align: center; border: 2px solid #E8726A;">
+<div style="background: var(--coral-soft, #FBE6E1); border-radius: 16px; padding: 36px 32px; margin-bottom: 24px; text-align: center; border: 2px solid #E8726A;">
     <div style="font-size: 28px; margin-bottom: 12px;">&#x1F4EC;</div>
-    <h2 style="font-size: 20px; font-weight: 700; color: #4A7AE5; margin-bottom: 8px;">Your inbox is connected. Want to see your first digest now?</h2>
+    <h2 style="font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 22px; color: var(--blue, #4A7AE5); margin-bottom: 8px;">Your inbox is connected. Want to see your first digest now?</h2>
     <p style="font-size: 15px; color: #7C7C8A; margin-bottom: 24px;">We'll scan your inbox and send you a sample digest in a minute or two.</p>
     <form action="{{ url_for('trigger_digest') }}" method="POST" style="display: inline;">
         <button type="submit" class="btn" style="background: #4A7AE5; color: #fff; font-size: 16px; font-weight: 700; padding: 14px 40px; border-radius: 12px; border: none; cursor: pointer; box-shadow: 0 4px 16px rgba(74, 122, 229, 0.2);">Send My First Digest</button>
@@ -290,19 +492,65 @@
 </div>
 {% endif %}
 
-<!-- Stats grid -->
+<!-- ===== YOUR FAMILY (NEW — the heart of the page) ===== -->
+{% if kid_cards %}
+<div class="section-eyebrow">Your Family</div>
+<div class="family-grid">
+    {% for k in kid_cards %}
+    <div class="kid-card">
+        <div class="kid-name">{{ k.first_name }}</div>
+        {% if k.meta_line %}
+        <div class="kid-meta">{{ k.meta_line }}</div>
+        {% else %}
+        <div class="kid-meta kid-meta-empty">School and teacher will appear here as we read more email.</div>
+        {% endif %}
+        <div class="kid-stat-row">
+            <div class="kid-stat">
+                <span class="kid-stat-num">{{ k.moments_year }}</span>
+                <span class="kid-stat-label">Moments this year</span>
+            </div>
+            <div class="kid-stat">
+                <span class="kid-stat-num">{{ k.people_count }}</span>
+                <span class="kid-stat-label">People in their world</span>
+            </div>
+        </div>
+        {% if k.latest_line %}
+        <div class="kid-latest">"{{ k.latest_line }}"</div>
+        {% endif %}
+        <a href="{{ url_for('kid_timeline', name=k.slug) }}" class="kid-cta">View timeline &rarr;</a>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
+<!-- ===== WHAT WE'RE NOTICING (placeholder for Phase 3 weekly highlight) ===== -->
+{% if kid_cards %}
+<div class="noticing-card">
+    <div class="noticing-eyebrow">What we're noticing</div>
+    <p class="noticing-body">
+        {% if stats.events_found == 0 %}
+        Once a few weeks of emails come in, we'll surface highlights and patterns here — the field trips, the friends, the rhythms of your family's year.
+        {% else %}
+        We're still building the weekly highlight feature. For now, drill into a kid above to see their full timeline.
+        {% endif %}
+    </p>
+</div>
+{% endif %}
+
+<!-- ===== WHAT WE'RE REMEMBERING (rebranded stats grid) ===== -->
+<div class="section-eyebrow">What we're remembering for you</div>
 <div class="stats-grid">
     <div class="stat-card">
         <span class="stat-number">{{ stats.emails_processed }}</span>
-        <span class="stat-label">Emails Scanned</span>
+        <span class="stat-label">Emails read for you</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.events_found }}</span>
-        <span class="stat-label">Events Found</span>
+        <span class="stat-label">Moments captured</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.digests_sent }}</span>
-        <span class="stat-label">Digests Sent</span>
+        <span class="stat-label">Mornings covered</span>
     </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.recipients_count }}</span>
@@ -314,10 +562,10 @@
     </div>
 </div>
 
-<!-- Next digest card -->
+<!-- ===== NEXT DIGEST CARD ===== -->
 {% if user.is_active %}
 <div class="next-digest-card">
-    <span class="clock-icon">&#128340;</span>
+    <span style="font-size: 22px;">&#128340;</span>
     <div>
         <div class="next-label">Your next digest</div>
         <div class="next-time">{{ user.digest_time|format_time }} {{ user.timezone|format_timezone }}</div>
@@ -325,106 +573,94 @@
 </div>
 {% endif %}
 
-<!-- Recipients -->
-<div class="card">
-    <h2 style="margin-bottom: 12px;">Recipients</h2>
-    <div class="recipients-row">
-        <span class="recipient-chip">{{ user.email }} <span class="badge badge-teal" style="margin: 0; padding: 2px 8px;">You</span></span>
-        {% for recipient in recipients if recipients %}
-        <span class="recipient-chip">
-            {{ recipient.name or recipient.email }}
-            {% if recipient.relationship %}
-            <span class="badge badge-teal" style="margin: 0; padding: 2px 8px;">{{ recipient.relationship }}</span>
-            {% endif %}
-        </span>
-        {% endfor %}
-    </div>
-    <div style="margin-top: 14px;">
-        <a href="{{ url_for('settings_recipients') }}" class="btn btn-secondary" style="font-size: 13px; padding: 7px 16px;">Manage Recipients</a>
-    </div>
-</div>
-
-<!-- Inbox Coverage -->
-<div class="card" style="border-left: 3px solid var(--coral);">
-    <h2 style="margin-bottom: 8px;">Inbox Coverage</h2>
-    <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        DailyNest uses AI to automatically detect kid-related emails. You can review what we're picking up and add any senders or keywords we might be missing.
-    </p>
-    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-        <a href="{{ url_for('scan_preview') }}" class="btn btn-primary" style="font-size: 13px; padding: 8px 18px;">Review detected emails</a>
-        <a href="{{ url_for('settings_senders') }}" target="_self" class="btn btn-secondary" style="font-size: 13px; padding: 8px 18px;">Manage watched senders</a>
-    </div>
-    <p style="color: var(--text-secondary); font-size: 13px; line-height: 1.5; margin-top: 14px; margin-bottom: 0;">
-        Notice something wrong in your digest? You can <a href="{{ url_for('settings_senders') }}">add senders we're missing</a>, or email us at <a href="mailto:hi@dailynest.io">hi@dailynest.io</a> to report incorrect items.
-    </p>
-</div>
-
-<!-- What We Scanned -->
-{% if scan_senders %}
-<div style="background: var(--coral-light); border-radius: 10px; padding: 14px 18px; margin-top: -8px; margin-bottom: 24px; border: 1px solid var(--border);">
-    <p style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.6;">
-        <span style="font-weight: 600; color: var(--text);">Last scan detected emails from:</span>
-        {{ scan_senders | join(', ') }}
-    </p>
-</div>
-{% endif %}
-
-<!-- Recent Digests -->
-<div class="section-title">Recent Digests</div>
-{% if digests %}
-    {% for digest in digests %}
-    <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="digest-card">
-        <div>
-            <div class="digest-date">{{ digest.sent_at|format_datetime }}</div>
-            <div class="digest-meta">{{ digest.email_count }} email{{ 's' if digest.email_count != 1 else '' }} scanned, {{ digest.items_extracted }} item{{ 's' if digest.items_extracted != 1 else '' }} extracted</div>
+<!-- ===== FAMILY SETUP ROW (consolidated — recipients + senders + actions) ===== -->
+<div class="section-eyebrow">Family setup</div>
+<div class="setup-grid">
+    <!-- Recipients -->
+    <div class="setup-card">
+        <h3>Recipients</h3>
+        <div class="recipient-chips">
+            <span class="recipient-chip">{{ user.email }} (you)</span>
+            {% for recipient in recipients if recipients %}
+            <span class="recipient-chip">{{ recipient.name or recipient.email }}{% if recipient.relationship %} &middot; {{ recipient.relationship }}{% endif %}</span>
+            {% endfor %}
         </div>
-        <span class="digest-view">View digest &rarr;</span>
+        <a href="{{ url_for('settings_recipients') }}" class="setup-link">Manage recipients &rarr;</a>
+    </div>
+
+    <!-- Watched senders + scan transparency. Discoverability fix:
+         this used to be the only entrypoint to /settings/senders.
+         /settings now also surfaces it; this card stays so the
+         dashboard remains useful. -->
+    <div class="setup-card">
+        <h3>What we're watching</h3>
+        <p>We spot kid-related email automatically. Add senders or topics we're missing.</p>
+        <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+            <a href="{{ url_for('scan_preview') }}" class="setup-link">Review detected emails &rarr;</a>
+            <a href="{{ url_for('settings_senders') }}" class="setup-link">Manage senders &rarr;</a>
+        </div>
+        {% if scan_senders %}
+        <p style="font-family: Nunito, sans-serif; font-size: 12px; color: #8a8a94; margin-top: 10px; line-height: 1.55;">
+            Last scan: {{ scan_senders[:5] | join(', ') }}{% if scan_senders|length > 5 %}, and {{ scan_senders|length - 5 }} more{% endif %}.
+        </p>
+        {% endif %}
+    </div>
+
+    <!-- Send test digest -->
+    <div class="setup-card">
+        <h3>Send a test digest</h3>
+        <p>Run a digest now against the last 24 hours of email.</p>
+        <form action="{{ url_for('trigger_digest') }}" method="POST" style="margin: 0;">
+            <button type="submit" class="setup-link" style="background: none; border: none; padding: 0; cursor: pointer; font-family: Nunito, sans-serif;">Send now &rarr;</button>
+        </form>
+    </div>
+
+    <!-- Pause / resume -->
+    <div class="setup-card">
+        <h3>{{ 'Resume digests' if not user.is_active else 'Pause digests' }}</h3>
+        <p>{{ 'Your digests are paused. Resume anytime.' if not user.is_active else 'Temporarily stop sending. History is preserved.' }}</p>
+        <form action="{{ url_for('settings_pause') }}" method="POST" style="margin: 0;">
+            <button type="submit" class="setup-link" style="background: none; border: none; padding: 0; cursor: pointer; font-family: Nunito, sans-serif;">{{ 'Resume' if not user.is_active else 'Pause' }} &rarr;</button>
+        </form>
+    </div>
+</div>
+
+<!-- ===== RECENT DIGESTS (DEMOTED) ===== -->
+<div class="section-eyebrow">Recent digests</div>
+{% if digests %}
+<div class="recent-digests">
+    {% for digest in digests %}
+    <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="recent-digest-row">
+        <div>
+            <div class="recent-digest-date">{{ digest.sent_at|format_datetime }}</div>
+            <div class="recent-digest-meta">{{ digest.email_count }} email{{ 's' if digest.email_count != 1 else '' }} read &middot; {{ digest.items_extracted }} moment{{ 's' if digest.items_extracted != 1 else '' }} captured</div>
+        </div>
+        <span class="recent-digest-view">View &rarr;</span>
     </a>
     {% endfor %}
+</div>
 {% else %}
-    <div class="card" style="text-align: center; padding: 32px;">
-        <p style="color: var(--text-secondary); margin-bottom: 0;">No digests sent yet. Send a test below to see DailyNest in action.</p>
-    </div>
+<div class="setup-card" style="text-align: center; padding: 28px;">
+    <p style="font-family: 'Fraunces', Georgia, serif; font-size: 15px; color: #8a8a94; margin: 0;">No digests yet — send your first above to see DailyNest in action.</p>
+</div>
 {% endif %}
 
-<!-- Completed Items -->
+<!-- ===== COMPLETED ACTIONS (preserved) ===== -->
 {% if done_actions %}
-<div class="section-title" style="margin-top: 24px;">Completed</div>
-<div class="card" style="padding: 0;">
+<div class="section-eyebrow">Completed</div>
+<div class="completed-card">
     {% for item in done_actions %}
-    <div style="padding: 12px 18px; {% if not loop.first %}border-top: 1px solid var(--border);{% endif %} display: flex; justify-content: space-between; align-items: center;">
+    <div class="row">
         <div>
-            <div style="font-size: 14px; color: var(--text-secondary); text-decoration: line-through;">{{ item.task }}</div>
+            <div class="task">{{ item.task }}</div>
             {% if item.child_name and item.child_name not in ('Family', 'Both', 'Unknown') %}
-            <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">{{ item.child_name }}</div>
+            <div class="task-kid">{{ item.child_name }}</div>
             {% endif %}
         </div>
-        <a href="/undone/{{ item.item_id }}" style="font-size: 12px; color: var(--text-secondary); text-decoration: underline;">Undo</a>
+        <a href="/undone/{{ item.item_id }}" class="undo">Undo</a>
     </div>
     {% endfor %}
 </div>
 {% endif %}
 
-<!-- Actions -->
-<div class="section-title" style="margin-top: 24px;">Actions</div>
-
-<div class="action-card">
-    <div class="action-info">
-        <h3>Send Test Digest</h3>
-        <p>Send a test digest to see what DailyNest finds in your inbox right now.</p>
-    </div>
-    <form action="{{ url_for('trigger_digest') }}" method="POST">
-        <button type="submit" class="btn btn-primary">Send Now</button>
-    </form>
-</div>
-
-<div class="action-card">
-    <div class="action-info">
-        <h3>{{ 'Resume Digests' if not user.is_active else 'Pause Digests' }}</h3>
-        <p>{{ 'Your digests are paused. Resume to start receiving them again.' if not user.is_active else 'Temporarily stop receiving digests. Your settings and history are preserved.' }}</p>
-    </div>
-    <form action="{{ url_for('settings_pause') }}" method="POST">
-        <button type="submit" class="btn btn-secondary">{{ 'Resume' if not user.is_active else 'Pause' }}</button>
-    </form>
-</div>
 {% endblock %}
