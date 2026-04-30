@@ -103,7 +103,16 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
+        text-decoration: none;
+        color: inherit;
+        transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
     }
+    .kid-card:hover {
+        border-color: var(--coral, #E8726A);
+        box-shadow: 0 4px 14px rgba(232, 114, 106, 0.08);
+        transform: translateY(-1px);
+    }
+    .kid-card:hover .kid-cta { text-decoration: underline; }
     .kid-card .kid-name {
         font-family: 'Fraunces', Georgia, serif;
         font-weight: 300;
@@ -391,10 +400,16 @@
        .btn-primary / .btn-secondary; nothing custom needed. */
 </style>
 
-<!-- ===== HERO: date eyebrow + Fraunces possessive headline ===== -->
+<!-- ===== HERO: Fraunces possessive headline + status pill ===== -->
 <div class="dash-hero-v2">
     <h1>{% if children and children|length > 0 %}{{ hero_possessive }}'s week.{% elif stats.digests_sent == 0 %}Welcome, {{ user.display_name or user.email.split('@')[0] }}.{% else %}Welcome back, {{ user.display_name or user.email.split('@')[0] }}.{% endif %}</h1>
-    <p>{% if children and children|length > 0 %}DailyNest is reading the family's email and quietly building a record of moments worth keeping.{% else %}Add your family in <a href="{{ url_for('settings_children') }}" style="color: var(--coral, #E8726A); text-decoration: none; font-weight: 700;">Settings &rarr; Family</a> so we can route the right emails to the right kid.{% endif %}</p>
+    {# Subline only for users who haven't registered any kids yet —
+       it's the one moment where we need to tell them what to do. For
+       everyone else the headline carries the page; the rest of the
+       dashboard tells the story. #}
+    {% if not children or children|length == 0 %}
+    <p>Add your family in <a href="{{ url_for('settings_children') }}" style="color: var(--coral, #E8726A); text-decoration: none; font-weight: 700;">Settings &rarr; Family</a> so we can route the right emails to the right kid.</p>
+    {% endif %}
     <span class="dash-hero-status {{ '' if user.is_active else 'paused' }}">
         {{ 'Digests active' if user.is_active else 'Digests paused' }}
     </span>
@@ -497,7 +512,7 @@
 <div class="section-eyebrow">Your Family</div>
 <div class="family-grid">
     {% for k in kid_cards %}
-    <div class="kid-card">
+    <a href="{{ url_for('kid_timeline', name=k.slug) }}" class="kid-card">
         <div class="kid-name">{{ k.first_name }}</div>
         {% if k.meta_line %}
         <div class="kid-meta">{{ k.meta_line }}</div>
@@ -517,8 +532,8 @@
         {% if k.latest_line %}
         <div class="kid-latest">"{{ k.latest_line }}"</div>
         {% endif %}
-        <a href="{{ url_for('kid_timeline', name=k.slug) }}" class="kid-cta">View timeline &rarr;</a>
-    </div>
+        <span class="kid-cta">View timeline &rarr;</span>
+    </a>
     {% endfor %}
 </div>
 {% endif %}
