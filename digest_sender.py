@@ -2107,7 +2107,13 @@ class DigestSender:
 
         Once survey_answered_at OR survey_dismissed_at is set, this
         returns '' and never appears in the user's digests again.
+
+        Suppressed entirely when self._v2_skip_survey_card is True —
+        used by marketing mock-up endpoints so the survey doesn't
+        appear in screenshots / ads.
         """
+        if getattr(self, '_v2_skip_survey_card', False):
+            return ''
         if not self.user_id or not self.db:
             return ''
         try:

@@ -3616,6 +3616,8 @@ def admin_preview_saturday_recap_mock():
         sender = DigestSender(None, base_url, db, user_id=user_id)
         sender._v2_force_saturday = True
         sender._use_v2_layout = True
+        # Suppress the in-digest survey card so the mock is clean for ads.
+        sender._v2_skip_survey_card = True
         html_content = sender._generate_html(parsed_data, email_count=0)
         text_content = sender._generate_text(parsed_data, email_count=0)
         subject = sender._generate_subject(parsed_data)
@@ -3774,6 +3776,8 @@ def admin_preview_daily_digest_mock():
         sender._use_v2_layout = True
         # Explicitly NOT a Saturday recap — this is the daily layout.
         sender._v2_force_saturday = False
+        # Suppress the in-digest survey card so the mock is clean for ads.
+        sender._v2_skip_survey_card = True
 
         html_content = sender._generate_html(parsed_data, email_count=0)
         text_content = sender._generate_text(parsed_data, email_count=0)
