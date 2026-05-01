@@ -82,18 +82,21 @@
                                        cursor: pointer;">Save</button>
                     </div>
                 </form>
-                <form method="POST"
-                      action="{{ url_for('kid_timeline_delete_item', item_id=item.id) }}"
-                      style="margin-top: 8px;"
-                      onsubmit="return confirm('Remove this item from the timeline? It can't be undone.');">
-                    <button type="submit"
-                            style="background: transparent; color: var(--coral, #E8726A); border: none;
-                                   padding: 4px 0; font-family: Nunito, sans-serif; font-size: 12px;
-                                   font-weight: 600; cursor: pointer; text-decoration: underline;">
-                        Delete this item
-                    </button>
-                </form>
             </details>
+            {# Delete sits next to Edit in the affordances row — single click,
+               no need to open the drawer first. Confirm prompt prevents
+               accidental deletes. #}
+            <form method="POST"
+                  action="{{ url_for('kid_timeline_delete_item', item_id=item.id) }}"
+                  style="display: inline-block; margin: 0;"
+                  onsubmit="return confirm('Remove this item from the timeline? This can&apos;t be undone.');">
+                <button type="submit"
+                        style="background: transparent; color: var(--coral, #E8726A); border: none;
+                               padding: 0; font-family: Nunito, sans-serif; font-size: 12px;
+                               font-weight: 600; cursor: pointer;">
+                    Delete
+                </button>
+            </form>
         </div>
     </div>
 </div>

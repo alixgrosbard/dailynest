@@ -3709,6 +3709,117 @@ def admin_rollout_announce():
     }
 
 
+@app.route('/admin/survey-results')
+def admin_survey_results():
+    """Surface answers to the in-digest school-recap-cadence survey.
+
+    Returns counts (total active users, answered, dismissed, pending)
+    plus a per-user breakdown with the answer + day-of-week selections
+    keyed by kid_id.
+
+    Usage: /admin/survey-results?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import sqlite3 as _sqlite3
+    import json as _json
+    db = Database()
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT id, email, display_name,
+                      receives_school_weekly_recap, school_recap_days_per_kid,
+                      survey_answered_at, survey_dismissed_at, is_active
+               FROM users
+               WHERE is_active = 1
+               ORDER BY survey_answered_at DESC, survey_dismissed_at DESC, email"""
+        )
+        users = [dict(r) for r in cur.fetchall()]
+
+    counts = {
+        'active_users': len(users),
+        'answered': 0,
+        'dismissed': 0,
+        'pending': 0,
+        'by_answer': {'yes': 0, 'no': 0, 'sometimes': 0},
+    }
+    breakdown = []
+    for u in users:
+        answered = bool(u.get('survey_answered_at'))
+        dismissed = bool(u.get('survey_dismissed_at'))
+        if answered:
+            counts['answered'] += 1
+            ans = (u.get('receives_school_weekly_recap') or '').strip().lower()
+            if ans in counts['by_answer']:
+                counts['by_answer'][ans] += 1
+        elif dismissed:
+            counts['dismissed'] += 1
+        else:
+            counts['pending'] += 1
+
+        # Resolve per-kid days using the children table so "kid_id" → name
+        days_per_kid_resolved = None
+        raw_days = u.get('school_recap_days_per_kid')
+        if raw_days:
+            try:
+                parsed = _json.loads(raw_days)
+                # Build a kid_id -> name map for this user
+                kid_lookup = {}
+                with db._connection() as conn2:
+                    conn2.row_factory = _sqlite3.Row
+                    cur2 = conn2.cursor()
+                    cur2.execute(
+                        "SELECT id, name FROM children WHERE user_id = ?",
+                        (u['id'],),
+                    )
+                    for k in cur2.fetchall():
+                        kid_lookup[k['id']] = k['name']
+                if isinstance(parsed, dict):
+                    days_per_kid_resolved = {
+                        kid_lookup.get(k, k): v for k, v in parsed.items()
+                    }
+            except Exception:
+                days_per_kid_resolved = raw_days  # show raw if unparseable
+
+        breakdown.append({
+            'email': u.get('email'),
+            'display_name': u.get('display_name'),
+            'state': 'answered' if answered else ('dismissed' if dismissed else 'pending'),
+            'answer': u.get('receives_school_weekly_recap'),
+            'days_per_kid': days_per_kid_resolved,
+            'answered_at': u.get('survey_answered_at'),
+            'dismissed_at': u.get('survey_dismissed_at'),
+        })
+
+    # Aggregate days-of-week across all yes-answers (which days are
+    # most common for school weekly recaps?)
+    day_tally = {'mon': 0, 'tue': 0, 'wed': 0, 'thu': 0, 'fri': 0,
+                 'sat': 0, 'sun': 0, 'inconsistent': 0}
+    for u in breakdown:
+        days_per_kid = u.get('days_per_kid')
+        if not isinstance(days_per_kid, dict):
+            continue
+        for kid_name, days in days_per_kid.items():
+            if not isinstance(days, list):
+                continue
+            for d in days:
+                d_norm = (d or '').strip().lower()
+                if d_norm in day_tally:
+                    day_tally[d_norm] += 1
+
+    return {
+        'counts': counts,
+        'day_of_week_tally_across_all_yes_kids': day_tally,
+        'response_rate_percent': round(100 * counts['answered'] / counts['active_users'], 1) if counts['active_users'] else 0,
+        'users': breakdown,
+    }
+
+
 @app.route('/admin/dedupe-timeline')
 def admin_dedupe_timeline():
     """One-shot cleanup that merges duplicate child_history rows
