@@ -3781,7 +3781,11 @@ def admin_preview_daily_digest_mock():
 
         html_content = sender._generate_html(parsed_data, email_count=0)
         text_content = sender._generate_text(parsed_data, email_count=0)
-        subject = sender._generate_subject(parsed_data)
+        # Subject override for marketing — ?subject= takes priority over
+        # the auto-computed subject ladder so we can hand-pick the ad
+        # headline without rebuilding parsed_data.
+        subject_override = (request.args.get('subject') or '').strip()
+        subject = subject_override or sender._generate_subject(parsed_data)
 
         from email_service import send_email
         send_email(
