@@ -3640,6 +3640,165 @@ def admin_preview_saturday_recap_mock():
         return {'status': 'error', 'error': str(e)}, 500
 
 
+@app.route('/admin/preview-daily-digest-mock')
+def admin_preview_daily_digest_mock():
+    """Synchronous preview that renders a regular DAILY digest (not the
+    Saturday recap) with synthetic events / actions / schedule changes
+    using fictional kid names. For ads, social posts, landing-page
+    screenshots — anywhere we need a clean digest mock that doesn't
+    expose real customer data.
+
+    Usage:
+      /admin/preview-daily-digest-mock?key=...&email=alix@...&kids=Ethan,Lily
+
+    Defaults to Ethan + Lily if no kids param. Renders against the
+    user's real account so kid pill colors are stable, but uses zero
+    real inbox data — every event, action, and schedule change in the
+    output is fabricated.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found with email {email_target}'}, 404
+
+    user_id = user['id']
+
+    kids_param = (request.args.get('kids') or 'Ethan,Lily').strip()
+    kid_names = [k.strip() for k in kids_param.split(',') if k.strip()][:2]
+    if len(kid_names) < 2:
+        kid_names = ['Ethan', 'Lily']
+    kid_a, kid_b = kid_names[0], kid_names[1]
+
+    # Build a realistic "today is Tuesday" digest with the right mix:
+    # one schedule change (high signal — leads the subject), 2-3 today
+    # actions, one today event, a couple of this-week events, and one
+    # looking-ahead. Dates are anchored to "today" so the layout is
+    # naturally sectioned. All gmail_ids blank — no source-email links
+    # since this is purely a render mock.
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    today = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    iso = lambda dt: dt.strftime('%Y-%m-%d %H:%M:%S')
+    iso_date = lambda dt: dt.strftime('%Y-%m-%d')
+
+    parsed_data = {
+        'schedule_changes': [
+            {
+                'child': kid_b,
+                'change': f"Early dismissal Wednesday — pickup at 12:00 PM for parent-teacher conferences.",
+                'date': iso_date(today + timedelta(days=1)),
+                'gmail_id': '',
+            },
+        ],
+        'action_items': [
+            {
+                'child': kid_a,
+                'task': "Sign and return field-trip permission slip (museum trip Friday).",
+                'urgency': 'high',
+                'deadline': iso(today),
+                'gmail_id': '',
+            },
+            {
+                'child': kid_a,
+                'task': "Return library books today.",
+                'urgency': 'medium',
+                'deadline': iso(today),
+                'gmail_id': '',
+            },
+            {
+                'child': kid_b,
+                'task': "RSVP to Sophia's birthday party (Saturday at 2 PM).",
+                'urgency': 'medium',
+                'deadline': iso(today + timedelta(days=2)),
+                'gmail_id': '',
+            },
+        ],
+        'events': [
+            {
+                'child': kid_a,
+                'title': 'Soccer practice',
+                'date': iso(today.replace(hour=15, minute=30)),
+                'all_day': False,
+                'gmail_id': '',
+            },
+            {
+                'child': kid_b,
+                'title': "Sophia's birthday party at Bouncerland",
+                'date': iso((today + timedelta(days=4)).replace(hour=14, minute=0)),
+                'all_day': False,
+                'gmail_id': '',
+            },
+            {
+                'child': kid_a,
+                'title': 'Field trip — Natural History Museum',
+                'date': iso((today + timedelta(days=3)).replace(hour=9, minute=0)),
+                'all_day': False,
+                'gmail_id': '',
+            },
+            {
+                'child': kid_b,
+                'title': 'Picture day',
+                'date': iso_date(today + timedelta(days=8)),
+                'all_day': True,
+                'gmail_id': '',
+            },
+            {
+                'child': kid_a,
+                'title': 'End-of-year recital',
+                'date': iso((today + timedelta(days=14)).replace(hour=18, minute=30)),
+                'all_day': False,
+                'gmail_id': '',
+            },
+        ],
+        'items_to_bring': [],
+        'class_life': [],
+        'media_links': [],
+        'notable_announcements': [],
+        'recap_magazine_headline': '',
+        'summary': f"{kid_a} and {kid_b}'s tuesday — sample digest mock-up.",
+    }
+
+    try:
+        from digest_sender import DigestSender
+        base_url = request.host_url.rstrip('/')
+        sender = DigestSender(None, base_url, db, user_id=user_id)
+        sender._use_v2_layout = True
+        # Explicitly NOT a Saturday recap — this is the daily layout.
+        sender._v2_force_saturday = False
+
+        html_content = sender._generate_html(parsed_data, email_count=0)
+        text_content = sender._generate_text(parsed_data, email_count=0)
+        subject = sender._generate_subject(parsed_data)
+
+        from email_service import send_email
+        send_email(
+            to=email_target,
+            subject=f"[MOCK] {subject}",
+            html_body=html_content,
+            text_body=text_content,
+        )
+        return {
+            'status': 'sent',
+            'target': email_target,
+            'subject_used': f"[MOCK] {subject}",
+            'kid_names_in_mock': [kid_a, kid_b],
+            'note': 'Daily-digest mock delivered. Check your inbox.',
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'status': 'error', 'error': str(e)}, 500
+
+
 def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.eml') -> dict:
     """Parse a raw .eml byte stream into the email-dict shape that
     gmail_client._get_email_details produces. Used only by the
