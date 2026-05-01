@@ -2272,6 +2272,60 @@ class DigestSender:
             f'{kids_html}'
         )
 
+    def _v2_render_notable_announcements_block(self, announcements: list) -> str:
+        """Year-shaping school broadcasts that don't fit events/actions —
+        calendar releases, registration windows, major policy changes,
+        archive links. Renders above the schedule changes block.
+
+        Visual treatment: cream-deep card, coral 'Heads up' eyebrow,
+        Fraunces title, italic Fraunces description, blue primary CTA.
+        Same chrome family as the schedule-changes block but a softer
+        accent (the urgency is informational, not red-flag).
+        """
+        if not announcements:
+            return ''
+        rows = []
+        for na in announcements:
+            title = (na.get('title') or '').strip()
+            if not title:
+                continue
+            desc = (na.get('description') or '').strip()
+            url = (na.get('url') or '').strip()
+            cta_label = (na.get('cta_label') or 'Open link').strip()
+            kid = na.get('child') or 'Family'
+
+            cta_html = ''
+            if url:
+                cta_html = (
+                    f'<a href="{url}" style="display:inline-block;background:#4A7AE5;color:white;'
+                    f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
+                    f'padding:9px 18px;border-radius:100px;text-decoration:none;'
+                    f'margin-top:14px;">{_esc(cta_label)} &rarr;</a>'
+                )
+            desc_html = (
+                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+                f'font-weight:400;font-size:15px;line-height:1.55;color:#4a4a52;'
+                f'margin:8px 0 0 0;">{_esc(desc)}</p>'
+            ) if desc else ''
+            rows.append(
+                f'<div style="margin-bottom:14px;">'
+                f'<div style="margin-bottom:4px;">{self._v2_kid_pill(kid)}</div>'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
+                f'line-height:1.35;color:#1a1a1f;font-weight:500;">{_esc(title)}</div>'
+                f'{desc_html}'
+                f'{cta_html}'
+                f'</div>'
+            )
+        rows_html = ''.join(rows)
+        return (
+            f'<div style="background:#F8F0E6;border:1px solid #E4DCD0;border-radius:10px;'
+            f'padding:18px 22px;margin:24px 0 0 0;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:12px;">'
+            f'Heads up</div>'
+            f'{rows_html}</div>'
+        )
+
     def _v2_render_schedule_changes_block(self, schedule_changes: list) -> str:
         """Red-flag schedule-change block. Rendered at the top of the body
         when there's at least one change. 3px coral left rule + bold copy."""
@@ -2543,6 +2597,9 @@ class DigestSender:
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
+        notable_announcements_html = self._v2_render_notable_announcements_block(
+            parsed_data.get('notable_announcements') or []
+        )
         schedule_changes_html = self._v2_render_schedule_changes_block(schedule_changes)
 
         # Memory hook footer (per-kid timeline links)
@@ -2600,6 +2657,7 @@ class DigestSender:
             f'{greeting_html}\n'
             f'{narrative_html}\n'
             f'{new_names_html}\n'
+            f'{notable_announcements_html}\n'
             f'{schedule_changes_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n'
             f'{sections_html}\n'

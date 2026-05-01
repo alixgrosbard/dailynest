@@ -94,6 +94,7 @@ class ClaudeParser:
             'kid_profile_signals': [],
             'class_life': [],
             'media_links': [],
+            'notable_announcements': [],
             'recap_magazine_headline': '',  # scalar, not list — see merge below
         }
 
@@ -108,12 +109,13 @@ class ClaudeParser:
                 batch_result = self._parse_batch(batch)
 
                 # Attach Gmail message IDs and source info for each item.
-                # Entities, kid_profile_signals, class_life, and media_links
-                # also get gmail_id stitched in so downstream code (digest
-                # renderer, persistence) can attribute them correctly.
+                # Entities, kid_profile_signals, class_life, media_links,
+                # and notable_announcements all get gmail_id stitched in
+                # so downstream code (digest renderer, persistence) can
+                # attribute them correctly.
                 for key in ('events', 'action_items', 'schedule_changes',
                             'items_to_bring', 'entities', 'kid_profile_signals',
-                            'class_life', 'media_links'):
+                            'class_life', 'media_links', 'notable_announcements'):
                     for item in batch_result.get(key, []):
                         email_num = item.get('source_email_num')
                         try:
@@ -153,6 +155,7 @@ class ClaudeParser:
                 all_results['kid_profile_signals'].extend(batch_result.get('kid_profile_signals', []))
                 all_results['class_life'].extend(batch_result.get('class_life', []))
                 all_results['media_links'].extend(batch_result.get('media_links', []))
+                all_results['notable_announcements'].extend(batch_result.get('notable_announcements', []))
                 # Magazine headline is a scalar — keep the longest valid
                 # one across batches (LONGER doesn't necessarily mean
                 # BETTER, but matches our 4-7 word cap so empty string
@@ -253,6 +256,24 @@ class ClaudeParser:
             if len(new_label) > len(existing_label):
                 ml_by_key[key] = ml
         all_results['media_links'] = list(ml_by_key.values())
+
+        # Notable announcements: dedupe by URL — same calendar/registration
+        # link mentioned in two emails this batch is one announcement.
+        # Keep the entry with the longer description.
+        na_by_url = {}
+        for na in all_results['notable_announcements']:
+            url = (na.get('url') or '').strip()
+            title = (na.get('title') or '').strip()
+            if not url and not title:
+                continue
+            key = url or title.lower()  # fall back to title if URL is missing
+            existing = na_by_url.get(key)
+            if not existing:
+                na_by_url[key] = na
+                continue
+            if len(na.get('description') or '') > len(existing.get('description') or ''):
+                na_by_url[key] = na
+        all_results['notable_announcements'] = list(na_by_url.values())
 
         # Belt-and-suspenders: even if Claude attributed a Brownstone email to
         # "Chloe at Brearly", strip the wrong child name in post-processing.
@@ -530,6 +551,18 @@ Return your response as a JSON object with this exact structure:
         }}
     ],
     "recap_magazine_headline": "ONE SHORT 4-7 word magazine-style hook that pulls the most striking image from across all the recap emails this batch. NO kid names. Concrete nouns + simple connecting words only. See RECAP MAGAZINE HEADLINE rules.",
+    "notable_announcements": [
+        {{
+            "type": "calendar_release" | "registration_open" | "major_policy" | "archive_link",
+            "title": "Specific title — include school + year if applicable. Example: 'Brownstone\\'s 2026-2027 school calendar'",
+            "description": "1-2 sentences pulled from the email explaining what this is and what action it enables. Keep concrete.",
+            "url": "the click-through URL (preserve as-is, including any tracker wrapper)",
+            "cta_label": "Open calendar" | "View registration" | "Read the policy" | "Open the archive",
+            "child": "Jack" | "Lucie" | "Family",
+            "source_subject": "Original email subject",
+            "source_email_num": 1
+        }}
+    ],
     "media_links": [
         {{
             "url": "https://photos.app.goo.gl/XMD7W45hzeVMBdE26",
@@ -636,6 +669,40 @@ CLASS LIFE rules — when to extract narrative:
   notices, payment links) with no concrete experiences, do NOT emit a
   class_life entry for that kid at all. Better to suppress the recap
   block entirely than to render a hollow magazine experience.
+
+NOTABLE ANNOUNCEMENTS rules — when to extract:
+- ONLY emit when the school is sending a year-shaping or policy-shaping
+  broadcast that doesn't fit any other category (events, action_items,
+  schedule_changes, items_to_bring). The bar is HIGH — empty array is
+  the right answer for most emails.
+- Specifically:
+  * "calendar_release" — the school just published their NEXT YEAR's
+    calendar (e.g. "we have finalized our 2026-2027 school calendar"
+    + a link). The dates are behind the link, not in the email body.
+  * "registration_open" — re-enrollment window opens, registration
+    deadline announced, lottery deadline. Has a deadline implication
+    but the SPECIFIC dates may live behind the link.
+  * "major_policy" — substantive change to drop-off, dismissal, snack
+    rules, dress code, security policy, masking, etc. Things every
+    parent must know going forward.
+  * "archive_link" — the school posted a video/photo archive of a
+    big event (year-end show, gala, recital) that the parent will
+    want to keep. NOT day-to-day photos (those are media_links).
+- DO NOT use this field for:
+  * Regular event reminders ("RSVP by Friday") — those are action_items
+  * Schedule changes ("early dismissal Tuesday") — those are schedule_changes
+  * Photo album links — those are media_links
+  * Class newsletters with embedded narrative — those are class_life
+  * Generic "join our mailing list" or "follow us" — skip entirely
+  * Promotional emails (book fair, catalogs) — skip entirely
+- title MUST be specific. "School calendar" alone is not enough.
+  Include the school name and the year/scope. "Brownstone's 2026-2027
+  school calendar" — yes. "Calendar" — no.
+- description is 1-2 sentences pulled from the email's actual phrasing.
+  Don't invent context the email doesn't provide.
+- cta_label is the primary action verb the parent should take. Keep it
+  short (2-4 words). "Open calendar" / "View registration" / "Read the
+  policy" / "Open the archive."
 
 RECAP MAGAZINE HEADLINE rules:
 - Emit ONLY when at least one class_life entry exists in this batch.
