@@ -3477,44 +3477,46 @@ def admin_preview_saturday_recap():
     except Exception:
         existing_count = 0
 
-    from main import run_digest_for_user
-    try:
-        parsed = run_digest_for_user(
-            user_id=user_id,
-            recipient_emails=[email_target],
-            force_saturday_recap=True,
-        )
-        # After the run, count again so the response shows whether we
-        # actually had narrative material to draw on.
+    # 7-day inbox scan + parse can run 60-180s — past gunicorn's 240s
+    # ceiling once Claude rate-limit retries kick in. Run async in a
+    # background thread and return 202 immediately; the email arrives
+    # 1-3 minutes later. Errors get printed to the Render log.
+    import threading
+
+    def _run_preview_in_background():
+        from main import run_digest_for_user
         try:
-            after = db.get_class_life_for_week(user_id, days=7)
-            after_count = len(after)
-        except Exception:
-            after_count = existing_count
-        # And surface this run's parsed counts so the caller knows
-        # whether the magazine had anything new to render.
-        return {
-            'status': 'sent',
-            'target': email_target,
-            'user_id': user_id,
-            'class_life_before': existing_count,
-            'class_life_after': after_count,
-            'class_life_this_run': len(parsed.get('class_life') or []),
-            'events_this_run': len(parsed.get('events') or []),
-            'note': (
-                'Subject + body forced to the Saturday recap path. '
-                'Check your inbox.'
-                if after_count > 0 else
-                'No class_life narratives found in the last 7 days. '
-                'The recap will have rendered as the daily layout '
-                'instead — feed in a school weekly newsletter and '
-                'rerun this preview.'
-            ),
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'status': 'error', 'error': str(e)}, 500
+            print(f"[saturday preview] starting for {email_target} (user {user_id})")
+            parsed = run_digest_for_user(
+                user_id=user_id,
+                recipient_emails=[email_target],
+                force_saturday_recap=True,
+            )
+            cl_count = len(parsed.get('class_life') or [])
+            ev_count = len(parsed.get('events') or [])
+            print(f"[saturday preview] DONE for {email_target} — "
+                  f"class_life={cl_count}, events={ev_count}")
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            print(f"[saturday preview] FAILED for {email_target}: {e}")
+
+    t = threading.Thread(target=_run_preview_in_background, daemon=True)
+    t.start()
+
+    return {
+        'status': 'queued',
+        'target': email_target,
+        'user_id': user_id,
+        'class_life_in_history_now': existing_count,
+        'note': (
+            "Saturday recap preview is running in the background — "
+            "check your inbox in 1-3 minutes. Scans 7 days of inbox so "
+            "the magazine has narrative material. If your class_life_history "
+            "was empty (count=0 above), this run will populate it with "
+            "narratives from any school weekly newsletter in the last 7 days."
+        ),
+    }, 202
 
 
 def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.eml') -> dict:
