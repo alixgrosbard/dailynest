@@ -3526,7 +3526,13 @@ def admin_preview_saturday_recap_mock():
     no DB writes. Lets the admin see the LAYOUT immediately, even when
     the user's class_life_history is empty.
 
-    Usage: /admin/preview-saturday-recap-mock?key=...&email=alix@example.com
+    Usage:
+      /admin/preview-saturday-recap-mock?key=...&email=alix@example.com
+      /admin/preview-saturday-recap-mock?key=...&email=alix@...&kids=Ethan,Lily
+
+    Kid names default to the user's first 1-2 registered children.
+    Override via &kids= for marketing/social-media mock-ups (e.g.
+    generic Ethan + Lily that don't expose any real customer data).
 
     The narratives below were modeled on actual school weekly recap
     voice (Brownstone-style), but no real student data is referenced.
@@ -3547,10 +3553,16 @@ def admin_preview_saturday_recap_mock():
 
     user_id = user['id']
 
-    # Pick the user's first two registered kids (or fall back to a pair
-    # of stand-ins) so the magazine pills show the right names + colors.
-    children = db.get_user_children(user_id) or []
-    kid_names = [c['name'] for c in children if c.get('name')][:2]
+    # Kid name resolution priority:
+    #   1. ?kids=Name1,Name2 query param (marketing / generic mock-ups)
+    #   2. The user's first two registered children
+    #   3. Fall back to Jack + Lucie
+    kids_param = (request.args.get('kids') or '').strip()
+    if kids_param:
+        kid_names = [k.strip() for k in kids_param.split(',') if k.strip()][:2]
+    else:
+        children = db.get_user_children(user_id) or []
+        kid_names = [c['name'] for c in children if c.get('name')][:2]
     if not kid_names:
         kid_names = ['Jack', 'Lucie']
     elif len(kid_names) == 1:
