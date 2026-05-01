@@ -125,8 +125,9 @@ A fresh look at DailyNest. We&rsquo;ve been turning the digest into something th
 
 <p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:17px;line-height:1.65;
           color:#2A2A33;margin:0 0 18px 0;">
-  {greeting} you got your usual digest earlier today. You&rsquo;ll soon receive another digest that will look and feel different.
-  We&rsquo;ve been quietly turning DailyNest from a digest tool into a memory product for your family.
+  {greeting} Thank you for being an early DailyNest user! You&rsquo;ll soon receive another digest that
+  will look and feel different. We&rsquo;ve been quietly turning DailyNest from a digest tool into
+  a memory product for your family.
 </p>
 
 <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-weight:400;font-size:16px;
@@ -238,20 +239,22 @@ def send_to_user(user_id: str, db, base_url: str = 'https://dailynest.io') -> Di
 
 def list_eligible_user_ids(db) -> list:
     """Return user_ids who:
-      - had a digest fire successfully today (any time, any TZ)
       - have NOT already received the rollout announcement
       - are still active (not paused)
+
+    Sends to EVERY active customer, regardless of whether their digest
+    has fired today. The new copy ("Thank you for being an early
+    DailyNest user! You'll soon receive another digest that will look
+    and feel different.") works for users who already saw the new
+    format AND for evening users who'll see it for the first time
+    tonight. Single broadcast, single suppression timestamp.
     """
     with db._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            """SELECT DISTINCT j.user_id
-               FROM digest_jobs j
-               JOIN users u ON u.id = j.user_id
-               WHERE j.status = 'success'
-                 AND date(j.created_at) = date('now')
-                 AND (u.rollout_announce_sent_at IS NULL OR u.rollout_announce_sent_at = '')
-                 AND u.is_active = 1
+            """SELECT id FROM users
+               WHERE (rollout_announce_sent_at IS NULL OR rollout_announce_sent_at = '')
+                 AND is_active = 1
             """
         )
         return [row[0] for row in cursor.fetchall()]
