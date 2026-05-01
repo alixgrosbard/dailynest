@@ -39,13 +39,23 @@ from database import Database
 # sees the existing format unchanged.
 EXPERIMENTAL_DIGEST_EMAILS = {'alixgrosbard@gmail.com'}
 
-# Kid badge: ONE neutral style for every kid. Color is reserved in BRAND.md
-# for action (coral), brand (blue), and content categories (the five pill
-# tints). Kid attribution is by NAME, not color. Cream-deep bg + ink text +
-# line border — all existing BRAND.md tokens.
-KID_BADGE_BG = '#F8F0E6'      # cream-deep
-KID_BADGE_FG = '#1A1A1F'      # ink
-KID_BADGE_BORDER = '#E4DCD0'  # line
+# Kid pills — subtle editorial palette. Each registered kid gets a
+# stable color from the cycle (assigned by registration order in
+# children table). Family / unknown attribution gets the warm-neutral
+# cream pill. Palette is intentionally NOT gendered — sage/rose/sand/mist
+# are magazine-editorial colors, not pink/blue. Family is the warm
+# neutral that anchors when there's no kid-specific match.
+#
+# Typography is sentence-case (Jack, Lucie, Family — never JACK, LUCIE,
+# FAMILY) which reads as a name, not a category tag. No border, lighter
+# font weight (600 not 800), zero letter-spacing.
+KID_PILL_FAMILY = {'bg': '#F8F0E6', 'fg': '#1A1A1F'}    # cream-deep / ink
+KID_PILL_PALETTE = (
+    {'bg': '#E8EFDF', 'fg': '#506342'},                  # sage
+    {'bg': '#F4E1E1', 'fg': '#8A4848'},                  # rose
+    {'bg': '#F2E8D6', 'fg': '#7A6438'},                  # sand
+    {'bg': '#E5EBEF', 'fg': '#465B6A'},                  # mist
+)
 # ============================================================================
 
 
@@ -1270,16 +1280,56 @@ class DigestSender:
             schedule_changes, actions, this_week, coming_up,
         )
 
+    def _v2_kid_pill_colors(self, kid_name: str) -> dict:
+        """Resolve a kid name to {bg, fg} colors. Family / unknown gets
+        the neutral cream pill. Registered kids get a stable color from
+        KID_PILL_PALETTE based on registration order in the children
+        table — same kid always renders in the same color across
+        digests. Builds the lookup map lazily and caches it on self.
+        """
+        name_clean = (kid_name or '').strip()
+        if not name_clean or name_clean.lower() in ('family', 'unknown', 'both'):
+            return KID_PILL_FAMILY
+
+        if not hasattr(self, '_kid_color_idx_cache'):
+            self._kid_color_idx_cache = {}
+            try:
+                children = self.db.get_user_children(self.user_id) if (self.db and self.user_id) else []
+                for i, c in enumerate(children):
+                    cname = (c.get('name') or '').strip()
+                    if not cname:
+                        continue
+                    self._kid_color_idx_cache[cname.lower()] = i
+                    first = cname.split()[0].lower()
+                    if first not in self._kid_color_idx_cache:
+                        self._kid_color_idx_cache[first] = i
+            except Exception:
+                pass
+
+        idx = self._kid_color_idx_cache.get(name_clean.lower())
+        if idx is None:
+            # Try first-token fallback (e.g. parser produced "Jack S." → match "Jack")
+            first = name_clean.split()[0].lower()
+            idx = self._kid_color_idx_cache.get(first)
+        if idx is None:
+            return KID_PILL_FAMILY
+        return KID_PILL_PALETTE[idx % len(KID_PILL_PALETTE)]
+
     def _v2_kid_pill(self, kid_name: str) -> str:
+        """Render a kid attribution pill — sentence case, soft tinted bg
+        from the editorial palette, no border. Reads as a name, not a
+        category label (compare to the eyebrow style, which is uppercase
+        + letter-spaced for category use)."""
         name = (kid_name or 'Family').strip()
         if name.lower() in ('', 'unknown'):
             name = 'Family'
+        colors = self._v2_kid_pill_colors(name)
         return (
-            f'<span style="display:inline-block;background:{KID_BADGE_BG};'
-            f'color:{KID_BADGE_FG};border:1px solid {KID_BADGE_BORDER};'
+            f'<span style="display:inline-block;background:{colors["bg"]};'
+            f'color:{colors["fg"]};'
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
-            f'font-size:11px;font-weight:700;letter-spacing:0.5px;'
-            f'padding:2px 9px;border-radius:100px;text-transform:uppercase;'
+            f'font-size:11px;font-weight:600;letter-spacing:0;'
+            f'padding:3px 11px;border-radius:100px;'
             f'vertical-align:1px;">{_esc(name)}</span>'
         )
 
@@ -2063,6 +2113,32 @@ class DigestSender:
             today_actions = [x for x in today_combined if 'task' in x]
             today_events = [x for x in today_combined if x not in today_actions]
 
+        # Section caps — Gmail clips messages over ~102KB, and per-row
+        # cost is ~1.4KB. Hard caps prevent that, plus an overflow link
+        # to the family timeline (/history) so power users don't lose
+        # access to the full set.
+        REST_ACTIONS_CAP = 8
+        REST_EVENTS_CAP = 12
+        COMING_UP_CAP = 8
+
+        rest_actions_overflow = max(0, len(rest_actions) - REST_ACTIONS_CAP)
+        rest_events_overflow = max(0, len(rest_this_week) - REST_EVENTS_CAP)
+        coming_up_overflow = max(0, len(coming_up) - COMING_UP_CAP)
+        rest_actions = rest_actions[:REST_ACTIONS_CAP]
+        rest_this_week = rest_this_week[:REST_EVENTS_CAP]
+        coming_up_capped = coming_up[:COMING_UP_CAP]
+
+        def _overflow_link(count: int) -> str:
+            if count <= 0:
+                return ''
+            return (
+                f'<div style="padding:14px 0 6px 0;">'
+                f'<a href="{self.base_url}/history" '
+                f'style="font-family:Nunito,sans-serif;font-size:12px;font-weight:700;'
+                f'color:#4A7AE5;text-decoration:none;">'
+                f'+ {count} more on your family timeline &rarr;</a></div>'
+            )
+
         # Section: today
         today_rows_html = ''.join(
             self._v2_render_action_row(a) for a in today_actions
@@ -2074,9 +2150,10 @@ class DigestSender:
         rest_actions_html = ''.join(self._v2_render_action_row(a) for a in rest_actions)
         rest_events_html = ''.join(self._v2_render_event_row(e) for e in rest_this_week)
         rest_html = rest_actions_html + rest_events_html
+        rest_overflow_count = rest_actions_overflow + rest_events_overflow
 
         # Section: looking ahead (events beyond this week)
-        coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up)
+        coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
 
         sections = []
         if today_combined:
@@ -2091,12 +2168,14 @@ class DigestSender:
                 f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                 f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
             )
+            sections.append(_overflow_link(rest_overflow_count))
         if coming_up_html:
             sections.append(self._v2_eyebrow('Looking ahead'))
             sections.append(
                 f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                 f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
             )
+            sections.append(_overflow_link(coming_up_overflow))
 
         sections_html = ''.join(sections) or (
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
