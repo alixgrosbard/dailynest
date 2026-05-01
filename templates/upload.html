@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+
+{% block title %}Upload a calendar - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .upload-page-back {
+        display: inline-block;
+        font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 700;
+        color: var(--blue); text-decoration: none;
+        margin-bottom: 16px; letter-spacing: 0.3px;
+    }
+    .upload-page-back:hover { color: var(--coral); }
+
+    .upload-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--coral); margin-bottom: 12px;
+    }
+    .upload-hero h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 300;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        color: var(--coral); margin: 0 0 14px 0;
+    }
+    .upload-hero h1 em {
+        font-style: italic; font-weight: 300; color: var(--blue);
+    }
+    .upload-hero p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 17px; line-height: 1.55; color: var(--text-dim, #4A4A52);
+        margin: 0 0 32px 0; max-width: 560px;
+    }
+
+    .upload-card {
+        background: white; border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px; padding: 32px;
+        margin-bottom: 24px;
+    }
+    .upload-card label {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2px; text-transform: uppercase;
+        color: var(--text-mute, #8A8A94); margin-bottom: 8px; display: block;
+    }
+    .upload-card select, .upload-card input[type="file"] {
+        width: 100%; padding: 12px 14px;
+        border: 1px solid var(--line, #E4DCD0); border-radius: 10px;
+        font-family: Nunito, sans-serif; font-size: 15px;
+        background: white; margin-bottom: 24px;
+    }
+    .upload-card .submit-row {
+        display: flex; gap: 14px; align-items: center; margin-top: 8px;
+    }
+    .upload-card button[type="submit"] {
+        background: var(--blue, #4A7AE5); color: white; border: none;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 12px 26px; border-radius: 100px; cursor: pointer;
+    }
+    .upload-card button[type="submit"]:hover { background: var(--blue-deep, #3565C7); }
+    .upload-card .hint {
+        font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute, #8A8A94);
+        line-height: 1.5;
+    }
+
+    .error-box {
+        background: var(--coral-soft, #FBE6E1); border: 1px solid var(--coral, #E8726A);
+        border-radius: 10px; padding: 14px 18px; margin-bottom: 24px;
+        font-family: Nunito, sans-serif; font-size: 14px; color: var(--coral, #E8726A);
+        line-height: 1.5;
+    }
+
+    .how-it-works {
+        background: var(--cream-deep, #F8F0E6);
+        border: 1px solid var(--line, #E4DCD0); border-radius: 14px;
+        padding: 24px 28px;
+    }
+    .how-it-works h2 {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--text-mute, #8A8A94); margin: 0 0 14px 0;
+    }
+    .how-it-works ol {
+        font-family: 'Fraunces', Georgia, serif; font-size: 15px; line-height: 1.7;
+        color: var(--ink, #1A1A1F); margin: 0; padding-left: 20px;
+    }
+    .how-it-works ol li { margin-bottom: 6px; }
+    .how-it-works .pricing-note {
+        font-family: Nunito, sans-serif; font-size: 12px;
+        color: var(--text-mute, #8A8A94); margin-top: 16px; line-height: 1.5;
+    }
+</style>
+
+<a href="{{ url_for('dashboard') }}" class="upload-page-back">&larr; Back to dashboard</a>
+
+<div class="upload-hero">
+    <div class="upload-eyebrow">New</div>
+    <h1>Drop a calendar PDF. <em>We'll handle the dates.</em></h1>
+    <p>Upload a school year calendar, camp schedule, or activity flyer. We'll pull every dated event out and let you review them before they land in your timeline.</p>
+</div>
+
+{% if error %}
+<div class="error-box">{{ error }}</div>
+{% endif %}
+
+<form method="POST" enctype="multipart/form-data" action="{{ url_for('upload_calendar') }}">
+    <div class="upload-card">
+        <label for="pdf-file">Choose a PDF</label>
+        <input type="file" name="pdf" id="pdf-file" accept="application/pdf,.pdf" required>
+
+        {% if children and children|length > 0 %}
+        <label for="child-select">Which kid is this for?</label>
+        <select name="child" id="child-select">
+            <option value="Family">All kids / family</option>
+            {% for c in children %}
+            <option value="{{ c.name }}">{{ c.name }}</option>
+            {% endfor %}
+        </select>
+        {% endif %}
+
+        <div class="submit-row">
+            <button type="submit">Read the calendar &rarr;</button>
+            <span class="hint">PDFs only · 10MB max · Takes about 30 seconds</span>
+        </div>
+    </div>
+</form>
+
+<div class="how-it-works">
+    <h2>How it works</h2>
+    <ol>
+        <li>Upload a calendar PDF (school year calendar, camp schedule, activity dates, etc.).</li>
+        <li>We use AI to read every dated event in the document.</li>
+        <li>Review the list — uncheck anything you don't want, edit titles if needed.</li>
+        <li>Selected events land in your DailyNest timeline and surface in your daily digests.</li>
+    </ol>
+    <p class="pricing-note">Free for all users. We don't keep the original file — only the events you choose to save.</p>
+</div>
+{% endblock %}

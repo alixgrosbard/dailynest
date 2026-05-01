@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+
+{% block title %}Review calendar events - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .review-back {
+        display: inline-block;
+        font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 700;
+        color: var(--blue); text-decoration: none;
+        margin-bottom: 16px; letter-spacing: 0.3px;
+    }
+    .review-back:hover { color: var(--coral); }
+
+    .review-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--coral); margin-bottom: 12px;
+    }
+    .review-hero h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 300;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        color: var(--coral); margin: 0 0 14px 0;
+    }
+    .review-hero h1 em {
+        font-style: italic; font-weight: 300; color: var(--blue);
+    }
+    .review-hero .meta {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 16px; color: var(--text-dim, #4A4A52); margin: 0 0 28px 0;
+    }
+    .review-hero .meta strong {
+        font-style: normal; color: var(--ink, #1A1A1F); font-weight: 500;
+    }
+
+    .toolbar {
+        display: flex; gap: 14px; align-items: center; margin-bottom: 16px;
+        font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+    }
+    .toolbar a { color: var(--blue, #4A7AE5); text-decoration: none; cursor: pointer; }
+    .toolbar a:hover { color: var(--coral, #E8726A); }
+    .toolbar .count {
+        margin-left: auto; color: var(--text-mute, #8A8A94); font-weight: 600;
+    }
+
+    .events-list {
+        background: white; border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px; padding: 0; margin-bottom: 28px;
+        overflow: hidden;
+    }
+    .event-row {
+        display: grid; grid-template-columns: auto 100px 1fr;
+        gap: 14px; padding: 14px 20px;
+        border-bottom: 1px solid var(--line, #E4DCD0);
+        align-items: start;
+    }
+    .event-row:last-child { border-bottom: none; }
+    .event-row:hover { background: var(--cream, #FDF8F3); }
+    .event-row.unchecked { opacity: 0.45; }
+    .event-row.unchecked .event-title { text-decoration: line-through; }
+    .event-row input[type="checkbox"] {
+        width: 18px; height: 18px; margin-top: 4px; cursor: pointer;
+        accent-color: var(--coral, #E8726A);
+    }
+    .event-row .event-date {
+        font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+        color: var(--text-mute, #8A8A94); padding-top: 4px;
+        letter-spacing: 0.3px; white-space: nowrap;
+    }
+    .event-row .event-content {
+        min-width: 0;
+    }
+    .event-row .event-title {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 16px; line-height: 1.4; color: var(--ink, #1A1A1F);
+        background: transparent; border: none;
+        padding: 4px 0; margin: 0;
+        width: 100%;
+    }
+    .event-row .event-title:focus {
+        outline: none; background: white;
+        box-shadow: 0 0 0 2px var(--blue, #4A7AE5);
+        padding: 4px 8px; border-radius: 4px;
+    }
+    .event-row .event-meta {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 600;
+        color: var(--text-mute, #8A8A94); margin-top: 4px;
+    }
+    .kid-pill {
+        display: inline-block; padding: 2px 10px; border-radius: 100px;
+        font-family: Nunito, sans-serif; font-size: 11px; font-weight: 600;
+        background: #F8F0E6; color: var(--ink, #1A1A1F); margin-right: 6px;
+    }
+
+    .actions {
+        display: flex; gap: 14px; align-items: center;
+        padding: 24px 0;
+    }
+    .actions button {
+        background: var(--blue, #4A7AE5); color: white; border: none;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 12px 28px; border-radius: 100px; cursor: pointer;
+    }
+    .actions button:hover { background: var(--blue-deep, #3565C7); }
+    .actions a.cancel {
+        font-family: Nunito, sans-serif; font-size: 14px; font-weight: 600;
+        color: var(--text-mute, #8A8A94); text-decoration: none;
+    }
+    .actions a.cancel:hover { color: var(--coral, #E8726A); }
+</style>
+
+<a href="{{ url_for('upload_calendar') }}" class="review-back">&larr; Upload a different file</a>
+
+<div class="review-hero">
+    <div class="review-eyebrow">Review what we found</div>
+    <h1>{{ events|length }} event{{ 's' if events|length != 1 else '' }} in your PDF. <em>Pick what to keep.</em></h1>
+    <p class="meta">From <strong>{{ calendar_label }}</strong>. Uncheck anything you don't want. Click any title to edit it inline.</p>
+</div>
+
+<form method="POST" action="{{ url_for('upload_calendar_confirm') }}">
+    <input type="hidden" name="events_json" value='{{ events_json | e }}'>
+    <input type="hidden" name="calendar_label" value="{{ calendar_label | e }}">
+
+    <div class="toolbar">
+        <a id="select-all">Select all</a>
+        <span style="color: var(--text-mute);">·</span>
+        <a id="deselect-all">Deselect all</a>
+        <span class="count" id="selected-count"></span>
+    </div>
+
+    <div class="events-list">
+        {% for ev in events %}
+        <label class="event-row" data-row>
+            <input type="checkbox" name="keep" value="{{ loop.index0 }}" checked>
+            <div class="event-date">
+                {% if ev.date %}{{ ev.date[:10] }}{% else %}&mdash;{% endif %}
+                {% if ev.end_date %}<br>→ {{ ev.end_date[:10] }}{% endif %}
+            </div>
+            <div class="event-content">
+                <input class="event-title" type="text" name="title_{{ loop.index0 }}" value="{{ ev.title | e }}">
+                <div class="event-meta">
+                    <span class="kid-pill">{{ ev.child or 'Family' }}</span>
+                    {% if ev.time %}{{ ev.time }} · {% endif %}
+                    {% if ev.location %}{{ ev.location }}{% endif %}
+                    {% if not ev.location and not ev.time %}{% if ev.all_day %}All day{% endif %}{% endif %}
+                </div>
+            </div>
+        </label>
+        {% endfor %}
+    </div>
+
+    <div class="actions">
+        <button type="submit">Add selected to my timeline &rarr;</button>
+        <a class="cancel" href="{{ url_for('dashboard') }}">Cancel</a>
+    </div>
+</form>
+
+<script>
+(function() {
+    var checkboxes = document.querySelectorAll('input[name="keep"]');
+    var countEl = document.getElementById('selected-count');
+
+    function updateCount() {
+        var checked = 0;
+        checkboxes.forEach(function(cb) {
+            var row = cb.closest('[data-row]');
+            if (cb.checked) {
+                checked++;
+                if (row) row.classList.remove('unchecked');
+            } else {
+                if (row) row.classList.add('unchecked');
+            }
+        });
+        countEl.textContent = checked + ' selected';
+    }
+
+    checkboxes.forEach(function(cb) {
+        cb.addEventListener('change', updateCount);
+    });
+
+    document.getElementById('select-all').addEventListener('click', function() {
+        checkboxes.forEach(function(cb) { cb.checked = true; });
+        updateCount();
+    });
+    document.getElementById('deselect-all').addEventListener('click', function() {
+        checkboxes.forEach(function(cb) { cb.checked = false; });
+        updateCount();
+    });
+
+    updateCount();
+})();
+</script>
+{% endblock %}

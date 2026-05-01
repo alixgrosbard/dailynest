@@ -5586,6 +5586,183 @@ def internal_error(e):
 
 # ============ CHILD HISTORY TIMELINE ============
 
+# ===========================================================================
+# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
+# in and have AI extract every event. Review screen lets them check off
+# which to keep before writing to pending_events. Net result: the events
+# show up in their next digest's "Coming up this week / Looking ahead"
+# sections without manual transcription.
+# ===========================================================================
+
+@app.route('/upload', methods=['GET', 'POST'])
+@onboarding_required
+def upload_calendar():
+    """Upload a school/camp/activity calendar PDF. Form GET, then POST
+    handles the file. Server runs the calendar PDF parser and renders
+    the review screen with extracted events."""
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id)
+    children = db.get_user_children(user_id)
+
+    if request.method == 'GET':
+        return render_template(
+            'upload.html',
+            user=user,
+            children=children,
+            error=None,
+        )
+
+    # POST — process the upload
+    if 'pdf' not in request.files:
+        return render_template('upload.html', user=user, children=children,
+                               error="No file selected. Pick a PDF and try again.")
+
+    f = request.files['pdf']
+    filename = (f.filename or '').strip()
+    if not filename:
+        return render_template('upload.html', user=user, children=children,
+                               error="No file selected. Pick a PDF and try again.")
+    if not filename.lower().endswith('.pdf'):
+        return render_template('upload.html', user=user, children=children,
+                               error="That doesn't look like a PDF. Right now we only support PDF calendars.")
+
+    pdf_bytes = f.read()
+    if len(pdf_bytes) > 10 * 1024 * 1024:   # 10 MB cap
+        return render_template('upload.html', user=user, children=children,
+                               error="That PDF is over 10 MB. Try compressing it or splitting it.")
+    if len(pdf_bytes) < 200:
+        return render_template('upload.html', user=user, children=children,
+                               error="That file looks empty.")
+
+    child_hint = (request.form.get('child') or '').strip()
+    if child_hint and child_hint.lower() in ('family', ''):
+        child_hint = None
+
+    from calendar_pdf_parser import parse_calendar_pdf
+    result = parse_calendar_pdf(pdf_bytes, child_hint=child_hint)
+
+    if result.get('error'):
+        return render_template('upload.html', user=user, children=children,
+                               error=result['error'])
+
+    events = result.get('events') or []
+    if not events:
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="We read the PDF but couldn't find any events with explicit dates. "
+                  "If this is a scanned calendar (image-based), try saving it as a "
+                  "text-based PDF. Otherwise, drop us a line at hi@dailynest.io.",
+        )
+
+    # Sort by date so the user sees a chronological list
+    events.sort(key=lambda e: (e.get('date') or ''))
+
+    # Pass events to the review template via a hidden form field as JSON.
+    # No DB row needed — events live in form state through the review step.
+    import json as _json
+    return render_template(
+        'upload_review.html',
+        user=user,
+        children=children,
+        events=events,
+        events_json=_json.dumps(events),
+        calendar_label=result.get('calendar_label') or filename,
+        filename=filename,
+        child_hint=child_hint or 'Family',
+    )
+
+
+@app.route('/upload/confirm', methods=['POST'])
+@onboarding_required
+def upload_calendar_confirm():
+    """User submitted the review form — write selected events to
+    pending_events and redirect to dashboard with a success flash."""
+    import json as _json
+    import uuid as _uuid
+
+    db = Database()
+    user_id = session['user_id']
+
+    events_json = request.form.get('events_json') or '[]'
+    try:
+        all_events = _json.loads(events_json)
+    except Exception:
+        flash("Something went wrong reading your selections — try uploading again.", "error")
+        return redirect(url_for('upload_calendar'))
+
+    # Selected indices come in as a list under "keep" (one entry per
+    # checked checkbox). Plus per-event title/date overrides.
+    keep_indices = set()
+    for raw in (request.form.getlist('keep') or []):
+        try:
+            keep_indices.add(int(raw))
+        except ValueError:
+            continue
+
+    if not keep_indices:
+        flash("No events selected — nothing was added.", "info")
+        return redirect(url_for('dashboard'))
+
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    saved = 0
+    skipped_past = 0
+    for idx, ev in enumerate(all_events):
+        if idx not in keep_indices:
+            continue
+        # Apply per-event title override if user edited it
+        title = (request.form.get(f'title_{idx}') or ev.get('title') or '').strip()
+        if not title:
+            continue
+        date_iso = (ev.get('date') or '').strip()
+        if not date_iso:
+            continue
+        # Skip past events — pending_events is for upcoming items
+        if date_iso[:10] < today_str:
+            skipped_past += 1
+            continue
+        end_date = (ev.get('end_date') or None) or None
+        all_day = bool(ev.get('all_day', True))
+        time_str = (ev.get('time') or '').strip()
+        # If we have a specific time, fold it into start_time as
+        # 'YYYY-MM-DD HH:MM'. add_pending_event expects this format.
+        start_time = date_iso[:10]
+        if time_str and not all_day:
+            try:
+                # Normalize "9:00 AM" / "7:30 PM" to 24h "HH:MM"
+                t_norm = datetime.strptime(time_str.upper().replace(' ', ''),
+                                            '%I:%M%p').strftime('%H:%M')
+                start_time = f"{date_iso[:10]} {t_norm}"
+            except ValueError:
+                pass
+        kid = ev.get('child') or 'Family'
+        try:
+            db.add_pending_event(
+                event_id=str(_uuid.uuid4()),
+                title=title,
+                start_time=start_time,
+                end_time=end_date,
+                description=ev.get('description') or '',
+                all_day=all_day,
+                child_name=kid,
+                source_email_id='',           # no source email for uploads
+                source_subject=f"Uploaded calendar — {request.form.get('calendar_label', '')}",
+                source_sender='upload@dailynest.io',
+                user_id=user_id,
+                memory_type='durable',
+            )
+            saved += 1
+        except Exception as e:
+            print(f"[upload] Skipping event due to error: {e} | {title}")
+            continue
+
+    msg_parts = [f"Added {saved} event{'s' if saved != 1 else ''} to your timeline."]
+    if skipped_past:
+        msg_parts.append(f"Skipped {skipped_past} past date{'s' if skipped_past != 1 else ''}.")
+    flash(' '.join(msg_parts), 'success')
+    return redirect(url_for('dashboard'))
+
+
 @app.route('/history')
 @onboarding_required
 def history():

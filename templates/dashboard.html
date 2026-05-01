@@ -507,6 +507,24 @@
 </div>
 {% endif %}
 
+<!-- ===== UPLOAD CALENDAR PROMO (NEW feature CTA) ===== -->
+<a href="{{ url_for('upload_calendar') }}" style="display: block; text-decoration: none; color: inherit; background: white; border: 1px solid var(--line, #E4DCD0); border-left: 3px solid var(--coral, #E8726A); border-radius: 12px; padding: 22px 26px; margin-bottom: 22px; transition: border-color 0.15s, box-shadow 0.15s;" onmouseover="this.style.borderColor='var(--coral, #E8726A)'; this.style.boxShadow='0 4px 14px rgba(232, 114, 106, 0.08)';" onmouseout="this.style.borderColor='var(--line, #E4DCD0)'; this.style.borderLeftColor='var(--coral, #E8726A)'; this.style.boxShadow='none';">
+    <div style="display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;">
+        <div>
+            <div style="font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; color: var(--coral, #E8726A); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 6px;">New</div>
+            <div style="font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 22px; line-height: 1.25; color: var(--ink, #1A1A1F); margin-bottom: 4px;">
+                Got a school calendar PDF? <em style="font-style: italic; color: var(--blue, #4A7AE5);">Drop it here.</em>
+            </div>
+            <div style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 14px; color: var(--text-dim, #4A4A52); line-height: 1.5;">
+                Upload a calendar — school year, camp schedule, activity flyer — and we'll pull every dated event into your timeline.
+            </div>
+        </div>
+        <div style="font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--coral, #E8726A); white-space: nowrap;">
+            Upload PDF &rarr;
+        </div>
+    </div>
+</a>
+
 <!-- ===== YOUR FAMILY (NEW — the heart of the page) ===== -->
 {% if kid_cards %}
 <div class="section-eyebrow">Your Family</div>

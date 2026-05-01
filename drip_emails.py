@@ -14,6 +14,11 @@ DRIP_SCHEDULE = {
     1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
     2: {'day_offset': 3, 'hour_offset': 0},
     3: {'day_offset': 7, 'hour_offset': 0},
+    # Drip 7 — PDF upload feature announcement (added May 1, 2026).
+    # Slotted at day 10 between the "one week in" drip and the day-14
+    # conversion ask. Only fires for new signups going forward;
+    # existing users got the rollout announcement separately.
+    7: {'day_offset': 10, 'hour_offset': 0},
     4: {'day_offset': 14, 'hour_offset': 0},
     5: {'day_offset': 22, 'hour_offset': 0},
     6: {'day_offset': 28, 'hour_offset': 0},
@@ -88,6 +93,9 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
 
     if drip_number == 6:
         return _drip_6(greeting)
+
+    if drip_number == 7:
+        return _drip_7(greeting)
 
     return None
 
@@ -454,6 +462,63 @@ def _drip_6(greeting: str) -> dict:
 
     return {
         'subject': 'One more thing DailyNest does',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_7(greeting: str) -> dict:
+    """Day 10. PDF upload feature announcement. Added May 1, 2026 when
+    we shipped /upload. Slotted between drip 3 (one week in) and drip 4
+    (day 14 conversion ask) — far enough into the trial that the user
+    has seen the digest cadence and is ready to think about adding their
+    own data."""
+    text_body = (
+        f"{greeting}\n\n"
+        "You probably have a school year calendar (or a camp schedule, "
+        "or an activity flyer) sitting in a PDF somewhere. Now you can "
+        "drop it into DailyNest.\n\n"
+        "We use AI to read the file and pull every dated event out. You "
+        "review the list — uncheck what you don't need, edit titles "
+        "inline if you want — and the ones you keep land in your "
+        "DailyNest timeline. They'll show up in your daily digests "
+        "under \"Coming up this week\" and \"Looking ahead\" so you "
+        "stop having to look them up.\n\n"
+        "Try it: https://dailynest.io/upload\n\n"
+        "Free for all users. PDFs only for now — photo support is "
+        "coming.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    content = (
+        _greeting_block(greeting)
+        + _para(
+            "You probably have a school year calendar (or a camp schedule, "
+            "or an activity flyer) sitting in a PDF somewhere. Now you "
+            "can drop it into DailyNest."
+        )
+        + _para(
+            "We use AI to read the file and pull every dated event out. "
+            "You review the list — uncheck what you don't need, edit "
+            "titles inline if you want — and the ones you keep land in "
+            "your DailyNest timeline. They'll show up in your daily "
+            "digests under <strong>Coming up this week</strong> and "
+            "<strong>Looking ahead</strong>, so you stop having to look "
+            "them up."
+        )
+        + _cta_button("https://dailynest.io/upload", "Upload a PDF")
+        + _para(
+            "Free for all users. PDFs only for now &mdash; photo support is coming.",
+            margin='24px',
+        )
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': 'Drop a PDF, skip the typing',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }
