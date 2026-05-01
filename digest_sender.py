@@ -1723,6 +1723,141 @@ class DigestSender:
             f'{copy}</div></div>'
         )
 
+    def _v2_compose_recap_headline(self, class_life: list) -> str:
+        """Stitch the per-kid headline_phrase entries into a single
+        magazine-style headline:
+          1 kid:  "Jack sailed boats at the Conservatory Water."
+          2 kids: "Jack sailed boats... and Lucie watched caterpillars..."
+          3+:    "Jack ...,  Lucie ..., and Mia ..."
+        Falls back to the kid's narrative first sentence if headline_phrase
+        is missing.
+        """
+        parts = []
+        for cl in class_life:
+            kid = (cl.get('child') or '').strip()
+            if not kid:
+                continue
+            phrase = (cl.get('headline_phrase') or '').strip()
+            if not phrase:
+                # Fallback: first sentence of narrative, stripped of leading kid name
+                narr = (cl.get('narrative') or '').strip()
+                first = narr.split('. ')[0] if narr else ''
+                # Drop a leading "Jack" / "Jack's class" / etc. so we don't double-state the name
+                low = first.lower()
+                for prefix in (kid.lower() + "'s class ", kid.lower() + " "):
+                    if low.startswith(prefix):
+                        first = first[len(prefix):]
+                        break
+                phrase = first.rstrip('.').strip()
+            if not phrase:
+                continue
+            parts.append((kid, phrase))
+        if not parts:
+            return ''
+        if len(parts) == 1:
+            return f"{parts[0][0]} {parts[0][1]}."
+        if len(parts) == 2:
+            return f"{parts[0][0]} {parts[0][1]} and {parts[1][0]} {parts[1][1]}."
+        # 3+ kids — Oxford comma
+        joined = ', '.join(f"{k} {p}" for k, p in parts[:-1])
+        last_k, last_p = parts[-1]
+        return f"{joined}, and {last_k} {last_p}."
+
+    def _v2_render_recap_block(self, class_life: list, media_links: list) -> str:
+        """Magazine-style 'From this week' hero block. Replaces the
+        greeting+narrative at the top of the digest body when class_life
+        is non-empty. Each kid gets:
+          - kid pill
+          - 2-3 sentence narrative in the teacher's voice (preserved)
+          - 'See photos →' link if a media_link is attributed to this kid
+          - 'Read the full update →' link to the source email (signed)
+        """
+        if not class_life:
+            return ''
+
+        # Sort: Jack first, then alphabetical by kid name. Preserves a
+        # stable ordering across digests so the user always sees their
+        # kids in the same sequence.
+        kid_order = sorted({(cl.get('child') or '').strip() for cl in class_life if cl.get('child')})
+        cl_by_kid = {(cl.get('child') or '').strip(): cl for cl in class_life}
+
+        # Group media links by kid for easy lookup
+        from collections import defaultdict
+        ml_by_kid = defaultdict(list)
+        for ml in (media_links or []):
+            kid = (ml.get('child') or '').strip() or 'Family'
+            ml_by_kid[kid].append(ml)
+
+        # Magazine headline
+        headline_text = self._v2_compose_recap_headline(class_life)
+        headline_html = (
+            f'<h1 class="dn-recap-headline" style="font-family:\'Fraunces\',Georgia,serif;'
+            f'font-weight:400;font-size:30px;line-height:1.2;color:#1a1a1f;'
+            f'margin:0 0 28px 0;letter-spacing:-0.4px;">{_esc(headline_text)}</h1>'
+        ) if headline_text else ''
+
+        # Per-kid sections
+        kid_blocks = []
+        for kid in kid_order:
+            cl = cl_by_kid[kid]
+            narrative = (cl.get('narrative') or '').strip()
+            if not narrative:
+                continue
+            gmail_id = cl.get('gmail_id', '')
+            source_url = self._v2_source_url(gmail_id)
+
+            # Photo link CTA — first kid-specific media link, or first
+            # Family-attributed link if this kid has none of their own.
+            photo_links = ml_by_kid.get(kid) or []
+            if not photo_links:
+                photo_links = ml_by_kid.get('Family') or []
+            photo_html = ''
+            if photo_links:
+                ml = photo_links[0]
+                url = (ml.get('url') or '').strip()
+                label = (ml.get('label') or 'See photos').strip()
+                if url:
+                    photo_html = (
+                        f'<div style="margin:14px 0 12px 0;">'
+                        f'<a href="{url}" style="display:inline-block;'
+                        f'background:#FBE6E1;color:#1a1a1f;'
+                        f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
+                        f'padding:8px 16px;border-radius:100px;text-decoration:none;'
+                        f'border:1px solid #E4DCD0;">'
+                        f'&#x1F4F7; &nbsp;{_esc(label)} &nbsp;&rarr;</a></div>'
+                    )
+
+            source_html = (
+                f'<div style="margin-top:6px;"><a href="{source_url}" '
+                f'style="font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
+                f'color:#4A7AE5;text-decoration:none;border-bottom:1px solid #4A7AE5;">'
+                f'Read the full update &rarr;</a></div>'
+            ) if source_url else ''
+
+            kid_blocks.append(
+                f'<div style="margin-bottom:28px;">'
+                f'{self._v2_kid_pill(kid)}'
+                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+                f'font-size:16px;line-height:1.65;color:#2a2a33;margin:10px 0 0 0;">'
+                f'{_esc(narrative)}</p>'
+                f'{photo_html}'
+                f'{source_html}'
+                f'</div>'
+            )
+
+        kids_html = ''.join(kid_blocks)
+        if not kids_html:
+            return ''
+
+        # Eyebrow + headline + per-kid blocks
+        return (
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">'
+            f'From this week</div>'
+            f'{headline_html}'
+            f'{kids_html}'
+        )
+
     def _v2_render_schedule_changes_block(self, schedule_changes: list) -> str:
         """Red-flag schedule-change block. Rendered at the top of the body
         when there's at least one change. 3px coral left rule + bold copy."""
@@ -1916,11 +2051,24 @@ class DigestSender:
             'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
         )
 
-        # Greeting + narrative
-        greeting = self._v2_greeting()
-        narrative_html = self._v2_narrative_html(
-            parsed_data, schedule_changes, actions, this_week, coming_up,
-        )
+        # "From this week" recap block — magazine-style hero. When a school
+        # weekly/biweekly/monthly newsletter is in this batch, the recap
+        # REPLACES the greeting + narrative paragraph (the recap is the
+        # warmth, in the teacher's voice). When no recap is present (e.g.
+        # a regular weekday digest), fall back to greeting + narrative.
+        class_life = parsed_data.get('class_life') or []
+        media_links = parsed_data.get('media_links') or []
+        recap_html = self._v2_render_recap_block(class_life, media_links)
+        if recap_html:
+            greeting = ''
+            narrative_html = ''
+            top_block_html = recap_html
+        else:
+            greeting = self._v2_greeting()
+            narrative_html = self._v2_narrative_html(
+                parsed_data, schedule_changes, actions, this_week, coming_up,
+            )
+            top_block_html = ''
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
@@ -1972,7 +2120,8 @@ class DigestSender:
             '  </tr>\n'
             '</table>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
-            f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 14px 0;letter-spacing:-0.3px;">{greeting}</h1>\n'
+            f'{top_block_html}\n'
+            + (f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 14px 0;letter-spacing:-0.3px;">{greeting}</h1>\n' if greeting else '') +
             f'{narrative_html}\n'
             f'{new_names_html}\n'
             f'{schedule_changes_html}\n'

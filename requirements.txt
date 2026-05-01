@@ -25,6 +25,9 @@ pytz==2024.1
 beautifulsoup4==4.12.2
 html2text==2024.2.26
 
+# PDF extraction (for school newsletters delivered as attachments)
+pypdf==5.1.0
+
 # Database (for tracking processed emails)
 # Using SQLite (built-in), no extra package needed
 

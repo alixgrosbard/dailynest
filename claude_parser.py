@@ -92,6 +92,8 @@ class ClaudeParser:
             'items_to_bring': [],
             'entities': [],
             'kid_profile_signals': [],
+            'class_life': [],
+            'media_links': [],
         }
 
         total_batches = (len(emails) + self.batch_size - 1) // self.batch_size
@@ -105,10 +107,12 @@ class ClaudeParser:
                 batch_result = self._parse_batch(batch)
 
                 # Attach Gmail message IDs and source info for each item.
-                # Entities and kid_profile_signals also get gmail_id stitched
-                # in so main.py can pass source_email_id when persisting.
+                # Entities, kid_profile_signals, class_life, and media_links
+                # also get gmail_id stitched in so downstream code (digest
+                # renderer, persistence) can attribute them correctly.
                 for key in ('events', 'action_items', 'schedule_changes',
-                            'items_to_bring', 'entities', 'kid_profile_signals'):
+                            'items_to_bring', 'entities', 'kid_profile_signals',
+                            'class_life', 'media_links'):
                     for item in batch_result.get(key, []):
                         email_num = item.get('source_email_num')
                         try:
@@ -146,6 +150,8 @@ class ClaudeParser:
                 all_results['items_to_bring'].extend(batch_result.get('items_to_bring', []))
                 all_results['entities'].extend(batch_result.get('entities', []))
                 all_results['kid_profile_signals'].extend(batch_result.get('kid_profile_signals', []))
+                all_results['class_life'].extend(batch_result.get('class_life', []))
+                all_results['media_links'].extend(batch_result.get('media_links', []))
             except Exception as e:
                 print(f"  Error processing batch {batch_num}: {e}")
                 continue
@@ -202,6 +208,43 @@ class ClaudeParser:
             if sig.get('gmail_id'):
                 row['gmail_id'] = sig.get('gmail_id')
         all_results['kid_profile_signals'] = list(merged_signals.values())
+
+        # Class life: keep at most ONE entry per kid per email batch. If the
+        # same email shows up in two batches (shouldn't happen with our
+        # batching but defensive), prefer the longer narrative. The recap
+        # is the email's load-bearing content — duplicating it inflates
+        # the digest hero block.
+        cl_by_kid = {}
+        for cl in all_results['class_life']:
+            kid = (cl.get('child') or '').strip()
+            if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                continue
+            narr = (cl.get('narrative') or '').strip()
+            if not narr:
+                continue
+            existing = cl_by_kid.get(kid)
+            if not existing or len(narr) > len(existing.get('narrative') or ''):
+                cl_by_kid[kid] = cl
+        all_results['class_life'] = list(cl_by_kid.values())
+
+        # Media links: dedupe by URL+kid. Keep the longest label (which is
+        # usually the most descriptive) and the first occurrence's source.
+        ml_by_key = {}
+        for ml in all_results['media_links']:
+            url = (ml.get('url') or '').strip()
+            if not url:
+                continue
+            kid = (ml.get('child') or 'Family').strip() or 'Family'
+            key = (kid.lower(), url)
+            existing = ml_by_key.get(key)
+            if not existing:
+                ml_by_key[key] = ml
+                continue
+            existing_label = (existing.get('label') or '').strip()
+            new_label = (ml.get('label') or '').strip()
+            if len(new_label) > len(existing_label):
+                ml_by_key[key] = ml
+        all_results['media_links'] = list(ml_by_key.values())
 
         # Belt-and-suspenders: even if Claude attributed a Brownstone email to
         # "Chloe at Brearly", strip the wrong child name in post-processing.
@@ -468,6 +511,25 @@ Return your response as a JSON object with this exact structure:
             "activities": ["chess club", "swim lessons"] or [],
             "source_email_num": 1
         }}
+    ],
+    "class_life": [
+        {{
+            "child": "Jack",
+            "narrative": "2-3 sentences in the teacher's actual voice describing what the class did this week. PRESERVE THE TEACHER'S VOICE — see CLASS LIFE rules below.",
+            "headline_phrase": "the most striking single thing the kid did or experienced this week, ~6-12 words, used in the digest's magazine headline (e.g. 'sailed boats at the Conservatory Water', 'watched caterpillars transform into chrysalises')",
+            "source_subject": "Original email subject",
+            "source_email_num": 1
+        }}
+    ],
+    "media_links": [
+        {{
+            "url": "https://photos.app.goo.gl/XMD7W45hzeVMBdE26",
+            "label": "Photos from the field trip" or "Pictures from the week" or "View album",
+            "child": "Jack" or "Lucie" or "Family",
+            "context": "field trip" or "weekly recap" or "performance" or null,
+            "source_subject": "Original email subject",
+            "source_email_num": 1
+        }}
     ]
 }}
 
@@ -508,6 +570,56 @@ ENTITY EXTRACTION rules:
   parent's own name.
 - DO NOT extract names already in the family's known children list as people
   — those are the kids themselves, not entities about them.
+
+CLASS LIFE rules — when to extract narrative:
+- ONLY extract class_life when the email is a recurring narrative recap from
+  a school/classroom (the kind of email a teacher sends weekly, biweekly,
+  or monthly summarizing what the class did). Signals it's a recap:
+    * Long body or PDF attachment with substantive prose paragraphs
+    * Section headings like "Reading:", "Writing:", "Math:", "Social Studies:"
+    * Phrases like "this week we", "Dear Oak Room Families", "first graders"
+    * Sender is a teacher email (e.g. ecfs.org, brownstoneschool.org)
+- Do NOT emit class_life from short logistics emails ("permission slip due
+  Friday"), invitations, schedule-change notices, or marketing emails.
+- THE SINGLE MOST IMPORTANT RULE: PRESERVE THE TEACHER'S VOICE AS-WRITTEN.
+    * If the teacher writes "We learned U is made with one big line down,
+      turn and one little curve, and a big line up" — keep "we", keep
+      the specific phrasing. Do NOT rewrite to "The class learned the
+      letter U." That kills the texture.
+    * If the teacher writes "Mathematicians have been busy solving story
+      problems this week" — keep "mathematicians" (the teacher's playful
+      term). Do NOT rewrite to "Students did math problems."
+    * Pronouns like "we" / "our" / "first graders" / "Oak Room friends"
+      are precious. Keep them.
+- The narrative is 2-3 sentences. Pull the most concrete, image-rich moments
+  from the email — what they DID, not what they're going to do.
+- Assign to a specific kid based on school routing rules. If the email is
+  from Jack's classroom, child is "Jack". If from Lucie's, "Lucie". Never
+  "Family" for class_life.
+- headline_phrase is the 6-12 word kernel that goes into the digest's
+  magazine-style headline. Strip the kid's name from it (the digest adds
+  the name back). Examples:
+    * "sailed boats at the Conservatory Water"
+    * "watched caterpillars transform into chrysalises"
+    * "finished their Central Park model and started a Playground Study"
+
+MEDIA LINKS rules:
+- Extract every URL in the email that points to a photo gallery or shared
+  album. Common patterns:
+    * Google Photos: photos.app.goo.gl/...
+    * Google Drive folder: drive.google.com/drive/folders/...
+    * Shutterfly, SmugMug, Flickr, iCloud Shared Albums
+    * Tracking-redirect URLs from Constant Contact (cc.rs6.net, r20.rs6.net),
+      Mailchimp (list-manage.com), MailerLite, Klaviyo — these wrap the
+      real album link; capture the wrapper URL, the redirect resolves on click.
+- Use the link text or surrounding sentence as the label ("Photos from the
+  field trip", "Pictures from the week", "See more photos").
+- Assign to a specific kid using the same routing rules. Default to "Family"
+  only if the album is genuinely cross-class (school-wide, multi-grade).
+- Do NOT extract: tracking pixels, unsubscribe links, social media buttons
+  (facebook.com, instagram.com profile links), school homepage URLs.
+- A weekly recap with no album link is fine — just emit an empty media_links
+  array. Do not invent links.
 
 KID PROFILE SIGNAL rules:
 - Emit one entry per kid mentioned in the email IF the email reveals any
@@ -756,12 +868,47 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         except Exception:
             return ''
 
-    @staticmethod
-    def _compact_body(body: str) -> str:
+    # Hosts that may carry photo gallery / album links. URLs containing any
+    # of these substrings are preserved through body compaction even when
+    # they're long, because school newsletters routinely embed them and
+    # they're load-bearing content (not tracking noise). Includes both
+    # direct photo hosts and the email-service-provider tracking redirects
+    # that schools' newsletter platforms wrap them in.
+    PHOTO_HOST_PATTERNS = (
+        'photos.app.goo.gl',
+        'photos.google.com',
+        'drive.google.com',
+        'icloud.com/sharedalbum',
+        'shutterfly.com',
+        'smugmug.com',
+        'flickr.com',
+        '500px.com',
+        'pinkpepper.com',
+        'mailchi.mp',
+        'cc.rs6.net',          # Constant Contact tracking host
+        'r20.rs6.net',          # Constant Contact ad-click host
+        'constantcontact.com',
+        'list-manage.com',      # Mailchimp click tracker
+        'klaviyo-mail.com',
+        'mailerlite.com',
+        'tinybeans.com',
+    )
+
+    @classmethod
+    def _url_is_photo_candidate(cls, url: str) -> bool:
+        """True if url's host (or a tracking-redirect ancestor) looks like
+        it could carry a school's photo gallery. Liberal allowlist —
+        better to keep noise than to drop a real album link."""
+        u = (url or '').lower()
+        return any(pat in u for pat in cls.PHOTO_HOST_PATTERNS)
+
+    @classmethod
+    def _compact_body(cls, body: str) -> str:
         """
         Strip low-value content from an email body so more of the budget
         goes to actual sentences. Targets:
-          - long tracking URLs (Mailchimp, list-manage etc.)
+          - long tracking URLs (Mailchimp, list-manage etc.) — UNLESS they
+            point at a school's photo gallery (allowlist preserves those)
           - markdown-style image references that html2text leaves as URLs
           - runs of whitespace / newlines / non-breaking spaces / dashes
           - common html2text noise like horizontal rule artifacts
@@ -774,9 +921,22 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         # Drop very long URL strings — html2text inlines them with markdown
         # like "[click here](https://list-manage.com/click?u=...&id=...)".
         # We keep the link text but drop the URL itself when it's >80 chars.
-        s = re.sub(r'\(https?://[^\s)]{80,}\)', '(link)', s)
+        # EXCEPT photo-host URLs, which are load-bearing content for the
+        # weekly recap "See photos" CTA and stay even when long.
+        def _drop_inline(match):
+            url = match.group(1)
+            if cls._url_is_photo_candidate(url):
+                return f'({url})'
+            return '(link)'
+        s = re.sub(r'\((https?://[^\s)]{80,})\)', _drop_inline, s)
+
         # Bare long URLs on their own line
-        s = re.sub(r'https?://\S{120,}', '[long-link]', s)
+        def _drop_bare(match):
+            url = match.group(0)
+            if cls._url_is_photo_candidate(url):
+                return url
+            return '[long-link]'
+        s = re.sub(r'https?://\S{120,}', _drop_bare, s)
         # html2text leaves <hr> as a long run of underscores or dashes
         s = re.sub(r'_{5,}', '', s)
         s = re.sub(r'-{10,}', '\n---\n', s)

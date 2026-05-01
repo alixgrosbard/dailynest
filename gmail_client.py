@@ -139,7 +139,13 @@ class GmailClient:
         return emails
 
     def _get_email_details(self, message_id: str) -> Optional[Dict]:
-        """Get full details of an email by ID."""
+        """Get full details of an email by ID.
+
+        For PDF attachments (school weekly newsletters routinely deliver
+        90% of their content this way), extracts the PDF text and appends
+        it to the body so the parser sees it as part of the email content.
+        See parser_diagnostic_2026_04_27.md, Build #1.
+        """
         try:
             message = self.service.users().messages().get(
                 userId='me',
@@ -163,8 +169,19 @@ class GmailClient:
                 elif name == 'date':
                     date = header.get('value', '')
 
-            # Extract body
-            body = self._extract_body(message.get('payload', {}))
+            # Extract body and any PDF attachments
+            payload = message.get('payload', {})
+            body = self._extract_body(payload)
+            pdf_text = self._extract_pdf_attachments(payload, message_id)
+
+            # If the email had a PDF, append its text so the parser sees it
+            # as part of the email content. Marker line lets the parser
+            # (and humans debugging) tell where the PDF content begins.
+            if pdf_text:
+                if body:
+                    body = body + '\n\n--- PDF ATTACHMENT TEXT ---\n\n' + pdf_text
+                else:
+                    body = pdf_text
 
             return {
                 'id': message_id,
@@ -172,12 +189,102 @@ class GmailClient:
                 'sender': sender,
                 'date': date,
                 'body': body,
-                'snippet': message.get('snippet', '')
+                'snippet': message.get('snippet', ''),
+                'has_pdf': bool(pdf_text),
             }
 
         except HttpError as error:
             print(f"Error fetching email {message_id}: {error}")
             return None
+
+    def _extract_pdf_attachments(self, payload: Dict, message_id: str) -> str:
+        """Walk MIME parts and pull text out of any PDF attachments.
+
+        Returns the concatenated text of all PDFs in the message. Empty
+        string if no PDFs or all extractions failed. Fails open — a bad
+        PDF doesn't drop the email.
+        """
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            print("[Gmail] pypdf not available — skipping PDF attachment extraction")
+            return ''
+
+        import io
+
+        pdf_parts = []
+        self._collect_pdf_parts(payload, pdf_parts)
+        if not pdf_parts:
+            return ''
+
+        chunks = []
+        for part in pdf_parts:
+            try:
+                body = part.get('body', {}) or {}
+                attachment_id = body.get('attachmentId')
+                data = body.get('data')
+                if attachment_id and not data:
+                    # Inline body data wasn't included with format=full when
+                    # the attachment is large; fetch it explicitly.
+                    att = self.service.users().messages().attachments().get(
+                        userId='me',
+                        messageId=message_id,
+                        id=attachment_id,
+                    ).execute()
+                    data = att.get('data')
+                if not data:
+                    continue
+                pdf_bytes = base64.urlsafe_b64decode(data)
+                reader = PdfReader(io.BytesIO(pdf_bytes))
+                pages_text = []
+                for page in reader.pages:
+                    try:
+                        t = page.extract_text() or ''
+                    except Exception:
+                        t = ''
+                    if t.strip():
+                        pages_text.append(t.strip())
+                if pages_text:
+                    filename = part.get('filename') or 'attachment.pdf'
+                    chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
+            except Exception as e:
+                print(f"[Gmail] PDF extraction failed for one part: {e}")
+                continue
+
+        if not chunks:
+            return ''
+        combined = '\n\n'.join(chunks)
+        # Normalize whitespace. pypdf often returns text with a newline
+        # between every word (because it's reconstructing positioned text
+        # runs into a stream). Collapse all whitespace to single spaces so
+        # the parser sees readable prose. Section headings like "Reading:"
+        # remain anchors that Claude can detect for class-life extraction.
+        # Preserve hard paragraph breaks (already double-newline) by
+        # inserting a sentinel before collapsing.
+        import re
+        SENTINEL = '\x1f'  # ASCII unit-separator — never appears in text
+        combined = combined.replace('\f', '\n\n')
+        combined = re.sub(r'\n{2,}', SENTINEL, combined)
+        combined = re.sub(r'\s+', ' ', combined)
+        combined = combined.replace(SENTINEL, '\n\n')
+        return combined.strip()
+
+    def _collect_pdf_parts(self, payload: Dict, out: List[Dict]):
+        """Recursively walk MIME parts collecting any application/pdf.
+
+        Mutates `out` in place. School newsletters typically ship as
+        multipart/mixed → text/* + application/pdf, but some clients
+        nest deeper.
+        """
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        if mime_type == 'application/pdf' or filename.endswith('.pdf'):
+            out.append(payload)
+            return
+        for part in payload.get('parts', []) or []:
+            self._collect_pdf_parts(part, out)
 
     def _extract_body(self, payload: Dict) -> str:
         """Extract and clean the email body text."""
