@@ -295,12 +295,12 @@ class DigestSender:
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
-        # V2 alpha flag — only set if any recipient is in the experimental list.
-        # Reset every call so a stale flag from a previous send can't leak.
-        self._use_v2_layout = any(
-            (e or '').strip().lower() in EXPERIMENTAL_DIGEST_EMAILS
-            for e in to_emails
-        )
+        # V2 layout — rolled out to all customers on May 1, 2026 after the
+        # founder's morning digest validation. EXPERIMENTAL_DIGEST_EMAILS
+        # kept as a kill-switch in case we need to roll back a specific
+        # account, but defaults to "everyone gets v2." Fall-through inside
+        # _generate_html still safely reverts to v1 if v2 raises.
+        self._use_v2_layout = True
 
         html_content = self._generate_html(parsed_data, email_count)
         text_content = self._generate_text(parsed_data, email_count)
