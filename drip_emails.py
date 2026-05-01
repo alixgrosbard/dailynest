@@ -453,9 +453,8 @@ def _drip_6(greeting: str) -> dict:
     """Day 28. Light retention email teaching the watched-senders feature."""
     text_body = (
         f"{greeting}\n\n"
-        "Most people don't find this until month three: you can add a "
-        "sender DailyNest doesn't recognize as a watched sender, and the "
-        "next digest will include them.\n\n"
+        "You can add a sender DailyNest doesn't recognize as a watched "
+        "sender, and the next digest will include them.\n\n"
         "Coaches who email from personal Gmail. The class parent "
         "organizing the teacher gift. The pediatrician's office that "
         "sends from a different address than the portal. All add-able.\n\n"
@@ -469,9 +468,8 @@ def _drip_6(greeting: str) -> dict:
     content = (
         _greeting_block(greeting)
         + _para(
-            "Most people don't find this until month three: you can add "
-            "a sender DailyNest doesn't recognize as a watched sender, "
-            "and the next digest will include them."
+            "You can add a sender DailyNest doesn't recognize as a "
+            "watched sender, and the next digest will include them."
         )
         + _para(
             "Coaches who email from personal Gmail. The class parent "
