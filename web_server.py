@@ -3144,6 +3144,259 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.eml') -> dict:
+    """Parse a raw .eml byte stream into the email-dict shape that
+    gmail_client._get_email_details produces. Used only by the
+    /admin/test-recap endpoint to validate the new pipeline against
+    real school newsletters without going through Gmail OAuth.
+
+    Mirrors the production pipeline:
+      - Walks MIME parts looking for text/plain (preferred) or text/html
+      - Walks again for application/pdf attachments and extracts text
+      - Appends PDF text to body with the same '--- PDF ATTACHMENT TEXT ---'
+        marker the production gmail_client uses
+    """
+    import email as email_module
+    from email.policy import default as email_policy_default
+
+    msg = email_module.message_from_bytes(eml_bytes, policy=email_policy_default)
+
+    subject = msg.get('subject', '') or ''
+    sender = msg.get('from', '') or ''
+    date = msg.get('date', '') or ''
+
+    body = ''
+    html_body = ''
+    for part in msg.walk():
+        ctype = part.get_content_type() or ''
+        if ctype == 'text/plain' and not body:
+            try:
+                body = part.get_content() or ''
+            except Exception:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    body = payload.decode('utf-8', errors='replace')
+        elif ctype == 'text/html' and not html_body:
+            try:
+                html_body = part.get_content() or ''
+            except Exception:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    html_body = payload.decode('utf-8', errors='replace')
+
+    if not body and html_body:
+        try:
+            import html2text
+            h = html2text.HTML2Text()
+            h.ignore_links = False
+            h.ignore_images = True
+            body = h.handle(html_body)
+        except Exception:
+            body = html_body
+
+    pdf_text = ''
+    try:
+        from pypdf import PdfReader
+        import io
+        chunks = []
+        for part in msg.walk():
+            ctype = (part.get_content_type() or '').lower()
+            fn = (part.get_filename() or '').lower()
+            if ctype == 'application/pdf' or fn.endswith('.pdf'):
+                payload = part.get_payload(decode=True)
+                if not payload:
+                    continue
+                try:
+                    reader = PdfReader(io.BytesIO(payload))
+                    pages = []
+                    for page in reader.pages:
+                        try:
+                            t = page.extract_text() or ''
+                        except Exception:
+                            t = ''
+                        if t.strip():
+                            pages.append(t.strip())
+                    if pages:
+                        chunks.append(f"[{fn or 'attachment.pdf'}]\n" + '\n\n'.join(pages))
+                except Exception as e:
+                    print(f"[test_recap] Failed to read one PDF in {filename}: {e}")
+                    continue
+        if chunks:
+            import re as _re
+            combined = '\n\n'.join(chunks)
+            SENTINEL = '\x1f'
+            combined = combined.replace('\f', '\n\n')
+            combined = _re.sub(r'\n{2,}', SENTINEL, combined)
+            combined = _re.sub(r'\s+', ' ', combined)
+            combined = combined.replace(SENTINEL, '\n\n')
+            pdf_text = combined.strip()
+    except ImportError:
+        print(f"[test_recap] pypdf not installed — skipping PDF in {filename}")
+    except Exception as e:
+        print(f"[test_recap] PDF extraction error for {filename}: {e}")
+
+    if pdf_text:
+        body = (body + '\n\n--- PDF ATTACHMENT TEXT ---\n\n' + pdf_text) if body else pdf_text
+
+    import hashlib
+    eml_id = 'test_' + hashlib.md5(filename.encode('utf-8')).hexdigest()[:12]
+
+    return {
+        'id': eml_id,
+        'subject': subject,
+        'sender': sender,
+        'date': date,
+        'body': body or '',
+        'snippet': (body or '')[:200],
+        'has_pdf': bool(pdf_text),
+    }
+
+
+@app.route('/admin/test-recap', methods=['GET', 'POST'])
+def admin_test_recap():
+    """Run the new weekly-recap pipeline against arbitrary uploaded
+    .eml files and render the resulting digest inline. Lets the founder
+    preview the FROM THIS WEEK hero block against real school newsletters
+    before flipping the EXPERIMENTAL_DIGEST_EMAILS gate.
+
+    Side effects:
+      - Calls Anthropic API (one parse pass + verifier + summary).
+        Cost: a few cents per run.
+      - May write to learned_senders for the recipient's account
+        (school routing learns from real domains as it would on a
+        real digest run). Does NOT write to pending_events,
+        child_history, kid_profiles, or extracted_entities — those
+        live in the post-send persistence path which we skip.
+      - Does NOT send an email. The rendered HTML is returned inline
+        for browser preview only.
+    """
+    admin_key = request.args.get('key') or request.form.get('key') or ''
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    if request.method == 'GET':
+        target_email = request.args.get('email', 'alixgrosbard@gmail.com')
+        return f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Test recap pipeline — DailyNest</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px; margin: 40px auto; padding: 24px; color: #1a1a1f;">
+<h1 style="font-family: 'Fraunces', Georgia, serif; font-weight: 400;">Test recap pipeline</h1>
+<p style="line-height: 1.6;">Upload one or more <code>.eml</code> files (school weekly newsletters). The pipeline runs the new PDF + class_life + media_links extraction against them and renders the resulting digest exactly as it would arrive in a real run.</p>
+<p style="line-height: 1.6; color: #6a6a72; font-size: 14px;">Parser context (children, school routing) is loaded from the user account associated with the email below.</p>
+<form method="POST" enctype="multipart/form-data" style="margin-top: 24px;">
+  <input type="hidden" name="key" value="{html.escape(admin_key)}" />
+  <label style="display: block; font-weight: 600; margin-bottom: 6px;">Recipient account email (parser uses this user's children + school routing):</label>
+  <input type="email" name="email" value="{html.escape(target_email)}" style="width: 100%; padding: 10px; font-size: 14px; border: 1px solid #E4DCD0; border-radius: 8px; margin-bottom: 16px;" />
+  <label style="display: block; font-weight: 600; margin-bottom: 6px;">.eml files (multiple allowed):</label>
+  <input type="file" name="emls" accept=".eml,message/rfc822" multiple required style="margin-bottom: 20px;" />
+  <br>
+  <button type="submit" style="padding: 12px 24px; font-size: 15px; font-weight: 700; background: #4A7AE5; color: white; border: none; border-radius: 10px; cursor: pointer;">Run pipeline & render digest</button>
+</form>
+<p style="margin-top: 24px; color: #888; font-size: 12px; line-height: 1.6;">
+  <strong>Side effects:</strong> calls the Anthropic API (~$0.02–0.10 per run); may write to <code>learned_senders</code> for the account above as a real digest run would. Does NOT send any email; does NOT persist events to <code>pending_events</code> or write to <code>child_history</code>, <code>kid_profiles</code>, or <code>extracted_entities</code>. The render below is preview-only.
+</p>
+</body></html>"""
+
+    # POST: process uploaded files
+    target_email = (request.form.get('email') or 'alixgrosbard@gmail.com').strip()
+    files = request.files.getlist('emls')
+    if not files:
+        return "No files uploaded", 400
+
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return f"User {target_email!r} not found", 404
+    user_id = user['id']
+    children = db.get_user_children(user_id)
+
+    emails = []
+    for f in files:
+        try:
+            data = f.read()
+            if not data:
+                continue
+            ed = _test_recap_parse_eml_bytes(data, filename=f.filename or 'upload.eml')
+            emails.append(ed)
+        except Exception as e:
+            print(f"[test_recap] Failed to parse {f.filename}: {e}")
+            continue
+
+    if not emails:
+        return "No emails parsed successfully", 400
+
+    # Run the parser. Same call shape as main.run_digest_for_user.
+    from claude_parser import ClaudeParser
+    user_first = (user.get('display_name') or '').split()[0] if user.get('display_name') else None
+    prefs = db.get_user_priorities(user_id)
+    parser = ClaudeParser(
+        user_name=user_first,
+        priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'),
+        skip_topics=prefs.get('skip_topics'),
+        known_children=children,
+        user_id=user_id,
+        db=db,
+    )
+    parsed = parser.parse_emails(emails)
+    try:
+        parsed = parser.verify_extractions(parsed, emails)
+    except Exception as e:
+        print(f"[test_recap] verifier skipped: {e}")
+    parsed['coming_up'] = []   # Don't bleed in production pending_events
+    parsed['new_names'] = []   # Test mode — skip new-names heads-up
+    # Stub _done_url + _action_id so render code that expects these works.
+    for it in parsed.get('action_items', []):
+        it.setdefault('_done_url', '#')
+    for it in parsed.get('items_to_bring', []):
+        it.setdefault('_done_url', '#')
+
+    # Render via the v2 layout regardless of EXPERIMENTAL_DIGEST_EMAILS.
+    from digest_sender import DigestSender
+    sender = DigestSender(None, request.url_root.rstrip('/'), db, user_id=user_id)
+    sender._use_v2_layout = True
+    try:
+        digest_html = sender._generate_html_v2(parsed, len(emails))
+    except Exception as e:
+        import traceback
+        return f"<pre>Render error: {e}\n\n{traceback.format_exc()}</pre>", 500
+
+    # Debug header so the founder can inspect what the parser actually
+    # extracted — class_life narratives, headline_phrases, media_links.
+    import json as _json
+    summary = {
+        'emails_parsed': len(emails),
+        'events': len(parsed.get('events', []) or []),
+        'action_items': len(parsed.get('action_items', []) or []),
+        'schedule_changes': len(parsed.get('schedule_changes', []) or []),
+        'items_to_bring': len(parsed.get('items_to_bring', []) or []),
+        'class_life': len(parsed.get('class_life', []) or []),
+        'media_links': len(parsed.get('media_links', []) or []),
+        'entities': len(parsed.get('entities', []) or []),
+        'kid_profile_signals': len(parsed.get('kid_profile_signals', []) or []),
+    }
+    debug_header = f"""<details style="margin: 16px; padding: 14px; background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 8px; font-family: -apple-system, sans-serif; font-size: 12px; line-height: 1.5;">
+<summary style="cursor: pointer; font-weight: 700;">Debug — what the parser extracted (click to expand)</summary>
+<pre style="white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 11px;">Counts: {html.escape(_json.dumps(summary, indent=2))}
+
+class_life:
+{html.escape(_json.dumps(parsed.get('class_life', []), indent=2)[:4000])}
+
+media_links:
+{html.escape(_json.dumps(parsed.get('media_links', []), indent=2)[:2000])}
+
+events:
+{html.escape(_json.dumps(parsed.get('events', []), indent=2)[:3000])}
+
+kid_profile_signals:
+{html.escape(_json.dumps(parsed.get('kid_profile_signals', []), indent=2)[:2000])}
+</pre>
+</details>
+"""
+
+    return debug_header + digest_html
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
