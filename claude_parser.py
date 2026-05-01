@@ -598,10 +598,35 @@ CLASS LIFE rules — when to extract narrative:
   "Family" for class_life.
 - headline_phrase is the 6-12 word kernel that goes into the digest's
   magazine-style headline. Strip the kid's name from it (the digest adds
-  the name back). Examples:
+  the name back). It MUST contain a specific named place, named activity,
+  or vivid concrete moment. It must NOT be generic.
+
+  GOOD (concrete, evocative):
     * "sailed boats at the Conservatory Water"
     * "watched caterpillars transform into chrysalises"
     * "finished their Central Park model and started a Playground Study"
+    * "performed at the spring concert and met author Mo Willems"
+
+  BAD (generic, emotionally flat — these would make the digest read as
+  fake-warm):
+    * "had a fun week at school"
+    * "learned new things"
+    * "went to school and did activities"
+    * "had a great time"
+
+  IF YOU CANNOT WRITE A VIVID HEADLINE PHRASE for a kid (because the
+  email is mostly logistics or the week was quiet with no concrete
+  moment), set headline_phrase to an EMPTY STRING "". The digest will
+  degrade gracefully — it will skip the magazine headline and just show
+  the per-kid narrative. A missing headline is far better than a flat
+  one. Do NOT pad the phrase to fill the field. Empty is the right
+  answer when there's nothing vivid to say.
+
+- Same quality bar applies to narrative: if the email is a recap but the
+  content is mostly housekeeping (permission slip reminders, schedule
+  notices, payment links) with no concrete experiences, do NOT emit a
+  class_life entry for that kid at all. Better to suppress the recap
+  block entirely than to render a hollow magazine experience.
 
 MEDIA LINKS rules:
 - Extract every URL in the email that points to a photo gallery or shared

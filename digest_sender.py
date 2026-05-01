@@ -1723,14 +1723,65 @@ class DigestSender:
             f'{copy}</div></div>'
         )
 
+    # Generic verbs that, when present in a headline phrase without a
+    # specific noun, signal the phrase is emotionally flat ("Jack went
+    # to school and did activities"). The renderer suppresses the
+    # magazine headline if any kid's phrase looks like this — better to
+    # have no big headline than a fake-warm one.
+    _FLAT_PHRASE_VERBS = {
+        'went', 'did', 'had', 'got', 'learned', 'made', 'worked',
+        'practiced', 'continued',
+    }
+    _FLAT_PHRASE_GENERICS = {
+        'fun', 'great', 'nice', 'good', 'busy', 'productive',
+        'stuff', 'things', 'activities', 'lessons',
+    }
+
+    @classmethod
+    def _phrase_looks_flat(cls, phrase: str) -> bool:
+        """Heuristic: would this headline phrase make the digest read as
+        emotionally flat? True if the phrase is too short, contains only
+        generic verbs/nouns with no specific named place or activity,
+        or is one of the obvious fake-warm constructions.
+
+        We err toward suppression — better to have no magazine headline
+        than a hollow one. Real-data tuning will refine this list.
+        """
+        p = (phrase or '').strip().lower()
+        if not p or len(p) < 12:
+            return True
+        words = [w.strip(",.;:'\"!?") for w in p.split()]
+        if len(words) < 4:
+            return True
+        # Pure generic constructions: every word is either a stopword,
+        # a generic verb, or a generic adjective/noun.
+        STOP = {
+            'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to',
+            'for', 'with', 'by', 'as', 'at', 'their', 'her', 'his', 'its',
+        }
+        non_generic = [
+            w for w in words
+            if w and w not in STOP
+            and w not in cls._FLAT_PHRASE_VERBS
+            and w not in cls._FLAT_PHRASE_GENERICS
+        ]
+        if len(non_generic) < 2:
+            return True
+        return False
+
     def _v2_compose_recap_headline(self, class_life: list) -> str:
         """Stitch the per-kid headline_phrase entries into a single
         magazine-style headline:
           1 kid:  "Jack sailed boats at the Conservatory Water."
           2 kids: "Jack sailed boats... and Lucie watched caterpillars..."
           3+:    "Jack ...,  Lucie ..., and Mia ..."
-        Falls back to the kid's narrative first sentence if headline_phrase
-        is missing.
+
+        Returns '' (suppress the magazine headline) when ANY kid's phrase
+        is missing or looks emotionally flat. The recap block then renders
+        with just the FROM THIS WEEK eyebrow + per-kid narrative blocks —
+        still magazine-feeling, but without forcing a hollow headline like
+        "Jack went to school and Lucie went to school." A missing
+        headline is intentional graceful degradation, not a bug.
         """
         parts = []
         for cl in class_life:
@@ -1738,19 +1789,9 @@ class DigestSender:
             if not kid:
                 continue
             phrase = (cl.get('headline_phrase') or '').strip()
-            if not phrase:
-                # Fallback: first sentence of narrative, stripped of leading kid name
-                narr = (cl.get('narrative') or '').strip()
-                first = narr.split('. ')[0] if narr else ''
-                # Drop a leading "Jack" / "Jack's class" / etc. so we don't double-state the name
-                low = first.lower()
-                for prefix in (kid.lower() + "'s class ", kid.lower() + " "):
-                    if low.startswith(prefix):
-                        first = first[len(prefix):]
-                        break
-                phrase = first.rstrip('.').strip()
-            if not phrase:
-                continue
+            if not phrase or self._phrase_looks_flat(phrase):
+                # Suppress the entire magazine headline — better none than flat.
+                return ''
             parts.append((kid, phrase))
         if not parts:
             return ''
@@ -1771,6 +1812,17 @@ class DigestSender:
           - 2-3 sentence narrative in the teacher's voice (preserved)
           - 'See photos →' link if a media_link is attributed to this kid
           - 'Read the full update →' link to the source email (signed)
+
+        Behavior when only some kids have class_life this week (e.g.,
+        Sarah sent the 1S Update but Lucie's teacher is silent): the
+        recap renders with whichever kids have data. We do NOT suppress
+        the recap just because one kid is missing — the wow moment of
+        seeing Jack's week in the teacher's voice is still load-bearing
+        even when Lucie's class is quiet. The other kid's absence is
+        intentional silence, not a bug.
+
+        Headline degrades gracefully when content is thin — see
+        _v2_compose_recap_headline.
         """
         if not class_life:
             return ''
