@@ -896,6 +896,22 @@ def onboard_schedule():
 
             def send_first_digest(app_context, uid, jid):
                 with app_context:
+                    # Phase 1: 30-day backfill (silent). Populates
+                    # pending_events for upcoming items, child_history
+                    # for past moments, extracted_entities for the
+                    # "people in your world" sidebar, kid_profiles for
+                    # current school/teacher/grade. The first digest
+                    # only renders current+upcoming (existing date
+                    # filters in digest_sender), but the backfill
+                    # makes the timeline immediately rich on day one.
+                    # Failure is non-fatal — fall through to the
+                    # regular 24h digest.
+                    try:
+                        from main import run_initial_scan_for_user
+                        run_initial_scan_for_user(uid, hours_back=720)
+                    except Exception as e:
+                        print(f"[Onboarding] 30-day backfill failed (continuing): {e}")
+                    # Phase 2: regular first digest (24h scan + send).
                     try:
                         from main import run_digest_for_user
                         run_digest_for_user(uid, job_id=jid)
@@ -908,7 +924,12 @@ def onboard_schedule():
                 daemon=True
             )
             thread.start()
-            flash('Setup complete! Your first digest is being generated.', 'success')
+            flash(
+                'Setup complete. We\'re scanning the last month of your inbox '
+                'to populate your kids\' timelines, then sending your first '
+                'digest. Takes a couple minutes.',
+                'success',
+            )
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
@@ -1885,6 +1906,17 @@ def billing_success():
 
     def send_first(app_context, uid, jid):
         with app_context:
+            # Phase 1: 30-day backfill before the first digest. Same
+            # rationale as the grandfathered onboarding path —
+            # populates pending_events, child_history, entities,
+            # kid_profiles so the new customer's first dashboard +
+            # first digest are immediately rich. Failure is non-fatal.
+            try:
+                from main import run_initial_scan_for_user
+                run_initial_scan_for_user(uid, hours_back=720)
+            except Exception as e:
+                print(f"[Billing] 30-day backfill failed (continuing): {e}")
+            # Phase 2: regular first digest (24h scan + send).
             try:
                 from main import run_digest_for_user
                 run_digest_for_user(uid, job_id=jid)
