@@ -2570,13 +2570,17 @@ class DigestSender:
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
             '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
             '<tr><td class="dn-pad" style="padding:0 28px;">\n'
-            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 32px;">\n'
-            '  <tr><td style="vertical-align:middle;padding-right:8px;line-height:0;">\n'
-            '    <img src="https://join.dailynest.io/static/email-icon.png" alt="" width="26" height="26" style="display:block;width:26px;height:26px;" /></td>\n'
-            '    <td style="vertical-align:middle;font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;font-size:18px;font-weight:800;color:#1a1a1f;line-height:1;letter-spacing:-0.5px;">\n'
-            '    <span style="color:#4A7AE5;">Daily</span><span style="color:#E8726A;">Nest</span></td>\n'
-            '  </tr>\n'
-            '</table>\n'
+            # Brand-kit Default horizontal lockup (logo-horizontal.svg).
+            # See static/brand/BRAND.md — labeled "Default. Web, email,
+            # nav bars." Width sized to 168px (~aspect 3.8:1 = 44px tall).
+            # SVG renders cleanly in Gmail, Apple Mail, and most modern
+            # email clients. Alt text falls back gracefully on Outlook
+            # desktop where SVG isn't supported.
+            '<div style="margin:0 0 36px 0;line-height:0;">\n'
+            '  <img src="https://dailynest.io/static/brand/logo-horizontal.svg" '
+            'alt="DailyNest" width="168" height="44" '
+            'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
+            '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{survey_card_html}\n'
             f'{top_block_html}\n'
