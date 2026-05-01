@@ -2422,7 +2422,21 @@ class Database:
             return {'by_child': by_child, 'by_type': by_type, 'total': total}
 
     def cleanup_old_records(self, days: int = 30, user_id: str = None):
-        """Remove records older than specified days."""
+        """Remove records older than specified days.
+
+        IMPORTANT: this used to be a memory-loss bug — pending_events
+        and action_items were deleted based on created_at, which meant
+        a row inserted in March for a May event got cleaned up in April
+        (30 days after creation), well before the event happened. The
+        user got NO reminder when the event came around.
+
+        Fixed May 1, 2026: pending_events cleanup now keys on
+        start_time (when the event happens) and action_items cleanup
+        keys on deadline / done state. Future events survive forever
+        until they actually happen, then are kept for a 3-day grace
+        before purge so a user can see "yesterday" briefly. Records
+        with no usable date fall back to the original created_at rule.
+        """
         with self._connection() as conn:
             cursor = conn.cursor()
             if user_id:
@@ -2431,10 +2445,20 @@ class Database:
                        WHERE processed_at < datetime('now', ?) AND user_id = ?""",
                     (f'-{days} days', user_id)
                 )
+                # Pending events: keep future events forever; clean up
+                # events whose start_time has already passed (3-day grace).
+                # Defensive: nuke truly orphaned dateless rows after 30 days.
                 cursor.execute(
                     """DELETE FROM pending_events
-                       WHERE created_at < datetime('now', ?) AND confirmed = 0 AND user_id = ?""",
-                    (f'-{days} days', user_id)
+                       WHERE confirmed = 0 AND user_id = ?
+                         AND (
+                           (start_time IS NOT NULL AND start_time != ''
+                            AND substr(start_time, 1, 10) < date('now', '-3 days'))
+                           OR
+                           ((start_time IS NULL OR start_time = '')
+                            AND created_at < datetime('now', ?))
+                         )""",
+                    (user_id, f'-{days} days')
                 )
                 cursor.execute(
                     """DELETE FROM digest_history
@@ -2446,10 +2470,22 @@ class Database:
                        WHERE created_at < datetime('now', ?) AND user_id = ?""",
                     (f'-{days} days', user_id)
                 )
+                # Action items: keep future-deadline items forever; clean
+                # up done items 30d after completion + past-deadline items
+                # 30d after the deadline + dateless undone items 30d after
+                # creation.
                 cursor.execute(
-                    """DELETE FROM action_items
-                       WHERE created_at < datetime('now', ?) AND user_id = ?""",
-                    (f'-{days} days', user_id)
+                    f"""DELETE FROM action_items
+                        WHERE user_id = ?
+                          AND (
+                            (done = 1 AND (done_at IS NULL OR done_at < datetime('now', '-{days} days')))
+                            OR (deadline IS NOT NULL AND deadline != ''
+                                AND substr(deadline, 1, 10) < date('now', '-{days} days'))
+                            OR ((deadline IS NULL OR deadline = '')
+                                AND done = 0
+                                AND created_at < datetime('now', '-{days} days'))
+                          )""",
+                    (user_id,)
                 )
             else:
                 cursor.execute(
@@ -2459,7 +2495,14 @@ class Database:
                 )
                 cursor.execute(
                     """DELETE FROM pending_events
-                       WHERE created_at < datetime('now', ?) AND confirmed = 0""",
+                       WHERE confirmed = 0
+                         AND (
+                           (start_time IS NOT NULL AND start_time != ''
+                            AND substr(start_time, 1, 10) < date('now', '-3 days'))
+                           OR
+                           ((start_time IS NULL OR start_time = '')
+                            AND created_at < datetime('now', ?))
+                         )""",
                     (f'-{days} days',)
                 )
                 cursor.execute(
@@ -2473,9 +2516,14 @@ class Database:
                     (f'-{days} days',)
                 )
                 cursor.execute(
-                    """DELETE FROM action_items
-                       WHERE created_at < datetime('now', ?)""",
-                    (f'-{days} days',)
+                    f"""DELETE FROM action_items
+                        WHERE
+                          (done = 1 AND (done_at IS NULL OR done_at < datetime('now', '-{days} days')))
+                          OR (deadline IS NOT NULL AND deadline != ''
+                              AND substr(deadline, 1, 10) < date('now', '-{days} days'))
+                          OR ((deadline IS NULL OR deadline = '')
+                              AND done = 0
+                              AND created_at < datetime('now', '-{days} days'))""",
                 )
             conn.commit()
 
