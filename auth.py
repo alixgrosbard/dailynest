@@ -142,21 +142,36 @@ def create_oauth_flow(redirect_uri: str = None) -> Flow:
     return flow
 
 
-def get_authorization_url() -> tuple:
-    """Get the Google OAuth authorization URL."""
+def get_authorization_url(force_consent: bool = True) -> tuple:
+    """Get the Google OAuth authorization URL.
+
+    When force_consent is True (default for safety), uses
+    prompt='consent' which forces the consent screen every time and
+    GUARANTEES Google returns a refresh_token. Use for first-time
+    logins, /fix-account flows, and any explicit re-auth where we
+    need to be certain we end up with a working refresh_token.
+
+    When force_consent is False, uses prompt='select_account' — the
+    user just sees the account picker without re-confirming
+    permissions. Smoother for returning users where we already have
+    a refresh_token stored. Caller is responsible for verifying the
+    cookie/session signal that the user has authed before.
+    """
     flow = create_oauth_flow()
 
     # Generate state token for CSRF protection
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
 
-    # Always prompt consent to guarantee we get a refresh token.
-    # Without a refresh token, digests stop working after ~1 hour
-    # when the access token expires.
+    # include_granted_scopes='true' is Google's incremental-auth flag —
+    # avoids re-prompting for already-granted scopes. Combined with
+    # prompt='select_account', a returning user with an unchanged
+    # scope set sees just the account picker.
     auth_params = {
         'access_type': 'offline',
-        'prompt': 'consent',
+        'prompt': 'consent' if force_consent else 'select_account',
         'state': state,
+        'include_granted_scopes': 'true',
     }
 
     authorization_url, _ = flow.authorization_url(**auth_params)

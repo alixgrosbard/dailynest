@@ -629,11 +629,19 @@ def auth_login():
 def auth_google():
     """Initiate Google OAuth login (actual redirect to Google).
 
+    Smart consent: returning users (those with the dn_authed cookie set
+    from a prior successful auth) skip the consent screen and see only
+    Google's account picker. First-time / post-logout users still get
+    the full consent flow so we're guaranteed a refresh_token. The
+    /fix-account and /auth/logout flows clear the cookie explicitly,
+    forcing the next login to re-consent.
+
     Returns an empty-body 302 (CASA #7 — Big Redirect). Flask's default
     redirect() ships ~1KB of HTML in the body that scanners flag as a
     potential information leak.
     """
-    authorization_url, state = get_authorization_url()
+    has_authed_before = request.cookies.get('dn_authed') == '1'
+    authorization_url, state = get_authorization_url(force_consent=not has_authed_before)
     resp = make_response('', 302)
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'

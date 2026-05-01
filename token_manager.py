@@ -70,10 +70,30 @@ class TokenManager:
         self._client_secret = os.environ.get('GOOGLE_CLIENT_SECRET')
 
     def store_tokens(self, user_id: str, credentials: Credentials):
-        """Store OAuth tokens for a user (encrypted)."""
+        """Store OAuth tokens for a user (encrypted).
+
+        Critical safety: never overwrite an existing refresh_token with
+        None. Google only returns a refresh_token on the consent screen
+        (prompt='consent') OR the very first authorization. On returning
+        logins where we use prompt='select_account' for a smoother UX,
+        Google ships back an access_token only — no refresh_token.
+
+        Without this safety, every smooth re-login would wipe the user's
+        long-lived credential and break their digest pipeline silently
+        within an hour. The check below preserves the existing
+        refresh_token whenever the new login didn't bring one.
+        """
         access_token = encrypt_token(credentials.token) if credentials.token else None
         refresh_token = encrypt_token(credentials.refresh_token) if credentials.refresh_token else None
         scopes = json.dumps(list(credentials.scopes)) if credentials.scopes else None
+
+        if not refresh_token:
+            existing = self.db.get_user_tokens(user_id)
+            if existing and existing.get('refresh_token'):
+                # Keep the existing encrypted refresh_token rather than
+                # nulling it out. The new access_token + scopes still
+                # update normally.
+                refresh_token = existing['refresh_token']
 
         self.db.upsert_user_tokens(
             user_id=user_id,
