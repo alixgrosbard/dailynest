@@ -89,6 +89,30 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def signed_survey_url(base_url: str, user_id: str, path: str = '/survey/recap-cadence') -> str:
+    """Build a tamper-proof URL into the survey landing page or skip
+    endpoint. Same HMAC pattern as signed_email_url, but the payload is
+    just the user_id + path so the same token is reused for any survey
+    surface that signs against (user_id, path).
+    """
+    if not user_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"survey:{user_id}:{path}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}{path}?u={user_id}&t={sig}"
+
+
+def verify_survey_token(user_id: str, token: str, path: str = '/survey/recap-cadence') -> bool:
+    """Verify a token produced by signed_survey_url for the given path."""
+    if not user_id or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"survey:{user_id}:{path}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def _gcal_url(title: str, start: str, end: str = None, description: str = None,
               all_day: bool = True, child_name: str = None) -> str:
     """Build a Google Calendar 'new event' URL with pre-filled fields.
@@ -1854,6 +1878,56 @@ class DigestSender:
         last_k, last_p = parts[-1]
         return f"{joined}, and {last_k} {last_p}."
 
+    def _v2_render_survey_card(self) -> str:
+        """One-shot in-digest survey card: 'Do you receive a weekly recap
+        email from your kid's school?' Renders only when the user has
+        neither answered nor dismissed. Lives at the very top of the
+        digest body — above the hero — so it's the first thing the
+        parent sees and a single click resolves it.
+
+        Once survey_answered_at OR survey_dismissed_at is set, this
+        returns '' and never appears in the user's digests again.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            state = self.db.get_survey_state(self.user_id)
+        except Exception as e:
+            print(f"[digest survey] get_survey_state failed: {e}")
+            return ''
+        if state.get('answered_at') or state.get('dismissed_at'):
+            return ''
+
+        try:
+            answer_url = signed_survey_url(self.base_url, self.user_id, '/survey/recap-cadence')
+            skip_url = signed_survey_url(self.base_url, self.user_id, '/survey/recap-cadence')
+            # Skip lives at /survey/skip but uses the SAME signing payload
+            # (path='/survey/recap-cadence') so the token round-trips.
+            skip_url = skip_url.replace('/survey/recap-cadence?', '/survey/skip?')
+        except Exception as e:
+            print(f"[digest survey] URL signing failed: {e}")
+            return ''
+
+        return (
+            '<div style="background:#F8F0E6;border:1px solid #E4DCD0;border-radius:14px;'
+            'padding:18px 22px;margin:0 0 24px 0;">'
+            '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            'font-size:11px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'text-transform:uppercase;margin-bottom:8px;">DailyNest is asking</div>'
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:17px;'
+            'line-height:1.5;color:#1a1a1f;margin:0 0 14px 0;">'
+            'Quick question — we\'re building something new and your answer will help shape it. '
+            'Takes 10 seconds.</p>'
+            f'<a href="{answer_url}" style="display:inline-block;background:#4A7AE5;color:white;'
+            'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:9px 18px;'
+            'border-radius:100px;text-decoration:none;margin-right:10px;">'
+            'Answer in 10 seconds &rarr;</a>'
+            f'<a href="{skip_url}" style="display:inline-block;'
+            'font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#8a8a94;'
+            'text-decoration:none;padding:9px 6px;">Skip</a>'
+            '</div>'
+        )
+
     def _v2_render_recap_block(self, class_life: list, media_links: list) -> str:
         """Magazine-style 'From this week' hero block. Replaces the
         greeting+narrative at the top of the digest body when class_life
@@ -2201,6 +2275,12 @@ class DigestSender:
             )
             top_block_html = ''
 
+        # In-digest survey card: 'Do you receive a weekly recap email
+        # from your kid's school?' Renders at the very top of the digest
+        # body (above hero/recap) for users who haven't answered or
+        # dismissed. Suppressed forever once they do either.
+        survey_card_html = self._v2_render_survey_card()
+
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
         schedule_changes_html = self._v2_render_schedule_changes_block(schedule_changes)
@@ -2251,6 +2331,7 @@ class DigestSender:
             '  </tr>\n'
             '</table>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
+            f'{survey_card_html}\n'
             f'{top_block_html}\n'
             + (f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 14px 0;letter-spacing:-0.3px;">{greeting}</h1>\n' if greeting else '') +
             f'{narrative_html}\n'

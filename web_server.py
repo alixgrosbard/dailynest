@@ -2555,6 +2555,252 @@ def undone_action(item_id):
 """)
 
 
+def _survey_resolve_user(path: str = '/survey/recap-cadence'):
+    """Resolve the user from either a signed token (preferred — works on
+    mobile from a clicked digest link) or a logged-in session.
+    Returns (user_dict, error_response_or_none). Error is a tuple
+    (body, status_code) ready to return."""
+    token_user = (request.args.get('u') or request.form.get('u') or '').strip()
+    token_sig = (request.args.get('t') or request.form.get('t') or '').strip()
+    db = Database()
+
+    resolved_user_id = None
+    if token_user and token_sig:
+        from digest_sender import verify_survey_token
+        if verify_survey_token(token_user, token_sig, path=path):
+            resolved_user_id = token_user
+    if not resolved_user_id and 'user_id' in session:
+        resolved_user_id = session['user_id']
+
+    if not resolved_user_id:
+        return None, ("This survey link isn't valid. Try opening it from your latest DailyNest digest.", 401)
+
+    user = db.get_user(resolved_user_id)
+    if not user:
+        return None, ("Account not found.", 404)
+    return user, None
+
+
+@app.route('/survey/recap-cadence', methods=['GET', 'POST'])
+def survey_recap_cadence():
+    """One-question survey: do you receive a school weekly recap email?
+    Server-rendered conditional flow — clicking 'Yes' POSTs back and
+    re-renders with the day-of-week question (per kid if 2+ kids).
+
+    URL is signed with the same HMAC scheme as /email/<id> source links
+    so a leaked link can't be reused for another account, and works on
+    mobile from a clicked digest link without a session.
+    """
+    user, err = _survey_resolve_user('/survey/recap-cadence')
+    if err:
+        body, code = err
+        return body, code
+    user_id = user['id']
+    db = Database()
+
+    state = db.get_survey_state(user_id)
+
+    # If they already answered or dismissed, just bounce to dashboard.
+    if state.get('answered_at') or state.get('dismissed_at'):
+        return redirect(url_for('dashboard'))
+
+    children = db.get_user_children(user_id) or []
+    children = [c for c in children if (c.get('name') or '').strip()]
+
+    # Token to round-trip in form posts
+    token_u = request.values.get('u', '')
+    token_t = request.values.get('t', '')
+
+    if request.method == 'POST':
+        step = (request.form.get('step') or '1').strip()
+        if step == '1':
+            answer = (request.form.get('answer') or '').strip().lower()
+            if answer not in ('yes', 'no', 'sometimes'):
+                return _render_survey_step1(user, token_u, token_t, error="Pick one to continue.")
+            if answer == 'yes':
+                # Reveal the day-of-week question. Don't persist yet —
+                # only mark answered when they finalize step 2.
+                return _render_survey_step2(user, children, answer, token_u, token_t)
+            # No / Sometimes — finalize immediately
+            db.mark_survey_answered(user_id, answer, days_per_kid=None)
+            return _render_survey_thanks(user, answer)
+        if step == '2':
+            answer = (request.form.get('answer') or 'yes').strip().lower()
+            if answer != 'yes':
+                # Shouldn't happen but be defensive
+                db.mark_survey_answered(user_id, answer, days_per_kid=None)
+                return _render_survey_thanks(user, answer)
+            # Collect days. If multiple kids, per-kid; if no kids stored,
+            # under the 'family' key.
+            days_per_kid = {}
+            VALID_DAYS = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'inconsistent'}
+            if children:
+                for c in children:
+                    cid = c.get('id') or c.get('name')
+                    field = f"days_{c.get('id')}"
+                    raw = request.form.getlist(field) or []
+                    days = [d for d in (x.strip().lower() for x in raw) if d in VALID_DAYS]
+                    if days:
+                        days_per_kid[cid] = days
+            else:
+                raw = request.form.getlist('days_family') or []
+                days = [d for d in (x.strip().lower() for x in raw) if d in VALID_DAYS]
+                if days:
+                    days_per_kid['family'] = days
+            db.mark_survey_answered(user_id, 'yes', days_per_kid=days_per_kid or None)
+            return _render_survey_thanks(user, 'yes')
+        # Unknown step
+        return redirect(url_for('dashboard'))
+
+    return _render_survey_step1(user, token_u, token_t)
+
+
+@app.route('/survey/skip')
+def survey_skip():
+    """One-shot dismiss. Sets survey_dismissed_at and bounces to dashboard.
+    The user clicks 'Skip' from the in-digest survey card; the link
+    survives the signed-URL guard the same way the answer URL does.
+    """
+    user, err = _survey_resolve_user('/survey/recap-cadence')
+    if err:
+        body, code = err
+        return body, code
+    db = Database()
+    db.mark_survey_dismissed(user['id'])
+    return redirect(url_for('dashboard'))
+
+
+def _survey_layout(inner_html: str, title: str = 'Quick question — DailyNest') -> str:
+    """Shared chrome for all three survey states (ask, days, thanks).
+    Brand-conformant: cream paper bg, Fraunces hairline headline,
+    Nunito body, no nav bar (signed-token entry — user may not be
+    logged in)."""
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,300;0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body {{
+    margin: 0; padding: 0;
+    background: #FDF8F3;
+    color: #1A1A1F;
+    font-family: Nunito, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+  }}
+  .survey-wrap {{ max-width: 540px; margin: 0 auto; padding: 36px 24px 80px; }}
+  .survey-logo {{ font-family: Nunito, sans-serif; font-weight: 800; font-size: 18px; letter-spacing: -0.5px; margin-bottom: 28px; }}
+  .survey-logo .blue {{ color: #4A7AE5; }}
+  .survey-logo .coral {{ color: #E8726A; }}
+  .survey-eyebrow {{ font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800; color: #E8726A; letter-spacing: 2.4px; text-transform: uppercase; margin-bottom: 12px; }}
+  h1 {{ font-family: 'Fraunces', Georgia, serif; font-weight: 300; font-size: 38px; line-height: 1.15; color: #1A1A1F; margin: 0 0 14px 0; letter-spacing: -0.5px; }}
+  .lede {{ font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; line-height: 1.55; color: #4A4A52; margin: 0 0 28px 0; }}
+  .pick-row {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }}
+  .pick {{ background: #FFF; border: 1px solid #E4DCD0; border-radius: 100px; padding: 12px 22px; font-family: Nunito, sans-serif; font-weight: 700; font-size: 15px; color: #1A1A1F; cursor: pointer; transition: border-color 0.15s, background 0.15s; }}
+  .pick:hover {{ border-color: #4A7AE5; }}
+  .pick.primary {{ background: #4A7AE5; color: white; border-color: #4A7AE5; }}
+  .pick.primary:hover {{ background: #3565C7; border-color: #3565C7; }}
+  .day-grid {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }}
+  .day-chip {{ display: inline-flex; align-items: center; padding: 8px 16px; border: 1px solid #E4DCD0; border-radius: 100px; background: white; cursor: pointer; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 600; user-select: none; }}
+  .day-chip input {{ display: none; }}
+  .day-chip:has(input:checked) {{ background: #F8F0E6; border-color: #1A1A1F; color: #1A1A1F; }}
+  .kid-block {{ background: white; border: 1px solid #E4DCD0; border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; }}
+  .kid-name {{ font-family: 'Fraunces', Georgia, serif; font-size: 18px; color: #1A1A1F; margin: 0 0 10px 0; }}
+  .kid-meta {{ font-family: Nunito, sans-serif; font-size: 12px; color: #8a8a94; margin-left: 8px; font-style: italic; }}
+  .submit-bar {{ margin-top: 18px; }}
+  .submit-bar button {{ background: #4A7AE5; color: white; border: none; border-radius: 100px; padding: 12px 28px; font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700; cursor: pointer; }}
+  .submit-bar button:hover {{ background: #3565C7; }}
+  .back-link {{ display: inline-block; font-family: Nunito, sans-serif; font-size: 14px; font-weight: 700; color: #4A7AE5; text-decoration: none; margin-top: 24px; }}
+  .back-link:hover {{ color: #E8726A; }}
+  .err {{ font-family: Nunito, sans-serif; font-size: 14px; color: #E8726A; margin-bottom: 12px; }}
+</style></head>
+<body>
+<div class="survey-wrap">
+  <div class="survey-logo"><span class="blue">Daily</span><span class="coral">Nest</span></div>
+  {inner_html}
+</div>
+</body></html>"""
+
+
+def _render_survey_step1(user: dict, token_u: str, token_t: str, error: str = None) -> str:
+    err_html = f'<div class="err">{html.escape(error)}</div>' if error else ''
+    inner = f"""
+  <div class="survey-eyebrow">Quick question</div>
+  <h1>Do you receive a weekly recap email from your kid's school?</h1>
+  <p class="lede">Takes 10 seconds. Helps us shape what comes next for {html.escape((user.get('display_name') or 'you').split()[0])}.</p>
+  {err_html}
+  <form method="POST">
+    <input type="hidden" name="u" value="{html.escape(token_u)}" />
+    <input type="hidden" name="t" value="{html.escape(token_t)}" />
+    <input type="hidden" name="step" value="1" />
+    <div class="pick-row">
+      <button type="submit" name="answer" value="yes" class="pick primary">Yes</button>
+      <button type="submit" name="answer" value="no" class="pick">No</button>
+      <button type="submit" name="answer" value="sometimes" class="pick">Sometimes</button>
+    </div>
+  </form>"""
+    return _survey_layout(inner)
+
+
+def _render_survey_step2(user: dict, children: list, answer: str, token_u: str, token_t: str) -> str:
+    DAYS = [('mon', 'Mon'), ('tue', 'Tue'), ('wed', 'Wed'), ('thu', 'Thu'),
+            ('fri', 'Fri'), ('sat', 'Sat'), ('sun', 'Sun'), ('inconsistent', 'Not consistent')]
+
+    if children:
+        kid_blocks = ''
+        for c in children:
+            cid = html.escape(str(c.get('id') or ''))
+            cname = html.escape((c.get('name') or '').strip() or 'Kid')
+            school = (c.get('school') or '').strip()
+            meta = f'<span class="kid-meta">{html.escape(school)}</span>' if school else ''
+            chips = ''.join(
+                f'<label class="day-chip"><input type="checkbox" name="days_{cid}" value="{val}" /> {label}</label>'
+                for val, label in DAYS
+            )
+            kid_blocks += f"""
+    <div class="kid-block">
+      <div class="kid-name">{cname}'s school {meta}</div>
+      <div class="day-grid">{chips}</div>
+    </div>"""
+    else:
+        chips = ''.join(
+            f'<label class="day-chip"><input type="checkbox" name="days_family" value="{val}" /> {label}</label>'
+            for val, label in DAYS
+        )
+        kid_blocks = f'<div class="kid-block"><div class="day-grid">{chips}</div></div>'
+
+    inner = f"""
+  <div class="survey-eyebrow">One more</div>
+  <h1>Which day(s) does it usually arrive?</h1>
+  <p class="lede">Pick all that apply for each kid's school. Helps us time things right.</p>
+  <form method="POST">
+    <input type="hidden" name="u" value="{html.escape(token_u)}" />
+    <input type="hidden" name="t" value="{html.escape(token_t)}" />
+    <input type="hidden" name="step" value="2" />
+    <input type="hidden" name="answer" value="yes" />
+    {kid_blocks}
+    <div class="submit-bar"><button type="submit">Save</button></div>
+  </form>"""
+    return _survey_layout(inner)
+
+
+def _render_survey_thanks(user: dict, answer: str) -> str:
+    fname = (user.get('display_name') or '').split()[0] if user.get('display_name') else ''
+    if answer == 'yes':
+        body = "We'll use this to make Saturday's digest land at the right time, in your voice, with the moments worth keeping."
+    elif answer == 'sometimes':
+        body = "Got it. We'll keep an eye on what arrives and shape Saturday's digest from whatever the teachers send."
+    else:
+        body = "Got it. Thanks for letting us know."
+    inner = f"""
+  <div class="survey-eyebrow">Thanks</div>
+  <h1>Got it{', ' + html.escape(fname) if fname else ''}.</h1>
+  <p class="lede">{html.escape(body)}</p>
+  <a class="back-link" href="{url_for('dashboard')}">Back to DailyNest &rarr;</a>"""
+    return _survey_layout(inner)
+
+
 @app.route('/email/<message_id>')
 def view_email(message_id):
     """Show the source email content inline on a branded DailyNest page.

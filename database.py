@@ -322,6 +322,27 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Survey: school weekly recap cadence. Powers the in-digest
+            # survey card + the dashboard backfill prompt + the signup-flow
+            # questions. Once a user answers OR dismisses, both surfaces
+            # suppress the prompt forever (one-shot per user).
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN receives_school_weekly_recap TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN school_recap_days_per_kid TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN survey_answered_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN survey_dismissed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
             # require a credit card at signup; everyone who signed up under
@@ -814,6 +835,78 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
+
+    # ============ SURVEY (school weekly recap cadence) ============
+
+    def mark_survey_answered(self, user_id: str, answer: str,
+                             days_per_kid: dict = None) -> bool:
+        """Persist a survey answer. answer is one of 'yes', 'no', 'sometimes'.
+        days_per_kid is a dict like {kid_id: ['mon','wed']} or
+        {'family': ['fri']} when no kids are stored. Sets
+        survey_answered_at to now so future digests / dashboard prompts
+        suppress the survey for this user.
+        """
+        import json as _json
+        ans = (answer or '').strip().lower()
+        if ans not in ('yes', 'no', 'sometimes'):
+            return False
+        days_json = _json.dumps(days_per_kid) if days_per_kid else None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE users
+                   SET receives_school_weekly_recap = ?,
+                       school_recap_days_per_kid = ?,
+                       survey_answered_at = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
+                (ans, days_json, user_id),
+            )
+            return cursor.rowcount > 0
+
+    def mark_survey_dismissed(self, user_id: str) -> bool:
+        """One-shot dismiss. Sets survey_dismissed_at to now so future
+        digests / dashboard prompts suppress the survey forever.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET survey_dismissed_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_survey_state(self, user_id: str) -> dict:
+        """Return {answered_at, dismissed_at, answer, days_per_kid} for a
+        user. Used by digest_sender to decide whether to render the
+        in-digest survey card, and by /dashboard to decide the inline
+        backfill prompt.
+        """
+        import json as _json
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT receives_school_weekly_recap, school_recap_days_per_kid,
+                          survey_answered_at, survey_dismissed_at
+                   FROM users WHERE id = ?""",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return {'answered_at': None, 'dismissed_at': None, 'answer': None, 'days_per_kid': None}
+            d = dict(row)
+            days = None
+            if d.get('school_recap_days_per_kid'):
+                try:
+                    days = _json.loads(d['school_recap_days_per_kid'])
+                except Exception:
+                    days = None
+            return {
+                'answered_at': d.get('survey_answered_at'),
+                'dismissed_at': d.get('survey_dismissed_at'),
+                'answer': d.get('receives_school_weekly_recap'),
+                'days_per_kid': days,
+            }
 
     # ============ BILLING ============
 
