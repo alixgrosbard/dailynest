@@ -3540,6 +3540,119 @@ def admin_survey_url():
     }
 
 
+@app.route('/admin/rollout-announce')
+def admin_rollout_announce():
+    """One-shot endpoint to send the May 1 v2 rollout announcement
+    to customers whose digest already fired today (i.e., they got the
+    OLD format earlier). Plus a separate breakdown of customers whose
+    digest fires after 11 AM ET (haven't fired yet today).
+
+    Default behavior is DRY-RUN — returns the list of who would receive
+    it, with no email sent. Pass &execute=1 to actually send.
+
+    Suppression: rollout_announce_sent_at is set per user on send so
+    re-triggering this endpoint twice never double-sends.
+
+    Usage:
+      /admin/rollout-announce?key=...           (dry-run, returns list)
+      /admin/rollout-announce?key=...&execute=1 (actually sends)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+
+    db = Database()
+    import pytz as _pytz
+    et = _pytz.timezone('America/New_York')
+    now_et = datetime.now(et)
+
+    # === Eligible recipients (fired today, not yet announced, active) ===
+    from rollout_announcement import list_eligible_user_ids, send_to_user
+    eligible_ids = list_eligible_user_ids(db)
+
+    eligible_users = []
+    for uid in eligible_ids:
+        u = db.get_user(uid)
+        if u:
+            eligible_users.append({
+                'id': u['id'],
+                'email': u['email'],
+                'display_name': u.get('display_name'),
+                'digest_time': u.get('digest_time'),
+                'timezone': u.get('timezone'),
+            })
+
+    # === Breakdown: users whose digest fires AFTER 11 AM ET ===
+    # These users haven't fired today yet (assuming current time is before
+    # their fire time). Useful for knowing how many customers WILL get the
+    # new v2 layout naturally without needing the announcement.
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, email, display_name, digest_time, timezone "
+            "FROM users WHERE is_active = 1"
+        )
+        all_active = [dict(row) for row in cursor.fetchall()]
+
+    after_11_et_users = []
+    morning_et_users = []
+    for u in all_active:
+        try:
+            tz_name = u.get('timezone') or 'America/New_York'
+            local_tz = _pytz.timezone(tz_name)
+            digest_time = (u.get('digest_time') or '19:00').strip()
+            hh, mm = digest_time.split(':')
+            local_now = datetime.now(local_tz)
+            local_fire = local_now.replace(
+                hour=int(hh), minute=int(mm), second=0, microsecond=0,
+            )
+            et_fire = local_fire.astimezone(et)
+            row = {
+                'id': u['id'],
+                'email': u['email'],
+                'display_name': u.get('display_name'),
+                'digest_time_local': digest_time,
+                'timezone': tz_name,
+                'fire_time_et': et_fire.strftime('%H:%M'),
+            }
+            if et_fire.hour >= 11:
+                after_11_et_users.append(row)
+            else:
+                morning_et_users.append(row)
+        except Exception as e:
+            print(f"[rollout] tz calc failed for {u['id']}: {e}")
+            continue
+
+    # === Execute send if asked ===
+    sent_results = []
+    base_url = 'https://dailynest.io'
+    if execute:
+        for uid in eligible_ids:
+            res = send_to_user(uid, db, base_url=base_url)
+            sent_results.append({'user_id': uid, **res})
+
+    return {
+        'now_et': now_et.strftime('%Y-%m-%d %H:%M'),
+        'mode': 'execute' if execute else 'dry_run',
+        'eligible_count': len(eligible_users),
+        'eligible_recipients': eligible_users,
+        'sent_results_count': len(sent_results),
+        'sent_results': sent_results,
+        'breakdown_after_11_et': {
+            'count': len(after_11_et_users),
+            'users': after_11_et_users,
+        },
+        'breakdown_before_11_et': {
+            'count': len(morning_et_users),
+            'users': morning_et_users,
+        },
+    }
+
+
 @app.route('/admin/test-recap', methods=['GET', 'POST'])
 def admin_test_recap():
     """Run the new weekly-recap pipeline against arbitrary uploaded

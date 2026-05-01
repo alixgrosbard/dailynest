@@ -343,6 +343,16 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # One-shot rollout announcement (May 1, 2026 — v2 layout
+            # rollout). Set when a user receives the announcement email
+            # so we don't double-send if the admin endpoint is triggered
+            # twice. Single-use; remove this column once the rollout
+            # window closes (or just leave it — minimal cost).
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN rollout_announce_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
             # require a credit card at signup; everyone who signed up under
