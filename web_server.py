@@ -3594,7 +3594,8 @@ def admin_rollout_announce():
         conn.row_factory = _sqlite3.Row
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, email, display_name, digest_time, timezone "
+            "SELECT id, email, display_name, digest_time, timezone, "
+            "is_active, rollout_announce_sent_at, grandfathered, stripe_customer_id "
             "FROM users WHERE is_active = 1"
         )
         all_active = [dict(row) for row in cursor.fetchall()]
@@ -3636,6 +3637,19 @@ def admin_rollout_announce():
             res = send_to_user(uid, db, base_url=base_url)
             sent_results.append({'user_id': uid, **res})
 
+    # Debug: show why an active user might be excluded from eligible
+    eligible_id_set = {u['id'] for u in eligible_users}
+    excluded_active = []
+    for u in all_active:
+        if u['id'] not in eligible_id_set:
+            excluded_active.append({
+                'email': u['email'],
+                'rollout_announce_sent_at': u.get('rollout_announce_sent_at'),
+                'is_active': u.get('is_active'),
+                'grandfathered': u.get('grandfathered'),
+                'stripe_customer_id': u.get('stripe_customer_id'),
+            })
+
     return {
         'now_et': now_et.strftime('%Y-%m-%d %H:%M'),
         'mode': 'execute' if execute else 'dry_run',
@@ -3643,6 +3657,7 @@ def admin_rollout_announce():
         'eligible_recipients': eligible_users,
         'sent_results_count': len(sent_results),
         'sent_results': sent_results,
+        'debug_excluded_active_users': excluded_active,
         'breakdown_after_11_et': {
             'count': len(after_11_et_users),
             'users': after_11_et_users,
