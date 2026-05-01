@@ -3566,6 +3566,7 @@ def admin_rollout_announce():
 
     db = Database()
     import pytz as _pytz
+    import sqlite3 as _sqlite3
     et = _pytz.timezone('America/New_York')
     now_et = datetime.now(et)
 
@@ -3590,7 +3591,7 @@ def admin_rollout_announce():
     # their fire time). Useful for knowing how many customers WILL get the
     # new v2 layout naturally without needing the announcement.
     with db._connection() as conn:
-        conn.row_factory = sqlite3.Row
+        conn.row_factory = _sqlite3.Row
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, email, display_name, digest_time, timezone "
