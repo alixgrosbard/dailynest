@@ -586,7 +586,20 @@ class DigestSender:
 <tr><td style="padding: 0 20px 16px 20px;">
     <span style="font-size: 22px; font-weight: 800;"><span style="color: {BLUE};">Daily</span><span style="color: {CORAL};">Nest</span></span>
 </td></tr>
+"""
 
+        # In-digest survey card. Same helper used by the v2 layout — the
+        # card itself is layout-agnostic. Renders only when the user has
+        # neither answered nor dismissed; suppressed forever after either.
+        # Wrapped in a v1-style table row so it slots into the existing
+        # 560px inner table layout.
+        _survey_card_inner = self._render_survey_card()
+        if _survey_card_inner:
+            html += (
+                f'<tr><td style="padding: 0 16px 16px 16px;">{_survey_card_inner}</td></tr>\n'
+            )
+
+        html += f"""
 <!-- Summary -->
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
@@ -2078,7 +2091,7 @@ class DigestSender:
 
         return (coral_part, closer)
 
-    def _v2_render_survey_card(self) -> str:
+    def _render_survey_card(self) -> str:
         """One-shot in-digest survey card: 'Do you receive a weekly recap
         email from your kid's school?' Renders only when the user has
         neither answered nor dismissed. Lives at the very top of the
@@ -2526,7 +2539,7 @@ class DigestSender:
         # from your kid's school?' Renders at the very top of the digest
         # body (above hero/recap) for users who haven't answered or
         # dismissed. Suppressed forever once they do either.
-        survey_card_html = self._v2_render_survey_card()
+        survey_card_html = self._render_survey_card()
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
