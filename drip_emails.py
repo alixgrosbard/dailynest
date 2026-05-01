@@ -12,6 +12,11 @@ are no longer needed — both are folded into this main sequence.
 
 DRIP_SCHEDULE = {
     1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
+    # Drip 8 — Day-2 tour. Recipients, kid details, dashboard, PDF
+    # upload, Saturday recap PS. Slotted before drip 2 (which is the
+    # focused settings nudge at day 3) so the user sees the broader
+    # tour first and the focused nudge second.
+    8: {'day_offset': 2, 'hour_offset': 0},
     2: {'day_offset': 3, 'hour_offset': 0},
     3: {'day_offset': 7, 'hour_offset': 0},
     # Drip 7 — PDF upload feature announcement (added May 1, 2026).
@@ -96,6 +101,9 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
 
     if drip_number == 7:
         return _drip_7(greeting)
+
+    if drip_number == 8:
+        return _drip_8(greeting)
 
     return None
 
@@ -519,6 +527,95 @@ def _drip_7(greeting: str) -> dict:
 
     return {
         'subject': 'Drop a PDF, skip the typing',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_8(greeting: str) -> dict:
+    """Day 2 — quick tour of DailyNest. Four numbered asks (recipients,
+    kid info, dashboard, PDF upload) plus a Saturday recap heads-up.
+    Slotted at day 2 so the user sees the broader tour BEFORE the
+    focused settings nudge in drip 2 (day 3)."""
+    text_body = (
+        f"{greeting}\n\n"
+        "You've gotten a couple of digests now. A few things that make "
+        "DailyNest work better for your family:\n\n"
+        "1. Add a co-parent, caregiver, or grandparent. They'll get the "
+        "same daily digest you do, no setup on their end.\n"
+        "    https://dailynest.io/settings/recipients\n\n"
+        "2. Fill in details about your kids. School name, class, "
+        "activities, allergies. The more we know, the more accurately "
+        "we route emails to the right kid.\n"
+        "    https://dailynest.io/settings/children\n\n"
+        "3. Open your dashboard. Each kid has their own running timeline "
+        "of moments — field trips, teachers, friends mentioned. The "
+        "longer DailyNest runs, the richer their record gets.\n"
+        "    https://dailynest.io/dashboard\n\n"
+        "4. Got a school calendar PDF? Drop it in. We pull every dated "
+        "event into your timeline so they show up in upcoming digests.\n"
+        "    https://dailynest.io/upload\n\n"
+        "PS: A Saturday weekly recap is launching soon — every Saturday "
+        "your digest will look like a magazine-style summary of what "
+        "your kids' teachers shared that week. You'll see it land "
+        "naturally; nothing you need to do.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    content = (
+        _greeting_block(greeting)
+        + _para(
+            "You've gotten a couple of digests now. A few things that "
+            "make DailyNest work better for your family:"
+        )
+        + _para(
+            "<strong>1. Add a co-parent, caregiver, or grandparent.</strong> "
+            "They'll get the same daily digest you do, no setup on their end. "
+            "<a href=\"https://dailynest.io/settings/recipients\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Add a recipient &rarr;</a>"
+        )
+        + _para(
+            "<strong>2. Fill in details about your kids.</strong> "
+            "School name, class, activities, allergies. The more we know, "
+            "the more accurately we route emails to the right kid. "
+            "<a href=\"https://dailynest.io/settings/children\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Open Family settings &rarr;</a>"
+        )
+        + _para(
+            "<strong>3. Open your dashboard.</strong> Each kid has their "
+            "own running timeline of moments &mdash; field trips, teachers, "
+            "friends mentioned. The longer DailyNest runs, the richer "
+            "their record gets. "
+            "<a href=\"https://dailynest.io/dashboard\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Open dashboard &rarr;</a>"
+        )
+        + _para(
+            "<strong>4. Got a school calendar PDF?</strong> Drop it in. "
+            "We pull every dated event into your timeline so they show "
+            "up in upcoming digests. "
+            "<a href=\"https://dailynest.io/upload\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Upload a PDF &rarr;</a>"
+        )
+        + _para(
+            "<em style=\"color:#7C7C8A;\">PS: A Saturday weekly recap is "
+            "launching soon &mdash; every Saturday your digest will look "
+            "like a magazine-style summary of what your kids' teachers "
+            "shared that week. You'll see it land naturally; nothing you "
+            "need to do.</em>",
+            margin='28px',
+        )
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': 'A quick tour of DailyNest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }
