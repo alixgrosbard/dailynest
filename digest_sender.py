@@ -2430,10 +2430,17 @@ class DigestSender:
 
     def _v2_is_saturday_recap(self, parsed_data: Dict) -> bool:
         """True when this digest should render as the Saturday recap.
-        Three conditions must hold:
-          1. Today is Saturday in the user's local timezone.
-          2. The user has not opted out (saturday_recap_enabled=1).
-          3. There's class_life material — either in this run or in
+        Conditions:
+          1. The user is on the temporary rollout allowlist (Alix +
+             Becky for now). The Saturday recap depends on having
+             class_life material in the user's inbox, which we don't
+             yet have confidence about across all customers — so we're
+             validating against two real users before flipping it on
+             for everyone. Remove this gate once we've watched a
+             couple of Saturdays go cleanly.
+          2. Today is Saturday in the user's local timezone.
+          3. The user has not opted out (saturday_recap_enabled=1).
+          4. There's class_life material — either in this run or in
              the 7-day lookback window from class_life_history.
 
         When True, _generate_html_v2 takes the magazine-only path
@@ -2442,15 +2449,24 @@ class DigestSender:
 
         Override hook: when self._v2_force_saturday is True (set by the
         admin preview endpoint) we skip the weekday check but still
-        require opt-in + class_life material. Lets the admin preview
-        what a user's Saturday email would actually look like on any
-        day of the week without lying about the data.
+        require opt-in + class_life material + allowlist. Lets the
+        admin preview what a user's Saturday email would actually look
+        like on any day of the week without lying about the data.
         """
         if not self.user_id or not self.db:
             return False
         try:
             user = self.db.get_user(self.user_id)
             if not user:
+                return False
+            # Temporary allowlist gate (May 2026). Remove once we trust
+            # the parser's class_life classifier across diverse inboxes.
+            SATURDAY_RECAP_ALLOWLIST = {
+                'alixgrosbard@gmail.com',
+                'beckykatzdavis@gmail.com',
+            }
+            user_email = (user.get('email') or '').strip().lower()
+            if user_email not in SATURDAY_RECAP_ALLOWLIST:
                 return False
             # Opt-out check. Default is ON (column default = 1) so a
             # missing column or NULL value still triggers the recap.
