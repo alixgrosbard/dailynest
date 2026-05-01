@@ -112,87 +112,101 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
 
 
 def _branded_shell(content_html: str) -> str:
-    """Wrap drip body content in the v2 branded email shell."""
+    """Wrap drip body content in the brand-v2 email shell.
+
+    Cream paper bg (#FDF8F3 not the old cool gray), brand-kit
+    horizontal logo at top, Fraunces + Nunito loaded via Google
+    Fonts, branded footer matching the digest. Same chrome family
+    as the daily digest so a recipient on the drip flow recognizes
+    the visual system without confusion.
+    """
     return f"""<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,300;0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 24px !important; padding-right: 24px !important; }}
+  }}
+</style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #F2F2F7; font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
 
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F2F2F7;">
-<tr><td align="center" style="padding: 0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+<tr><td align="center" style="padding:40px 16px;">
+<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+<tr><td class="dn-pad" style="padding:0 28px;">
 
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 560px;">
+<div style="margin:0 0 36px 0;line-height:0;">
+  <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" height="44"
+       style="display:block;width:168px;height:auto;max-width:168px;" />
+</div>
 
-<!-- Brand bar -->
-<tr><td style="height: 4px; background-color: {_BLUE}; border-radius: 0 0 4px 4px; font-size: 0; line-height: 0;">&nbsp;</td></tr>
-<tr><td style="height: 20px; font-size: 0;">&nbsp;</td></tr>
-
-<!-- Header -->
-<tr><td style="padding: 0 20px 16px 20px;">
-    <span style="font-size: 22px; font-weight: 800;"><span style="color: {_BLUE};">Daily</span><span style="color: {_CORAL};">Nest</span></span>
-</td></tr>
-
-<!-- Main content -->
-<tr><td style="padding: 0 16px 24px 16px;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
-    <tr><td style="border-top: 3px solid {_CORAL}; border-radius: 14px; padding: 28px 24px;">
 {content_html}
-    </td></tr>
-    </table>
-</td></tr>
 
-<!-- Footer -->
-<tr><td style="padding: 4px 20px 0 20px;">
-    <div style="height: 1px; background-color: #D1D1D6;"></div>
-</td></tr>
-
-<tr><td style="padding: 12px 20px 8px 20px;">
-    <span style="font-size: 12px; font-weight: 700; color: {_BLUE};">Daily</span><span style="font-size: 12px; font-weight: 700; color: {_CORAL};">Nest</span>
-    <span style="font-size: 12px; color: {_TEXT_MUTE};"> &middot; Your daily parent briefing</span>
-    <div style="font-size: 11px; color: #C7C7CC; margin-top: 8px;">
-        <a href="https://dailynest.io/settings" style="color: #C7C7CC; text-decoration: underline;">Manage preferences</a>
-        <span style="margin: 0 4px;">&middot;</span>
-        <a href="https://dailynest.io/unsubscribe" style="color: #C7C7CC; text-decoration: underline;">Unsubscribe</a>
-    </div>
-</td></tr>
-
-</table>
-</td></tr>
+<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:48px 0 22px;">&nbsp;</div>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">
+    <a href="https://dailynest.io/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>
+    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>
+    <a href="https://dailynest.io/settings" style="color:#4A7AE5;text-decoration:none;">Settings</a>
+    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>
+    <a href="https://dailynest.io/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>
+  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">
+    <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>
 </table>
 
+</td></tr></table></td></tr></table>
 </body>
 </html>"""
 
 
 def _greeting_block(greeting: str) -> str:
-    return f"""        <div style="font-size: 20px; font-weight: 700; color: {_INK}; margin-bottom: 16px;">
-            {greeting}
-        </div>
+    """Fraunces hairline greeting line. Matches the digest's hero
+    typography so the drip flow reads as the same product."""
+    return f"""<h1 style="font-family:'Fraunces',Georgia,serif;font-weight:300;font-size:32px;line-height:1.1;letter-spacing:-0.6px;color:#1A1A1F;margin:0 0 18px 0;">
+{greeting}
+</h1>
 """
 
 
 def _para(text: str, margin: str = '16px') -> str:
-    return f"""        <div style="font-size: 15px; line-height: 1.7; color: {_TEXT}; margin-bottom: {margin};">
-            {text}
-        </div>
+    """Fraunces body paragraph — matches the warm narrative voice in
+    the daily digest's narrative_html block. Slightly larger than
+    the old Nunito body for better readability of letter-style copy."""
+    return f"""<p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:16px;line-height:1.65;color:#2A2A33;margin:0 0 {margin} 0;">
+{text}
+</p>
 """
 
 
 def _signoff_alix(margin_top: str = '24px') -> str:
-    """Just 'Alix' on its own line, per Luckie's voice rules."""
-    return f"""        <div style="font-size: 14px; line-height: 1.6; color: {_TEXT}; margin-top: {margin_top};">
-            <span style="font-weight: 600;">Alix</span>
-        </div>
+    """Just 'Alix' on its own line, per Luckie's voice rules.
+    Italic Fraunces to feel like a hand-signed letter."""
+    return f"""<p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-weight:400;font-size:16px;color:#4A4A52;margin:{margin_top} 0 0 0;">
+Alix
+</p>
 """
 
 
 def _cta_button(href: str, label: str) -> str:
-    return f"""        <div style="text-align: center; margin: 8px 0 24px;">
-            <a href="{href}" style="display: inline-block; background-color: {_BLUE}; color: #FFFFFF; font-size: 15px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">{label}</a>
-        </div>
+    """Pill CTA button — matches the daily digest's primary action
+    treatment (blue background, white text, fully rounded). Drops
+    the centered alignment in favor of left-aligned (lets the CTA
+    sit inline with the rest of the letter copy)."""
+    return f"""<div style="margin:18px 0 24px 0;">
+  <a href="{href}" style="display:inline-block;background:#4A7AE5;color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:12px 24px;border-radius:100px;letter-spacing:0.2px;">{label}</a>
+</div>
 """
 
 
