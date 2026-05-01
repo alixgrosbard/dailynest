@@ -1353,6 +1353,13 @@ class DigestSender:
         to recomputing if that cache isn't present (subject called before
         HTML, or in a unit test).
         """
+        # Saturday recap subject — kid-name ladder. We check the cached
+        # render-time decision first (set by _generate_html_v2) so subject
+        # and body never disagree about whether this is a Saturday recap.
+        if getattr(self, '_v2_is_sat_recap', False):
+            sat_class_life = getattr(self, '_v2_sat_class_life', None) or []
+            return self._v2_subject_for_saturday_recap(sat_class_life)
+
         cached = getattr(self, '_v2_last_buckets', None)
         if cached and len(cached) == 4:
             schedule_changes, actions, this_week, coming_up = cached
@@ -2405,6 +2412,293 @@ class DigestSender:
             f'Memory kept</div>{rows_html}</div>'
         )
 
+    # ===== Saturday recap helpers ==========================================
+    # The Saturday weekly recap is a different product than the daily
+    # digest. Same template, different render path:
+    #   - Triggers only on Saturday in the user's TZ, when class_life
+    #     narratives exist for the past 7 days.
+    #   - Strips Today / Coming up / Looking ahead — those are Mon-Fri's
+    #     operational job, the recap is editorial.
+    #   - Magazine hero per kid (already shipped) + a Claude-generated
+    #     closing paragraph below a coral 3px rule.
+    #   - First-recap banner at the top, one time per user.
+    #   - Subject leads with kid names, not items.
+    #
+    # All five helpers below short-circuit safely when self.user_id or
+    # self.db is missing (preview mode, ad-hoc test renders) so the
+    # daily path is never blocked.
+
+    def _v2_is_saturday_recap(self, parsed_data: Dict) -> bool:
+        """True when this digest should render as the Saturday recap.
+        Three conditions must hold:
+          1. Today is Saturday in the user's local timezone.
+          2. The user has not opted out (saturday_recap_enabled=1).
+          3. There's class_life material — either in this run or in
+             the 7-day lookback window from class_life_history.
+
+        When True, _generate_html_v2 takes the magazine-only path
+        (skips operational sections, adds closing paragraph + banner)
+        and the subject ladder switches to the kid-name version.
+        """
+        if not self.user_id or not self.db:
+            return False
+        try:
+            user = self.db.get_user(self.user_id)
+            if not user:
+                return False
+            # Opt-out check. Default is ON (column default = 1) so a
+            # missing column or NULL value still triggers the recap.
+            if user.get('saturday_recap_enabled') == 0:
+                return False
+            tz_name = user.get('timezone') or 'America/New_York'
+            try:
+                import pytz
+                tz = pytz.timezone(tz_name)
+            except Exception:
+                import pytz
+                tz = pytz.timezone('America/New_York')
+            now_local = datetime.now(tz)
+            if now_local.weekday() != 5:  # 5 = Saturday
+                return False
+            # Need narratives — either fresh from this run OR persisted
+            # from earlier in the week. The Saturday recap reads back
+            # 7 days so a Monday newsletter still shows up Saturday.
+            class_life_now = parsed_data.get('class_life') or []
+            if class_life_now:
+                return True
+            try:
+                hist = self.db.get_class_life_for_week(self.user_id, days=7)
+                return bool(hist)
+            except Exception:
+                return False
+        except Exception as e:
+            print(f"[saturday recap] is_saturday_recap check failed: {e}")
+            return False
+
+    def _v2_hydrate_saturday_class_life(self, parsed_data: Dict) -> list:
+        """Merge this run's class_life with the 7-day lookback from
+        class_life_history. One narrative per (kid, source_email) —
+        prefer the freshly-parsed entry when there's a collision so
+        in-flight prompt improvements aren't shadowed by an older
+        cached row.
+
+        Returns the merged list in the same shape parsed_data['class_life']
+        has — child / narrative / headline_phrase / gmail_id / source_subject.
+        """
+        fresh = list(parsed_data.get('class_life') or [])
+        seen = set()
+        for cl in fresh:
+            key = ((cl.get('child') or '').strip(),
+                   (cl.get('gmail_id') or '').strip())
+            seen.add(key)
+        if not self.user_id or not self.db:
+            return fresh
+        try:
+            history = self.db.get_class_life_for_week(self.user_id, days=7)
+        except Exception as e:
+            print(f"[saturday recap] history fetch failed: {e}")
+            return fresh
+        for row in history:
+            kid = (row.get('child_name') or '').strip()
+            gid = (row.get('source_email_id') or '').strip()
+            key = (kid, gid)
+            if key in seen:
+                continue
+            fresh.append({
+                'child': kid,
+                'narrative': row.get('narrative') or '',
+                'headline_phrase': row.get('headline_phrase') or '',
+                'gmail_id': gid,
+                'source_subject': row.get('source_subject') or '',
+            })
+            seen.add(key)
+        return fresh
+
+    def _v2_subject_for_saturday_recap(self, class_life: list) -> str:
+        """Subject ladder for the Saturday weekly recap. Leads with kid
+        names whenever possible — the kid's name is the most opened-on
+        signal a parent has. Ladder:
+
+          1. Two+ kids with narratives: 'Saturday at DailyNest: <Kid> and <Kid>'s week'
+          2. One kid: 'Saturday at DailyNest: <Kid>'s week'
+          3. No kid attribution at all (only Family-level): 'Saturday at DailyNest: This week, kept'
+
+        Apostrophe handling: when a kid's name ends in 's' we use the
+        bare apostrophe (Lucas' week) per AP style; otherwise 's.
+        """
+        kids = []
+        for cl in class_life or []:
+            kid = (cl.get('child') or '').strip()
+            if kid and kid.lower() not in ('family', 'unknown', 'both', '') and kid not in kids:
+                kids.append(kid)
+
+        def _possessive(name: str) -> str:
+            if not name:
+                return name
+            return f"{name}'" if name[-1].lower() == 's' else f"{name}'s"
+
+        if len(kids) >= 2:
+            # Cap at two surfaced names so the subject doesn't blow past
+            # ~70 chars on three- and four-kid families. Third+ kid is
+            # implicit in the body.
+            return f"Saturday at DailyNest: {kids[0]} and {_possessive(kids[1])} week"
+        if len(kids) == 1:
+            return f"Saturday at DailyNest: {_possessive(kids[0])} week"
+        return "Saturday at DailyNest: This week, kept"
+
+    def _v2_compose_saturday_closing(self, class_life: list) -> str:
+        """Generate a 1-2 sentence calm, capable-friend closing paragraph
+        for the Saturday recap. Lives below the magazine + a coral 3px
+        rule, replaces the operational sections.
+
+        Uses Claude (Sonnet) when ANTHROPIC_API_KEY is set; falls back to
+        a deterministic library when it isn't or the call fails. The
+        result is cached on self._saturday_closing_cache for the lifetime
+        of this DigestSender instance so the subject + HTML render share
+        the same paragraph.
+        """
+        cached = getattr(self, '_saturday_closing_cache', None)
+        if cached:
+            return cached
+
+        # Stable deterministic fallbacks. Small library so two adjacent
+        # Saturdays don't repeat. Picked by salt of (user_id, today's
+        # ISO date) in _v2_pick_closer style.
+        FALLBACKS = (
+            "Filed away for the family record. See you Monday.",
+            "Quietly captured. Have a slow weekend.",
+            "Saved to your timeline. Until next week.",
+            "Their week, kept. Enjoy the quiet.",
+        )
+
+        narratives = [
+            (cl.get('narrative') or '').strip()
+            for cl in (class_life or [])
+            if (cl.get('narrative') or '').strip()
+        ]
+        if not narratives:
+            # Nothing to riff on — pick a fallback deterministically.
+            import hashlib as _hashlib
+            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
+            self._saturday_closing_cache = FALLBACKS[idx]
+            return self._saturday_closing_cache
+
+        api_key = os.environ.get('ANTHROPIC_API_KEY')
+        if not api_key:
+            import hashlib as _hashlib
+            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
+            self._saturday_closing_cache = FALLBACKS[idx]
+            return self._saturday_closing_cache
+
+        # Claude call. Sonnet 4.0 — same model as the parser. Short
+        # output, low temperature for tone consistency. Anthropic
+        # SDK already a dependency of the project (claude_parser.py).
+        try:
+            from anthropic import Anthropic
+            client = Anthropic(api_key=api_key)
+            joined_narratives = "\n\n".join(narratives[:6])  # cap on prompt size
+            prompt = (
+                "You are writing the closing paragraph of a calm, weekly "
+                "family-life recap email. Below are 1-6 narrative paragraphs "
+                "from this family's school newsletters from the past week. "
+                "Write a single closing paragraph (1-2 short sentences, max 35 "
+                "words total) that:\n"
+                "- gently acknowledges the texture of the week without naming "
+                "specific kids or specific events\n"
+                "- ends with a soft sign-off appropriate for Saturday morning "
+                "(e.g., 'Have a slow weekend.', 'See you Monday.')\n"
+                "- avoids exclamation points, emojis, corporate phrases, "
+                "and 'AI' buzzwords\n"
+                "- uses contractions, plain language\n"
+                "- never refers to itself as 'we' or 'DailyNest'\n\n"
+                "Output ONLY the paragraph itself — no preface, no quotes, "
+                "no labels.\n\n"
+                "Narratives from this week:\n\n"
+                f"{joined_narratives}"
+            )
+            resp = client.messages.create(
+                model='claude-sonnet-4-20250514',
+                max_tokens=120,
+                temperature=0.4,
+                messages=[{'role': 'user', 'content': prompt}],
+            )
+            text = ''
+            for block in resp.content:
+                if hasattr(block, 'text'):
+                    text += block.text
+            text = text.strip().strip('"').strip()
+            # Sanity-check: under 50 words, single paragraph.
+            if not text or len(text.split()) > 60:
+                raise ValueError(f"Saturday closing failed sanity check: {text!r}")
+            self._saturday_closing_cache = text
+            return text
+        except Exception as e:
+            print(f"[saturday recap] Claude closing failed, using fallback: {e}")
+            import hashlib as _hashlib
+            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
+            self._saturday_closing_cache = FALLBACKS[idx]
+            return self._saturday_closing_cache
+
+    def _v2_render_saturday_closing_html(self, paragraph: str) -> str:
+        """Coral 3px left rule + Fraunces italic, the project's standard
+        pullquote pattern. Lives below the magazine, above the footer.
+        """
+        if not paragraph:
+            return ''
+        return (
+            '<div style="margin:36px 0 0 0;padding:6px 0 6px 18px;'
+            'border-left:3px solid #E8726A;">'
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+            'font-weight:400;font-size:18px;line-height:1.55;color:#1a1a1f;'
+            f'margin:0;">{_esc(paragraph)}</p>'
+            '</div>'
+        )
+
+    def _v2_render_first_recap_banner(self) -> str:
+        """One-time intro banner the first Saturday a user receives the
+        recap. Sets seen_first_saturday_recap=1 immediately so a re-fire
+        of the same digest doesn't show it twice. Returns '' on every
+        Saturday after the first.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            user = self.db.get_user(self.user_id)
+            if not user:
+                return ''
+            if int(user.get('seen_first_saturday_recap') or 0) == 1:
+                return ''
+            # Mark it seen now (before send completes) so a partial
+            # delivery + retry doesn't double-banner. Failure to write
+            # is non-fatal — we'd just show the banner one extra time.
+            try:
+                self.db.update_user(self.user_id, seen_first_saturday_recap=1)
+            except Exception as e:
+                print(f"[saturday recap] couldn't mark banner seen: {e}")
+        except Exception as e:
+            print(f"[saturday recap] first-recap banner check failed: {e}")
+            return ''
+        return (
+            '<div style="background:#F8F0E6;border:1px solid #E4DCD0;'
+            'border-radius:14px;padding:18px 22px;margin:0 0 24px 0;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:12px;'
+            'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'text-transform:uppercase;margin-bottom:8px;">New on Saturdays</div>'
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+            'font-size:17px;line-height:1.5;color:#1a1a1f;margin:0;">'
+            "Each Saturday, your kids' week — kept in your family's record. "
+            "Nothing to do, just to read. "
+            '<a href="' + self.base_url + '/settings" '
+            'style="color:#4A7AE5;font-family:Nunito,sans-serif;font-size:13px;'
+            'font-weight:600;text-decoration:none;">'
+            'Turn off &rarr;</a></p>'
+            '</div>'
+        )
+    # ===== End Saturday recap helpers ======================================
+
     def _v2_subject_for_combined(self, schedule_changes: list, actions: list,
                                   this_week: list, coming_up: list) -> str:
         """Subject line that leads with the most specific upcoming item,
@@ -2465,6 +2759,20 @@ class DigestSender:
         # Stash the bucket on self so _generate_subject_v2 can reuse it
         # without re-running the bucketing pipeline.
         self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+
+        # Saturday weekly recap detection. When True, the body strips
+        # operational sections (Today / Coming up / Looking ahead) and
+        # the daily fallback hero, replacing them with: first-recap
+        # banner (one time) + magazine + coral rule + closing paragraph.
+        # The flag + merged class_life are stashed on self so the subject
+        # generator picks the kid-name ladder instead of the operational
+        # subject. Decided render-time so subject and body never disagree.
+        is_sat_recap = self._v2_is_saturday_recap(parsed_data)
+        self._v2_is_sat_recap = is_sat_recap
+        if is_sat_recap:
+            self._v2_sat_class_life = self._v2_hydrate_saturday_class_life(parsed_data)
+        else:
+            self._v2_sat_class_life = None
 
         # Cap today's items at 15 (5-10 ideal). Coming-up has no hard cap
         # because school newsletters legitimately list 10+ upcoming dates.
@@ -2553,7 +2861,12 @@ class DigestSender:
         # REPLACES the greeting + narrative paragraph (the recap is the
         # warmth, in the teacher's voice). When no recap is present (e.g.
         # a regular weekday digest), fall back to greeting + narrative.
-        class_life = parsed_data.get('class_life') or []
+        # On Saturday recap mode, we hydrate from a 7-day lookback so a
+        # newsletter that arrived Monday still shows up in the magazine.
+        if is_sat_recap:
+            class_life = self._v2_sat_class_life or []
+        else:
+            class_life = parsed_data.get('class_life') or []
         media_links = parsed_data.get('media_links') or []
         magazine_headline = parsed_data.get('recap_magazine_headline') or ''
         recap_html = self._v2_render_recap_block(
@@ -2605,10 +2918,33 @@ class DigestSender:
         # Memory hook footer (per-kid timeline links)
         memory_hook_html = self._v2_render_memory_hook_footer(this_week, coming_up)
 
+        # Saturday recap branch: replace operational sections with the
+        # editorial closing paragraph + first-recap banner. Memory-hook
+        # footer is also suppressed — the magazine IS the memory artifact
+        # on Saturdays. Schedule changes, new_names, notable_announcements
+        # all get the same treatment so the email is purely a recap.
+        if is_sat_recap:
+            sat_first_banner_html = self._v2_render_first_recap_banner()
+            sat_closing_paragraph = self._v2_compose_saturday_closing(class_life)
+            sat_closing_html = self._v2_render_saturday_closing_html(sat_closing_paragraph)
+            sections_html = ''  # strip Today / Coming up / Looking ahead
+            new_names_html = ''
+            notable_announcements_html = ''
+            schedule_changes_html = ''
+            memory_hook_html = ''
+        else:
+            sat_first_banner_html = ''
+            sat_closing_html = ''
+
         # Preheader: prefer the schedule change or first today-action;
-        # fall back to the narrative summary.
+        # fall back to the narrative summary. Saturday recap uses the
+        # closing paragraph (or a calm default) since there's no schedule
+        # change to lean on.
         preheader = ''
-        if schedule_changes:
+        if is_sat_recap:
+            cached_closing = getattr(self, '_saturday_closing_cache', '') or ''
+            preheader = cached_closing[:120] or "This week, kept."
+        elif schedule_changes:
             preheader = (schedule_changes[0].get('change') or '')[:120]
         elif today_actions:
             preheader = (today_actions[0].get('task') or '')[:120]
@@ -2653,14 +2989,19 @@ class DigestSender:
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{survey_card_html}\n'
+            f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
             f'{new_names_html}\n'
             f'{notable_announcements_html}\n'
             f'{schedule_changes_html}\n'
-            '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n'
+            # Pre-sections divider only renders when there ARE operational
+            # sections to introduce. Saturday recap suppresses it (sections
+            # are stripped) so we don't get a stray rule under the magazine.
+            + ('<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n' if sections_html else '') +
             f'{sections_html}\n'
+            f'{sat_closing_html}\n'
             f'{memory_hook_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:40px 0 22px;">&nbsp;</div>\n'
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">\n'

@@ -1285,12 +1285,17 @@ def settings_digest():
     else:
         digest_frequency, digest_days = 'daily', 'everyday'
 
+    # Saturday weekly recap toggle. Default ON. Form posts the value
+    # only when the checkbox is checked, so absent == off.
+    saturday_recap_enabled = 1 if request.form.get('saturday_recap_enabled') else 0
+
     db.update_user(
         user_id,
         digest_time=digest_time,
         timezone=timezone,
         digest_frequency=digest_frequency,
         digest_days=digest_days,
+        saturday_recap_enabled=saturday_recap_enabled,
     )
 
     # Refresh the in-memory cron job for this user so the new schedule takes effect immediately.

@@ -168,6 +168,23 @@
                 </select>
             </div>
 
+            {# Saturday weekly recap toggle. Default ON for everyone — the
+               magazine recap is the headline product. Users who'd rather
+               only get operational digests Mon-Fri can flip this off. #}
+            <div class="form-group" style="margin-top: 8px;">
+                <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
+                    <input type="checkbox" name="saturday_recap_enabled" value="1"
+                           {% if user.saturday_recap_enabled is none or user.saturday_recap_enabled == 1 %}checked{% endif %}
+                           style="margin-top: 4px;">
+                    <span>
+                        <strong style="display: block;">Saturday weekly recap</strong>
+                        <span class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                            Each Saturday, your kids' week — kept in your family's record. Built from school newsletters in the teacher's voice. Nothing to do, just to read.
+                        </span>
+                    </span>
+                </label>
+            </div>
+
             <button type="submit" class="btn btn-primary">Save Preferences</button>
         </form>
     </div>

@@ -523,6 +523,32 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
         except Exception as e:
             print(f"[Memory] Warning: failed to persist entities/profiles: {e}")
 
+        # Persist class_life narratives. Saturday recap reads back 7
+        # days of these to build the per-kid magazine block, so we
+        # need them stored even if Mon-Fri digests already rendered.
+        # Failure is non-fatal — daily digest already shipped.
+        try:
+            class_life_saved = 0
+            for cl in parsed_data.get('class_life', []) or []:
+                kid = (cl.get('child') or '').strip()
+                narrative = (cl.get('narrative') or '').strip()
+                if not kid or not narrative:
+                    continue
+                rid = db.upsert_class_life_entry(
+                    user_id=user_id,
+                    child_name=kid,
+                    narrative=narrative,
+                    headline_phrase=cl.get('headline_phrase') or None,
+                    source_email_id=cl.get('gmail_id') or None,
+                    source_subject=cl.get('source_subject') or None,
+                )
+                if rid:
+                    class_life_saved += 1
+            if class_life_saved:
+                print(f"[Memory] Saved {class_life_saved} class_life narrative(s) for user {user_id}")
+        except Exception as e:
+            print(f"[Memory] Warning: failed to persist class_life: {e}")
+
         db.complete_digest_job(job_id, status='success')
         db.cleanup_old_records(days=30)
         return parsed_data
@@ -721,6 +747,26 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                 )
         except Exception as e:
             print(f"[InitialScan] entity/profile save failed: {e}")
+
+        # Same class_life persistence as the live digest path — backfill
+        # populates the 7-day window so a brand-new user's first
+        # Saturday recap has narrative material to draw on.
+        try:
+            for cl in parsed_data.get('class_life', []) or []:
+                kid = (cl.get('child') or '').strip()
+                narrative = (cl.get('narrative') or '').strip()
+                if not kid or not narrative:
+                    continue
+                db.upsert_class_life_entry(
+                    user_id=user_id,
+                    child_name=kid,
+                    narrative=narrative,
+                    headline_phrase=cl.get('headline_phrase') or None,
+                    source_email_id=cl.get('gmail_id') or None,
+                    source_subject=cl.get('source_subject') or None,
+                )
+        except Exception as e:
+            print(f"[InitialScan] class_life save failed: {e}")
 
         print(f"[InitialScan] Persisted {counts['events_persisted']} event(s) "
               f"and {counts['action_items_persisted']} action(s) for {user.get('email')}")
