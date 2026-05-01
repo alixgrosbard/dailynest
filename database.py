@@ -2141,14 +2141,28 @@ class Database:
             for item in items_to_insert:
                 if not item['title']:
                     continue
-                # Deduplicate: skip if same user + title + item_date already exists
+                # Fuzzy dedup: skip if there's already a row for the
+                # same user + kid + date with a similar title (60%+ word
+                # overlap, ignoring stopwords). Catches the common case
+                # where a teacher emails a "save the date" + a "week-of
+                # reminder" + a "day-of reminder" — all different
+                # phrasings of the same field day, all dated the same.
+                # Same matcher used by add_pending_event.
+                normalized_new = _normalize_event_title(item['title'])
                 cursor.execute(
-                    """SELECT 1 FROM child_history
-                       WHERE user_id = ? AND title = ? AND item_date = ?
-                       LIMIT 1""",
-                    (user_id, item['title'], item['item_date'])
+                    """SELECT title FROM child_history
+                       WHERE user_id = ? AND child_name = ? AND item_date = ?""",
+                    (user_id, item['child_name'], item['item_date'])
                 )
-                if cursor.fetchone():
+                is_duplicate = False
+                for row in cursor.fetchall():
+                    existing_title = row[0] or ''
+                    if _events_are_similar(
+                        _normalize_event_title(existing_title), normalized_new
+                    ):
+                        is_duplicate = True
+                        break
+                if is_duplicate:
                     continue
                 cursor.execute(
                     """INSERT INTO child_history

@@ -3709,6 +3709,124 @@ def admin_rollout_announce():
     }
 
 
+@app.route('/admin/dedupe-timeline')
+def admin_dedupe_timeline():
+    """One-shot cleanup that merges duplicate child_history rows
+    accumulated before the fuzzy-dedup fix in save_history_items.
+
+    For each (user, kid, item_date) bucket, we group rows whose
+    titles match the fuzzy similarity rule (≥60% word overlap,
+    stopwords ignored). In each group we keep the row with the
+    LONGEST description (richest content) plus a non-empty
+    source_email_id when available. The rest are deleted.
+
+    Defaults to dry-run. Pass &execute=1 to actually delete.
+
+    Usage:
+      /admin/dedupe-timeline?key=...                  (all users, dry-run)
+      /admin/dedupe-timeline?key=...&email=alix@...    (one user, dry-run)
+      /admin/dedupe-timeline?key=...&execute=1         (all users, delete)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    only_email = (request.args.get('email') or '').strip()
+
+    db = Database()
+    from database import _normalize_event_title, _events_are_similar
+    import sqlite3 as _sqlite3
+
+    target_user_ids = []
+    if only_email:
+        u = db.get_user_by_email(only_email)
+        if not u:
+            return {'error': f'user {only_email!r} not found'}, 404
+        target_user_ids = [u['id']]
+    else:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM users WHERE is_active = 1")
+            target_user_ids = [row[0] for row in cur.fetchall()]
+
+    summary = {'mode': 'execute' if execute else 'dry_run', 'users': []}
+
+    for uid in target_user_ids:
+        # Pull every history row for this user, group by (kid, date)
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT id, child_name, item_date, title, detail, source_email_id, created_at
+                   FROM child_history
+                   WHERE user_id = ?
+                   ORDER BY child_name, item_date, created_at ASC""",
+                (uid,),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+
+        deleted_ids = []
+        # bucket by (kid, date)
+        from collections import defaultdict
+        buckets = defaultdict(list)
+        for r in rows:
+            buckets[(r.get('child_name') or '', (r.get('item_date') or '')[:10])].append(r)
+
+        for (_kid, _date), bucket_rows in buckets.items():
+            if len(bucket_rows) < 2:
+                continue
+            # Greedy fuzzy grouping inside the bucket
+            groups = []  # list of list-of-rows
+            for r in bucket_rows:
+                norm_r = _normalize_event_title(r.get('title') or '')
+                placed = False
+                for g in groups:
+                    norm_g = _normalize_event_title(g[0].get('title') or '')
+                    if _events_are_similar(norm_g, norm_r):
+                        g.append(r)
+                        placed = True
+                        break
+                if not placed:
+                    groups.append([r])
+
+            # In each group with 2+ rows, pick the keeper:
+            #   - prefer rows with a source_email_id over those without
+            #   - then prefer the longest detail
+            #   - then prefer the longest title (often more descriptive)
+            for g in groups:
+                if len(g) < 2:
+                    continue
+
+                def score(row):
+                    has_src = 1 if row.get('source_email_id') else 0
+                    detail_len = len(row.get('detail') or '')
+                    title_len = len(row.get('title') or '')
+                    return (has_src, detail_len, title_len)
+
+                g_sorted = sorted(g, key=score, reverse=True)
+                keeper = g_sorted[0]
+                losers = g_sorted[1:]
+                deleted_ids.extend([r['id'] for r in losers])
+
+        if execute and deleted_ids:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.executemany(
+                    "DELETE FROM child_history WHERE id = ?",
+                    [(did,) for did in deleted_ids],
+                )
+
+        summary['users'].append({
+            'user_id': uid,
+            'rows_total': len(rows),
+            'rows_to_delete': len(deleted_ids),
+        })
+
+    return summary
+
+
 @app.route('/admin/test-recap', methods=['GET', 'POST'])
 def admin_test_recap():
     """Run the new weekly-recap pipeline against arbitrary uploaded
