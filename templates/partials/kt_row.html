@@ -1,0 +1,99 @@
+{# Per-row timeline render: title + date + meta + tiny affordances row.
+   Variables expected in scope: `item` (the child_history row dict),
+   `all_children` (list of registered kids for the move-to-kid dropdown).
+   Uses <details>/<summary> for the inline edit drawer — no JS needed. #}
+<div class="kt-row" id="row-{{ item.id }}">
+    <div class="kt-row-date">
+        {% if item.item_date %}{{ item.item_date[:10] }}{% else %}&mdash;{% endif %}
+    </div>
+    <div>
+        <div class="kt-row-title">
+            {{ item.title }}
+            {% if item.memory_type == 'milestone' %}
+            <span class="kt-row-milestone">Milestone</span>
+            {% endif %}
+        </div>
+        {% if item.detail %}
+        <div class="kt-row-detail">{{ item.detail }}</div>
+        {% endif %}
+
+        <div style="margin-top: 8px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap;">
+            {% if item.source_url %}
+            <a href="{{ item.source_url }}" target="_blank" rel="noopener"
+               style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 600;
+                      color: var(--blue, #4A7AE5); text-decoration: none;">
+                View source email &rarr;
+            </a>
+            {% endif %}
+            <details style="display: inline-block;">
+                <summary style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 600;
+                                color: var(--text-mute, #8A8A94); cursor: pointer; list-style: none;
+                                user-select: none;">
+                    Edit
+                </summary>
+                <form method="POST"
+                      action="{{ url_for('kid_timeline_edit_item', item_id=item.id) }}"
+                      style="margin-top: 12px; padding: 14px 16px; background: var(--cream-deep, #F8F0E6);
+                             border: 1px solid var(--line, #E4DCD0); border-radius: 10px;
+                             display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+                             font-family: Nunito, sans-serif; font-size: 13px;">
+                    <label style="display: flex; flex-direction: column; gap: 4px; grid-column: 1 / -1;">
+                        <span style="font-size: 10px; font-weight: 800; color: var(--text-mute, #8A8A94); letter-spacing: 1.4px; text-transform: uppercase;">Title</span>
+                        <input type="text" name="title" value="{{ item.title }}"
+                               style="padding: 8px 10px; border: 1px solid var(--line, #E4DCD0);
+                                      border-radius: 6px; font-family: 'Fraunces', Georgia, serif;
+                                      font-size: 14px; background: white;">
+                    </label>
+                    <label style="display: flex; flex-direction: column; gap: 4px;">
+                        <span style="font-size: 10px; font-weight: 800; color: var(--text-mute, #8A8A94); letter-spacing: 1.4px; text-transform: uppercase;">Date</span>
+                        <input type="date" name="item_date"
+                               value="{{ item.item_date[:10] if item.item_date else '' }}"
+                               style="padding: 8px 10px; border: 1px solid var(--line, #E4DCD0);
+                                      border-radius: 6px; font-family: Nunito, sans-serif; font-size: 13px;
+                                      background: white;">
+                    </label>
+                    <label style="display: flex; flex-direction: column; gap: 4px;">
+                        <span style="font-size: 10px; font-weight: 800; color: var(--text-mute, #8A8A94); letter-spacing: 1.4px; text-transform: uppercase;">Kid</span>
+                        <select name="child_name"
+                                style="padding: 8px 10px; border: 1px solid var(--line, #E4DCD0);
+                                       border-radius: 6px; font-family: Nunito, sans-serif; font-size: 13px;
+                                       background: white;">
+                            {% for c in all_children %}
+                            <option value="{{ c.name }}" {% if c.name == item.child_name %}selected{% endif %}>{{ c.name }}</option>
+                            {% endfor %}
+                            <option value="Family" {% if item.child_name == 'Family' %}selected{% endif %}>Family</option>
+                        </select>
+                    </label>
+                    <label style="display: flex; flex-direction: column; gap: 4px;">
+                        <span style="font-size: 10px; font-weight: 800; color: var(--text-mute, #8A8A94); letter-spacing: 1.4px; text-transform: uppercase;">Type</span>
+                        <select name="memory_type"
+                                style="padding: 8px 10px; border: 1px solid var(--line, #E4DCD0);
+                                       border-radius: 6px; font-family: Nunito, sans-serif; font-size: 13px;
+                                       background: white;">
+                            <option value="durable" {% if (item.memory_type or 'durable') == 'durable' %}selected{% endif %}>Durable (regular event)</option>
+                            <option value="milestone" {% if item.memory_type == 'milestone' %}selected{% endif %}>Milestone (worth keeping)</option>
+                        </select>
+                    </label>
+                    <div style="grid-column: 1 / -1; display: flex; gap: 10px; margin-top: 4px;">
+                        <button type="submit"
+                                style="background: var(--blue, #4A7AE5); color: white; border: none;
+                                       padding: 8px 16px; border-radius: 100px;
+                                       font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+                                       cursor: pointer;">Save</button>
+                    </div>
+                </form>
+                <form method="POST"
+                      action="{{ url_for('kid_timeline_delete_item', item_id=item.id) }}"
+                      style="margin-top: 8px;"
+                      onsubmit="return confirm('Remove this item from the timeline? It can't be undone.');">
+                    <button type="submit"
+                            style="background: transparent; color: var(--coral, #E8726A); border: none;
+                                   padding: 4px 0; font-family: Nunito, sans-serif; font-size: 12px;
+                                   font-weight: 600; cursor: pointer; text-decoration: underline;">
+                        Delete this item
+                    </button>
+                </form>
+            </details>
+        </div>
+    </div>
+</div>

@@ -5978,8 +5978,11 @@ def kid_timeline(name):
             kid={'name': slug.capitalize()},
             kid_profile=None,
             stats={'this_year': 0, 'this_month': 0, 'people_count': 0,
-                   'places_count': 0, 'activities_count': 0, 'total': 0},
-            timeline_groups=[],
+                   'places_count': 0, 'activities_count': 0, 'total': 0,
+                   'upcoming_count': 0, 'past_count': 0},
+            upcoming_groups=[],
+            past_groups=[],
+            all_children=children,
             people=[], places=[], activities=[],
             unknown=True,
         )
@@ -6025,36 +6028,64 @@ def kid_timeline(name):
         user_id, canonical_name, entity_type='activity', limit=8,
     )
 
-    # Group history by month (keys: 'YYYY-MM' → list of items, ordered
-    # most-recent month first; items inside each month are also DESC).
-    from collections import OrderedDict
-    by_month = OrderedDict()
-    durable_history.sort(
+    # Split timeline into UPCOMING (today + future) and PAST (before
+    # today). Default render shows upcoming only, sorted ASCENDING
+    # (soonest first). Past is rendered below behind a "Show past
+    # timeline" toggle. Reasoning: when a parent opens a kid's
+    # timeline they're usually looking forward — what's coming up,
+    # what's the next thing to plan around. The past is for nostalgia,
+    # not operations.
+    today_date_str = today.strftime('%Y-%m-%d')
+
+    upcoming_items = []
+    past_items = []
+    for h in durable_history:
+        d = (h.get('item_date') or '')[:10]
+        if not d:
+            # No date → put in past with the created_at as the date,
+            # so undated rows don't pollute the upcoming view
+            past_items.append(h)
+            continue
+        if d >= today_date_str:
+            upcoming_items.append(h)
+        else:
+            past_items.append(h)
+
+    # Upcoming: ascending (soonest first)
+    upcoming_items.sort(key=lambda h: (h.get('item_date') or ''))
+    # Past: descending (most recent past first)
+    past_items.sort(
         key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
         reverse=True,
     )
-    for h in durable_history:
-        d = (h.get('item_date') or '')[:7]
-        if not d:
-            d = (h.get('created_at') or '')[:7]
-        if not d:
-            d = 'undated'
-        by_month.setdefault(d, []).append(h)
 
-    timeline_groups = []
-    for ym, items in by_month.items():
-        if ym == 'undated':
-            label = 'Undated'
-        else:
-            try:
-                ym_dt = datetime.strptime(ym, '%Y-%m')
-                label = ym_dt.strftime('%B %Y')
-            except Exception:
-                label = ym
-        # Use 'rows' (not 'items') as the inner key — Jinja2 resolves
-        # `group.items` to the dict.items() method, not the dict key.
-        # Renaming to 'rows' avoids the collision.
-        timeline_groups.append({'label': label, 'rows': items})
+    def _group_by_month(items, ascending=True):
+        """Group rows by 'YYYY-MM' month bucket. Returns a list of
+        {label, rows} dicts ordered as the items were passed in."""
+        from collections import OrderedDict
+        by_month = OrderedDict()
+        for h in items:
+            d = (h.get('item_date') or '')[:7]
+            if not d:
+                d = (h.get('created_at') or '')[:7]
+            if not d:
+                d = 'undated'
+            by_month.setdefault(d, []).append(h)
+        groups = []
+        for ym, rows in by_month.items():
+            if ym == 'undated':
+                label = 'Undated'
+            else:
+                try:
+                    ym_dt = datetime.strptime(ym, '%Y-%m')
+                    label = ym_dt.strftime('%B %Y')
+                except Exception:
+                    label = ym
+            groups.append({'label': label, 'rows': rows})
+        return groups
+
+    upcoming_groups = _group_by_month(upcoming_items)
+    past_groups = _group_by_month(past_items)
 
     stats = {
         'this_year': this_year,
@@ -6063,19 +6094,119 @@ def kid_timeline(name):
         'places_count': entity_counts.get('place', 0),
         'activities_count': entity_counts.get('activity', 0),
         'total': len(durable_history),
+        'upcoming_count': len(upcoming_items),
+        'past_count': len(past_items),
     }
+
+    # Sign source-email URLs for each row that has a gmail_id, so the
+    # template can render a "View source" link without re-auth on the
+    # parent's part.
+    from digest_sender import signed_email_url
+    base_url = request.url_root.rstrip('/')
+    for groups in (upcoming_groups, past_groups):
+        for g in groups:
+            for r in g['rows']:
+                gid = r.get('source_email_id')
+                if gid:
+                    try:
+                        r['source_url'] = signed_email_url(base_url, user_id, gid)
+                    except Exception:
+                        r['source_url'] = ''
+                else:
+                    r['source_url'] = ''
 
     return render_template(
         'kid_timeline.html',
         kid=matched,
         kid_profile=profile,
         stats=stats,
-        timeline_groups=timeline_groups,
+        upcoming_groups=upcoming_groups,
+        past_groups=past_groups,
+        all_children=children,   # for the move-to-kid dropdown in edit modal
         people=people,
         places=places,
         activities=activities,
         unknown=False,
     )
+
+
+@app.route('/k/item/<item_id>/edit', methods=['POST'])
+@onboarding_required
+def kid_timeline_edit_item(item_id):
+    """Edit a timeline (child_history) row. The user can change:
+      - title
+      - item_date
+      - child_name (move to a different kid's timeline)
+      - memory_type (durable / milestone)
+
+    Auth: must own the row. After save, bounces back to the per-kid
+    page the user came from (or the family timeline if no referer).
+    """
+    db = Database()
+    user_id = session['user_id']
+
+    # Verify ownership before allowing edit
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT * FROM child_history WHERE id = ? AND user_id = ?",
+            (item_id, user_id),
+        )
+        existing = cur.fetchone()
+
+    if not existing:
+        flash("That timeline item doesn't exist or doesn't belong to you.", "error")
+        return redirect(request.referrer or url_for('history'))
+
+    # Pull form fields, fall back to existing values
+    new_title = (request.form.get('title') or '').strip() or existing['title']
+    new_date = (request.form.get('item_date') or '').strip() or existing['item_date']
+    new_kid = (request.form.get('child_name') or '').strip() or existing['child_name']
+    new_memory_type = (request.form.get('memory_type') or '').strip() or (existing['memory_type'] or 'durable')
+    if new_memory_type not in ('durable', 'milestone', 'transactional'):
+        new_memory_type = 'durable'
+
+    # Date sanity — must be YYYY-MM-DD or empty
+    if new_date and len(new_date) >= 10:
+        try:
+            datetime.strptime(new_date[:10], '%Y-%m-%d')
+        except ValueError:
+            flash("That date didn't parse — left it as it was.", "error")
+            new_date = existing['item_date']
+
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """UPDATE child_history
+               SET title = ?, item_date = ?, child_name = ?, memory_type = ?
+               WHERE id = ? AND user_id = ?""",
+            (new_title, new_date, new_kid, new_memory_type, item_id, user_id),
+        )
+
+    flash("Updated.", "success")
+    return redirect(request.referrer or url_for('kid_timeline', name=(new_kid or 'family').split()[0].lower()))
+
+
+@app.route('/k/item/<item_id>/delete', methods=['POST'])
+@onboarding_required
+def kid_timeline_delete_item(item_id):
+    """Delete a timeline item. Same ownership check as edit."""
+    db = Database()
+    user_id = session['user_id']
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "DELETE FROM child_history WHERE id = ? AND user_id = ?",
+            (item_id, user_id),
+        )
+        deleted = cur.rowcount
+    if deleted:
+        flash("Removed from timeline.", "success")
+    else:
+        flash("That item couldn't be removed.", "error")
+    return redirect(request.referrer or url_for('history'))
 
 
 @app.route('/api/history')

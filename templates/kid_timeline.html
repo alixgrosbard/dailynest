@@ -349,7 +349,7 @@
         <!-- Timeline -->
         <div class="kt-timeline-section">
             <h2>Timeline</h2>
-            {% if not timeline_groups %}
+            {% if not upcoming_groups and not past_groups %}
             <div class="kt-empty">
                 <div class="kt-empty-title">Nothing on the timeline yet.</div>
                 <div class="kt-empty-sub">
@@ -358,34 +358,63 @@
                     are entered so we can route the right emails to the right kid.
                 </div>
             </div>
-            {% endif %}
-            {% for group in timeline_groups %}
-            <div class="kt-month-group">
-                <div class="kt-month-label">{{ group.label }}</div>
-                {% for item in group.rows %}
-                <div class="kt-row">
-                    <div class="kt-row-date">
-                        {% if item.item_date %}
-                            {{ item.item_date[:10] }}
-                        {% else %}
-                            &mdash;
-                        {% endif %}
-                    </div>
-                    <div>
-                        <div class="kt-row-title">
-                            {{ item.title }}
-                            {% if item.memory_type == 'milestone' %}
-                            <span class="kt-row-milestone">Milestone</span>
-                            {% endif %}
-                        </div>
-                        {% if item.detail %}
-                        <div class="kt-row-detail">{{ item.detail }}</div>
-                        {% endif %}
-                    </div>
+            {% else %}
+                {# Upcoming section — soonest first, default visible #}
+                {% if upcoming_groups %}
+                <div style="margin-bottom: 14px;">
+                    <span style="font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; color: var(--coral, #E8726A); letter-spacing: 1.6px; text-transform: uppercase;">Upcoming</span>
                 </div>
-                {% endfor %}
-            </div>
-            {% endfor %}
+                    {% for group in upcoming_groups %}
+                    <div class="kt-month-group">
+                        <div class="kt-month-label">{{ group.label }}</div>
+                        {% for item in group.rows %}
+                        {% include 'partials/kt_row.html' %}
+                        {% endfor %}
+                    </div>
+                    {% endfor %}
+                {% else %}
+                <div class="kt-empty" style="padding: 20px;">
+                    <div class="kt-empty-sub" style="font-style: italic;">Nothing upcoming on {{ kid.name.split()[0] }}'s timeline. We'll surface anything new as soon as their school's emails come in.</div>
+                </div>
+                {% endif %}
+
+                {# Past section — collapsed by default behind a toggle #}
+                {% if past_groups %}
+                <div id="past-toggle-wrap" style="margin: 36px 0 0 0;">
+                    <a href="#" id="past-toggle-link" style="font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--blue, #4A7AE5); text-decoration: none;">
+                        Show past timeline ({{ stats.past_count }} {{ 'item' if stats.past_count == 1 else 'items' }}) &darr;
+                    </a>
+                </div>
+                <div id="past-section" style="display: none; margin-top: 24px;">
+                    <div style="margin-bottom: 14px;">
+                        <span style="font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; color: var(--text-mute, #8A8A94); letter-spacing: 1.6px; text-transform: uppercase;">Past</span>
+                    </div>
+                    {% for group in past_groups %}
+                    <div class="kt-month-group">
+                        <div class="kt-month-label">{{ group.label }}</div>
+                        {% for item in group.rows %}
+                        {% include 'partials/kt_row.html' %}
+                        {% endfor %}
+                    </div>
+                    {% endfor %}
+                </div>
+                <script>
+                (function() {
+                    var link = document.getElementById('past-toggle-link');
+                    var section = document.getElementById('past-section');
+                    if (!link || !section) return;
+                    link.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        var isHidden = section.style.display === 'none';
+                        section.style.display = isHidden ? 'block' : 'none';
+                        link.innerHTML = isHidden
+                            ? 'Hide past timeline &uarr;'
+                            : 'Show past timeline ({{ stats.past_count }} {{ "item" if stats.past_count == 1 else "items" }}) &darr;';
+                    });
+                })();
+                </script>
+                {% endif %}
+            {% endif %}
         </div>
     </div>
 
