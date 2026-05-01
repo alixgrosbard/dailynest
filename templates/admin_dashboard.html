@@ -588,6 +588,8 @@
 
                 <div class="actions">
                     <a class="btn btn-coral" href="/admin/send-digest/{{ user.email }}?key={{ admin_key }}">Send Digest Now</a>
+                    <a class="btn btn-outline" href="/admin/preview-saturday-recap?key={{ admin_key }}&email={{ user.email }}"
+                       onclick="return confirm('Send a Saturday recap preview to ' + '{{ user.email }}' + '? This scans 7 days of inbox and emails the recap only to that user. Arrives in 1-3 minutes.')">Preview Saturday Recap</a>
                     <a class="btn btn-outline" href="/admin/customer/{{ user.email }}?key={{ admin_key }}">View Details</a>
                     {% if c.stripe_url %}
                     <a class="btn btn-outline" href="{{ c.stripe_url }}" target="_blank" rel="noopener">Open in Stripe</a>

@@ -3519,6 +3519,115 @@ def admin_preview_saturday_recap():
     }, 202
 
 
+@app.route('/admin/preview-saturday-recap-mock')
+def admin_preview_saturday_recap_mock():
+    """Synchronous preview that renders a Saturday recap using realistic
+    synthetic class_life narratives — no inbox scan, no Claude parse,
+    no DB writes. Lets the admin see the LAYOUT immediately, even when
+    the user's class_life_history is empty.
+
+    Usage: /admin/preview-saturday-recap-mock?key=...&email=alix@example.com
+
+    The narratives below were modeled on actual school weekly recap
+    voice (Brownstone-style), but no real student data is referenced.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found with email {email_target}'}, 404
+
+    user_id = user['id']
+
+    # Pick the user's first two registered kids (or fall back to a pair
+    # of stand-ins) so the magazine pills show the right names + colors.
+    children = db.get_user_children(user_id) or []
+    kid_names = [c['name'] for c in children if c.get('name')][:2]
+    if not kid_names:
+        kid_names = ['Jack', 'Lucie']
+    elif len(kid_names) == 1:
+        kid_names.append('Lucie' if kid_names[0] != 'Lucie' else 'Jack')
+
+    NARRATIVE_BANK = [
+        ("explored maps and storytelling",
+         "This week the class dove into mapmaking — sketching the playground, the block, "
+         "and finally a route from school to home. Several students wrote short captions "
+         "in their journals to go with the maps, and on Friday we shared them in a circle. "
+         "There was a lot of laughter at the imagined obstacles (one student drew a "
+         "lava river between the bodega and the corner)."),
+        ("learned about plants and patience",
+         "We started the seed-planting unit on Tuesday. Each child has named their cup "
+         "and is taking turns watering. We've been talking about what plants need — "
+         "sun, water, soil, time — and what happens when one is missing. A few "
+         "sprouts are already up, which the class noticed first thing Friday morning."),
+        ("had their poetry week",
+         "This was our short poetry unit and the writing was honest and surprising. "
+         "We read a few poems out loud each morning and wrote our own in the afternoon. "
+         "The class settled into it quickly — even the students who usually find writing "
+         "hard. We're saving favorites for the spring portfolio."),
+    ]
+
+    class_life_mock = []
+    for i, kid in enumerate(kid_names):
+        phrase, narrative = NARRATIVE_BANK[i % len(NARRATIVE_BANK)]
+        class_life_mock.append({
+            'child': kid,
+            'narrative': narrative,
+            'headline_phrase': phrase,
+            'gmail_id': '',
+            'source_subject': 'Weekly Update from Room 5',
+        })
+
+    parsed_data = {
+        'events': [],
+        'action_items': [],
+        'schedule_changes': [],
+        'items_to_bring': [],
+        'class_life': class_life_mock,
+        'media_links': [],
+        'notable_announcements': [],
+        'recap_magazine_headline': 'A week of seeds, maps, and small stories',
+        'summary': 'Mock Saturday recap — synthetic narratives, no real student data.',
+    }
+
+    try:
+        from digest_sender import DigestSender
+        base_url = request.host_url.rstrip('/')
+        sender = DigestSender(None, base_url, db, user_id=user_id)
+        sender._v2_force_saturday = True
+        sender._use_v2_layout = True
+        html_content = sender._generate_html(parsed_data, email_count=0)
+        text_content = sender._generate_text(parsed_data, email_count=0)
+        subject = sender._generate_subject(parsed_data)
+
+        from email_service import send_email
+        send_email(
+            to=email_target,
+            subject=f"[PREVIEW] {subject}",
+            html_body=html_content,
+            text_body=text_content,
+        )
+        return {
+            'status': 'sent',
+            'target': email_target,
+            'subject_used': f"[PREVIEW] {subject}",
+            'kid_names_in_recap': kid_names,
+            'note': "Mock Saturday recap delivered. Check your inbox.",
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'status': 'error', 'error': str(e)}, 500
+
+
 def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.eml') -> dict:
     """Parse a raw .eml byte stream into the email-dict shape that
     gmail_client._get_email_details produces. Used only by the
