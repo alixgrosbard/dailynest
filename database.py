@@ -353,6 +353,22 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Saturday weekly recap (May 2, 2026 launch). Two columns:
+            #   - saturday_recap_enabled: master toggle, default ON.
+            #     Surfaces in /settings as "Saturday weekly recap" toggle.
+            #   - seen_first_saturday_recap: tracks whether the user has
+            #     ever received a Saturday recap. Used to render the
+            #     one-time "new feature" banner at the top of their
+            #     first Saturday recap email; suppressed thereafter.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN saturday_recap_enabled INTEGER DEFAULT 1")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN seen_first_saturday_recap INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
             # require a credit card at signup; everyone who signed up under
@@ -679,6 +695,37 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_kid_profiles_user "
                 "ON kid_profiles(user_id)"
             )
+
+            # 4. class_life_history: persisted per-kid narrative recaps
+            # extracted from school newsletters. Powers the Saturday
+            # recap (which needs to look back 7 days for class_life
+            # narratives — beyond the daily 24h scan window). Each row
+            # is one narrative paragraph from one newsletter, attributed
+            # to one kid. Dedup key is (user, kid, gmail_id) — a
+            # newsletter can mention multiple kids but only one
+            # narrative per kid per source email.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS class_life_history (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    child_name TEXT NOT NULL,
+                    narrative TEXT NOT NULL,
+                    headline_phrase TEXT,
+                    source_email_id TEXT,
+                    source_subject TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, child_name, source_email_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_class_life_user_child "
+                "ON class_life_history(user_id, child_name)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_class_life_user_created "
+                "ON class_life_history(user_id, created_at DESC)"
+            )
+
             # === End memory product wiring ====================================
 
             # Chief of Staff: hourly briefing snapshots
@@ -808,6 +855,7 @@ class Database:
             'discovered_kids',
             'extracted_entities',
             'kid_profiles',
+            'class_life_history',
         ]
 
         with self._connection() as conn:
@@ -2411,6 +2459,67 @@ class Database:
             else:
                 d['current_activities'] = []
             return d
+
+    def upsert_class_life_entry(self, user_id: str, child_name: str,
+                                narrative: str, headline_phrase: str = None,
+                                source_email_id: str = None,
+                                source_subject: str = None) -> str:
+        """Persist one class_life narrative entry. Dedup by
+        (user, kid, source_email_id) — same newsletter mentioning the
+        same kid is one record. Returns the row id (existing or new)."""
+        if not narrative or not narrative.strip():
+            return ''
+        kid = (child_name or '').strip()
+        if not kid or kid.lower() in ('family', 'unknown', 'both'):
+            return ''
+        gid = (source_email_id or '').strip() or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if gid:
+                cursor.execute(
+                    """SELECT id FROM class_life_history
+                       WHERE user_id = ? AND child_name = ? AND source_email_id = ?""",
+                    (user_id, kid, gid),
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    cursor.execute(
+                        """UPDATE class_life_history
+                           SET narrative = ?, headline_phrase = ?,
+                               source_subject = COALESCE(?, source_subject)
+                           WHERE id = ?""",
+                        (narrative.strip(), (headline_phrase or '').strip() or None,
+                         source_subject, existing[0]),
+                    )
+                    return existing[0]
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO class_life_history
+                   (id, user_id, child_name, narrative, headline_phrase,
+                    source_email_id, source_subject)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (new_id, user_id, kid, narrative.strip(),
+                 (headline_phrase or '').strip() or None,
+                 gid or None, source_subject),
+            )
+            return new_id
+
+    def get_class_life_for_week(self, user_id: str, days: int = 7) -> List[Dict]:
+        """Return class_life entries for this user from the last N days,
+        most recent first. Saturday recap loads this to build the
+        per-kid narrative blocks even when the daily 24h scan window
+        doesn't include the source newsletters."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM class_life_history
+                   WHERE user_id = ?
+                     AND created_at >= datetime('now', ?)
+                   ORDER BY created_at DESC""",
+                (user_id, f'-{days} days'),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     # === End memory product wiring helpers ================================
 
