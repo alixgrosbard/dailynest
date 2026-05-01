@@ -3435,6 +3435,88 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/preview-saturday-recap')
+def admin_preview_saturday_recap():
+    """Pretend it's Saturday morning for one user, scan their last 7
+    days of inbox, and send the resulting Saturday recap to them
+    (and only them — recipients list is overridden so co-parents
+    don't get a preview).
+
+    Usage: /admin/preview-saturday-recap?key=...&email=alix@example.com
+
+    Side effects (intentional, to keep the preview honest):
+      - Persists class_life_history rows pulled from the 7-day scan
+        (this populates real data the next live Saturday recap can use).
+      - Updates seen_first_saturday_recap to 1 if it was 0.
+      - Other parsed events / action_items also get persisted, same as
+        any normal digest run. This is fine — pending_events dedupes
+        and any old events fall outside the daily digest's date filter.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found with email {email_target}'}, 404
+
+    user_id = user['id']
+
+    # Pre-flight check: does the user even have class_life material?
+    # If not, the recap will fall through to the daily layout — surface
+    # that to the caller so they understand why.
+    try:
+        existing = db.get_class_life_for_week(user_id, days=7)
+        existing_count = len(existing)
+    except Exception:
+        existing_count = 0
+
+    from main import run_digest_for_user
+    try:
+        parsed = run_digest_for_user(
+            user_id=user_id,
+            recipient_emails=[email_target],
+            force_saturday_recap=True,
+        )
+        # After the run, count again so the response shows whether we
+        # actually had narrative material to draw on.
+        try:
+            after = db.get_class_life_for_week(user_id, days=7)
+            after_count = len(after)
+        except Exception:
+            after_count = existing_count
+        # And surface this run's parsed counts so the caller knows
+        # whether the magazine had anything new to render.
+        return {
+            'status': 'sent',
+            'target': email_target,
+            'user_id': user_id,
+            'class_life_before': existing_count,
+            'class_life_after': after_count,
+            'class_life_this_run': len(parsed.get('class_life') or []),
+            'events_this_run': len(parsed.get('events') or []),
+            'note': (
+                'Subject + body forced to the Saturday recap path. '
+                'Check your inbox.'
+                if after_count > 0 else
+                'No class_life narratives found in the last 7 days. '
+                'The recap will have rendered as the daily layout '
+                'instead — feed in a school weekly newsletter and '
+                'rerun this preview.'
+            ),
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'status': 'error', 'error': str(e)}, 500
+
+
 def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.eml') -> dict:
     """Parse a raw .eml byte stream into the email-dict shape that
     gmail_client._get_email_details produces. Used only by the

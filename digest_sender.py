@@ -2439,6 +2439,12 @@ class DigestSender:
         When True, _generate_html_v2 takes the magazine-only path
         (skips operational sections, adds closing paragraph + banner)
         and the subject ladder switches to the kid-name version.
+
+        Override hook: when self._v2_force_saturday is True (set by the
+        admin preview endpoint) we skip the weekday check but still
+        require opt-in + class_life material. Lets the admin preview
+        what a user's Saturday email would actually look like on any
+        day of the week without lying about the data.
         """
         if not self.user_id or not self.db:
             return False
@@ -2450,16 +2456,18 @@ class DigestSender:
             # missing column or NULL value still triggers the recap.
             if user.get('saturday_recap_enabled') == 0:
                 return False
-            tz_name = user.get('timezone') or 'America/New_York'
-            try:
-                import pytz
-                tz = pytz.timezone(tz_name)
-            except Exception:
-                import pytz
-                tz = pytz.timezone('America/New_York')
-            now_local = datetime.now(tz)
-            if now_local.weekday() != 5:  # 5 = Saturday
-                return False
+            force = bool(getattr(self, '_v2_force_saturday', False))
+            if not force:
+                tz_name = user.get('timezone') or 'America/New_York'
+                try:
+                    import pytz
+                    tz = pytz.timezone(tz_name)
+                except Exception:
+                    import pytz
+                    tz = pytz.timezone('America/New_York')
+                now_local = datetime.now(tz)
+                if now_local.weekday() != 5:  # 5 = Saturday
+                    return False
             # Need narratives — either fresh from this run OR persisted
             # from earlier in the week. The Saturday recap reads back
             # 7 days so a Monday newsletter still shows up Saturday.

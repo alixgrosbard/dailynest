@@ -42,12 +42,19 @@ def load_config():
         return yaml.safe_load(f)
 
 
-def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str = None):
+def run_digest_for_user(user_id: str, recipient_emails: list = None,
+                         job_id: str = None, force_saturday_recap: bool = False):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
 
     If job_id is provided, updates the digest_jobs table with success/failure status.
+
+    force_saturday_recap (admin preview only): bypass the "today is
+    Saturday in user TZ" check on the digest sender AND scan 7 days
+    of inbox history (instead of the usual 24h) so the magazine has
+    a real week of class_life narratives to draw on. Use only from
+    admin preview endpoints — the regular cron path leaves this False.
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -99,7 +106,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
             user_id=user_id,
             db=db,
         )
-        emails = scanner.scan(hours_back=config.get('scan_hours', 24))
+        # Saturday preview override: scan a full week so the magazine
+        # has class_life material from the whole week (newsletters that
+        # arrived Mon-Fri) — daily run keeps the standard 24h window.
+        scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
+        emails = scanner.scan(hours_back=scan_hours)
         print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
         if not emails:
@@ -463,6 +474,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None, job_id: str
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        if force_saturday_recap:
+            sender._v2_force_saturday = True
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
         if not success:
