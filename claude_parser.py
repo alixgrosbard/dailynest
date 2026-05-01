@@ -94,6 +94,7 @@ class ClaudeParser:
             'kid_profile_signals': [],
             'class_life': [],
             'media_links': [],
+            'recap_magazine_headline': '',  # scalar, not list — see merge below
         }
 
         total_batches = (len(emails) + self.batch_size - 1) // self.batch_size
@@ -152,6 +153,13 @@ class ClaudeParser:
                 all_results['kid_profile_signals'].extend(batch_result.get('kid_profile_signals', []))
                 all_results['class_life'].extend(batch_result.get('class_life', []))
                 all_results['media_links'].extend(batch_result.get('media_links', []))
+                # Magazine headline is a scalar — keep the longest valid
+                # one across batches (LONGER doesn't necessarily mean
+                # BETTER, but matches our 4-7 word cap so empty string
+                # always loses to a real value).
+                batch_headline = (batch_result.get('recap_magazine_headline') or '').strip()
+                if batch_headline and len(batch_headline) > len(all_results['recap_magazine_headline']):
+                    all_results['recap_magazine_headline'] = batch_headline
             except Exception as e:
                 print(f"  Error processing batch {batch_num}: {e}")
                 continue
@@ -521,6 +529,7 @@ Return your response as a JSON object with this exact structure:
             "source_email_num": 1
         }}
     ],
+    "recap_magazine_headline": "ONE SHORT 4-7 word magazine-style hook that pulls the most striking image from across all the recap emails this batch. NO kid names. Concrete nouns + simple connecting words only. See RECAP MAGAZINE HEADLINE rules.",
     "media_links": [
         {{
             "url": "https://photos.app.goo.gl/XMD7W45hzeVMBdE26",
@@ -627,6 +636,36 @@ CLASS LIFE rules — when to extract narrative:
   notices, payment links) with no concrete experiences, do NOT emit a
   class_life entry for that kid at all. Better to suppress the recap
   block entirely than to render a hollow magazine experience.
+
+RECAP MAGAZINE HEADLINE rules:
+- Emit ONLY when at least one class_life entry exists in this batch.
+  Otherwise omit the field or set to empty string.
+- 4-7 words MAX. Hard cap. The digest pairs this with a 4-6 word
+  italic-blue closer to total ~10 words. Anything longer is dropped.
+- Magazine voice — paint the image. Use concrete, specific nouns
+  (places, objects, activities) connected by simple words. NO kid
+  names (Jack, Lucie, etc.). The kids' names appear elsewhere in
+  the digest; the headline is the abstracted image.
+
+GOOD examples (4-7 words, image-rich, no kid names):
+  - "Caterpillars and boats in Central Park"
+  - "Boats, books, and the letter U"
+  - "Spring concert week at school"
+  - "A field trip and a bulletin board"
+  - "Chrysalises, sailboats, and a service project"
+
+BAD examples (too long, generic, or include names):
+  - "Jack and Lucie's week" (too generic, no image)
+  - "Jack sailed boats at the Conservatory Water" (kid name + too long)
+  - "A great week of learning and fun" (generic)
+  - "What the kids did this week" (too meta)
+  - "Field trips, art, science, math, reading, and books" (list, not image)
+
+If the week is light on concrete imagery (mostly logistics, no field
+trips, no specific activities described), set this field to an empty
+string. The digest will fall back to a per-kid composition or skip
+the magazine headline entirely. A missing headline is better than
+a generic one.
 
 MEDIA LINKS rules:
 - Extract every URL in the email that points to a photo gallery or shared

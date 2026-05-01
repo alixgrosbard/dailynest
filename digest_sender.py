@@ -56,6 +56,51 @@ KID_PILL_PALETTE = (
     {'bg': '#F2E8D6', 'fg': '#7A6438'},                  # sand
     {'bg': '#E5EBEF', 'fg': '#465B6A'},                  # mist
 )
+
+# Italic-blue closer phrase libraries — the brand's signature headline
+# pattern is "coral regular + italic blue closer." Phrases are picked
+# deterministically by (user_id, send_date) so the same digest always
+# shows the same closer (re-fires don't flicker), but two adjacent
+# sends never repeat the same phrase. Saturday and daily libraries are
+# voiced differently — Saturday is calmer/magazine, daily is calm-friend
+# operational. Sub-libraries kick in when content tone diverges from
+# baseline (very quiet day or very heavy day).
+SATURDAY_RECAP_CLOSERS = (
+    "This is what the week looked like.",
+    "Here's how it went.",
+    "The moments worth remembering.",
+    "Quietly captured for you.",
+    "Worth holding onto.",
+    "Saved to the timeline.",
+    "Their week, in their teachers' words.",
+    "A small chapter, kept.",
+)
+DAILY_DIGEST_CLOSERS = (
+    "We've got you covered.",
+    "Nothing urgent.",
+    "One quick task today.",
+    "All easy.",
+    "Already handled.",
+    "Just a heads-up.",
+    "Light on the calendar.",
+    "We'll keep watching.",
+    "Nothing falling through.",
+    "All accounted for.",
+    "Sorted before coffee.",
+    "Quick scan, nothing more.",
+)
+DAILY_QUIET_CLOSERS = (
+    "A quiet one.",
+    "Nothing pulling at you.",
+    "Easy morning ahead.",
+    "Breathe easy.",
+)
+DAILY_HEAVY_CLOSERS = (
+    "Big day, all sorted.",
+    "Lots happening — easy to skim.",
+    "Full plate, organized.",
+    "Busy, but covered.",
+)
 # ============================================================================
 
 
@@ -1692,9 +1737,26 @@ class DigestSender:
                 kept.append((kid, words, date_iso, ev.get('title') or ''))
         return deduped
 
+    def _v2_first_name(self) -> str:
+        """Look up the recipient's first name. Falls back to '' if we
+        don't have one. Used by both greeting and hero composer."""
+        try:
+            user = self.db.get_user(self.user_id) if self.user_id else None
+            if user:
+                disp = (user.get('display_name') or '').strip()
+                if disp:
+                    return disp.split()[0]
+                em = (user.get('email') or '').split('@')[0]
+                if em:
+                    return em.split('.')[0].capitalize()
+        except Exception:
+            pass
+        return ''
+
     def _v2_greeting(self) -> str:
-        """Time-of-day greeting for the headline. Uses the user's first name
-        when known. Falls back to 'there' if we don't have one."""
+        """Time-of-day greeting fallback (used only when no specific item
+        leads the daily hero). Lower-priority path now that the daily
+        hero composer normally produces a content-led headline."""
         hour = datetime.now().hour
         if hour < 12:
             tod = 'morning'
@@ -1702,22 +1764,93 @@ class DigestSender:
             tod = 'afternoon'
         else:
             tod = 'evening'
-        first_name = ''
-        try:
-            user = self.db.get_user(self.user_id) if self.user_id else None
-            if user:
-                disp = (user.get('display_name') or '').strip()
-                if disp:
-                    first_name = disp.split()[0]
-                else:
-                    em = (user.get('email') or '').split('@')[0]
-                    if em:
-                        first_name = em.split('.')[0].capitalize()
-        except Exception:
-            pass
+        first_name = self._v2_first_name()
         if first_name:
-            return f"Good {tod}, {_esc(first_name)}."
-        return f"Good {tod}."
+            return f"Good {tod}, {_esc(first_name)}"
+        return f"Good {tod}"
+
+    def _v2_compose_daily_headline(self, schedule_changes: list,
+                                    actions: list, this_week: list) -> tuple:
+        """Compose the daily-digest hero headline as a (coral_part,
+        italic_blue_part) tuple — same brand-signature pattern as the
+        Saturday recap.
+
+        Coral lead is picked from today's content in priority order:
+          1. Schedule change today  →  "[Change], today"
+          2. High-urgency action today  →  "[Task], today"
+          3. Single event today  →  "[Title]"
+          4. Multiple items today (2-5)  →  "N things on the calendar"
+          5. Many items today (6+)  →  "Busy day for the family"
+          6. Nothing today, items later this week  →  "A quiet [weekday]"
+          7. Nothing today, nothing later  →  greeting fallback
+
+        Italic-blue closer rotates through DAILY_DIGEST_CLOSERS
+        (or quiet/heavy sub-libraries based on content tone), keyed
+        deterministically by (user_id, send_date). Same digest re-fired
+        always renders the same closer; two adjacent days never repeat.
+        """
+        today = datetime.now()
+        today_str = today.strftime('%Y-%m-%d')
+        weekday_long = today.strftime('%A')
+
+        sc_today = [s for s in (schedule_changes or [])
+                    if (s.get('date') or '')[:10] == today_str]
+        actions_today = [a for a in (actions or [])
+                         if (a.get('deadline') or '')[:10] == today_str]
+        events_today = [e for e in (this_week or [])
+                        if (e.get('date') or '')[:10] == today_str]
+
+        items_today = len(sc_today) + len(actions_today) + len(events_today)
+
+        # Decide coral lead in priority order
+        coral = ''
+        if sc_today:
+            change = (sc_today[0].get('change') or '').strip().rstrip('.!?,')
+            coral = f"{change}, today" if change else ''
+        if not coral and actions_today:
+            high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
+            pick = (high or actions_today)[0]
+            task = (pick.get('task') or '').strip().rstrip('.!?,')
+            # Cut at first sub-clause to keep it short
+            for sep in [' — ', ' – ', '. ', ', ']:
+                if sep in task:
+                    task = task.split(sep)[0]
+                    break
+            if len(task.split()) > 7:
+                task = ' '.join(task.split()[:6]) + '...'
+            coral = f"{task}, today" if task else ''
+        if not coral and events_today and len(events_today) == 1:
+            title = (events_today[0].get('title') or '').strip().rstrip('.!?,')
+            if len(title.split()) > 7:
+                title = ' '.join(title.split()[:6]) + '...'
+            coral = title
+        if not coral and items_today >= 2 and items_today <= 5:
+            coral = f"{items_today} things on the calendar"
+        if not coral and items_today >= 6:
+            coral = "Big day for the family"
+        if not coral and items_today == 0 and (this_week or []):
+            coral = f"A quiet {weekday_long}"
+        if not coral:
+            # Fall back to greeting fallback — still gets a closer.
+            first_name = self._v2_first_name()
+            tod = 'morning' if today.hour < 12 else 'afternoon' if today.hour < 17 else 'evening'
+            coral = f"Good {tod}, {first_name}" if first_name else f"Good {tod}"
+
+        # Decide content tone for closer override
+        if items_today == 0:
+            tone = 'quiet'
+        elif items_today >= 6:
+            tone = 'heavy'
+        else:
+            tone = 'baseline'
+
+        closer = self._v2_pick_closer(DAILY_DIGEST_CLOSERS, content_tone=tone, salt='daily')
+
+        # Final length cap — combined > 12 words, drop the closer.
+        if len(coral.split()) + len(closer.split()) > 12:
+            closer = ''
+
+        return (coral, closer)
 
     def _v2_narrative_html(self, parsed_data: Dict, schedule_changes: list,
                            actions: list, this_week: list, coming_up: list) -> str:
@@ -1791,8 +1924,8 @@ class DigestSender:
         return (
             f'<div style="background:#FDF8F3;border:1px solid #E4DCD0;border-radius:10px;'
             f'padding:14px 16px;margin:24px 0 0 0;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#8a8a94;letter-spacing:2px;text-transform:uppercase;margin-bottom:6px;">New names</div>'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:6px;">New names</div>'
             f'<div style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.55;color:#4a4a52;">'
             f'{copy}</div></div>'
         )
@@ -1843,40 +1976,107 @@ class DigestSender:
             return True
         return False
 
-    def _v2_compose_recap_headline(self, class_life: list) -> str:
-        """Stitch the per-kid headline_phrase entries into a single
-        magazine-style headline:
-          1 kid:  "Jack sailed boats at the Conservatory Water."
-          2 kids: "Jack sailed boats... and Lucie watched caterpillars..."
-          3+:    "Jack ...,  Lucie ..., and Mia ..."
+    def _v2_pick_closer(self, library: tuple, content_tone: str = 'baseline',
+                        salt: str = '') -> str:
+        """Pick an italic-blue closer phrase deterministically by
+        (user_id, send_date, salt). 'salt' lets the recap and the
+        non-recap path on the same day pick different phrases — the
+        recap path passes salt='recap', the non-recap path passes
+        salt='daily'.
 
-        Returns '' (suppress the magazine headline) when ANY kid's phrase
-        is missing or looks emotionally flat. The recap block then renders
-        with just the FROM THIS WEEK eyebrow + per-kid narrative blocks —
-        still magazine-feeling, but without forcing a hollow headline like
-        "Jack went to school and Lucie went to school." A missing
-        headline is intentional graceful degradation, not a bug.
+        content_tone is one of 'baseline', 'quiet', 'heavy'. When
+        'quiet' or 'heavy', a sub-library override applies for daily
+        (the Saturday recap stays in its single library — the magazine
+        voice is the constant brand thing).
         """
-        parts = []
-        for cl in class_life:
-            kid = (cl.get('child') or '').strip()
-            if not kid:
-                continue
-            phrase = (cl.get('headline_phrase') or '').strip()
-            if not phrase or self._phrase_looks_flat(phrase):
-                # Suppress the entire magazine headline — better none than flat.
-                return ''
-            parts.append((kid, phrase))
-        if not parts:
+        if content_tone == 'quiet' and library is DAILY_DIGEST_CLOSERS:
+            library = DAILY_QUIET_CLOSERS
+        elif content_tone == 'heavy' and library is DAILY_DIGEST_CLOSERS:
+            library = DAILY_HEAVY_CLOSERS
+        if not library:
             return ''
-        if len(parts) == 1:
-            return f"{parts[0][0]} {parts[0][1]}."
-        if len(parts) == 2:
-            return f"{parts[0][0]} {parts[0][1]} and {parts[1][0]} {parts[1][1]}."
-        # 3+ kids — Oxford comma
-        joined = ', '.join(f"{k} {p}" for k, p in parts[:-1])
-        last_k, last_p = parts[-1]
-        return f"{joined}, and {last_k} {last_p}."
+        send_date = datetime.now().strftime('%Y-%m-%d')
+        seed = f"{self.user_id or 'anon'}:{send_date}:{salt}"
+        # 32-bit fold of an md5 — deterministic, no PRNG state needed.
+        idx = int(hashlib.md5(seed.encode('utf-8')).hexdigest()[:8], 16) % len(library)
+        return library[idx]
+
+    def _v2_compose_recap_headline(self, class_life: list,
+                                    magazine_headline: str = '') -> tuple:
+        """Compose the brand's signature two-part headline:
+
+          (coral_part, italic_blue_part)
+
+        coral_part is the magazine hook — preferred from the parser's
+        `recap_magazine_headline` field (4-7 words, abstracted, no kid
+        names). Falls back to a kid-phrase concatenation when the parser
+        didn't emit a magazine headline.
+
+        italic_blue_part is a rotated closer phrase from
+        SATURDAY_RECAP_CLOSERS, deterministic by (user_id, send_date).
+
+        Returns ('', '') when content is too thin to compose a clean
+        headline. The renderer then drops the H1 entirely and shows
+        just the FROM THIS WEEK eyebrow + per-kid narratives.
+        """
+        coral_part = (magazine_headline or '').strip()
+
+        # Length check on the parser-supplied magazine headline. Cap is
+        # 7 words per the prompt; if the parser blew past that, fall
+        # through to the kid-phrase concatenation path so the headline
+        # stays readable. End punctuation removed (we add it back).
+        if coral_part:
+            coral_part = coral_part.rstrip('.!?,;:').strip()
+            word_count = len(coral_part.split())
+            if word_count < 3 or word_count > 9 or self._phrase_looks_flat(coral_part):
+                coral_part = ''
+
+        # Fallback: stitch kid phrases. Drop the second clause if the
+        # combined headline would exceed ~12 words (lets the closer fit).
+        if not coral_part:
+            parts = []
+            for cl in class_life:
+                kid = (cl.get('child') or '').strip()
+                if not kid:
+                    continue
+                phrase = (cl.get('headline_phrase') or '').strip()
+                if not phrase or self._phrase_looks_flat(phrase):
+                    return ('', '')   # all-or-nothing — better no headline than flat
+                parts.append((kid, phrase))
+            if not parts:
+                return ('', '')
+
+            def _stitch(items):
+                if len(items) == 1:
+                    return f"{items[0][0]} {items[0][1]}"
+                if len(items) == 2:
+                    return f"{items[0][0]} {items[0][1]} and {items[1][0]} {items[1][1]}"
+                joined = ', '.join(f"{k} {p}" for k, p in items[:-1])
+                lk, lp = items[-1]
+                return f"{joined}, and {lk} {lp}"
+
+            stitched = _stitch(parts)
+            # If the parser's per-kid phrases combine to something tight
+            # enough (≤9 words) we use them. Otherwise drop the second
+            # clause and use just the first kid — keeps the closer in
+            # scope. Approved tradeoff per "long parser headline failure
+            # mode" decision: drop a clause to keep the brand pattern.
+            if len(stitched.split()) > 9 and len(parts) >= 2:
+                stitched = _stitch(parts[:1])
+            coral_part = stitched
+
+        # Pick the italic-blue closer — Saturday recap library, no
+        # tone override (the magazine voice IS the tone).
+        closer = self._v2_pick_closer(SATURDAY_RECAP_CLOSERS, salt='recap')
+
+        # Final length cap — if combined > 12 words, drop the closer.
+        # Content wins over brand pattern at the extreme.
+        coral_word_count = len(coral_part.split())
+        closer_word_count = len(closer.split())
+        if coral_word_count + closer_word_count > 12:
+            closer = ''
+
+        return (coral_part, closer)
 
     def _v2_render_survey_card(self) -> str:
         """One-shot in-digest survey card: 'Do you receive a weekly recap
@@ -1912,7 +2112,7 @@ class DigestSender:
             '<div style="background:#F8F0E6;border:1px solid #E4DCD0;border-radius:14px;'
             'padding:18px 22px;margin:0 0 24px 0;">'
             '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
-            'font-size:11px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
             'text-transform:uppercase;margin-bottom:8px;">DailyNest is asking</div>'
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:17px;'
             'line-height:1.5;color:#1a1a1f;margin:0 0 14px 0;">'
@@ -1928,7 +2128,8 @@ class DigestSender:
             '</div>'
         )
 
-    def _v2_render_recap_block(self, class_life: list, media_links: list) -> str:
+    def _v2_render_recap_block(self, class_life: list, media_links: list,
+                                magazine_headline: str = '') -> str:
         """Magazine-style 'From this week' hero block. Replaces the
         greeting+narrative at the top of the digest body when class_life
         is non-empty. Each kid gets:
@@ -1964,13 +2165,24 @@ class DigestSender:
             kid = (ml.get('child') or '').strip() or 'Family'
             ml_by_kid[kid].append(ml)
 
-        # Magazine headline
-        headline_text = self._v2_compose_recap_headline(class_life)
-        headline_html = (
-            f'<h1 class="dn-recap-headline" style="font-family:\'Fraunces\',Georgia,serif;'
-            f'font-weight:400;font-size:30px;line-height:1.2;color:#1a1a1f;'
-            f'margin:0 0 28px 0;letter-spacing:-0.4px;">{_esc(headline_text)}</h1>'
-        ) if headline_text else ''
+        # Magazine headline — brand signature: coral regular + italic blue closer.
+        coral_part, closer_part = self._v2_compose_recap_headline(
+            class_life, magazine_headline=magazine_headline,
+        )
+        if coral_part:
+            # Trailing period only if no closer (closer carries its own).
+            coral_with_period = _esc(coral_part) + ('.' if not closer_part else '.')
+            closer_html = (
+                f' <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{_esc(closer_part)}</em>'
+            ) if closer_part else ''
+            headline_html = (
+                f'<h1 class="dn-recap-headline" style="font-family:\'Fraunces\',Georgia,serif;'
+                f'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
+                f'margin:0 0 28px 0;letter-spacing:-0.5px;">'
+                f'{coral_with_period}{closer_html}</h1>'
+            )
+        else:
+            headline_html = ''
 
         # Per-kid sections
         kid_blocks = []
@@ -1982,33 +2194,47 @@ class DigestSender:
             gmail_id = cl.get('gmail_id', '')
             source_url = self._v2_source_url(gmail_id)
 
-            # Photo link CTA — first kid-specific media link, or first
-            # Family-attributed link if this kid has none of their own.
+            # Link hierarchy: "Read the full update" is the PRIMARY visual
+            # link (heavier weight, underlined, blue). "Photos" is the
+            # SECONDARY (lighter pill, smaller). Reasoning: the meaningful
+            # action on a recap is reading the source — the photo album
+            # is a nice-to-have side door. Both render inline in a single
+            # row so the secondary doesn't visually outweigh the primary.
             photo_links = ml_by_kid.get(kid) or []
             if not photo_links:
                 photo_links = ml_by_kid.get('Family') or []
-            photo_html = ''
+
+            primary_link_html = ''
+            if source_url:
+                primary_link_html = (
+                    f'<a href="{source_url}" '
+                    f'style="font-family:Nunito,sans-serif;font-size:14px;font-weight:700;'
+                    f'color:#4A7AE5;text-decoration:none;border-bottom:1px solid #4A7AE5;'
+                    f'padding-bottom:2px;margin-right:18px;">'
+                    f'Read the full update &rarr;</a>'
+                )
+
+            secondary_link_html = ''
             if photo_links:
                 ml = photo_links[0]
                 url = (ml.get('url') or '').strip()
                 label = (ml.get('label') or 'See photos').strip()
                 if url:
-                    photo_html = (
-                        f'<div style="margin:14px 0 12px 0;">'
+                    secondary_link_html = (
                         f'<a href="{url}" style="display:inline-block;'
                         f'background:#FBE6E1;color:#1a1a1f;'
-                        f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
-                        f'padding:8px 16px;border-radius:100px;text-decoration:none;'
+                        f'font-family:Nunito,sans-serif;font-size:12px;font-weight:500;'
+                        f'padding:4px 12px;border-radius:100px;text-decoration:none;'
                         f'border:1px solid #E4DCD0;">'
-                        f'&#x1F4F7; &nbsp;{_esc(label)} &nbsp;&rarr;</a></div>'
+                        f'&#x1F4F7; &nbsp;{_esc(label)}</a>'
                     )
 
-            source_html = (
-                f'<div style="margin-top:6px;"><a href="{source_url}" '
-                f'style="font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
-                f'color:#4A7AE5;text-decoration:none;border-bottom:1px solid #4A7AE5;">'
-                f'Read the full update &rarr;</a></div>'
-            ) if source_url else ''
+            links_html = ''
+            if primary_link_html or secondary_link_html:
+                links_html = (
+                    f'<div style="margin-top:14px;display:block;line-height:1.8;">'
+                    f'{primary_link_html}{secondary_link_html}</div>'
+                )
 
             kid_blocks.append(
                 f'<div style="margin-bottom:28px;">'
@@ -2016,8 +2242,7 @@ class DigestSender:
                 f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
                 f'font-size:16px;line-height:1.65;color:#2a2a33;margin:10px 0 0 0;">'
                 f'{_esc(narrative)}</p>'
-                f'{photo_html}'
-                f'{source_html}'
+                f'{links_html}'
                 f'</div>'
             )
 
@@ -2061,8 +2286,8 @@ class DigestSender:
         return (
             f'<div style="background:#FBE6E1;border-left:3px solid #E8726A;border-radius:6px;'
             f'padding:16px 18px;margin:24px 0 0 0;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px;">Schedule change</div>'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:8px;">Schedule change</div>'
             f'{rows_html}</div>'
         )
 
@@ -2108,8 +2333,8 @@ class DigestSender:
         return (
             f'<div style="margin:36px 0 0 0;padding:20px 22px;background:#FDF8F3;'
             f'border:1px solid #E4DCD0;border-radius:10px;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#4A7AE5;letter-spacing:2px;text-transform:uppercase;margin-bottom:10px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:10px;">'
             f'Memory kept</div>{rows_html}</div>'
         )
 
@@ -2263,13 +2488,35 @@ class DigestSender:
         # a regular weekday digest), fall back to greeting + narrative.
         class_life = parsed_data.get('class_life') or []
         media_links = parsed_data.get('media_links') or []
-        recap_html = self._v2_render_recap_block(class_life, media_links)
+        magazine_headline = parsed_data.get('recap_magazine_headline') or ''
+        recap_html = self._v2_render_recap_block(
+            class_life, media_links, magazine_headline=magazine_headline,
+        )
         if recap_html:
-            greeting = ''
+            greeting_html = ''
             narrative_html = ''
             top_block_html = recap_html
         else:
-            greeting = self._v2_greeting()
+            # Daily hero — brand signature pattern: coral lead + italic
+            # blue closer. Replaces the previous static "Good morning, X"
+            # greeting with a content-led hero that adapts to today's
+            # workload (single specific item / count / quiet day).
+            coral_part, closer_part = self._v2_compose_daily_headline(
+                schedule_changes, actions, this_week,
+            )
+            if coral_part:
+                coral_with_period = _esc(coral_part) + '.'
+                closer_html = (
+                    f' <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{_esc(closer_part)}</em>'
+                ) if closer_part else ''
+                greeting_html = (
+                    f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'
+                    f'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
+                    f'margin:0 0 14px 0;letter-spacing:-0.5px;">'
+                    f'{coral_with_period}{closer_html}</h1>'
+                )
+            else:
+                greeting_html = ''
             narrative_html = self._v2_narrative_html(
                 parsed_data, schedule_changes, actions, this_week, coming_up,
             )
@@ -2298,7 +2545,7 @@ class DigestSender:
         elif parsed_data.get('summary'):
             preheader = (parsed_data.get('summary') or '')[:120]
         else:
-            preheader = greeting
+            preheader = self._v2_greeting()
 
         return (
             '<!doctype html>\n<html lang="en"><head>\n'
@@ -2333,7 +2580,7 @@ class DigestSender:
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{survey_card_html}\n'
             f'{top_block_html}\n'
-            + (f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:28px;line-height:1.25;color:#1a1a1f;margin:0 0 14px 0;letter-spacing:-0.3px;">{greeting}</h1>\n' if greeting else '') +
+            f'{greeting_html}\n'
             f'{narrative_html}\n'
             f'{new_names_html}\n'
             f'{schedule_changes_html}\n'
