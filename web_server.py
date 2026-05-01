@@ -3498,6 +3498,48 @@ def _test_recap_parse_eml_bytes(eml_bytes: bytes, filename: str = 'attachment.em
     }
 
 
+@app.route('/admin/survey-url')
+def admin_survey_url():
+    """Return the signed survey URL + skip URL for a given user email.
+    Useful for sanity-checking what a customer would receive in their
+    digest, and for sharing a working link without going through the
+    digest send path.
+
+    Usage: /admin/survey-url?key=<ADMIN_KEY>&email=<user_email>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f"user {email_target!r} not found"}, 404
+
+    from digest_sender import signed_survey_url
+    base_url = 'https://dailynest.io'
+    answer_url = signed_survey_url(base_url, user['id'], '/survey/recap-cadence')
+    # Skip URL reuses the same signing payload (path='/survey/recap-cadence')
+    # then swaps the path segment — matches the digest renderer's behavior.
+    skip_url = answer_url.replace('/survey/recap-cadence?', '/survey/skip?')
+
+    state = db.get_survey_state(user['id'])
+
+    return {
+        'email': email_target,
+        'user_id': user['id'],
+        'survey_answer_url': answer_url,
+        'survey_skip_url': skip_url,
+        'survey_state': state,
+        'will_card_render': not (state.get('answered_at') or state.get('dismissed_at')),
+    }
+
+
 @app.route('/admin/test-recap', methods=['GET', 'POST'])
 def admin_test_recap():
     """Run the new weekly-recap pipeline against arbitrary uploaded
