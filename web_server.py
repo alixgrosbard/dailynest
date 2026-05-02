@@ -3642,6 +3642,197 @@ def admin_preview_saturday_recap_mock():
         return {'status': 'error', 'error': str(e)}, 500
 
 
+@app.route('/admin/preview-rescue-email-mock')
+def admin_preview_rescue_email_mock():
+    """Mock-up of the 24h abandoned-onboarding rescue email. Sends a
+    branded HTML preview to email_target so we can iterate on copy
+    and layout before wiring the daily cron + send pipeline.
+
+    Usage:
+      /admin/preview-rescue-email-mock?key=...&email=alix@...
+      /admin/preview-rescue-email-mock?key=...&email=alix@...&first_name=Heather
+
+    Single-action design: warm intro + small sample-digest preview
+    embedded inline + 'Finish setup' pill CTA. No second action, no
+    drip sequence — anyone who ignores this wasn't going to convert.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    first_name = (request.args.get('first_name') or 'there').strip()
+    base_url = request.host_url.rstrip('/')
+    finish_url = f"{base_url}/login"
+
+    # Subject ladder concept: warm + specific. Avoids guilt-tripping.
+    subject = f"{first_name}, your first DailyNest digest is waiting"
+
+    # Inline sample-digest preview — kept small so the email reads
+    # quickly. Three rows max: one schedule change, one today action,
+    # one event tomorrow. Uses the same v2 row visual language so
+    # the recipient sees what their real digest will look like.
+    sample_rows_html = """
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
+        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            <span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Lily</span>
+            &nbsp;Early dismissal at 12:00 PM — parent-teacher conferences.
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
+        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            <span style="display:inline-block;background:#DDE6F0;color:#2C4A6E;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Ethan</span>
+            &nbsp;Sign field-trip permission slip — due Friday.
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">SAT</td>
+        <td style="padding:12px 0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            <span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Lily</span>
+            &nbsp;Sophia's birthday party at Bouncerland &middot; 2:00 PM.
+          </div>
+        </td>
+      </tr>
+    """
+
+    html_body = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          Finish setup
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          You signed up yesterday. <em style="font-style:italic;font-weight:400;color:#4A7AE5;">Your first digest is waiting.</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Hi {_esc_html(first_name)},
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
+          DailyNest is ready to read your inbox. We just need to know your kids' names and when you'd like the digest to land. Two minutes of setup and your first one is on its way.
+        </p>
+
+        <div style="background:white;border:1px solid #E4DCD0;border-radius:14px;padding:22px 24px;margin:18px 0 28px 0;">
+          <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 10px 0;">
+            What yours could look like
+          </div>
+          <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:13px;color:#8a8a94;margin:0 0 14px 0;">
+            (Sample &mdash; your real digest will be built from your inbox.)
+          </div>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
+            {sample_rows_html}
+          </table>
+        </div>
+
+        <div style="margin:8px 0 28px 0;">
+          <a href="{finish_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            Finish setup &rarr;
+          </a>
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;font-weight:400;font-style:italic;">
+          Takes two minutes. Cancel anytime during your trial.
+        </p>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+    text_body = (
+        f"Hi {first_name},\n\n"
+        "DailyNest is ready to read your inbox. We just need to know "
+        "your kids' names and when you'd like the digest to land. Two "
+        "minutes of setup and your first one is on its way.\n\n"
+        f"Finish setup: {finish_url}\n\n"
+        "Takes two minutes. Cancel anytime during your trial.\n\n"
+        "— DailyNest"
+    )
+
+    try:
+        from email_service import send_email
+        send_email(
+            to=email_target,
+            subject=f"[MOCK] {subject}",
+            html_body=html_body,
+            text_body=text_body,
+        )
+        return {
+            'status': 'sent',
+            'target': email_target,
+            'subject_used': f"[MOCK] {subject}",
+            'first_name': first_name,
+            'finish_url': finish_url,
+            'note': 'Rescue-email mock delivered. Check your inbox.',
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'status': 'error', 'error': str(e)}, 500
+
+
+def _esc_html(s: str) -> str:
+    """Tiny HTML-escape helper for the rescue email mock — full _esc
+    is in digest_sender, but importing it here just for one string
+    is overkill."""
+    if not s:
+        return ''
+    return (str(s)
+            .replace('&', '&amp;')
+            .replace('<', '&lt;')
+            .replace('>', '&gt;')
+            .replace('"', '&quot;')
+            .replace("'", '&#x27;'))
+
+
 @app.route('/admin/preview-daily-digest-mock')
 def admin_preview_daily_digest_mock():
     """Synchronous preview that renders a regular DAILY digest (not the
