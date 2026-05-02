@@ -47,6 +47,13 @@
     'https://connect.facebook.net/en_US/fbevents.js');
     fbq('init', '2106799990164251');
     fbq('track', 'PageView');
+    {# Conversion event queue. Routes set session['fb_events'] = [...] before
+       the next render; we fire each event once, then pop the key so it
+       doesn't double-fire on the next pageview. #}
+    {% set fb_events = session.pop('fb_events', []) %}
+    {% for ev in fb_events %}
+    fbq('track', {{ ev | tojson }});
+    {% endfor %}
     </script>
     <noscript><img height="1" width="1" style="display:none"
     src="https://www.facebook.com/tr?id=2106799990164251&ev=PageView&noscript=1"

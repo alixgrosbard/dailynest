@@ -960,6 +960,10 @@ def onboard_schedule():
                 'digest. Takes a couple minutes.',
                 'success',
             )
+            # Meta Pixel: grandfathered users finish onboarding without
+            # going through Stripe, so CompleteRegistration fires on the
+            # dashboard render they're about to land on.
+            session['fb_events'] = ['CompleteRegistration']
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
@@ -1961,6 +1965,11 @@ def billing_success():
     thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
     thread.start()
 
+    # Meta Pixel: paid-flow users land here after Stripe checkout. Both
+    # events fire on the next render — they finished setup AND started
+    # the trial in the same beat. Grandfathered users hit a different
+    # path and only fire CompleteRegistration.
+    session['fb_events'] = ['CompleteRegistration', 'StartTrial']
     return redirect(url_for('dashboard', first_digest='1'))
 
 
