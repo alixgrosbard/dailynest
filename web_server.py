@@ -468,6 +468,28 @@ def index():
     return render_template('landing.html')
 
 
+@app.route('/launch')
+def landing_launch():
+    """Launch-announcement variant of the landing page. Same hero, same
+    body — but canonical URL is /launch so Twitter/iMessage/Slack OG
+    caches don't collide with the homepage's stale entry. Use this as
+    the share URL in launch tweets, Slack pastes, etc."""
+    if 'user_id' in session:
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    return render_template('landing.html', hero_variant='launch')
+
+
 @app.route('/picture-day')
 def landing_picture_day():
     """Alt landing variant — 'Never forget picture day again' headline.

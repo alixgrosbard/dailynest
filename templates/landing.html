@@ -4,11 +4,11 @@
 
 {% block meta_description %}{% if hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
-{% block canonical_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% endif %}{% endblock %}
+{% block canonical_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% endif %}{% endblock %}
 
 {% block og_title %}{% if hero_variant == 'picture-day' %}Never forget picture day again — DailyNest{% else %}DailyNest — Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block og_description %}{% if hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment — so the things you'd never forgive yourself for don't slip through.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
-{% block og_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% endif %}{% endblock %}
+{% block og_url %}https://dailynest.io{% if hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% endif %}{% endblock %}
 
 {% block twitter_title %}{% if hero_variant == 'picture-day' %}Never forget picture day again — DailyNest{% else %}DailyNest — Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% else %}DailyNest reads every school, sports, doctor, dance and daycare email and sends one daily briefing — events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
