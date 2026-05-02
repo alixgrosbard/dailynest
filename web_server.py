@@ -3642,71 +3642,21 @@ def admin_preview_saturday_recap_mock():
         return {'status': 'error', 'error': str(e)}, 500
 
 
-@app.route('/admin/preview-rescue-email-mock')
-def admin_preview_rescue_email_mock():
-    """Mock-up of the 24h abandoned-onboarding rescue email. Sends a
-    branded HTML preview to email_target so we can iterate on copy
-    and layout before wiring the daily cron + send pipeline.
-
-    Usage:
-      /admin/preview-rescue-email-mock?key=...&email=alix@...
-      /admin/preview-rescue-email-mock?key=...&email=alix@...&first_name=Heather
-
-    Single-action design: warm intro + small sample-digest preview
-    embedded inline + 'Finish setup' pill CTA. No second action, no
-    drip sequence — anyone who ignores this wasn't going to convert.
+def _build_rescue_email_html(first_name: str, base_url: str,
+                              finish_url: str, sample_rows_html: str,
+                              preview_caveat: str = '') -> str:
+    """Render the rescue-email HTML shell. Kept as a helper so both the
+    mock endpoint and the (future) production cron can call the same
+    code path with different sample_rows_html — synthetic for the mock
+    when no inbox data exists, real parsed items for the production run.
     """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email_target = request.args.get('email', '').strip()
-    if not email_target:
-        return {'error': "missing 'email' query parameter"}, 400
-
-    first_name = (request.args.get('first_name') or 'there').strip()
-    base_url = request.host_url.rstrip('/')
-    finish_url = f"{base_url}/login"
-
-    # Subject ladder concept: warm + specific. Avoids guilt-tripping.
-    subject = f"{first_name}, your first DailyNest digest is waiting"
-
-    # Inline sample-digest preview — kept small so the email reads
-    # quickly. Three rows max: one schedule change, one today action,
-    # one event tomorrow. Uses the same v2 row visual language so
-    # the recipient sees what their real digest will look like.
-    sample_rows_html = """
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
-        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            <span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Lily</span>
-            &nbsp;Early dismissal at 12:00 PM — parent-teacher conferences.
-          </div>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
-        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            <span style="display:inline-block;background:#DDE6F0;color:#2C4A6E;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Ethan</span>
-            &nbsp;Sign field-trip permission slip — due Friday.
-          </div>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">SAT</td>
-        <td style="padding:12px 0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            <span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">Lily</span>
-            &nbsp;Sophia's birthday party at Bouncerland &middot; 2:00 PM.
-          </div>
-        </td>
-      </tr>
-    """
-
-    html_body = f"""<!doctype html>
+    caveat_html = ''
+    if preview_caveat:
+        caveat_html = (
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+            f'font-size:13px;color:#8a8a94;margin:0 0 14px 0;">{_esc_html(preview_caveat)}</div>'
+        )
+    return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="x-apple-disable-message-reformatting">
@@ -3746,16 +3696,14 @@ def admin_preview_rescue_email_mock():
           Hi {_esc_html(first_name)},
         </p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
-          DailyNest is ready to read your inbox. We just need to know your kids' names and when you'd like the digest to land. Two minutes of setup and your first one is on its way.
+          Here's what your first DailyNest digest looks like. Two minutes of setup and you'll start getting one every day.
         </p>
 
         <div style="background:white;border:1px solid #E4DCD0;border-radius:14px;padding:22px 24px;margin:18px 0 28px 0;">
           <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 10px 0;">
-            What yours could look like
+            Your first digest
           </div>
-          <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:13px;color:#8a8a94;margin:0 0 14px 0;">
-            (Sample &mdash; your real digest will be built from your inbox.)
-          </div>
+          {caveat_html}
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
             {sample_rows_html}
           </table>
@@ -3787,36 +3735,269 @@ def admin_preview_rescue_email_mock():
 </table>
 </body></html>"""
 
-    text_body = (
-        f"Hi {first_name},\n\n"
-        "DailyNest is ready to read your inbox. We just need to know "
-        "your kids' names and when you'd like the digest to land. Two "
-        "minutes of setup and your first one is on its way.\n\n"
-        f"Finish setup: {finish_url}\n\n"
-        "Takes two minutes. Cancel anytime during your trial.\n\n"
-        "— DailyNest"
-    )
 
-    try:
-        from email_service import send_email
-        send_email(
-            to=email_target,
-            subject=f"[MOCK] {subject}",
-            html_body=html_body,
-            text_body=text_body,
+def _rescue_render_real_rows(parsed_data: dict, max_rows: int = 4) -> str:
+    """Pick the highest-signal items from a parsed digest and render
+    them as inline HTML rows for the rescue email's preview card.
+
+    Priority: schedule changes > today's high-urgency actions > today's
+    actions > today's events > tomorrow's events > rest of week. Stops
+    at max_rows. Returns empty string when nothing usable was extracted.
+    """
+    from datetime import datetime as _dt
+    today_iso = _dt.now().strftime('%Y-%m-%d')
+
+    rows = []
+
+    def _row(label: str, kid: str, body: str) -> str:
+        kid_clean = (kid or '').strip()
+        pill_html = ''
+        if kid_clean and kid_clean.lower() not in ('family', 'unknown', 'both', ''):
+            pill_html = (
+                f'<span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;'
+                f'font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                f'padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">'
+                f'{_esc_html(kid_clean)}</span>&nbsp;'
+            )
+        return (
+            f'<tr><td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;'
+            f'color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;'
+            f'width:84px;white-space:nowrap;">{_esc_html(label)}</td>'
+            f'<td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
+            f'line-height:1.45;color:#1a1a1f;font-weight:400;">{pill_html}{_esc_html(body)}</div>'
+            f'</td></tr>'
         )
-        return {
-            'status': 'sent',
-            'target': email_target,
-            'subject_used': f"[MOCK] {subject}",
-            'first_name': first_name,
-            'finish_url': finish_url,
-            'note': 'Rescue-email mock delivered. Check your inbox.',
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'status': 'error', 'error': str(e)}, 500
+
+    def _short_label(date_iso_or_str: str) -> str:
+        s = (date_iso_or_str or '')[:10]
+        if not s:
+            return ''
+        try:
+            d = _dt.strptime(s, '%Y-%m-%d')
+            if s == today_iso:
+                return 'TODAY'
+            return d.strftime('%a %-d').upper()
+        except Exception:
+            return s
+
+    # 1. Schedule changes (highest signal, max 1 here)
+    for sc in (parsed_data.get('schedule_changes') or [])[:1]:
+        change = (sc.get('change') or '').strip()
+        if change:
+            rows.append(_row(_short_label(sc.get('date')), sc.get('child') or '', change))
+            if len(rows) >= max_rows:
+                break
+
+    # 2. Today's actions (high urgency first)
+    if len(rows) < max_rows:
+        actions_today = [a for a in (parsed_data.get('action_items') or [])
+                          if (a.get('deadline') or '')[:10] == today_iso]
+        actions_today.sort(key=lambda a: 0 if (a.get('urgency') or '').lower() == 'high' else 1)
+        for a in actions_today:
+            task = (a.get('task') or '').strip()
+            if task:
+                rows.append(_row('TODAY', a.get('child') or '', task))
+                if len(rows) >= max_rows:
+                    break
+
+    # 3. Today's events
+    if len(rows) < max_rows:
+        for e in (parsed_data.get('events') or []):
+            iso = (e.get('date') or '')[:10]
+            if iso == today_iso:
+                title = (e.get('title') or '').strip()
+                if title:
+                    rows.append(_row('TODAY', e.get('child') or '', title))
+                    if len(rows) >= max_rows:
+                        break
+
+    # 4. This-week events (sorted by date)
+    if len(rows) < max_rows:
+        rest_events = [e for e in (parsed_data.get('events') or [])
+                       if (e.get('date') or '')[:10] and (e.get('date') or '')[:10] > today_iso]
+        rest_events.sort(key=lambda e: e.get('date') or '')
+        for e in rest_events:
+            title = (e.get('title') or '').strip()
+            if title:
+                rows.append(_row(_short_label(e.get('date')), e.get('child') or '', title))
+                if len(rows) >= max_rows:
+                    break
+
+    return ''.join(rows)
+
+
+def _rescue_synthetic_rows() -> str:
+    """Stand-in preview rows for the case where the user has no usable
+    parsed data — empty inbox, parser failure, etc. Generic, never
+    creepy, makes it obvious this is an example."""
+    return """
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
+        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            Early dismissal at 12:00 PM &mdash; parent-teacher conferences.
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
+        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            Sign field-trip permission slip &mdash; due Friday.
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">SAT</td>
+        <td style="padding:12px 0;">
+          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
+            Sophia's birthday party at Bouncerland &middot; 2:00 PM.
+          </div>
+        </td>
+      </tr>
+    """
+
+
+@app.route('/admin/preview-rescue-email-mock')
+def admin_preview_rescue_email_mock():
+    """Mock-up of the 24h abandoned-onboarding rescue email. Scans the
+    target user's inbox in the background, parses with Claude, and
+    sends them a rescue email with REAL preview rows from their own
+    upcoming items. Falls back to synthetic example rows when parsing
+    yields nothing.
+
+    Usage:
+      /admin/preview-rescue-email-mock?key=...&email=alix@...
+      /admin/preview-rescue-email-mock?key=...&email=alix@...&first_name=Heather
+
+    Async because the 24h scan + Claude parse can run 30-90s, past
+    gunicorn's 240s ceiling once retries hit. Returns 202 immediately.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found with email {email_target}'}, 404
+
+    user_id = user['id']
+    first_name = (request.args.get('first_name') or '').strip()
+    if not first_name:
+        # Default to display_name first token, or 'there'
+        disp = (user.get('display_name') or '').strip()
+        first_name = disp.split()[0] if disp else 'there'
+
+    base_url = request.host_url.rstrip('/')
+    finish_url = f"{base_url}/login"
+    subject = f"{first_name}, your first DailyNest digest is waiting"
+
+    import threading
+
+    def _run_in_background():
+        try:
+            print(f"[rescue mock] starting for {email_target} (user {user_id})")
+            # Try a real 24h scan + parse. On any failure (no OAuth,
+            # parser error, empty inbox), fall back to synthetic rows.
+            sample_rows = ''
+            preview_caveat = ''
+            try:
+                from auth import get_user_credentials
+                from gmail_client import GmailClient
+                from googleapiclient.discovery import build as _gbuild
+                import google_auth_httplib2, httplib2
+                from smart_scanner import SmartScanner
+                from claude_parser import ClaudeParser
+
+                creds = get_user_credentials(user_id)
+                if creds:
+                    gmail_client = GmailClient.__new__(GmailClient)
+                    gmail_client.credentials_dir = None
+                    gmail_client.creds = creds
+                    http = google_auth_httplib2.AuthorizedHttp(
+                        creds, http=httplib2.Http(timeout=60))
+                    gmail_client.service = _gbuild('gmail', 'v1', http=http)
+
+                    scanner = SmartScanner(
+                        gmail_client=gmail_client,
+                        model='claude-sonnet-4-20250514',
+                        user_id=user_id,
+                        db=db,
+                    )
+                    emails = scanner.scan(hours_back=24)
+                    print(f"[rescue mock] scanned {len(emails)} emails for {email_target}")
+
+                    if emails:
+                        prefs = db.get_user_priorities(user_id)
+                        kids = [c for c in db.get_user_children(user_id) if c.get('name')]
+                        parser = ClaudeParser(
+                            model='claude-sonnet-4-20250514',
+                            user_name=first_name if first_name != 'there' else None,
+                            priorities=prefs,
+                            known_children=kids,
+                        )
+                        parsed = parser.parse_emails(emails)
+                        sample_rows = _rescue_render_real_rows(parsed, max_rows=4)
+                        if sample_rows:
+                            print(f"[rescue mock] rendered real rows for {email_target}")
+            except Exception as e:
+                print(f"[rescue mock] real-data path failed (using synthetic): {e}")
+                import traceback
+                traceback.print_exc()
+
+            if not sample_rows:
+                sample_rows = _rescue_synthetic_rows()
+                preview_caveat = "An example — your real digest is built from your inbox."
+
+            html_body = _build_rescue_email_html(
+                first_name=first_name, base_url=base_url,
+                finish_url=finish_url, sample_rows_html=sample_rows,
+                preview_caveat=preview_caveat,
+            )
+            text_body = (
+                f"Hi {first_name},\n\n"
+                "Here's what your first DailyNest digest looks like. "
+                "Two minutes of setup and you'll start getting one every day.\n\n"
+                f"Finish setup: {finish_url}\n\n"
+                "Takes two minutes. Cancel anytime during your trial.\n\n"
+                "— DailyNest"
+            )
+            from email_service import send_email
+            send_email(
+                to=email_target,
+                subject=f"[MOCK] {subject}",
+                html_body=html_body,
+                text_body=text_body,
+            )
+            print(f"[rescue mock] DONE for {email_target}")
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            print(f"[rescue mock] FAILED for {email_target}: {e}")
+
+    t = threading.Thread(target=_run_in_background, daemon=True)
+    t.start()
+
+    return {
+        'status': 'queued',
+        'target': email_target,
+        'first_name': first_name,
+        'finish_url': finish_url,
+        'subject_planned': f"[MOCK] {subject}",
+        'note': (
+            'Rescue-email mock is rendering in the background — the email '
+            'will arrive in 30-90 seconds. The preview card uses real items '
+            'parsed from the target user\'s 24h inbox; falls back to a '
+            'generic example if the inbox is empty or parsing fails.'
+        ),
+    }, 202
 
 
 def _esc_html(s: str) -> str:
