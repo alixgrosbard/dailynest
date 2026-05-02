@@ -169,15 +169,19 @@ def get_authorization_url(force_consent: bool = True) -> tuple:
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
 
-    # include_granted_scopes='true' is Google's incremental-auth flag —
-    # avoids re-prompting for already-granted scopes. Combined with
-    # prompt='select_account', a returning user with an unchanged
-    # scope set sees just the account picker.
+    # NOTE: `include_granted_scopes` was REMOVED 2026-05-02. It auto-includes
+    # any scopes the user has historically granted, even if they're not in
+    # SCOPES now. We hit a phantom "unverified app" warning post-verification
+    # because users had pre-deploy openid grants that Google was silently
+    # re-including in new requests, and openid wasn't on the consent screen.
+    # Without this flag, requests only ask for what's currently in SCOPES,
+    # and the consent screen / verification stay in sync. Trade-off: a future
+    # incremental scope add would re-prompt some users; we'd handle that as a
+    # one-off if/when it ever happens.
     auth_params = {
         'access_type': 'offline',
         'prompt': 'consent' if force_consent else 'select_account',
         'state': state,
-        'include_granted_scopes': 'true',
     }
 
     authorization_url, _ = flow.authorization_url(**auth_params)
