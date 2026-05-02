@@ -20,11 +20,17 @@ from token_manager import TokenManager
 
 
 # OAuth scopes
+# `openid` was removed 2026-05-02. It was triggering the "Google hasn't
+# verified this app" warning because it wasn't listed on the OAuth
+# consent screen, even though gmail.readonly + userinfo.email +
+# userinfo.profile all are. The app uses the /userinfo endpoint (not the
+# id_token) for identity, so openid was redundant — the userinfo.* scopes
+# alone provide id, email, and name. Don't add openid back without also
+# adding it to the consent screen Data Access page.
 SCOPES = [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/userinfo.email',
     'https://www.googleapis.com/auth/userinfo.profile',
-    'openid'
 ]
 
 
