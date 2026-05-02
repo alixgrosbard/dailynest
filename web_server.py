@@ -3699,24 +3699,26 @@ def _build_rescue_email_html(first_name: str, base_url: str,
           Here's what your first DailyNest digest looks like. Two minutes of setup and you'll start getting one every day.
         </p>
 
-        <div style="background:white;border:1px solid #E4DCD0;border-radius:14px;padding:22px 24px;margin:18px 0 28px 0;">
-          <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 10px 0;">
-            Your first digest
-          </div>
-          {caveat_html}
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
-            {sample_rows_html}
-          </table>
-        </div>
-
-        <div style="margin:8px 0 28px 0;">
+        <!-- CTA sits HIGH (right under the intro), not at the bottom -
+             Gmail clips messages around 102KB and the preview card adds
+             bulk. On mobile clip, the CTA must stay above the "..." trailer. -->
+        <div style="margin:8px 0 26px 0;">
           <a href="{finish_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
             Finish setup &rarr;
           </a>
+          <span style="display:inline-block;margin-left:14px;font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#8a8a94;vertical-align:middle;">Takes two minutes.</span>
         </div>
 
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          Takes two minutes. Cancel anytime during your trial.
+        <div style="background:white;border:1px solid #E4DCD0;border-radius:14px;padding:22px 26px 26px;margin:8px 0 24px 0;">
+          <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 4px 0;">
+            Your first digest
+          </div>
+          {caveat_html}
+          {sample_rows_html}
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
+          Cancel anytime during your trial.
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -3736,127 +3738,136 @@ def _build_rescue_email_html(first_name: str, base_url: str,
 </body></html>"""
 
 
-def _rescue_render_real_rows(parsed_data: dict, max_rows: int = 4) -> str:
-    """Pick the highest-signal items from a parsed digest and render
-    them as inline HTML rows for the rescue email's preview card.
+def _rescue_render_preview_card(parsed_data: dict, db, user_id: str,
+                                  base_url: str, max_per_section: int = 3) -> str:
+    """Render the preview card body using the SAME helpers the live v2
+    digest uses (DigestSender._v2_render_action_row, _v2_render_event_row,
+    _v2_eyebrow, _v2_kid_pill, _v2_format_date) so the rescue preview is
+    pixel-identical to the digest the user will receive after onboarding.
 
-    Priority: schedule changes > today's high-urgency actions > today's
-    actions > today's events > tomorrow's events > rest of week. Stops
-    at max_rows. Returns empty string when nothing usable was extracted.
+    Sections rendered (each with its eyebrow, like the real digest):
+      - Today (today's actions + today's events)
+      - Coming up this week (rest-of-week)
+      - Looking ahead (events beyond this week)
+
+    Returns empty string when nothing usable was extracted.
     """
+    try:
+        from digest_sender import DigestSender
+    except Exception as e:
+        print(f"[rescue preview] couldn't import DigestSender: {e}")
+        return ''
+
+    sender = DigestSender(None, base_url, db, user_id=user_id)
+    sender._use_v2_layout = True
+    # Source-email links won't resolve in a rescue preview (these are not
+    # this user's own digest history yet) — suppress them to keep the
+    # card clean.
+    try:
+        schedule_changes, actions, this_week, coming_up = sender._v2_bucket_items(parsed_data)
+    except Exception as e:
+        print(f"[rescue preview] bucket failed: {e}")
+        return ''
+
     from datetime import datetime as _dt
     today_iso = _dt.now().strftime('%Y-%m-%d')
 
-    rows = []
+    today_actions = [a for a in actions if (a.get('deadline') or '')[:10] == today_iso]
+    today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_iso]
+    rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_iso]
+    rest_events = [e for e in this_week if (e.get('date') or '')[:10] != today_iso]
 
-    def _row(label: str, kid: str, body: str) -> str:
-        kid_clean = (kid or '').strip()
-        pill_html = ''
-        if kid_clean and kid_clean.lower() not in ('family', 'unknown', 'both', ''):
-            pill_html = (
-                f'<span style="display:inline-block;background:#E8E4DC;color:#5A4A3A;'
-                f'font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
-                f'padding:2px 9px;border-radius:100px;letter-spacing:0.4px;">'
-                f'{_esc_html(kid_clean)}</span>&nbsp;'
-            )
-        return (
-            f'<tr><td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;'
-            f'color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;'
-            f'width:84px;white-space:nowrap;">{_esc_html(label)}</td>'
-            f'<td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
-            f'line-height:1.45;color:#1a1a1f;font-weight:400;">{pill_html}{_esc_html(body)}</div>'
-            f'</td></tr>'
+    # Cap each section so the preview card stays compact
+    today_combined = (today_actions + today_events)[:max_per_section]
+    rest_combined = (rest_actions + rest_events)[:max_per_section]
+    coming_up_capped = list(coming_up)[:max_per_section]
+
+    sections = []
+
+    if today_combined:
+        sections.append(sender._v2_eyebrow('Today'))
+        rows = ''
+        for it in today_combined:
+            try:
+                if 'task' in it:
+                    rows += sender._v2_render_action_row({**it, 'gmail_id': '', '_done_url': ''})
+                else:
+                    rows += sender._v2_render_event_row({**it, 'gmail_id': ''})
+            except Exception as e:
+                print(f"[rescue preview] today row failed: {e}")
+        sections.append(
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
         )
 
-    def _short_label(date_iso_or_str: str) -> str:
-        s = (date_iso_or_str or '')[:10]
-        if not s:
-            return ''
-        try:
-            d = _dt.strptime(s, '%Y-%m-%d')
-            if s == today_iso:
-                return 'TODAY'
-            return d.strftime('%a %-d').upper()
-        except Exception:
-            return s
+    if rest_combined:
+        sections.append(sender._v2_eyebrow('Coming up this week'))
+        rows = ''
+        for it in rest_combined:
+            try:
+                if 'task' in it:
+                    rows += sender._v2_render_action_row({**it, 'gmail_id': '', '_done_url': ''})
+                else:
+                    rows += sender._v2_render_event_row({**it, 'gmail_id': ''})
+            except Exception as e:
+                print(f"[rescue preview] rest row failed: {e}")
+        sections.append(
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
+        )
 
-    # 1. Schedule changes (highest signal, max 1 here)
-    for sc in (parsed_data.get('schedule_changes') or [])[:1]:
-        change = (sc.get('change') or '').strip()
-        if change:
-            rows.append(_row(_short_label(sc.get('date')), sc.get('child') or '', change))
-            if len(rows) >= max_rows:
-                break
+    if coming_up_capped:
+        sections.append(sender._v2_eyebrow('Looking ahead'))
+        rows = ''
+        for ev in coming_up_capped:
+            try:
+                rows += sender._v2_render_event_row({**ev, 'gmail_id': ''})
+            except Exception as e:
+                print(f"[rescue preview] coming-up row failed: {e}")
+        sections.append(
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
+        )
 
-    # 2. Today's actions (high urgency first)
-    if len(rows) < max_rows:
-        actions_today = [a for a in (parsed_data.get('action_items') or [])
-                          if (a.get('deadline') or '')[:10] == today_iso]
-        actions_today.sort(key=lambda a: 0 if (a.get('urgency') or '').lower() == 'high' else 1)
-        for a in actions_today:
-            task = (a.get('task') or '').strip()
-            if task:
-                rows.append(_row('TODAY', a.get('child') or '', task))
-                if len(rows) >= max_rows:
-                    break
-
-    # 3. Today's events
-    if len(rows) < max_rows:
-        for e in (parsed_data.get('events') or []):
-            iso = (e.get('date') or '')[:10]
-            if iso == today_iso:
-                title = (e.get('title') or '').strip()
-                if title:
-                    rows.append(_row('TODAY', e.get('child') or '', title))
-                    if len(rows) >= max_rows:
-                        break
-
-    # 4. This-week events (sorted by date)
-    if len(rows) < max_rows:
-        rest_events = [e for e in (parsed_data.get('events') or [])
-                       if (e.get('date') or '')[:10] and (e.get('date') or '')[:10] > today_iso]
-        rest_events.sort(key=lambda e: e.get('date') or '')
-        for e in rest_events:
-            title = (e.get('title') or '').strip()
-            if title:
-                rows.append(_row(_short_label(e.get('date')), e.get('child') or '', title))
-                if len(rows) >= max_rows:
-                    break
-
-    return ''.join(rows)
+    return ''.join(sections)
 
 
-def _rescue_synthetic_rows() -> str:
-    """Stand-in preview rows for the case where the user has no usable
-    parsed data — empty inbox, parser failure, etc. Generic, never
-    creepy, makes it obvious this is an example."""
-    return """
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
-        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            Early dismissal at 12:00 PM &mdash; parent-teacher conferences.
-          </div>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">TODAY</td>
-        <td style="padding:12px 0;border-bottom:1px solid #E4DCD0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            Sign field-trip permission slip &mdash; due Friday.
-          </div>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding:12px 14px 12px 0;font-family:Nunito,sans-serif;color:#8a8a94;font-size:12px;font-weight:600;vertical-align:top;width:84px;white-space:nowrap;">SAT</td>
-        <td style="padding:12px 0;">
-          <div style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.45;color:#1a1a1f;font-weight:400;">
-            Sophia's birthday party at Bouncerland &middot; 2:00 PM.
-          </div>
-        </td>
-      </tr>
-    """
+def _rescue_synthetic_card(db, user_id: str, base_url: str) -> str:
+    """Synthetic stand-in preview using the SAME v2 row helpers as the
+    real path. Used when the user has no usable parsed data (empty inbox,
+    parser failure). Renders one Today schedule-change row + one Today
+    action + one Coming-up event so the layout still looks like the
+    actual product."""
+    from datetime import datetime, timedelta
+    today = datetime.now().replace(hour=15, minute=30, second=0, microsecond=0)
+
+    parsed_data = {
+        'schedule_changes': [
+            {
+                'change': 'Early dismissal at 12:00 PM — parent-teacher conferences.',
+                'date': today.strftime('%Y-%m-%d'),
+                'gmail_id': '',
+            },
+        ],
+        'action_items': [
+            {
+                'task': 'Sign field-trip permission slip — due Friday.',
+                'urgency': 'high',
+                'deadline': today.strftime('%Y-%m-%d %H:%M:%S'),
+                'gmail_id': '',
+            },
+        ],
+        'events': [
+            {
+                'title': "Sophia's birthday party at Bouncerland",
+                'date': (today + timedelta(days=4)).replace(hour=14, minute=0).strftime('%Y-%m-%d %H:%M:%S'),
+                'all_day': False,
+                'gmail_id': '',
+            },
+        ],
+        'items_to_bring': [],
+    }
+    return _rescue_render_preview_card(parsed_data, db, user_id, base_url, max_per_section=2)
 
 
 @app.route('/admin/preview-rescue-email-mock')
@@ -3944,16 +3955,18 @@ def admin_preview_rescue_email_mock():
                             known_children=kids,
                         )
                         parsed = parser.parse_emails(emails)
-                        sample_rows = _rescue_render_real_rows(parsed, max_rows=4)
+                        sample_rows = _rescue_render_preview_card(
+                            parsed, db, user_id, base_url, max_per_section=3,
+                        )
                         if sample_rows:
-                            print(f"[rescue mock] rendered real rows for {email_target}")
+                            print(f"[rescue mock] rendered real preview card for {email_target}")
             except Exception as e:
                 print(f"[rescue mock] real-data path failed (using synthetic): {e}")
                 import traceback
                 traceback.print_exc()
 
             if not sample_rows:
-                sample_rows = _rescue_synthetic_rows()
+                sample_rows = _rescue_synthetic_card(db, user_id, base_url)
                 preview_caveat = "An example — your real digest is built from your inbox."
 
             html_body = _build_rescue_email_html(
@@ -4012,6 +4025,233 @@ def _esc_html(s: str) -> str:
             .replace('>', '&gt;')
             .replace('"', '&quot;')
             .replace("'", '&#x27;'))
+
+
+@app.route('/admin/send-waitlist-launch')
+def admin_send_waitlist_launch():
+    """One-time launch announcement to the 4 pre-launch waitlist signups,
+    including the DNFRIEND friend code (one extra month free, stacks with
+    the 14-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
+    exist in Stripe).
+
+    Idempotent: each recipient is sent at most once. State is persisted
+    next to the SQLite DB on the persistent disk
+    (`waitlist_launch_sent.json` in the same directory as DATABASE_PATH).
+
+    Usage:
+      /admin/send-waitlist-launch?key=...                 → live send
+      /admin/send-waitlist-launch?key=...&dry_run=1       → no send, returns plan
+      /admin/send-waitlist-launch?key=...&force_resend=1  → bypass idempotency
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry_run = request.args.get('dry_run', '').strip() in ('1', 'true', 'yes')
+    force_resend = request.args.get('force_resend', '').strip() in ('1', 'true', 'yes')
+
+    # Hard-coded waitlist (4 pre-launch signups). If we ever extend the
+    # waitlist, switch this to a DB query — for now the static list is
+    # easier to reason about and impossible to over-send accidentally.
+    waitlist = [
+        ('Josh',    'joshmohrer@gmail.com'),
+        ('Brooke',  'brookekruger@gmail.com'),
+        ('Dena',    'denadoolin@gmail.com'),
+        ('Michael', 'michaeldeloach@gmail.com'),
+    ]
+
+    # Idempotency state file lives next to the SQLite DB so it persists
+    # across deploys (Render web service's persistent disk).
+    import json
+    from pathlib import Path
+    db_path = os.environ.get('DATABASE_PATH', str(Path(__file__).parent / 'data' / 'dailynest.db'))
+    state_path = Path(db_path).parent / 'waitlist_launch_sent.json'
+    try:
+        sent_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    except Exception as e:
+        print(f'[WaitlistLaunch] State file unreadable, starting fresh: {e}')
+        sent_state = {}
+    if not isinstance(sent_state, dict):
+        sent_state = {}
+
+    promo_code = 'DNFRIEND'
+
+    def _build_email(first_name: str):
+        subject = f"{first_name}, DailyNest is live — here's a month on me."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+        finish_url = 'https://dailynest.io/login'
+        html = f"""<!doctype html>
+<html lang=\"en\"><head>
+<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
+<meta name=\"x-apple-disable-message-reformatting\">
+<meta name=\"color-scheme\" content=\"light only\"><meta name=\"supported-color-schemes\" content=\"light only\">
+<title>DailyNest is live</title>
+<link href=\"https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap\" rel=\"stylesheet\">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 30px !important; }}
+    .dn-promo-code {{ font-size: 28px !important; letter-spacing: 4px !important; }}
+  }}
+</style></head>
+<body style=\"margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;\">
+<div style=\"display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;\">{preheader}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>
+<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FDF8F3;\">
+  <tr><td align=\"center\" style=\"padding:48px 16px;\">
+    <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
+      <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
+
+        <div style=\"margin:0 0 36px 0;line-height:0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+               width=\"168\" height=\"44\"
+               style=\"display:block;width:168px;height:auto;max-width:168px;\" />
+        </div>
+
+        <div style=\"font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;\">
+          We're live
+        </div>
+
+        <h1 class=\"dn-headline\" style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.7px;\">
+          DailyNest is open. <em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">A month's on me.</em>
+        </h1>
+
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;\">
+          Hi {first_name},
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;\">
+          You signed up early — thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
+          Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
+        </p>
+
+        <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
+          <tr><td style=\"background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:24px 24px;text-align:center;\">
+            <div style=\"font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;\">
+              Friend code &middot; one month free
+            </div>
+            <div class=\"dn-promo-code\" style=\"font-family:'Fraunces',Georgia,serif;font-weight:500;font-size:34px;letter-spacing:6px;color:#4A7AE5;margin:0 0 8px 0;\">
+              {promo_code}
+            </div>
+            <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
+              Stacks with your 14-day trial. Apply at checkout.
+            </div>
+          </td></tr>
+        </table>
+
+        <div style=\"margin:8px 0 28px 0;\">
+          <a href=\"{finish_url}\" style=\"display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 30px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;\">
+            Start your trial &rarr;
+          </a>
+          <span style=\"display:inline-block;margin-left:14px;font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#8a8a94;vertical-align:middle;\">Takes two minutes.</span>
+        </div>
+
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:30px 0 6px 0;font-weight:400;\">
+          Reply if anything's off — I read every note.
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;font-weight:400;\">
+          — Alix
+        </p>
+
+        <div style=\"height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;\">&nbsp;</div>
+
+        <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;\">
+          <tr><td style=\"font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;\">
+            <a href=\"https://dailynest.io\" style=\"color:#8a8a94;text-decoration:none;\">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href=\"https://dailynest.io/unsubscribe\" style=\"color:#8a8a94;text-decoration:none;\">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+        text = (
+            f"Hi {first_name},\n\n"
+            "DailyNest is officially open today. Connect your Gmail, add your "
+            "kids, and your first daily briefing lands within minutes — school "
+            "emails, sports sign-ups, birthday invites, permission slips, all "
+            "sorted into one calm note each morning.\n\n"
+            "Because you stuck around, I'm adding an extra month free on top "
+            f"of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
+            f"Start your trial: {finish_url}\n\n"
+            "Reply if anything's off — I read every note.\n"
+            "— Alix\n\n"
+            "dailynest.io"
+        )
+        return subject, html, text
+
+    from email_service import send_email
+    from datetime import datetime as _dt
+
+    results = []
+    for first_name, email_addr in waitlist:
+        already_sent = sent_state.get(email_addr)
+        if already_sent and not force_resend:
+            results.append({
+                'email': email_addr,
+                'status': 'skipped',
+                'reason': f'already sent at {already_sent}',
+            })
+            continue
+
+        subject, html_body, text_body = _build_email(first_name)
+
+        if dry_run:
+            results.append({
+                'email': email_addr,
+                'first_name': first_name,
+                'subject': subject,
+                'status': 'dry_run',
+            })
+            continue
+
+        try:
+            send_email(
+                to=email_addr,
+                subject=subject,
+                html_body=html_body,
+                text_body=text_body,
+                extra_headers={
+                    'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+            )
+            sent_at = _dt.utcnow().isoformat() + 'Z'
+            sent_state[email_addr] = sent_at
+            try:
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(json.dumps(sent_state, indent=2))
+            except Exception as e:
+                # If we can't persist, surface it loudly. The send already
+                # happened — better to know than to silently re-send next time.
+                print(f'[WaitlistLaunch] FAILED to persist sent state for {email_addr}: {e}')
+            results.append({
+                'email': email_addr,
+                'status': 'sent',
+                'subject': subject,
+                'sent_at': sent_at,
+            })
+        except Exception as e:
+            print(f'[WaitlistLaunch] Send failed for {email_addr}: {e}')
+            results.append({
+                'email': email_addr,
+                'status': 'error',
+                'error': str(e),
+            })
+
+    return {
+        'mode': 'dry_run' if dry_run else 'live',
+        'force_resend': force_resend,
+        'state_path': str(state_path),
+        'results': results,
+    }
 
 
 @app.route('/admin/preview-daily-digest-mock')
