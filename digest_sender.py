@@ -1836,16 +1836,50 @@ class DigestSender:
         )
 
     def _v2_format_date(self, iso_date: str) -> str:
+        """Format a deadline/date string for display.
+
+        Accepts both date-only ('YYYY-MM-DD') and datetime
+        ('YYYY-MM-DD HH:MM' or 'YYYY-MM-DDTHH:MM') strings. When a
+        time-of-day is present, the rendered label shows it as a
+        soft adjective ("Mon, May 5 morning", "Today afternoon")
+        rather than a precise clock time — matches BRAND.md voice
+        and avoids implying clock-precision the parser may not have.
+        """
         if not iso_date:
             return 'Ongoing'
         try:
             dt = datetime.strptime(iso_date[:10], '%Y-%m-%d')
             today = datetime.now()
+
+            # Detect time-of-day from the datetime portion
+            time_of_day_word = ''
+            try:
+                time_part = iso_date[11:16] if len(iso_date) >= 16 else ''
+                if time_part and ':' in time_part:
+                    hh = int(time_part.split(':')[0])
+                    if 5 <= hh < 12:
+                        time_of_day_word = 'morning'
+                    elif 12 <= hh < 13:
+                        time_of_day_word = 'midday'
+                    elif 13 <= hh < 17:
+                        time_of_day_word = 'afternoon'
+                    elif 17 <= hh < 21:
+                        time_of_day_word = 'evening'
+                    else:
+                        time_of_day_word = 'night'
+            except Exception:
+                time_of_day_word = ''
+
             if dt.date() == today.date():
-                return 'Today'
-            if dt.date() == (today + timedelta(days=1)).date():
-                return 'Tomorrow'
-            return dt.strftime('%a, %b %-d')
+                base = 'Today'
+            elif dt.date() == (today + timedelta(days=1)).date():
+                base = 'Tomorrow'
+            else:
+                base = dt.strftime('%a, %b %-d')
+
+            if time_of_day_word:
+                return f"{base} {time_of_day_word}"
+            return base
         except Exception:
             return iso_date[:10]
 

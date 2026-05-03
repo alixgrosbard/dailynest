@@ -167,12 +167,9 @@ class ClaudeParser:
                 print(f"  Error processing batch {batch_num}: {e}")
                 continue
 
-        # Deduplicate
-        all_results['events'] = self._dedupe_events(all_results['events'])
-        all_results['events'] = self._dedupe_one_off_events_across_emails(all_results['events'])
-        all_results['action_items'] = self._dedupe_by_key(all_results['action_items'], 'task')
-        all_results['schedule_changes'] = self._dedupe_by_key(all_results['schedule_changes'], 'change')
-        all_results['items_to_bring'] = self._dedupe_by_key(all_results['items_to_bring'], 'item')
+        # NOTE: dedup runs LATE now (after routing) so attribution is
+        # locked in before we collapse rows. See validator order docstring
+        # near the bottom of this class.
 
         # Entities are deduped per (child, entity_type, lowercased name).
         # Cross-batch dedup here keeps the kid-profile-signal merge below
@@ -275,14 +272,39 @@ class ClaudeParser:
                 na_by_url[key] = na
         all_results['notable_announcements'] = list(na_by_url.values())
 
-        # Belt-and-suspenders: even if Claude attributed a Brownstone email to
-        # "Chloe at Brearly", strip the wrong child name in post-processing.
-        all_results['events'] = self._enforce_school_routing(all_results['events'])
-        all_results['action_items'] = self._enforce_school_routing(all_results['action_items'])
-        all_results['schedule_changes'] = self._enforce_school_routing(all_results['schedule_changes'])
-        all_results['items_to_bring'] = self._enforce_school_routing(all_results['items_to_bring'])
+        # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
+        # See _enforce_user_name_guard's docstring for the full order
+        # rationale. Each step is fail-soft.
 
-        # Filter out past events and schedule changes (keep only today and future)
+        # 1. School routing (highest-confidence institutional signal)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_school_routing(all_results[k])
+            except Exception as e:
+                print(f"[parser] school routing failed for {k}: {e}")
+
+        # 2. Activity routing (kid_profiles activity priors)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_activity_routing(all_results[k])
+            except Exception as e:
+                print(f"[parser] activity routing failed for {k}: {e}")
+
+        # 3. User-name guard (parent's name must not be a child value)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_user_name_guard(all_results[k])
+            except Exception as e:
+                print(f"[parser] user-name guard failed for {k}: {e}")
+
+        # 4. Promo backstop (drop vendor/marketing leakage)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_promo_backstop(all_results[k])
+            except Exception as e:
+                print(f"[parser] promo backstop failed for {k}: {e}")
+
+        # 5. Filter past deadlines/dates (today and future only)
         today = datetime.now().strftime('%Y-%m-%d')
         all_results['events'] = [
             e for e in all_results['events']
@@ -292,6 +314,31 @@ class ClaudeParser:
             s for s in all_results['schedule_changes']
             if not s.get('date') or (s.get('date') or '')[:10] >= today
         ]
+        all_results['action_items'] = self._filter_past_deadlines(
+            all_results['action_items'], 'deadline'
+        )
+        all_results['items_to_bring'] = self._filter_past_deadlines(
+            all_results['items_to_bring'], 'date_needed'
+        )
+
+        # 6. Recompute urgency from deadline distance (overrides email-tone urgency)
+        try:
+            all_results['action_items'] = self._recompute_urgency_from_deadline(
+                all_results['action_items'], deadline_field='deadline'
+            )
+            all_results['items_to_bring'] = self._recompute_urgency_from_deadline(
+                all_results['items_to_bring'], deadline_field='date_needed'
+            )
+        except Exception as e:
+            print(f"[parser] urgency recompute failed: {e}")
+
+        # 7. Dedup AFTER routing — attribution is now stable enough to use
+        #    as a dedup key. (date, kid, normalized_text)
+        all_results['events'] = self._dedupe_events(all_results['events'])
+        all_results['events'] = self._dedupe_one_off_events_across_emails(all_results['events'])
+        all_results['action_items'] = self._dedupe_actions_by_full_key(all_results['action_items'], 'task')
+        all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
+        all_results['items_to_bring'] = self._dedupe_actions_by_full_key(all_results['items_to_bring'], 'item')
 
         # Generate conversational summary
         all_results['summary'] = self._generate_conversational_summary(all_results, emails)
@@ -310,10 +357,89 @@ class ClaudeParser:
         # newsletters to the correct kid instead of guessing.
         child_rule, child_profiles_block = self._build_child_assignment_block()
 
+        # Pillar A — kid_history priors. For each registered kid, surface
+        # the activities/topics that have appeared in past digests. Fail-
+        # soft: if no db, no user_id, or query errors, just emit nothing.
+        history_priors_block = ''
+        try:
+            if self.db and self.user_id and self.known_children:
+                from datetime import datetime as _dt, timedelta as _td
+                cutoff = (_dt.now() - _td(days=30)).strftime('%Y-%m-%d')
+                lines = []
+                # Cap per-kid history to keep token budget bounded — engineer
+                # flagged that 4+ kid families could blow the context.
+                per_kid_cap = 8 if len(self.known_children) <= 3 else 5
+                for c in self.known_children[:6]:
+                    name = (c.get('name') or '').strip()
+                    if not name:
+                        continue
+                    try:
+                        rows = self.db.get_child_history(
+                            self.user_id, child_name=name, limit=per_kid_cap
+                        )
+                    except Exception:
+                        rows = []
+                    # Filter to last 30 days
+                    rows = [r for r in rows
+                            if (r.get('item_date') or r.get('created_at') or '')[:10] >= cutoff][:per_kid_cap]
+                    if not rows:
+                        continue
+                    titles = []
+                    for r in rows:
+                        t = (r.get('title') or '').strip()
+                        if t and t not in titles:
+                            titles.append(t)
+                        if len(titles) >= per_kid_cap:
+                            break
+                    if titles:
+                        joined = '; '.join(titles[:per_kid_cap])
+                        lines.append(f'  - {name}: {joined}')
+                if lines:
+                    history_priors_block = (
+                        'KID HISTORY (last 30 days, factual record from past digests — use as '
+                        'attribution prior when an email is ambiguous about which kid):\n'
+                        + '\n'.join(lines) + '\n\n'
+                    )
+        except Exception as e:
+            print(f"[parser] history priors block skipped: {e}")
+
+        # Build the user-name guard line so Claude never attributes kid
+        # items to the parent. Carve-out: if a kid is registered with the
+        # exact same name (Harry Jr. case), that's allowed. The validator
+        # post-checks this too.
+        user_name_guard = ''
+        if self.user_name:
+            kid_names_lower = {(c.get('name') or '').strip().lower()
+                               for c in self.known_children}
+            kid_aliases_lower = set()
+            for c in self.known_children:
+                kws = c.get('keywords') or ''
+                if isinstance(kws, list):
+                    for k in kws:
+                        if isinstance(k, str):
+                            kid_aliases_lower.add(k.strip().lower())
+                elif isinstance(kws, str) and kws:
+                    for k in kws.split(','):
+                        kid_aliases_lower.add(k.strip().lower())
+            user_first = self.user_name.split()[0]
+            user_first_lower = user_first.strip().lower()
+            name_overlaps_kid = (
+                user_first_lower in kid_names_lower
+                or user_first_lower in kid_aliases_lower
+            )
+            if not name_overlaps_kid:
+                user_name_guard = (
+                    f'PARENT NAME GUARD: This parent\'s name is "{user_first}". '
+                    f'NEVER use "{user_first}" as a "child" value. The child field '
+                    f'is for kids only. If an item is about an activity that could '
+                    f'be the parent\'s OR a kid\'s and you cannot tell which kid, '
+                    f'use "Family" — never the parent\'s name.\n\n'
+                )
+
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
-{personalization}{child_profiles_block}
-TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
+{personalization}{child_profiles_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
+TODAY'S DATE (ISO): {datetime.now().strftime('%Y-%m-%d')}
 
 EMAILS TO ANALYZE:
 {emails_text}
@@ -377,6 +503,33 @@ STRICT RULES:
    The email's send date is when the email was sent — the event might be weeks or months later.
    If an email mentions an event but you cannot find an explicit Month Day for when the event
    takes place, DO NOT CREATE AN EVENT with a guessed date. Either skip it or surface it as an
+
+2e. CAPTURE TIME-OF-DAY ON DEADLINES.
+   When an email mentions a day-of-week + time-of-day phrase together ("Monday morning",
+   "Friday afternoon", "tomorrow night"), the deadline must include the time. Use this
+   rubric to convert the time-of-day word to a 24h time:
+     "morning"   -> 09:00
+     "midday" / "noon" -> 12:00
+     "afternoon" -> 14:00
+     "evening" / "dinner" -> 18:00
+     "night"     -> 20:00
+     "before bed" -> 20:00
+     "first thing" / "AM" -> 08:00
+     "EOD" / "end of day" -> 17:00
+   Format the deadline as "YYYY-MM-DD HH:MM" when a time-of-day word is present. Otherwise
+   use "YYYY-MM-DD" alone. Examples:
+     "Bring Jack's folder back empty Monday morning" + email sent Sunday May 4
+       -> deadline = "2026-05-05 09:00", task = "Bring Jack's folder back empty"
+     "RSVP by Friday afternoon"
+       -> deadline = "<computed Friday> 14:00"
+     "Permission slip due Wednesday"
+       -> deadline = "<computed Wednesday>"  (no time-of-day word, date only is fine)
+
+2f. ALL DEADLINES MUST BE IN THE FUTURE OR TODAY.
+   If your computed deadline is in the past relative to TODAY'S DATE (ISO) at the top of this
+   prompt, you computed it wrong — re-derive from the email's send date or skip the item.
+   This is a hard rule. The parent doesn't need to be reminded about a deadline that already
+   passed.
    action item per rule 2e below.
 
 2e. INVITATION EMAILS WITHOUT A DATE IN THE BODY → ACTION ITEM, NOT EVENT.
@@ -1625,6 +1778,248 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
         return items
 
     # === Hallucination guard ================================================
+
+    # ============ POST-EXTRACTION VALIDATORS ============
+    # Locked execution order (in `parse_emails`):
+    #   1. _enforce_school_routing          (existing — institutional, highest confidence)
+    #   2. _enforce_activity_routing        (NEW — kid_profiles activities priors)
+    #   3. _enforce_user_name_guard         (NEW — never attribute to parent)
+    #   4. _enforce_promo_backstop          (NEW — drop vendor/marketing leakage)
+    #   5. _filter_past_deadlines           (NEW — remove items already past)
+    #   6. _recompute_urgency_from_deadline (NEW — urgency from time-distance, not tone)
+    #   7. dedup-by-(date,kid,title)        (replaces dumb _dedupe_by_key)
+    # Each validator is fail-open: any exception leaves items unchanged.
+    # When a validator changes a kid attribution it sets _routing_source so
+    # later validators don't clobber a high-confidence match.
+
+    def _enforce_user_name_guard(self, items: List[Dict]) -> List[Dict]:
+        """Strip the parent's name from `child` when it leaks through.
+
+        Carve-out: if a kid is registered with the same first name (Harry/
+        Harry Jr.) OR has the parent's name as one of their `keywords`
+        aliases, the attribution is allowed.
+        """
+        if not self.user_name or not items:
+            return items
+        user_first = (self.user_name or '').strip().split()
+        if not user_first:
+            return items
+        user_first_lower = user_first[0].lower()
+
+        kid_names_lower = {(c.get('name') or '').strip().lower() for c in self.known_children}
+        kid_aliases_lower = set()
+        for c in self.known_children:
+            kws = c.get('keywords') or ''
+            if isinstance(kws, list):
+                for k in kws:
+                    if isinstance(k, str):
+                        kid_aliases_lower.add(k.strip().lower())
+            elif isinstance(kws, str) and kws:
+                for k in kws.split(','):
+                    kid_aliases_lower.add(k.strip().lower())
+
+        # Carve-out check
+        if user_first_lower in kid_names_lower or user_first_lower in kid_aliases_lower:
+            return items
+
+        for it in items:
+            child = (it.get('child') or '').strip().lower()
+            if child == user_first_lower:
+                # Don't override a high-confidence school routing decision
+                if it.get('_routing_source') == 'school':
+                    continue
+                it['child'] = 'Family'
+                it['_routing_source'] = 'user_name_guard'
+                it['low_confidence'] = True
+        return items
+
+    def _enforce_activity_routing(self, items: List[Dict]) -> List[Dict]:
+        """Re-attribute items to the right kid using kid_profiles activities.
+
+        For items with `child` in {'', 'Family', 'Unknown'} OR not matching
+        any registered kid, scan title + description for activity keywords
+        registered against a kid. Single-match → reattribute. Multi-match
+        across kids → leave as 'Family' (engineer-flagged twin/multi-kid
+        case).
+        """
+        if not self.known_children or not items:
+            return items
+
+        # Build (kid_name -> set of activity tokens) map
+        kid_activity_tokens = {}
+        for c in self.known_children:
+            name = (c.get('name') or '').strip()
+            if not name:
+                continue
+            tokens = set()
+            for field in ('activities', 'keywords'):
+                val = c.get(field) or ''
+                if isinstance(val, list):
+                    for v in val:
+                        if isinstance(v, str) and len(v.strip()) >= 3:
+                            tokens.add(v.strip().lower())
+                elif isinstance(val, str) and val:
+                    for v in val.split(','):
+                        v = v.strip().lower()
+                        if len(v) >= 3:
+                            tokens.add(v)
+            if tokens:
+                kid_activity_tokens[name] = tokens
+
+        if not kid_activity_tokens:
+            return items
+
+        registered_names_lower = {n.lower() for n in kid_activity_tokens.keys()}
+
+        for it in items:
+            current = (it.get('child') or '').strip()
+            current_lower = current.lower()
+            # Only act when current is empty/Family/Unknown OR doesn't match
+            # any registered kid (parser may have invented a name).
+            already_routed = it.get('_routing_source') in ('school',)
+            if already_routed:
+                continue
+            if current and current_lower in registered_names_lower:
+                # Already attributed to a real kid — leave it
+                continue
+
+            haystack = ' '.join([
+                str(it.get('title') or ''),
+                str(it.get('task') or ''),
+                str(it.get('item') or ''),
+                str(it.get('change') or ''),
+                str(it.get('description') or ''),
+            ]).lower()
+            if not haystack.strip():
+                continue
+            matches = []
+            for kid_name, tokens in kid_activity_tokens.items():
+                if any(t in haystack for t in tokens):
+                    matches.append(kid_name)
+
+            if len(matches) == 1:
+                it['child'] = matches[0]
+                it['_routing_source'] = 'activity'
+            elif len(matches) > 1:
+                # Twin / multi-kid same activity — fall back to Family
+                it['child'] = 'Family'
+                it['_routing_source'] = 'activity_ambiguous'
+                it['low_confidence'] = True
+        return items
+
+    def _enforce_promo_backstop(self, items: List[Dict]) -> List[Dict]:
+        """Drop items whose source_sender domain is in smart_scanner's denylist.
+
+        Pillar B5: even if Claude thought it was a kid item, a Zillow
+        listing or Scholastic 25%-off promo never produces a real
+        deadline. Catches the worst false-positive class.
+        """
+        if not items:
+            return items
+        try:
+            from smart_scanner import SmartScanner
+            denylist = set(SmartScanner.EXCLUDE_SENDER_DOMAINS or [])
+        except Exception:
+            return items
+        if not denylist:
+            return items
+
+        kept = []
+        for it in items:
+            sender = (it.get('source_sender') or '').lower()
+            if any(d in sender for d in denylist):
+                # silent drop; leave a debug breadcrumb
+                print(f"[parser] promo backstop dropped item from {sender!r}: {it.get('title') or it.get('task') or it.get('item') or it.get('change')!r}")
+                continue
+            kept.append(it)
+        return kept
+
+    def _filter_past_deadlines(self, items: List[Dict], deadline_field: str) -> List[Dict]:
+        """Drop items whose deadline_field is < today (using YYYY-MM-DD prefix)."""
+        if not items:
+            return items
+        today_iso = datetime.now().strftime('%Y-%m-%d')
+        kept = []
+        for it in items:
+            d = (it.get(deadline_field) or '').strip()
+            if not d:
+                kept.append(it)
+                continue
+            if d[:10] < today_iso:
+                continue
+            kept.append(it)
+        return kept
+
+    def _recompute_urgency_from_deadline(self, items: List[Dict],
+                                          deadline_field: str = 'deadline') -> List[Dict]:
+        """Override urgency based on time-distance from today.
+
+        Stops the "URGENT — please read" tonal signal in marketing emails
+        from leapfrogging an actual deadline. Rules:
+          deadline < 48h from now -> high
+          deadline < 7d from now  -> medium
+          deadline >= 7d or none  -> low (or keep existing if it's higher)
+        """
+        if not items:
+            return items
+        today = datetime.now()
+        today_iso = today.strftime('%Y-%m-%d')
+        for it in items:
+            d = (it.get(deadline_field) or '').strip()
+            if not d:
+                # No deadline; if existing urgency is "high" and there's no
+                # date backing it, downgrade to medium so it doesn't
+                # outrank real items.
+                if (it.get('urgency') or '').lower() == 'high':
+                    it['urgency'] = 'medium'
+                continue
+            try:
+                dt = datetime.strptime(d[:10], '%Y-%m-%d')
+                delta_days = (dt - datetime.strptime(today_iso, '%Y-%m-%d')).days
+            except Exception:
+                continue
+            if delta_days <= 1:
+                it['urgency'] = 'high'
+            elif delta_days <= 7:
+                it['urgency'] = 'medium'
+            else:
+                # Don't downgrade if Claude already said low; keep low.
+                if (it.get('urgency') or '').lower() == 'high':
+                    it['urgency'] = 'low'
+
+        return items
+
+    def _dedupe_actions_by_full_key(self, items: List[Dict],
+                                     text_field: str) -> List[Dict]:
+        """Dedup actions/items_to_bring/schedule_changes on
+        (normalized_text, child, deadline_or_date).
+
+        Replaces the bare-text-only `_dedupe_by_key` which collapsed
+        across kids and dates. Uses _normalize_event_title from
+        database.py for the text normalization.
+        """
+        if not items:
+            return items
+        try:
+            from database import _normalize_event_title
+        except Exception:
+            return items
+        seen = set()
+        unique = []
+        for it in items:
+            text = it.get(text_field) or ''
+            norm = _normalize_event_title(text)
+            kid = (it.get('child') or 'Family').strip().lower()
+            # date_field is whichever we have
+            d = (it.get('deadline') or it.get('date_needed') or it.get('date') or '')[:10]
+            key = (norm, kid, d)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(it)
+        return unique
+
+    # ============ END VALIDATORS ============
 
     def verify_extractions(self, parsed_data: Dict[str, Any], emails: List[Dict]) -> Dict[str, Any]:
         """Filter parsed events / action items / schedule changes / items to
