@@ -22,7 +22,7 @@
         font-family: Nunito, sans-serif;
         font-size: 12px;
         font-weight: 800;
-        color: #8a8a94;
+        color: #6e6e78;
         letter-spacing: 2.4px;
         text-transform: uppercase;
         margin-bottom: 12px;
@@ -144,7 +144,7 @@
         font-family: Nunito, sans-serif;
         font-size: 12px;
         font-weight: 800;
-        color: #8a8a94;
+        color: #6e6e78;
         letter-spacing: 2.4px;
         text-transform: uppercase;
         margin: 0 0 14px 0;
@@ -448,7 +448,13 @@
         <span><span class="status-dot paused" aria-hidden="true"></span>Paused. Resume anytime.</span>
         {% endif %}
     </div>
-    <h1>Dashboard</h1>
+    {% if children and children|length > 0 %}
+    <h1>{{ hero_possessive }}'s week.</h1>
+    {% elif stats.digests_sent == 0 %}
+    <h1>Welcome, {{ user.display_name or user.email.split('@')[0] }}.</h1>
+    {% else %}
+    <h1>Welcome back, {{ user.display_name or user.email.split('@')[0] }}.</h1>
+    {% endif %}
 </div>
 
 <!-- ===== ACTION PILLS ===== -->
@@ -631,36 +637,23 @@
 </div>
 {% endif %}
 
-<!-- ===== RECENT DIGESTS (lightened) ===== -->
+<!-- ===== RECENT DAYS (was "Recent digests" — reframed as memory snapshots) ===== -->
 {% if digests %}
-<div class="dash3-section-eyebrow"><span>Recent digests</span></div>
+<div class="dash3-section-eyebrow"><span>Recent days</span></div>
 <div class="dash3-digest-list">
     {% for digest in digests %}
     <a href="{{ url_for('view_digest', digest_id=digest.id) }}" class="dash3-digest-row">
         <div class="digest-date">{{ digest.sent_at|format_datetime }}</div>
-        <div class="digest-meta">{{ digest.email_count }} email{{ 's' if digest.email_count != 1 else '' }} read &middot; {{ digest.items_extracted }} moment{{ 's' if digest.items_extracted != 1 else '' }} captured</div>
+        <div class="digest-meta">{{ digest.items_extracted }} moment{{ 's' if digest.items_extracted != 1 else '' }} saved</div>
     </a>
     {% endfor %}
 </div>
 {% endif %}
 
-<!-- ===== COMPLETED (lightened) ===== -->
-{% if done_actions %}
-<div class="dash3-section-eyebrow"><span>Recently completed</span></div>
-<div class="dash3-completed-list">
-    {% for item in done_actions %}
-    <div class="dash3-completed-row">
-        <div>
-            <div class="task">{{ item.task }}</div>
-            {% if item.child_name and item.child_name not in ('Family', 'Both', 'Unknown') %}
-            <div class="task-kid">{{ item.child_name }}</div>
-            {% endif %}
-        </div>
-        <a href="/undone/{{ item.item_id }}" class="undo">Undo</a>
-    </div>
-    {% endfor %}
-</div>
-{% endif %}
+{# "Recently completed" section removed in v3.1 — strikethrough rows
+   read more like a CRM artifact than a friend's note, and the data
+   already lives on the kid timeline page where it belongs alongside
+   the rest of that kid's history. Designer-1 review, 2026-05-03. #}
 
 <!-- ===== EXPLAINER (preserved, conditional, dismissible) ===== -->
 {% if not user.explainer_dismissed_at %}
