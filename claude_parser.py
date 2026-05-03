@@ -494,6 +494,9 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                 ev['source_subject'] = email.get('subject', '')
                 ev['source_subject_full'] = email.get('subject', '')
                 ev['source_sender'] = email.get('sender', '')
+                # Tag for the Smart Dismiss eligibility check — newsletter
+                # second-pass items are the most likely to be noise.
+                ev['_extracted_via'] = 'newsletter_pass'
             return events
         except Exception as e:
             print(f"  [newsletter pass] error: {e}")

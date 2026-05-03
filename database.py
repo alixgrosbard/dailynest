@@ -927,6 +927,32 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_posts_channel_date ON social_posts(channel, posted_at DESC)")
 
+            # Smart Dismiss — soft-delete column on pending_events + a
+            # signals table for the learning loop. Idempotent migration.
+            try:
+                cursor.execute("SELECT dismissed_at FROM pending_events LIMIT 1")
+            except sqlite3.OperationalError:
+                try:
+                    cursor.execute("ALTER TABLE pending_events ADD COLUMN dismissed_at TIMESTAMP")
+                    print("[DB Migration] Added dismissed_at column to pending_events")
+                except sqlite3.OperationalError as e:
+                    print(f"[DB Migration] dismissed_at column warning: {e}")
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS dismiss_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    item_kind TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    sender_domain TEXT,
+                    sender_normalized TEXT,
+                    title_hash TEXT,
+                    dismissed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_user ON dismiss_signals(user_id, dismissed_at DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_sender ON dismiss_signals(user_id, sender_domain)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -1756,6 +1782,7 @@ class Database:
                 """SELECT * FROM pending_events
                    WHERE user_id = ? AND confirmed = 0
                    AND start_time >= date('now')
+                   AND dismissed_at IS NULL
                    ORDER BY start_time ASC LIMIT ?""",
                 (user_id, limit)
             )
@@ -1776,6 +1803,7 @@ class Database:
                    WHERE user_id = ?
                    AND start_time >= date('now')
                    AND start_time < date('now', '+61 days')
+                   AND dismissed_at IS NULL
                    ORDER BY start_time ASC""",
                 (user_id,)
             )
@@ -2208,6 +2236,69 @@ class Database:
             except Exception as e:
                 print(f"[DB] ensure_owner_parent insert failed for {user_id}: {e}")
                 return None
+
+    # ============ DISMISS (smart per-event hide) ============
+    # Soft-delete on pending_events + a separate signals table for the
+    # learning loop. Dismissals are reversible (clear dismissed_at).
+    # Signals capture sender + item_kind so we can later auto-suppress
+    # low-signal senders or rerank based on dismiss patterns.
+
+    def dismiss_event(self, user_id: str, event_id: str) -> bool:
+        """Soft-delete an event from the user's digest by setting
+        dismissed_at = now(). Idempotent. Returns True on success."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE pending_events
+                       SET dismissed_at = ?
+                       WHERE event_id = ? AND user_id = ?
+                         AND dismissed_at IS NULL""",
+                    (datetime.now(), event_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] dismiss_event failed: {e}")
+                return False
+
+    def undismiss_event(self, user_id: str, event_id: str) -> bool:
+        """Reverse a dismiss. Returns True if a row was un-dismissed."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE pending_events
+                       SET dismissed_at = NULL
+                       WHERE event_id = ? AND user_id = ?""",
+                    (event_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] undismiss_event failed: {e}")
+                return False
+
+    def log_dismiss_signal(self, user_id: str, item_kind: str, item_id: str,
+                            sender_domain: str = '', sender_normalized: str = '',
+                            title_hash: str = '') -> None:
+        """Append a row to dismiss_signals for the learning loop. Failure
+        is non-fatal — the dismiss itself already succeeded on the
+        pending_events row."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO dismiss_signals
+                       (user_id, item_kind, item_id, sender_domain,
+                        sender_normalized, title_hash)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (user_id, item_kind, item_id, sender_domain,
+                     sender_normalized, title_hash),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] log_dismiss_signal failed: {e}")
 
     def add_label_parent(self, user_id: str, display_name: str) -> Optional[str]:
         """Create a 'label' kind digest_parents row for a custom name like
@@ -3112,6 +3203,7 @@ class Database:
                    WHERE user_id = ?
                    AND start_time >= ?
                    AND start_time <= ?
+                   AND dismissed_at IS NULL
                    ORDER BY start_time ASC""",
                 (user_id, start_date, end_date)
             )

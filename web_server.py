@@ -3140,6 +3140,53 @@ ASSIGN_CONFIRM_TEMPLATE = """
 """
 
 
+DISMISS_CONFIRM_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dismissed — DailyNest</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+               text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 44px 32px;
+                     border-radius: 14px; border: 1px solid #E4DCD0; }
+        h1 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px;
+             line-height: 1.2; color: #1a1a1f; margin: 0 0 14px 0; letter-spacing: -0.4px; }
+        h1 em { font-style: italic; color: #4A7AE5; font-weight: 400; }
+        p { color: #4a4a52; font-size: 15px; line-height: 1.6;
+            font-family: 'Fraunces', Georgia, serif; margin: 0 0 22px 0; }
+        .item { background: #FDF8F3; border-left: 3px solid #8a8a94; padding: 12px 16px;
+                margin: 0 0 22px 0; border-radius: 0 6px 6px 0; text-align: left;
+                font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: #1a1a1f;
+                text-decoration: line-through; opacity: 0.7; }
+        a.cta { display: inline-block; background: #4A7AE5; color: white;
+                font-family: -apple-system, sans-serif; font-size: 14px; font-weight: 700;
+                padding: 12px 28px; border-radius: 100px; text-decoration: none;
+                letter-spacing: 0.2px; }
+        a.undo { display: inline-block; margin-top: 14px;
+                 font-family: -apple-system, sans-serif; font-size: 13px; font-weight: 700;
+                 color: #4A7AE5; text-decoration: none; letter-spacing: 0.3px; }
+        .meta { font-family: -apple-system, sans-serif; font-size: 11px; font-weight: 700;
+                color: #8a8a94; letter-spacing: 1.6px; text-transform: uppercase;
+                margin-top: 28px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Dismissed. <em>You won't see this again.</em></h1>
+        <p>We'll learn from this — similar items from the same sender will get less prominence.</p>
+        {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
+        <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+        <div><a class="undo" href="{{ undo_url }}">Undo</a></div>
+        <div class="meta">DailyNest</div>
+    </div>
+</body>
+</html>
+"""
+
+
 def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
     """Look up the item being assigned. Returns (item_dict, label_string)
     or (None, None) if item doesn't exist for this user."""
@@ -3509,6 +3556,85 @@ def on_deck_add_someone(item_kind, item_id):
     base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
     confirm_url = signed_assign_url(base_url, user_id, item_kind, item_id, parent_id)
     return redirect(confirm_url)
+
+
+@app.route('/event/<event_id>/dismiss', methods=['GET'])
+def dismiss_event_route(event_id):
+    """Smart Dismiss — soft-deletes a pending_event from the user's digest
+    and logs a learning signal. Token-verified. Idempotent. Reversible
+    via the Undo link on the confirmation page."""
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not event_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_dismiss_token, signed_undismiss_url
+    if not verify_dismiss_token(user_id, event_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    item, item_label = _resolve_item_for_assign(db, user_id, 'event', event_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    # Soft-delete + log learning signal. Both are idempotent / non-fatal.
+    db.dismiss_event(user_id, event_id)
+    try:
+        import hashlib
+        title = (item.get('title') or '').strip().lower()
+        title_hash = hashlib.sha1(title.encode('utf-8')).hexdigest()[:16] if title else ''
+        sender = (item.get('source_sender') or '').lower()
+        domain = ''
+        if '@' in sender:
+            domain = sender.rsplit('@', 1)[-1].rstrip('>').strip()
+        elif '<' in sender and '>' in sender:
+            inner = sender.split('<', 1)[-1].rstrip('>').strip()
+            if '@' in inner:
+                domain = inner.rsplit('@', 1)[-1]
+        db.log_dismiss_signal(
+            user_id=user_id, item_kind='event', item_id=event_id,
+            sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
+        )
+    except Exception as e:
+        print(f"[Smart Dismiss] signal log failed (non-fatal): {e}")
+
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    undo_url = signed_undismiss_url(base_url, user_id, event_id)
+
+    return render_template_string(
+        DISMISS_CONFIRM_TEMPLATE,
+        item_text=item_label,
+        undo_url=undo_url,
+    )
+
+
+@app.route('/event/<event_id>/undismiss', methods=['GET'])
+def undismiss_event_route(event_id):
+    """Reverse a Smart Dismiss. Same signed-token contract."""
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not event_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_undismiss_token
+    if not verify_undismiss_token(user_id, event_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    item, item_label = _resolve_item_for_assign(db, user_id, 'event', event_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db.undismiss_event(user_id, event_id)
+
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg='#4A7AE5',
+        initial='+',
+        headline="Got it. <em>Back on your list.</em>",
+        subhead="This will show up in tomorrow's briefing again.",
+        item_text=item_label,
+    )
 
 
 @app.route('/assign/<item_kind>/<item_id>/<parent_id>')

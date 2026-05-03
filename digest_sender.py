@@ -160,6 +160,50 @@ def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) 
     return hmac.compare_digest(expected, token)
 
 
+def signed_dismiss_url(base_url: str, user_id: str, event_id: str) -> str:
+    """Build a tamper-proof URL to dismiss an event.
+
+    URL: {base_url}/event/{event_id}/dismiss?u={user_id}&t={hmac}
+
+    Token binds (user_id, event_id) so a leaked link only dismisses
+    THIS one event for THIS user."""
+    if not user_id or not event_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"dismiss:{user_id}:{event_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/event/{event_id}/dismiss?u={user_id}&t={sig}"
+
+
+def verify_dismiss_token(user_id: str, event_id: str, token: str) -> bool:
+    """Counterpart for /event/<id>/dismiss."""
+    if not all([user_id, event_id, token]):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"dismiss:{user_id}:{event_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def signed_undismiss_url(base_url: str, user_id: str, event_id: str) -> str:
+    """Counterpart Undo URL rendered on the dismiss confirmation page."""
+    if not user_id or not event_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"undismiss:{user_id}:{event_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/event/{event_id}/undismiss?u={user_id}&t={sig}"
+
+
+def verify_undismiss_token(user_id: str, event_id: str, token: str) -> bool:
+    if not all([user_id, event_id, token]):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"undismiss:{user_id}:{event_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def render_sunday_lookahead_email(
     user_first_name: str,
     date_label: str,
@@ -1966,6 +2010,54 @@ class DigestSender:
         """On Deck is enabled for all users."""
         return True
 
+    # ============ Smart Dismiss helpers ============
+    #
+    # Allowlisted test (Alix + Becky + Jordan, May 2026). Adds a small
+    # "Dismiss" link on event rows that the parser flagged as low-confidence
+    # or that came from a soft routing/extraction path. Each click marks
+    # the pending_event row as dismissed_at = now() AND drops a row in
+    # dismiss_signals so we can mine "what does this user not care about"
+    # later (sender domain, normalized title hash). Reversible via Undo.
+    SMART_DISMISS_ALLOWLIST = {
+        'alixgrosbard@gmail.com',
+        'beckykatzdavis@gmail.com',
+        'jpkafenbaum@gmail.com',
+    }
+
+    SMART_DISMISS_SOFT_ROUTING_SOURCES = {
+        'school_promotion',
+        'activity',
+        'activity_ambiguous',
+        'weekday_sanity',
+        'newsletter_pass',
+    }
+
+    def _dismiss_enabled(self) -> bool:
+        """Allowlisted only — keep churn low while we learn."""
+        if not self.user_id or not self.db:
+            return False
+        try:
+            user = self.db.get_user_by_id(self.user_id)
+            email = (user or {}).get('email', '').lower().strip()
+            return email in self.SMART_DISMISS_ALLOWLIST
+        except Exception as e:
+            print(f"[Smart Dismiss] allowlist check failed: {e}")
+            return False
+
+    def _dismiss_eligible(self, event_dict: Dict) -> bool:
+        """During the 3-account allowlist test, show Dismiss on EVERY
+        event so we collect broad signal on what each user considers
+        noise. The learning loop logs sender domain + title hash on
+        each click, which is what we mine — eligibility heuristics
+        come later, after we see what people actually dismiss.
+
+        Caveat: parser-side flags like low_confidence / _routing_source
+        / _extracted_via don't persist to pending_events, so a row-by-row
+        eligibility filter only works on Today's events (rendered from
+        the parsed_data dict). Coming Up rows come straight from the DB
+        and have lost those flags. Keeping it simple wins."""
+        return bool(event_dict)
+
     def _v2_has_recipient_co_parent(self) -> bool:
         """True if the user has at least one digest_recipients row that's
         active (i.e. a co-parent already on the briefing). Used to gate the
@@ -2345,6 +2437,14 @@ class DigestSender:
                     affordances.append(assign_link)
             except Exception as e:
                 print(f"[v2 OnDeck] event row assignment render failed: {e}")
+
+        if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
+            try:
+                dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
+                if dismiss_url:
+                    affordances.append(self._v2_blue_link(dismiss_url, 'Dismiss'))
+            except Exception as e:
+                print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
 
         affordances_html = ''.join(affordances)
 
