@@ -7412,6 +7412,104 @@ def admin_customers_csv():
     }
 
 
+@app.route('/admin/event-search')
+def admin_event_search():
+    """Diagnostic: find every place a query string appears in this user's
+    parser/storage chain so we can tell whether an event was ever
+    extracted, and if so where it landed.
+
+    Usage:
+      /admin/event-search?key=...&email=...&q=oak+room
+
+    Returns JSON with:
+      pending_events  — every row whose title/description matches q
+      action_items    — every row whose task matches q
+      child_history   — every row whose title matches q (older surfaces)
+      processed_emails — gmail_ids whose subject matches q (so we can
+                          confirm whether the source newsletter was even
+                          scanned in the first place)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    q = (request.args.get('q') or '').strip()
+    if not email_target or not q:
+        return {'error': "need 'email' and 'q' query params"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user with email {email_target}'}, 404
+    user_id = user['id']
+
+    like = f"%{q}%"
+    out = {'query': q, 'user': email_target}
+
+    import sqlite3 as _sql
+    with db._connection() as conn:
+        conn.row_factory = _sql.Row
+        cur = conn.cursor()
+
+        cur.execute(
+            """SELECT event_id, title, start_time, end_time, child_name,
+                      source_email_id, source_subject, source_sender,
+                      memory_type, confirmed, created_at, description
+               FROM pending_events
+               WHERE user_id = ?
+                 AND (LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?))
+               ORDER BY start_time DESC""",
+            (user_id, like, like),
+        )
+        out['pending_events'] = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(
+            """SELECT item_id, task, deadline, child_name, urgency, done,
+                      source_email_id, source_subject, created_at
+               FROM action_items
+               WHERE user_id = ? AND LOWER(task) LIKE LOWER(?)
+               ORDER BY deadline DESC""",
+            (user_id, like),
+        )
+        out['action_items'] = [dict(r) for r in cur.fetchall()]
+
+        try:
+            cur.execute(
+                """SELECT id, child_name, title, item_type, item_date,
+                          memory_type, source_email_id, created_at
+                   FROM child_history
+                   WHERE user_id = ?
+                     AND (LOWER(title) LIKE LOWER(?) OR LOWER(detail) LIKE LOWER(?))
+                   ORDER BY COALESCE(item_date, created_at) DESC""",
+                (user_id, like, like),
+            )
+            out['child_history'] = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            out['child_history_error'] = str(e)
+
+        try:
+            cur.execute(
+                """SELECT message_id, subject, sender, processed_at
+                   FROM processed_emails
+                   WHERE user_id = ? AND LOWER(subject) LIKE LOWER(?)
+                   ORDER BY processed_at DESC LIMIT 50""",
+                (user_id, like),
+            )
+            out['processed_emails'] = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            out['processed_emails_error'] = str(e)
+
+    out['summary'] = {
+        'pending_events_hits': len(out.get('pending_events', [])),
+        'action_items_hits': len(out.get('action_items', [])),
+        'child_history_hits': len(out.get('child_history', [])),
+        'processed_emails_hits': len(out.get('processed_emails', [])),
+    }
+    return out
+
+
 @app.route('/admin/customer/<email>')
 def admin_customer(email):
     """View a customer's account status, digest history, and config. Requires admin key."""
