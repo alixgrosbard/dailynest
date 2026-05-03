@@ -236,8 +236,26 @@ def _start_scheduler():
             process_incomplete_onboarding_emails,
         )
         from apscheduler.triggers.interval import IntervalTrigger
+
+        # Wrap interval-job functions so APScheduler dispatches each
+        # invocation into its own daemon thread. Without this, a single
+        # slow external call (Resend API, Gmail API, Anthropic API) inside
+        # the function holds APScheduler's max_instances=1 slot
+        # indefinitely, and every subsequent interval tick gets coalesced
+        # away. We saw this wedge the entire interval scheduler for hours
+        # on May 2 (rescue emails, drips, stale-sweep all silently froze).
+        # Threading the dispatch keeps the scheduler thread free no matter
+        # what the work does.
+        def _threaded(func, label):
+            def wrapper():
+                threading.Thread(
+                    target=func, daemon=True, name=f'job:{label}'
+                ).start()
+            wrapper.__name__ = f'_threaded_{label}'
+            return wrapper
+
         scheduler.scheduler.add_job(
-            func=process_pending_drips,
+            func=_threaded(process_pending_drips, 'drip_processor'),
             trigger=IntervalTrigger(minutes=15),
             id='drip_processor',
             name='Drip email processor',
@@ -247,7 +265,7 @@ def _start_scheduler():
 
         # Abandoned-billing follow-up: hourly check, one-shot send per user.
         scheduler.scheduler.add_job(
-            func=process_abandoned_billing_emails,
+            func=_threaded(process_abandoned_billing_emails, 'abandoned_billing'),
             trigger=IntervalTrigger(hours=1),
             id='abandoned_billing_processor',
             name='Abandoned-billing follow-up processor',
@@ -260,7 +278,7 @@ def _start_scheduler():
         # (so they have onboarding_complete=0 and never reached Stripe Checkout).
         # Parallel to abandoned-billing but covers the earlier-bail case.
         scheduler.scheduler.add_job(
-            func=process_incomplete_onboarding_emails,
+            func=_threaded(process_incomplete_onboarding_emails, 'incomplete_onboarding'),
             trigger=IntervalTrigger(hours=1),
             id='incomplete_onboarding_processor',
             name='Incomplete-onboarding follow-up processor',
@@ -283,7 +301,7 @@ def _start_scheduler():
                 print(f"[StaleSweep] Error: {e}")
 
         scheduler.scheduler.add_job(
-            func=_sweep_stale_digests,
+            func=_threaded(_sweep_stale_digests, 'stale_sweep'),
             trigger=IntervalTrigger(minutes=5),
             id='stale_digest_sweep',
             name='Stale digest job sweep',
