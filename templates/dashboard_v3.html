@@ -277,7 +277,8 @@
         color: #4a4a52;
     }
 
-    /* On Deck section (NEW) */
+    /* "Coming up this week" section — every upcoming item with an
+       inline assignment affordance (owner pill or "Who's got it?" link). */
     .dash3-ondeck-list {
         display: flex;
         flex-direction: column;
@@ -318,6 +319,7 @@
         color: var(--ink, #1a1a1f);
         vertical-align: middle;
     }
+    /* Right-side affordance: owner pill (assigned) or "Who's got it?" link (unassigned). */
     .dash3-ondeck-owner {
         font-family: Nunito, sans-serif;
         font-size: 12px;
@@ -328,16 +330,32 @@
         border-radius: 100px;
         padding: 4px 12px;
         white-space: nowrap;
+        text-decoration: none;
+        transition: border-color 0.15s, color 0.15s;
+    }
+    .dash3-ondeck-owner:hover {
+        border-color: var(--blue, #4A7AE5);
+        color: var(--blue, #4A7AE5);
     }
     .dash3-ondeck-owner.you {
         background: #F8F0E6;
         border-color: transparent;
     }
+    .dash3-ondeck-whogot {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--blue, #4A7AE5);
+        text-decoration: none;
+        white-space: nowrap;
+        letter-spacing: 0.2px;
+    }
+    .dash3-ondeck-whogot:hover { color: var(--coral, #E8726A); }
     .dash3-ondeck-section { margin-bottom: 36px; }
     @media (max-width: 600px) {
         .dash3-ondeck-row { grid-template-columns: 1fr; gap: 4px; padding: 12px 0; }
         .dash3-ondeck-when { font-size: 10px; }
-        .dash3-ondeck-owner { align-self: flex-start; }
+        .dash3-ondeck-owner, .dash3-ondeck-whogot { align-self: flex-start; }
     }
 
     /* Recent digests (hairline rows, no per-row card) */
@@ -615,11 +633,11 @@
 </div>
 {% endif %}
 
-<!-- ===== ON DECK THIS WEEK (gated on having assigned items) ===== -->
+<!-- ===== COMING UP THIS WEEK (every upcoming item, with assignment affordance) ===== -->
 {% if on_deck_items %}
 <div class="dash3-ondeck-section">
     <div class="dash3-section-eyebrow">
-        <span>On Deck this week</span>
+        <span>Coming up this week</span>
         <a href="{{ url_for('settings_recipients') }}" class="section-action">Manage recipients &rarr;</a>
     </div>
     <div class="dash3-ondeck-list">
@@ -630,7 +648,11 @@
                 {% if item.kid_name %}<span class="kid-tag">{{ item.kid_name }}</span>{% endif %}
                 {{ item.item_text }}
             </div>
-            <span class="dash3-ondeck-owner {% if item.is_owner %}you{% endif %}">{{ item.owner_name }}</span>
+            {% if item.is_assigned %}
+            <a href="{{ item.picker_url }}" class="dash3-ondeck-owner {% if item.is_owner_self %}you{% endif %}">{{ item.owner_name }}</a>
+            {% else %}
+            <a href="{{ item.picker_url }}" class="dash3-ondeck-whogot">Who's got it? &rarr;</a>
+            {% endif %}
         </div>
         {% endfor %}
     </div>

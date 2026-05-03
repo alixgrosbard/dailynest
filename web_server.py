@@ -1320,17 +1320,25 @@ def dashboard():
 
 
 def _build_on_deck_items(db, user_id):
-    """Build the "On Deck this week" list for the v3 dashboard.
+    """Build the "Coming up this week" list for the v3 dashboard.
     Returns upcoming pending events + open action items in the next
-    7 days that have an explicit assignment (or default to owner=You).
-    Each item: when_label, item_text, kid_name, owner_name, is_owner.
-    Only items with explicit assignments are shown — unassigned items
-    are not duplicated here (they're assignable from the digest).
+    7 days, BOTH assigned and unassigned. Family-tagged items are
+    included (with a 'Family' kid pill) so they have a dashboard
+    home — the kid timelines exclude them by design.
+
+    Each item carries:
+      when_label, item_text, kid_name (always set — 'Family' fallback),
+      is_assigned, owner_name (only when is_assigned),
+      picker_url (signed URL to /on-deck/<kind>/<id> for the
+        "Who's got it?" link or for changing an existing assignment).
     """
     from datetime import datetime as _dt, timedelta as _td
+    from digest_sender import signed_picker_url
+
     now = _dt.now()
     horizon = (now + _td(days=7)).isoformat()
     now_iso = now.isoformat()
+    base_url = 'https://dailynest.io'
 
     items = []
 
@@ -1340,66 +1348,73 @@ def _build_on_deck_items(db, user_id):
             conn.row_factory = _sq.Row
             cur = conn.cursor()
 
-            # Upcoming events with assignments
+            # Upcoming events — LEFT JOIN so unassigned items are included.
             cur.execute(
                 """SELECT pe.event_id, pe.title, pe.start_time, pe.all_day, pe.child_name,
                           a.parent_id, p.display_name, p.kind
                    FROM pending_events pe
-                   INNER JOIN item_assignments a
+                   LEFT JOIN item_assignments a
                      ON a.item_id = pe.event_id AND a.item_kind = 'event' AND a.user_id = pe.user_id
                    LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
                    WHERE pe.user_id = ?
                      AND pe.start_time >= ?
                      AND pe.start_time <= ?
                    ORDER BY pe.start_time ASC
-                   LIMIT 15""",
+                   LIMIT 20""",
                 (user_id, now_iso, horizon)
             )
             for row in cur.fetchall():
+                is_assigned = bool(row['parent_id'])
                 items.append({
                     'sort_key': row['start_time'],
                     'when_label': _format_when(row['start_time'], row['all_day']),
                     'item_text': row['title'] or '',
                     'kid_name': _format_kid_tag(row['child_name']),
-                    'owner_name': row['display_name'] or 'You',
-                    'is_owner': (row['kind'] == 'owner'),
+                    'is_assigned': is_assigned,
+                    'owner_name': (row['display_name'] or '') if is_assigned else '',
+                    'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
+                    'picker_url': signed_picker_url(base_url, user_id, 'event', row['event_id']),
                     'item_kind': 'event',
                     'item_id': row['event_id'],
                 })
 
-            # Open action items with assignments (not done, deadline within window or no deadline)
+            # Open action items — LEFT JOIN, not done, deadline within window or no deadline.
             cur.execute(
                 """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
                           a.parent_id, p.display_name, p.kind
                    FROM action_items ai
-                   INNER JOIN item_assignments a
+                   LEFT JOIN item_assignments a
                      ON a.item_id = ai.item_id AND a.item_kind = 'action' AND a.user_id = ai.user_id
                    LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
                    WHERE ai.user_id = ?
                      AND (ai.done IS NULL OR ai.done = 0)
                      AND (ai.deadline IS NULL OR ai.deadline <= ?)
                    ORDER BY COALESCE(ai.deadline, '9999') ASC
-                   LIMIT 15""",
+                   LIMIT 20""",
                 (user_id, horizon)
             )
             for row in cur.fetchall():
+                is_assigned = bool(row['parent_id'])
                 items.append({
                     'sort_key': row['deadline'] or '9999',
                     'when_label': _format_when(row['deadline'], False) if row['deadline'] else 'Open',
                     'item_text': row['task'] or '',
                     'kid_name': _format_kid_tag(row['child_name']),
-                    'owner_name': row['display_name'] or 'You',
-                    'is_owner': (row['kind'] == 'owner'),
+                    'is_assigned': is_assigned,
+                    'owner_name': (row['display_name'] or '') if is_assigned else '',
+                    'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
+                    'picker_url': signed_picker_url(base_url, user_id, 'action', row['item_id']),
                     'item_kind': 'action',
                     'item_id': row['item_id'],
                 })
     except Exception as e:
-        print(f"[OnDeck] Failed to build items: {e}")
+        print(f"[ComingUp] Failed to build items: {e}")
         return []
 
-    # Sort merged list by sort_key, cap at 8 rows
+    # Sort merged list by sort_key, cap at 12 rows (was 8 — now showing
+    # unassigned items too, list will naturally be longer).
     items.sort(key=lambda i: i.get('sort_key') or '')
-    return items[:8]
+    return items[:12]
 
 
 def _format_when(iso_string, all_day):
@@ -1436,12 +1451,16 @@ def _format_when(iso_string, all_day):
 
 
 def _format_kid_tag(child_name):
-    """Convert raw child_name into a short display tag, or '' if not a real kid."""
+    """Convert raw child_name into a short display tag for the dashboard
+    pill. Family/Both/Unknown/empty all collapse to 'Family' so those
+    items still get a tag and a dashboard home — the per-kid timelines
+    explicitly exclude Family-tagged items, so the dashboard is the only
+    surface where they show up."""
     if not child_name:
-        return ''
+        return 'Family'
     cleaned = child_name.strip()
     if cleaned.lower() in ('family', 'both', 'unknown', ''):
-        return ''
+        return 'Family'
     # Use first name only
     return cleaned.split()[0]
 
