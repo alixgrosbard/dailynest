@@ -134,6 +134,32 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def signed_picker_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
+    """Build a tamper-proof URL to the On Deck picker page for an item.
+
+    URL: {base_url}/on-deck/{item_kind}/{item_id}?u={user_id}&t={hmac}
+
+    Token binds (user_id, kind, item_id) so a leaked link only opens
+    the picker for THIS one item for THIS user. The picker page itself
+    server-renders signed assign URLs for each parent option."""
+    if not user_id or not item_id or item_kind not in ('action', 'event'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"picker:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/on-deck/{item_kind}/{item_id}?u={user_id}&t={sig}"
+
+
+def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
+    """Counterpart for /on-deck/<kind>/<id>."""
+    if not all([user_id, item_id, token]) or item_kind not in ('action', 'event'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"picker:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def signed_assign_url(base_url: str, user_id: str, item_kind: str, item_id: str,
                        parent_id: str) -> str:
     """Build a tamper-proof one-tap URL to assign an item to a parent.
@@ -1600,90 +1626,51 @@ class DigestSender:
 
     def _v2_render_assignment_block(self, item_kind: str, item_id: str,
                                      existing_assignment: Optional[Dict]) -> str:
-        """Render the assignment affordance for a row.
+        """Render the assignment affordance for a row — a single inline
+        link, alongside the existing affordances (Mark done / Source email).
 
-        - If existing_assignment: show "(A) Alex" inline + small "change" link
-          that links to a change page (Phase 1.5; for now points to the picker
-          render again).
-        - Else: render compact pills, one per parent, each a signed-URL link
-          to /assign/<kind>/<id>/<parent_id>. Plus an "unassign" pill if it
-          was previously assigned (omitted at this state since assignment is None).
+        - If existing_assignment: avatar + name link → picker page (where
+          the user can change or unassign)
+        - Else: a small "Who's got it? →" link → picker page
+
+        The actual picker UI (parents grid, "+ Add someone", nudges) lives
+        on the web at /on-deck/<kind>/<id>, not inline in the email. This
+        keeps the digest body clean and gives the picker room to do it right.
         """
         if not self.user_id or not self.db or item_kind not in ('action', 'event'):
             return ''
         # Soft-rollout gate: only render for allowlisted users
         if not self._v2_on_deck_enabled():
             return ''
-        parents = self._v2_load_parents()
-        if not parents:
+
+        picker_url = signed_picker_url(self.base_url, self.user_id, item_kind, item_id)
+        if not picker_url:
             return ''
 
-        # If assigned, render compact "(A) Alex · change" line
+        # ASSIGNED — small avatar + name, tap to land on picker (which
+        # supports change + unassign on the web).
         if existing_assignment:
             assigned_parent = {
                 'parent_id': existing_assignment.get('parent_id'),
                 'display_name': existing_assignment.get('display_name'),
                 'kind': existing_assignment.get('kind'),
             }
-            avatar = self._v2_avatar(assigned_parent, size=18)
+            avatar = self._v2_avatar(assigned_parent, size=14)
             name = _esc(assigned_parent.get('display_name') or '')
-            unassign_url = signed_unassign_url(self.base_url, self.user_id, item_kind, item_id)
-            change_link = (
-                f'<a href="{unassign_url}" style="font-family:Nunito,sans-serif;'
-                f'font-size:11px;font-weight:700;color:#8a8a94;text-decoration:none;'
-                f'margin-left:10px;letter-spacing:0.2px;">change</a>'
-            ) if unassign_url else ''
             return (
-                f'<div style="display:inline-flex;align-items:center;gap:6px;'
-                f'margin-right:14px;vertical-align:middle;">{avatar}'
-                f'<span style="font-family:Nunito,sans-serif;font-size:12px;font-weight:700;'
-                f'color:#1a1a1f;letter-spacing:0.2px;">{name}</span>{change_link}</div>'
+                f'<a href="{picker_url}" '
+                f'style="display:inline-flex;align-items:center;gap:5px;'
+                f'text-decoration:none;font-family:Nunito,sans-serif;'
+                f'font-size:11px;font-weight:700;color:#1a1a1f;letter-spacing:0.2px;'
+                f'margin-right:14px;">{avatar}<span>{name}</span></a>'
             )
 
-        # Unassigned — render "Who's on deck?" + compact pills
-        prompt = (
-            f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-            f'font-size:12px;color:#8a8a94;margin-right:8px;">Who\'s on deck?</span>'
-        )
-        pill_strs = []
-        for p in parents[:4]:  # cap at 4 pills inline; "+ Add someone" comes Phase 1.5
-            url = signed_assign_url(
-                self.base_url, self.user_id, item_kind, item_id, p['parent_id']
-            )
-            if not url:
-                continue
-            avatar = self._v2_avatar(p, size=14)
-            pill_strs.append(
-                f'<a href="{url}" style="display:inline-flex;align-items:center;gap:4px;'
-                f'padding:3px 9px;margin-right:5px;border:1px solid #4A7AE5;border-radius:100px;'
-                f'background:white;color:#4A7AE5;font-family:Nunito,sans-serif;font-size:10px;'
-                f'font-weight:700;text-decoration:none;letter-spacing:0.2px;'
-                f'vertical-align:middle;">{avatar}<span>{_esc(p.get("display_name") or "")}</span></a>'
-            )
-
-        # In-picker partner nudge: when the user has no co-parent recipient,
-        # quietly suggest adding one at the bottom of the picker. Soft, brand-
-        # voice. Skips if they already have a co-parent.
-        nudge_html = ''
-        if not self._v2_has_recipient_co_parent():
-            nudge_html = (
-                f'<div style="margin-top:8px;padding-top:8px;border-top:1px solid #E4DCD0;">'
-                f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-                f'font-size:11px;color:#8a8a94;margin-right:6px;">'
-                f'Sharing the load with someone?</span>'
-                f'<a href="{self.base_url}/settings/recipients" '
-                f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
-                f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
-                f'&rarr; Add a partner</a>'
-                f'</div>'
-            )
-
+        # UNASSIGNED — single brand-voice prompt link
         return (
-            f'<div style="margin-top:4px;line-height:1.6;">'
-            f'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">'
-            f'{prompt}{"".join(pill_strs)}</div>'
-            f'{nudge_html}'
-            f'</div>'
+            f'<a href="{picker_url}" '
+            f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+            f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;margin-right:14px;">'
+            f"Who's got it? &rarr;</a>"
         )
 
     def _v2_render_top_strip(self, actions: List[Dict], today_events: List[Dict]) -> str:
@@ -1843,17 +1830,18 @@ class DigestSender:
             affordances.append(self._v2_coral_link(done_url, 'Mark done'))
         if source_url:
             affordances.append(self._v2_blue_link(source_url, 'Source email'))
-        affordances_html = ''.join(affordances)
 
-        # On Deck: assignment block (above affordances when present)
-        assignment_html = ''
+        # On Deck: small inline link sits alongside the other affordances.
         if action_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'action', action_id) if self.db and self.user_id else None
-                assignment_html = self._v2_render_assignment_block('action', action_id, existing)
+                assign_link = self._v2_render_assignment_block('action', action_id, existing)
+                if assign_link:
+                    affordances.append(assign_link)
             except Exception as e:
                 print(f"[v2 OnDeck] action row assignment render failed: {e}")
-                assignment_html = ''
+
+        affordances_html = ''.join(affordances)
 
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
@@ -1863,7 +1851,6 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
             f'{self._v2_kid_pill(kid)} &nbsp;{_esc(task)}</div>'
-            f'{assignment_html}'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
@@ -1907,22 +1894,21 @@ class DigestSender:
             affordances.append(self._v2_blue_link(cal_url, '+ Add to calendar'))
         if source_url:
             affordances.append(self._v2_blue_link(source_url, 'Source email'))
-        affordances_html = ''.join(affordances)
 
-        # On Deck: assignment block for events with a stable id (i.e.
-        # events from pending_events / Coming Up). Today's freshly-extracted
-        # events without an id render without the picker — they still get
-        # all other affordances, just no assignment. Phase 1.5 plumbs ids
-        # for today's events too.
-        assignment_html = ''
+        # On Deck: small inline link sits alongside the other affordances.
+        # Only renders when event has a stable id (Coming Up events from
+        # pending_events). Phase 1.5 plumbs ids for today's events too.
         event_id = event_dict.get('id') or event_dict.get('_event_id') or ''
         if event_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
-                assignment_html = self._v2_render_assignment_block('event', event_id, existing)
+                assign_link = self._v2_render_assignment_block('event', event_id, existing)
+                if assign_link:
+                    affordances.append(assign_link)
             except Exception as e:
                 print(f"[v2 OnDeck] event row assignment render failed: {e}")
-                assignment_html = ''
+
+        affordances_html = ''.join(affordances)
 
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
@@ -1932,7 +1918,6 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
             f'{self._v2_kid_pill(kid)} &nbsp;{_esc(title)}{time_html}</div>'
-            f'{assignment_html}'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 

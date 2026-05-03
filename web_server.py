@@ -2769,6 +2769,258 @@ def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
     return None, None
 
 
+PICKER_PAGE_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>On Deck — DailyNest</title>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; padding: 0; background: #FDF8F3;
+               font-family: Nunito, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+               color: #1a1a1f; }
+        .stage { max-width: 480px; margin: 0 auto; padding: 36px 22px 60px; }
+        .brand { margin-bottom: 32px; }
+        .brand .wordmark {
+            font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+            font-size: 22px; font-weight: 800; letter-spacing: -0.6px;
+        }
+        .brand .blue { color: #4A7AE5; }
+        .brand .coral { color: #E8726A; }
+        .eyebrow {
+            font-family: Nunito, sans-serif;
+            font-size: 11px; font-weight: 800; color: #E8726A;
+            letter-spacing: 2.4px; text-transform: uppercase;
+            margin: 0 0 10px 0;
+        }
+        h1 {
+            font-family: 'Fraunces', Georgia, serif;
+            font-weight: 400; font-size: 30px; line-height: 1.15;
+            color: #1a1a1f; margin: 0 0 8px 0; letter-spacing: -0.6px;
+        }
+        h1 em { font-style: italic; color: #4A7AE5; font-weight: 400; }
+        .item-context {
+            background: #FFFFFF;
+            border: 1px solid #E4DCD0;
+            border-left: 3px solid #E8726A;
+            border-radius: 0 8px 8px 0;
+            padding: 14px 18px;
+            margin: 24px 0;
+        }
+        .item-context .kid {
+            font-family: Nunito, sans-serif;
+            font-size: 9px; font-weight: 800; color: #E8726A;
+            letter-spacing: 1.6px; text-transform: uppercase;
+            margin-bottom: 4px;
+        }
+        .item-context .title {
+            font-family: 'Fraunces', Georgia, serif;
+            font-size: 17px; line-height: 1.35; color: #1a1a1f;
+        }
+        .picker-list {
+            margin: 28px 0 18px 0;
+            display: flex; flex-direction: column; gap: 10px;
+        }
+        .parent-card {
+            display: flex; align-items: center; gap: 14px;
+            padding: 16px 18px;
+            background: white;
+            border: 1px solid #E4DCD0;
+            border-radius: 12px;
+            text-decoration: none;
+            color: inherit;
+            transition: border-color 120ms;
+        }
+        .parent-card:hover { border-color: #4A7AE5; }
+        .parent-card.current {
+            border: 2px solid #4A7AE5;
+            background: #F5F8FF;
+        }
+        .avatar {
+            width: 40px; height: 40px; border-radius: 100px;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-family: Nunito, sans-serif;
+            font-weight: 800; font-size: 17px; letter-spacing: -0.4px;
+            flex-shrink: 0;
+        }
+        .avatar.alex { background: #4A7AE5; }
+        .avatar.jordan { background: #E8726A; }
+        .avatar.sand { background: #E8E4DC; color: #5A4A3A; }
+        .pname {
+            font-family: Nunito, sans-serif;
+            font-size: 16px; font-weight: 700; color: #1a1a1f;
+            margin: 0 0 2px 0;
+        }
+        .prole {
+            font-family: 'Fraunces', Georgia, serif;
+            font-style: italic; font-size: 13px; color: #8a8a94;
+        }
+        .check {
+            margin-left: auto; color: #4A7AE5; font-size: 22px;
+        }
+        .unassign {
+            display: block;
+            text-align: center;
+            margin-top: 6px;
+            padding: 14px;
+            font-family: Nunito, sans-serif;
+            font-size: 13px; font-weight: 700; color: #8a8a94;
+            text-decoration: none;
+            border-top: 1px solid #E4DCD0;
+        }
+        .nudge {
+            background: #FDF8F3;
+            border: 1px solid #E4DCD0;
+            border-top: 3px solid #4A7AE5;
+            border-radius: 8px;
+            padding: 16px 18px;
+            margin-top: 24px;
+        }
+        .nudge p {
+            font-family: 'Fraunces', Georgia, serif;
+            font-size: 14px; line-height: 1.5; color: #4a4a52;
+            margin: 0 0 12px 0;
+        }
+        .nudge a {
+            display: inline-block;
+            background: #4A7AE5; color: white;
+            font-family: Nunito, sans-serif;
+            font-size: 13px; font-weight: 700;
+            padding: 9px 20px; border-radius: 100px;
+            text-decoration: none; letter-spacing: 0.2px;
+        }
+        .footer {
+            margin-top: 36px; padding-top: 18px;
+            border-top: 1px solid #E4DCD0;
+            text-align: center;
+            font-family: Nunito, sans-serif;
+            font-size: 11px; color: #8a8a94;
+            letter-spacing: 1.2px; text-transform: uppercase;
+            font-weight: 700;
+        }
+    </style>
+</head>
+<body>
+    <div class="stage">
+        <div class="brand">
+            <span class="wordmark"><span class="blue">Daily</span><span class="coral">Nest</span></span>
+        </div>
+        <div class="eyebrow">On Deck</div>
+        <h1>Who's got it?</h1>
+        <div class="item-context">
+            {% if kid_name %}<div class="kid">{{ kid_name }}</div>{% endif %}
+            <div class="title">{{ item_title }}</div>
+        </div>
+        <div class="picker-list">
+            {% for option in options %}
+            <a class="parent-card{% if option.current %} current{% endif %}" href="{{ option.url }}">
+                <span class="avatar {{ option.avatar_class }}">{{ option.initial }}</span>
+                <div>
+                    <div class="pname">{{ option.name }}</div>
+                    <div class="prole">{{ option.role }}</div>
+                </div>
+                {% if option.current %}<span class="check">&#x2713;</span>{% endif %}
+            </a>
+            {% endfor %}
+            {% if currently_assigned %}
+            <a class="unassign" href="{{ unassign_url }}">— Unassign</a>
+            {% endif %}
+        </div>
+        {% if show_partner_nudge %}
+        <div class="nudge">
+            <p>Sharing the load with someone? Add a co-parent, caregiver, or grandparent to your briefing — they'll see the same plan you do.</p>
+            <a href="https://dailynest.io/settings/recipients">Add a partner</a>
+        </div>
+        {% endif %}
+        <div class="footer">DailyNest &middot; On Deck</div>
+    </div>
+</body>
+</html>
+"""
+
+
+@app.route('/on-deck/<item_kind>/<item_id>')
+def on_deck_picker(item_kind, item_id):
+    """Web picker page — the single canonical surface for choosing who's
+    on deck. Reached from the inline 'Who's got it? →' link in the email
+    digest. Each parent rendered as a tappable card with a signed assign URL.
+    """
+    if item_kind not in ('action', 'event'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import (
+        verify_picker_token, signed_assign_url, signed_unassign_url
+    )
+    if not verify_picker_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    item, item_label = _resolve_item_for_assign(db, user_id, item_kind, item_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    parents = db.get_digest_parents(user_id)
+    current = db.get_item_assignment(user_id, item_kind, item_id)
+    current_pid = current.get('parent_id') if current else None
+
+    # Build option cards for each parent
+    options = []
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    non_owner_recipients = [p for p in parents if p.get('kind') == 'recipient']
+    first_recipient_pid = non_owner_recipients[0]['parent_id'] if non_owner_recipients else None
+    for p in parents:
+        kind = p.get('kind') or 'recipient'
+        avatar_class = 'sand'
+        if kind == 'owner':
+            avatar_class = 'alex'  # blue
+            role = 'You'
+        elif p['parent_id'] == first_recipient_pid:
+            avatar_class = 'jordan'  # coral
+            role = 'Co-parent' if 'parent' in (p.get('display_name', '') or '').lower() or first_recipient_pid else 'Recipient'
+            role = 'Co-parent or partner'
+        else:
+            role = 'Caregiver, grandparent, or other'
+        if kind == 'label':
+            role = 'Custom label'
+        url = signed_assign_url(base_url, user_id, item_kind, item_id, p['parent_id'])
+        name = p.get('display_name') or '?'
+        options.append({
+            'url': url,
+            'name': name,
+            'role': role,
+            'initial': (name[:1] or '?').upper(),
+            'avatar_class': avatar_class,
+            'current': p['parent_id'] == current_pid,
+        })
+
+    unassign_url = signed_unassign_url(base_url, user_id, item_kind, item_id)
+    show_partner_nudge = not non_owner_recipients
+
+    # Resolve kid name for context
+    kid_name = ''
+    try:
+        kid_name = (item.get('child_name') or '').strip().upper()
+    except Exception:
+        pass
+
+    return render_template_string(
+        PICKER_PAGE_TEMPLATE,
+        item_title=item_label,
+        kid_name=kid_name,
+        options=options,
+        currently_assigned=bool(current),
+        unassign_url=unassign_url,
+        show_partner_nudge=show_partner_nudge,
+    )
+
+
 @app.route('/assign/<item_kind>/<item_id>/<parent_id>')
 def assign_item(item_kind, item_id, parent_id):
     """One-tap assignment from the digest email. Token-verified, idempotent.
