@@ -272,6 +272,27 @@ class ClaudeParser:
                 na_by_url[key] = na
         all_results['notable_announcements'] = list(na_by_url.values())
 
+        # ============ NEWSLETTER MODE — exhaustive second-pass ============
+        # Long school newsletters with 5+ dated bullets sometimes have
+        # the regular parse pass sample a subset (rule-7a failure mode).
+        # For each newsletter-y email, run a focused Claude call that
+        # extracts EVERY dated bullet, then merge into events. Existing
+        # validator + dedup pipeline below catches duplicates with rows
+        # the main pass already produced.
+        try:
+            newsletter_events = []
+            for email in emails:
+                if self._looks_like_newsletter(email):
+                    extra = self._extract_newsletter_dates(email)
+                    if extra:
+                        print(f"    [newsletter pass] +{len(extra)} dated items "
+                              f"from {email.get('subject', '')[:40]!r}")
+                        newsletter_events.extend(extra)
+            if newsletter_events:
+                all_results['events'].extend(newsletter_events)
+        except Exception as e:
+            print(f"[parser] newsletter pass skipped: {e}")
+
         # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
         # See _enforce_user_name_guard's docstring for the full order
         # rationale. Each step is fail-soft.
@@ -373,6 +394,110 @@ class ClaudeParser:
         all_results['summary'] = self._generate_conversational_summary(all_results, emails)
 
         return all_results
+
+    @staticmethod
+    def _looks_like_newsletter(email: Dict) -> bool:
+        """Heuristic: does this email look like a long multi-section
+        school newsletter where the regular parse pass might sample
+        instead of being exhaustive?
+
+        Triggers when the body has 5+ explicit Month-Day date phrases
+        AND a body length over 2000 chars (so we don't burn a second
+        Claude call on short emails). Catches the Brownstone Weekly /
+        Class Newsletter / Friday Notes pattern that loses items at
+        the bottom of the bullet list.
+        """
+        import re
+        body = (email.get('body') or email.get('snippet') or '')
+        if len(body) < 2000:
+            return False
+        # Count Month-Day phrases (e.g. "May 8", "Friday, May 22nd",
+        # "Jun 3"). Tolerant of th/st/nd/rd suffixes and surrounding
+        # commas/parens.
+        date_pat = re.compile(
+            r'\b(?:Mon|Tue|Tues|Wed|Thu|Thurs|Fri|Sat|Sun|Monday|Tuesday|Wednesday|'
+            r'Thursday|Friday|Saturday|Sunday)?[\s,]*'
+            r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*'
+            r'\.?\s+\d{1,2}(?:st|nd|rd|th)?',
+            re.IGNORECASE,
+        )
+        hits = len(date_pat.findall(body))
+        return hits >= 5
+
+    def _extract_newsletter_dates(self, email: Dict) -> List[Dict]:
+        """Single-purpose Claude call that extracts EVERY dated bullet
+        from a long newsletter. Stripped-down prompt — no filtering, no
+        summarizing, just exhaustive date extraction. Output is then
+        merged into the main parse and runs through the standard
+        validator + dedup pipeline.
+        """
+        body = email.get('body') or email.get('snippet') or ''
+        if not body:
+            return []
+        body = self._compact_body(body)
+        if len(body) > self.max_body_length:
+            body = body[:self.max_body_length]
+
+        email_date = self._email_date_to_iso(email.get('date', ''))
+        prompt = f"""You are extracting EVERY dated bullet from a school newsletter.
+
+EMAIL SEND DATE: {email_date or 'unknown'}
+TODAY'S DATE: {datetime.now().strftime('%Y-%m-%d')}
+
+NEWSLETTER BODY:
+{body}
+
+YOUR JOB: list EVERY single dated event/reminder/deadline mentioned in the body. Be exhaustive. Do NOT sample. Do NOT skip items because they seem similar to others. Do NOT skip items because they seem low-priority. Include every Month-Day-Year + title bullet you can find.
+
+For each dated item, return JSON:
+{{
+  "title": "<exact title from the bullet, trimmed>",
+  "date": "YYYY-MM-DD" (or "YYYY-MM-DD HH:MM" if a time is given),
+  "all_day": true|false (true if no time given)
+}}
+
+RULES:
+- ONLY return items with explicit Month-Day. If no date is given, skip.
+- Use the email send date as the anchor for relative phrases ("this Friday").
+- A weekday name + month + day means the date that weekday lands on; verify weekday matches.
+- Dates that have already passed (relative to TODAY) are still included — the validator filters them.
+- If you see "Friday, May 29th, 11:30 AM, End of Year Party", title='End of Year Party', date='2026-05-29 11:30', all_day=false.
+- If you see "Wed June 3 - Last Day of School", title='Last Day of School', date='2026-06-03', all_day=true.
+
+Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
+
+        try:
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=4000,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = response.content[0].text.strip()
+            if text.startswith('```'):
+                lines = text.split('\n')
+                end_idx = -1
+                for i, line in enumerate(lines[1:], 1):
+                    if line.strip() == '```':
+                        end_idx = i
+                        break
+                if end_idx > 0:
+                    text = '\n'.join(lines[1:end_idx])
+                else:
+                    text = '\n'.join(lines[1:])
+            data = json.loads(text)
+            events = data.get('events') or []
+            # Stamp source metadata on each result so the routing /
+            # dedup validators have what they need.
+            for ev in events:
+                ev.setdefault('child', 'Family')
+                ev['gmail_id'] = email.get('id', '')
+                ev['source_subject'] = email.get('subject', '')
+                ev['source_subject_full'] = email.get('subject', '')
+                ev['source_sender'] = email.get('sender', '')
+            return events
+        except Exception as e:
+            print(f"  [newsletter pass] error: {e}")
+            return []
 
     def _parse_batch(self, emails: List[Dict]) -> Dict[str, Any]:
         """Parse a single batch of emails."""
@@ -1541,24 +1666,49 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                 if not is_one_off(existing_norm):
                     continue
                 wb = words(existing_norm)
+
+                # Same-date short-circuit: two one-off events with the
+                # same date AND same kid (when both have one) ARE the
+                # same event, regardless of word overlap. Catches the
+                # parent-teacher-conference variant pair where one says
+                # "Parent/guardian-teacher conferences (no classes)"
+                # and the other says "Parent-Teacher Conference with
+                # Sarah Shugar and Phoebe Paul" — only 2-3 words in
+                # common but unambiguously the same event.
+                date_match = (
+                    (event.get('date') or '')[:10]
+                    and (event.get('date') or '')[:10] == (existing.get('date') or '')[:10]
+                )
+                kid_a = (event.get('child') or '').strip().lower()
+                kid_b = (existing.get('child') or '').strip().lower()
+                kid_match = (
+                    not kid_a or not kid_b or kid_a == kid_b or
+                    'family' in (kid_a, kid_b)
+                )
+
+                if date_match and kid_match:
+                    # Pick the row with more descriptive content
+                    new_detail = len(event.get('description') or '') * 10 + len(event.get('title') or '')
+                    old_detail = len(existing.get('description') or '') * 10 + len(existing.get('title') or '')
+                    if new_detail > old_detail:
+                        unique[i] = event
+                    replaced = True
+                    break
+
+                # Fallback: word-overlap matcher for cases where dates
+                # diverge (e.g. real explicit date + "this Sunday"
+                # hallucination). Strict ≥75% overlap stays.
                 if not wa or not wb:
                     continue
                 shorter = min(len(wa), len(wb))
-                # Require strong overlap — these are short titles like
-                # "Maggie 7th Birthday Party" so demand most words match.
                 if len(wa & wb) >= max(2, shorter * 0.75):
-                    # Two one-off events with very similar titles — collapse.
-                    # Keep the date that's further from today (likely the
-                    # explicit Month-Day version, not "this Sunday").
                     new_days = days_from_today(event.get('date', ''))
                     old_days = days_from_today(existing.get('date', ''))
                     if new_days > old_days:
-                        # Prefer new event's date but keep more descriptive title
                         winner = dict(event)
                         if len(existing.get('title', '')) > len(event.get('title', '')):
                             winner['title'] = existing.get('title')
                         unique[i] = winner
-                    # else keep existing
                     replaced = True
                     break
 

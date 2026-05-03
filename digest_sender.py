@@ -167,6 +167,7 @@ def render_sunday_lookahead_email(
     outstanding_actions: list,
     has_recipients: bool,
     base_url: str = 'https://dailynest.io',
+    flagged_items: list = None,
 ) -> dict:
     """Render the Sunday Lookahead email body.
 
@@ -316,6 +317,48 @@ def render_sunday_lookahead_email(
         f'Could be a real one for the books.</p>'
     )
 
+    # Flagged-for-review block (Sunday version)
+    flagged_html = ''
+    if flagged_items:
+        REASON_TEXT = {
+            'weekday_sanity': "Day of week didn't match the email — we adjusted the date.",
+            'activity_ambiguous': "Could be more than one kid — left as Family.",
+            'user_name_guard': "Was attributed to the parent — left as Family.",
+        }
+        flag_rows = []
+        for it in flagged_items:
+            title = (it.get('title') or it.get('task') or '').strip()
+            if not title:
+                continue
+            kid = (it.get('kid') or it.get('child') or it.get('child_name') or 'Family').strip()
+            time_lbl = it.get('time_label') or ''
+            reason = REASON_TEXT.get(it.get('_routing_source') or '', "We adjusted this.")
+            flag_rows.append(
+                f'<tr><td style="padding:10px 0;border-bottom:1px solid {LINE};">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;line-height:1.4;color:{INK};">'
+                + (f'<span style="font-family:Nunito,sans-serif;font-size:12px;font-weight:700;'
+                   f'color:{TEXT_MUTE};margin-right:8px;">{_esc(time_lbl)}</span>' if time_lbl else '')
+                + f'<span style="background:#F4EFE7;color:#5A4A3A;font-family:Nunito,sans-serif;'
+                f'font-size:10px;font-weight:700;padding:2px 7px;border-radius:4px;margin-right:8px;'
+                f'vertical-align:1px;">{_esc(kid)}</span>{_esc(title)}</div>'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;font-size:13px;'
+                f'color:{TEXT_DIM};margin-top:4px;">{_esc(reason)}</div></td></tr>'
+            )
+        if flag_rows:
+            flagged_html = (
+                f'<div style="margin:32px 0 8px 0;background:{PAPER};border:1px solid {LINE};'
+                f'border-left:3px solid #C58B2A;border-radius:0 12px 12px 0;padding:16px 20px;">'
+                f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+                f'color:#C58B2A;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
+                f'Flagged for you to confirm</div>'
+                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+                f'color:{TEXT_DIM};margin:0 0 8px 0;">A few items where we made a judgment call. '
+                f'Tap any source link if it looks wrong.</p>'
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{"".join(flag_rows)}</table>'
+                f'</div>'
+            )
+
     # Outstanding actions block
     actions_html = ''
     if outstanding_actions:
@@ -413,6 +456,7 @@ def render_sunday_lookahead_email(
         {week_html}
         {actions_html}
         {nudge_html}
+        {flagged_html}
 
         <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 18px;">&nbsp;</div>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
@@ -2315,6 +2359,101 @@ class DigestSender:
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
+    def _v2_partition_low_confidence(self, *lists):
+        """Pull items with low_confidence == True out of each list and
+        return (cleaned_lists..., flagged_items). Items move from their
+        original section into the 'Flagged for you to confirm' bucket
+        rendered at the bottom of the digest.
+
+        Validators set low_confidence when they had to override (e.g.
+        weekday-sanity moved a date, activity-routing was ambiguous,
+        user-name guard fired). Surfacing those rows separately gives
+        the parent a clear "we second-guessed this — please verify"
+        affordance instead of dropping them silently or showing them as
+        if they were confident.
+        """
+        flagged = []
+        cleaned = []
+        for lst in lists:
+            keep = []
+            for it in (lst or []):
+                if it.get('low_confidence'):
+                    flagged.append(it)
+                else:
+                    keep.append(it)
+            cleaned.append(keep)
+        return (*cleaned, flagged)
+
+    def _v2_render_flagged_block(self, flagged_items: list) -> str:
+        """Render the 'Flagged for you to confirm' bucket. Empty string
+        when nothing's flagged. Each row shows the title, what was
+        adjusted, and a Source email link so the parent can verify
+        against the source in one tap."""
+        if not flagged_items:
+            return ''
+
+        REASON_TEXT = {
+            'weekday_sanity': 'Day of week didn\'t match the email — we adjusted the date.',
+            'activity_ambiguous': 'Could be more than one kid — we left it as Family.',
+            'user_name_guard': 'Was attributed to you (the parent) — we left it as Family.',
+            'school_promotion': 'Routed by school name.',
+            'title_name': 'Routed by name in the title.',
+            'activity': 'Routed by activity match.',
+        }
+
+        rows = []
+        for it in flagged_items:
+            title = (it.get('title') or it.get('task') or it.get('item')
+                     or it.get('change') or '').strip()
+            if not title:
+                continue
+            kid = (it.get('child') or it.get('child_name') or 'Family').strip() or 'Family'
+            date_raw = (it.get('date') or it.get('start_time') or it.get('deadline') or '')
+            date_lbl = ''
+            if date_raw:
+                try:
+                    date_lbl = self._v2_format_date(date_raw)
+                except Exception:
+                    date_lbl = date_raw[:10]
+            reason_key = it.get('_routing_source') or ''
+            reason = REASON_TEXT.get(reason_key, 'We adjusted this.')
+            gmail_id = it.get('gmail_id') or it.get('source_email_id') or ''
+            source_url = self._v2_source_url(gmail_id) if gmail_id else ''
+            source_link = (
+                f' &middot; <a href="{source_url}" '
+                f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
+                f'Source email</a>'
+            ) if source_url else ''
+            rows.append(
+                f'<tr><td style="padding:10px 0;border-bottom:1px solid #E4DCD0;">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
+                f'line-height:1.4;color:#1A1A1F;">{self._v2_kid_pill(kid)} '
+                f'&nbsp;{_esc(title)}'
+                + (f'<span style="color:#8A8A94;font-size:13px;font-family:Nunito,sans-serif;'
+                   f'font-weight:600;margin-left:8px;">{_esc(date_lbl)}</span>'
+                   if date_lbl else '')
+                + f'</div>'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+                f'font-size:13px;color:#4A4A52;margin-top:4px;">{_esc(reason)}{source_link}</div>'
+                f'</td></tr>'
+            )
+
+        if not rows:
+            return ''
+        return (
+            f'<div style="margin:32px 0 8px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
+            f'border-left:3px solid #C58B2A;border-radius:0 12px 12px 0;padding:16px 20px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#C58B2A;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
+            f'Flagged for you to confirm</div>'
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+            f'color:#4A4A52;margin:0 0 8px 0;">A few items where we made a judgment call. '
+            f'Tap the source link if any look wrong.</p>'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{"".join(rows)}</table>'
+            f'</div>'
+        )
+
     def _v2_render_time_dedup_one_off(self, items: list,
                                         date_field: str = 'date') -> list:
         """Render-time companion to claude_parser._dedupe_one_off_events_across_emails.
@@ -4113,6 +4252,31 @@ class DigestSender:
         # Section: looking ahead (events beyond this week)
         coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
 
+        # Pull low-confidence items out of the regular sections so they
+        # render in their own "Flagged for you to confirm" bucket at
+        # the bottom. Validators (weekday_sanity, activity_ambiguous,
+        # user_name_guard) set low_confidence on items they had to
+        # override; surfacing them separately is the trust signal.
+        try:
+            today_actions, today_events, rest_actions, rest_this_week, \
+                coming_up_capped, flagged_items = self._v2_partition_low_confidence(
+                    today_actions, today_events, rest_actions, rest_this_week, coming_up_capped
+                )
+            # Recompute downstream HTML strings to reflect the partition
+            today_combined = today_actions + today_events
+            today_rows_html = ''.join(
+                self._v2_render_action_row(a) for a in today_actions
+            ) + ''.join(
+                self._v2_render_event_row(e) for e in today_events
+            )
+            rest_actions_html = ''.join(self._v2_render_action_row(a) for a in rest_actions)
+            rest_events_html = ''.join(self._v2_render_event_row(e) for e in rest_this_week)
+            rest_html = rest_actions_html + rest_events_html
+            coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+        except Exception as e:
+            print(f"[v2 flagged partition] failed: {e}")
+            flagged_items = []
+
         sections = []
 
         # On Deck "Share the load" callout for users with NO recipients.
@@ -4158,6 +4322,17 @@ class DigestSender:
                 f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
             )
             sections.append(_overflow_link(coming_up_overflow))
+
+        # Flagged-for-review bucket — items where validators second-
+        # guessed the parser. Renders at the very bottom of the body so
+        # it doesn't compete with the actual day's items, but is
+        # always visible. PM ask: "Don't drop silently."
+        try:
+            flagged_html = self._v2_render_flagged_block(flagged_items)
+            if flagged_html:
+                sections.append(flagged_html)
+        except Exception as e:
+            print(f"[v2 flagged render] failed: {e}")
 
         sections_html = ''.join(sections) or (
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
