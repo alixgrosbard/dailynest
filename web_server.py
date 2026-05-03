@@ -1387,19 +1387,27 @@ def _build_on_deck_items(db, user_id):
                     'when_label': _format_when(row['start_time'], row['all_day']),
                     'item_text': row['title'] or '',
                     'kid_name': _format_kid_tag(row['child_name']),
+                    'raw_child_name': row['child_name'] or '',
                     'is_assigned': is_assigned,
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
                     'picker_url': signed_picker_url(base_url, user_id, 'event', row['event_id']),
                     'cal_url': cal_url,
                     'source_url': source_url,
+                    'edit_start_local': _to_datetime_local(row['start_time']),
+                    'edit_end_local': _to_datetime_local(row['end_time']),
+                    'edit_all_day': bool(row['all_day']),
                     'item_kind': 'event',
                     'item_id': row['event_id'],
                 })
 
-            # Open action items — LEFT JOIN, not done, deadline within window or no deadline.
-            # Actions don't get a Google Calendar URL (they're tasks, not events) — just
-            # Source email + Who's got it / Owner. Matches the digest action row pattern.
+            # Open action items with future deadlines in the next 7 days.
+            # FIXED 2026-05-03: previous query was `deadline IS NULL OR deadline <= horizon`
+            # which let past-due items + items with no deadline leak into "Coming up this week."
+            # Now requires deadline >= now AND deadline <= horizon — strict future-but-soon.
+            # Items without deadlines are intentionally excluded; they don't fit "coming up."
+            # Add-to-calendar is generated for actions too (using deadline as the event time,
+            # all-day so the calendar entry lands on the right day regardless of timestamp).
             cur.execute(
                 """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
                           ai.source_email_id,
@@ -1410,25 +1418,42 @@ def _build_on_deck_items(db, user_id):
                    LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
                    WHERE ai.user_id = ?
                      AND (ai.done IS NULL OR ai.done = 0)
-                     AND (ai.deadline IS NULL OR ai.deadline <= ?)
-                   ORDER BY COALESCE(ai.deadline, '9999') ASC
+                     AND ai.deadline IS NOT NULL
+                     AND ai.deadline >= ?
+                     AND ai.deadline <= ?
+                   ORDER BY ai.deadline ASC
                    LIMIT 20""",
-                (user_id, horizon)
+                (user_id, now_iso, horizon)
             )
             for row in cur.fetchall():
                 is_assigned = bool(row['parent_id'])
                 source_url = signed_email_url(base_url, user_id, row['source_email_id']) if row['source_email_id'] else ''
+                cal_url = ''
+                try:
+                    raw_kid = (row['child_name'] or '').lower()
+                    cal_url = _gcal_url(
+                        title=row['task'] or '',
+                        start=row['deadline'] or '',
+                        end=None,
+                        description=None,
+                        all_day=True,
+                        child_name=row['child_name'] if raw_kid not in ('family', 'both', 'unknown', '') else None,
+                    )
+                except Exception as e:
+                    print(f"[ComingUp] gcal URL error for action {row['item_id']}: {e}")
                 items.append({
-                    'sort_key': row['deadline'] or '9999',
-                    'when_label': _format_when(row['deadline'], False) if row['deadline'] else 'Open',
+                    'sort_key': row['deadline'],
+                    'when_label': _format_when(row['deadline'], True),
                     'item_text': row['task'] or '',
                     'kid_name': _format_kid_tag(row['child_name']),
+                    'raw_child_name': row['child_name'] or '',
                     'is_assigned': is_assigned,
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
                     'picker_url': signed_picker_url(base_url, user_id, 'action', row['item_id']),
-                    'cal_url': '',
+                    'cal_url': cal_url,
                     'source_url': source_url,
+                    'edit_deadline_date': (row['deadline'] or '')[:10],
                     'item_kind': 'action',
                     'item_id': row['item_id'],
                 })
@@ -1442,12 +1467,15 @@ def _build_on_deck_items(db, user_id):
 
 
 def _format_when(iso_string, all_day):
-    """Format an ISO datetime as 'Today 8:30 AM', 'Tomorrow', 'Wed 3:30 PM', etc."""
+    """Format an ISO datetime for the 'Coming up this week' section.
+    Always returns the same shape — 'Today', 'Tomorrow', or 'Wed, May 6'
+    plus an optional time. Avoids the previous 'Tue' / 'May 1' inconsistency
+    where day-of-week was used for nearby dates and abs date for far dates.
+    """
     from datetime import datetime as _dt
     if not iso_string:
         return ''
     try:
-        # Handle both date-only and full datetimes
         if 'T' in iso_string or ' ' in iso_string:
             dt = _dt.fromisoformat(iso_string.replace('Z', '+00:00').split('+')[0])
         else:
@@ -1462,16 +1490,32 @@ def _format_when(iso_string, all_day):
         day_part = 'Today'
     elif delta_days == 1:
         day_part = 'Tomorrow'
-    elif 2 <= delta_days <= 6:
-        day_part = dt.strftime('%a')  # 'Mon', 'Tue', etc.
     else:
-        day_part = dt.strftime('%b %-d')
+        # Always 'Day, Mon D' — same shape for everything 2+ days out.
+        day_part = dt.strftime('%a, %b %-d')
 
     if all_day or (dt.hour == 0 and dt.minute == 0):
         return day_part
 
     time_part = dt.strftime('%-I:%M %p').lstrip('0')
-    return f"{day_part} {time_part}"
+    return f"{day_part} · {time_part}"
+
+
+def _to_datetime_local(iso_string):
+    """Convert an ISO datetime string into the format an HTML
+    <input type="datetime-local"> expects: 'YYYY-MM-DDTHH:MM' (no
+    seconds, no timezone). Returns '' for empty / unparseable input."""
+    if not iso_string:
+        return ''
+    try:
+        from datetime import datetime as _dt
+        if 'T' in iso_string or ' ' in iso_string:
+            dt = _dt.fromisoformat(iso_string.replace('Z', '+00:00').split('+')[0])
+        else:
+            dt = _dt.fromisoformat(iso_string)
+        return dt.strftime('%Y-%m-%dT%H:%M')
+    except Exception:
+        return ''
 
 
 def _format_kid_tag(child_name):
@@ -1487,6 +1531,94 @@ def _format_kid_tag(child_name):
         return 'Family'
     # Use first name only
     return cleaned.split()[0]
+
+
+@app.route('/coming-up/<item_kind>/<item_id>/delete', methods=['POST'])
+@onboarding_required
+def coming_up_delete(item_kind, item_id):
+    """Delete a pending event or open action item from the dashboard's
+    "Coming up this week" section. Ownership-checked: deletes only when
+    the row's user_id matches the session. Same row-level table the
+    item is rendered from. Returns to /dashboard with a flash."""
+    if item_kind not in ('event', 'action'):
+        return redirect(url_for('dashboard'))
+    db = Database()
+    user_id = session['user_id']
+    table = 'pending_events' if item_kind == 'event' else 'action_items'
+    pk_col = 'event_id' if item_kind == 'event' else 'item_id'
+
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            f"DELETE FROM {table} WHERE {pk_col} = ? AND user_id = ?",
+            (item_id, user_id)
+        )
+        deleted = cur.rowcount
+        # Cascade: remove any On Deck assignment row pointing to this item.
+        cur.execute(
+            "DELETE FROM item_assignments WHERE item_id = ? AND item_kind = ? AND user_id = ?",
+            (item_id, item_kind, user_id)
+        )
+        conn.commit()
+
+    if deleted:
+        flash('Item removed.', 'success')
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/coming-up/<item_kind>/<item_id>/edit', methods=['POST'])
+@onboarding_required
+def coming_up_edit(item_kind, item_id):
+    """Edit a pending event (title, start_time, end_time, child_name,
+    all_day) or an action item (task, deadline, child_name) from the
+    dashboard's "Coming up this week" section. Ownership-checked.
+    """
+    if item_kind not in ('event', 'action'):
+        return redirect(url_for('dashboard'))
+    db = Database()
+    user_id = session['user_id']
+
+    if item_kind == 'event':
+        title = (request.form.get('title') or '').strip()
+        start_time = (request.form.get('start_time') or '').strip()
+        end_time = (request.form.get('end_time') or '').strip() or None
+        child_name = (request.form.get('child_name') or '').strip() or None
+        all_day = 1 if request.form.get('all_day') else 0
+        if not title or not start_time:
+            flash('Title and start time are required.', 'error')
+            return redirect(url_for('dashboard'))
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE pending_events
+                   SET title = ?, start_time = ?, end_time = ?,
+                       child_name = ?, all_day = ?
+                   WHERE event_id = ? AND user_id = ?""",
+                (title, start_time, end_time, child_name, all_day, item_id, user_id)
+            )
+            conn.commit()
+            updated = cur.rowcount
+    else:
+        task = (request.form.get('task') or '').strip()
+        deadline = (request.form.get('deadline') or '').strip() or None
+        child_name = (request.form.get('child_name') or '').strip() or None
+        if not task:
+            flash('Task is required.', 'error')
+            return redirect(url_for('dashboard'))
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE action_items
+                   SET task = ?, deadline = ?, child_name = ?
+                   WHERE item_id = ? AND user_id = ?""",
+                (task, deadline, child_name, item_id, user_id)
+            )
+            conn.commit()
+            updated = cur.rowcount
+
+    if updated:
+        flash('Item updated.', 'success')
+    return redirect(url_for('dashboard'))
 
 
 def _maybe_auto_dismiss_explainer(user_id: str):

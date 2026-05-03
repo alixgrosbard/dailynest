@@ -360,6 +360,75 @@
         background: var(--blue, #4A7AE5);
     }
     .dash3-ondeck-aff.owner:hover { color: var(--blue, #4A7AE5); }
+    .dash3-ondeck-aff.muted { color: #6e6e78; }
+    .dash3-ondeck-aff.muted:hover { color: var(--blue, #4A7AE5); }
+    .dash3-ondeck-aff.danger { color: var(--coral, #E8726A); background: none; border: none; padding: 0; cursor: pointer; }
+    .dash3-ondeck-aff.danger:hover { color: var(--coral-deep, #D55A53); }
+
+    /* Inline edit drawer (mirrors kid timeline pattern — <details>/<summary>) */
+    .dash3-ondeck-edit-summary {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        color: #6e6e78;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
+    }
+    .dash3-ondeck-edit-summary::-webkit-details-marker { display: none; }
+    .dash3-ondeck-edit-summary:hover { color: var(--blue, #4A7AE5); }
+    .dash3-ondeck-edit-form {
+        margin-top: 12px;
+        padding: 14px 16px;
+        background: var(--cream-deep, #F8F0E6);
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 10px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+    }
+    .dash3-ondeck-edit-form label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+    .dash3-ondeck-edit-form .field-full { grid-column: 1 / -1; }
+    .dash3-ondeck-edit-form .field-label {
+        font-size: 10px;
+        font-weight: 800;
+        color: #6e6e78;
+        letter-spacing: 1.4px;
+        text-transform: uppercase;
+    }
+    .dash3-ondeck-edit-form input,
+    .dash3-ondeck-edit-form select {
+        padding: 8px 10px;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 6px;
+        font-size: 13px;
+        font-family: Nunito, sans-serif;
+        background: white;
+    }
+    .dash3-ondeck-edit-form input[type="text"] {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 14px;
+    }
+    .dash3-ondeck-edit-form .save-btn {
+        background: var(--blue, #4A7AE5);
+        color: white;
+        border: none;
+        padding: 8px 16px;
+        border-radius: 100px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        align-self: flex-start;
+    }
+    .dash3-ondeck-edit-form .save-btn:hover { background: var(--blue-deep, #3565C7); }
+
     .dash3-ondeck-section { margin-bottom: 36px; }
     @media (max-width: 600px) {
         .dash3-ondeck-row { grid-template-columns: 1fr; gap: 6px; padding: 14px 0; }
@@ -670,6 +739,64 @@
                     {% else %}
                     <a href="{{ item.picker_url }}" class="dash3-ondeck-aff blue">Who's got it? &rarr;</a>
                     {% endif %}
+                    <details style="display: inline-block;">
+                        <summary class="dash3-ondeck-edit-summary">Edit</summary>
+                        <form method="POST" action="{{ url_for('coming_up_edit', item_kind=item.item_kind, item_id=item.item_id) }}" class="dash3-ondeck-edit-form">
+                            {% if item.item_kind == 'event' %}
+                            <label class="field-full">
+                                <span class="field-label">Title</span>
+                                <input type="text" name="title" value="{{ item.item_text }}">
+                            </label>
+                            <label>
+                                <span class="field-label">Start</span>
+                                <input type="datetime-local" name="start_time" value="{{ item.edit_start_local }}">
+                            </label>
+                            <label>
+                                <span class="field-label">End (optional)</span>
+                                <input type="datetime-local" name="end_time" value="{{ item.edit_end_local }}">
+                            </label>
+                            <label>
+                                <span class="field-label">Kid</span>
+                                <select name="child_name">
+                                    {% for c in children %}
+                                    <option value="{{ c.name }}" {% if c.name == item.raw_child_name %}selected{% endif %}>{{ c.name }}</option>
+                                    {% endfor %}
+                                    <option value="Family" {% if item.raw_child_name in ('', 'Family', 'Both', 'Unknown', None) %}selected{% endif %}>Family</option>
+                                </select>
+                            </label>
+                            <label style="flex-direction: row; align-items: center; gap: 8px;">
+                                <input type="checkbox" name="all_day" value="1" {% if item.edit_all_day %}checked{% endif %} style="width: auto;">
+                                <span class="field-label" style="margin: 0;">All-day event</span>
+                            </label>
+                            {% else %}
+                            <label class="field-full">
+                                <span class="field-label">Task</span>
+                                <input type="text" name="task" value="{{ item.item_text }}">
+                            </label>
+                            <label>
+                                <span class="field-label">Due</span>
+                                <input type="date" name="deadline" value="{{ item.edit_deadline_date }}">
+                            </label>
+                            <label>
+                                <span class="field-label">Kid</span>
+                                <select name="child_name">
+                                    {% for c in children %}
+                                    <option value="{{ c.name }}" {% if c.name == item.raw_child_name %}selected{% endif %}>{{ c.name }}</option>
+                                    {% endfor %}
+                                    <option value="Family" {% if item.raw_child_name in ('', 'Family', 'Both', 'Unknown', None) %}selected{% endif %}>Family</option>
+                                </select>
+                            </label>
+                            {% endif %}
+                            <div class="field-full">
+                                <button type="submit" class="save-btn">Save</button>
+                            </div>
+                        </form>
+                    </details>
+                    <form method="POST" action="{{ url_for('coming_up_delete', item_kind=item.item_kind, item_id=item.item_id) }}"
+                          style="display: inline-block; margin: 0;"
+                          onsubmit="return confirm('Remove this item? This can&apos;t be undone.');">
+                        <button type="submit" class="dash3-ondeck-aff danger">Delete</button>
+                    </form>
                 </div>
             </div>
         </div>
