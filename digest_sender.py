@@ -1685,7 +1685,7 @@ class DigestSender:
                 'time': '',
             }
         for e in (today_events or []):
-            eid = e.get('id') or e.get('_event_id')
+            eid = e.get('id') or e.get('_event_id') or e.get('event_id')
             if not eid:
                 continue
             item_specs.append((eid, 'event'))
@@ -1885,7 +1885,7 @@ class DigestSender:
         # On Deck: small inline link sits alongside the other affordances.
         # Only renders when event has a stable id (Coming Up events from
         # pending_events). Phase 1.5 plumbs ids for today's events too.
-        event_id = event_dict.get('id') or event_dict.get('_event_id') or ''
+        event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
         if event_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None

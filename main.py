@@ -358,6 +358,44 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[Digest] Warning: could not filter done actions: {e}")
 
+        # Persist freshly-parsed events to pending_events so On Deck has
+        # a stable event_id the picker URL can resolve. add_pending_event
+        # already does fuzzy dedup against the same user+date+title and
+        # returns the existing event_id when a duplicate is found, so
+        # this is safe to run on every digest without growing the table
+        # or splitting assignments across re-parses.
+        try:
+            today_str_persist = datetime.now().strftime('%Y-%m-%d')
+            for event in parsed_data.get('events', []) or []:
+                e_date = (event.get('date') or '').strip()
+                if not e_date or e_date[:10] < today_str_persist:
+                    continue
+                title = (event.get('title') or '').strip() or 'Event'
+                memory_type = (event.get('memory_type') or 'durable').strip().lower()
+                if memory_type not in ('durable', 'milestone', 'transactional'):
+                    memory_type = 'durable'
+                try:
+                    persisted_id = db.add_pending_event(
+                        event_id=str(uuid.uuid4()),
+                        title=title,
+                        start_time=e_date,
+                        end_time=event.get('end_date'),
+                        description=event.get('description') or '',
+                        all_day=event.get('all_day', True),
+                        child_name=event.get('child'),
+                        source_email_id=event.get('gmail_id') or '',
+                        source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                        source_sender=event.get('source_sender') or '',
+                        user_id=user_id,
+                        memory_type=memory_type,
+                    )
+                    if persisted_id:
+                        event['event_id'] = persisted_id
+                except Exception as inner:
+                    print(f"[Digest] Could not persist event for On Deck: {inner}")
+        except Exception as e:
+            print(f"[Digest] On Deck event persistence skipped: {e}")
+
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
             upcoming = db.get_week_ahead_events(user_id)

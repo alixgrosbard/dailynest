@@ -2950,12 +2950,16 @@ def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
             return None, None
         return item, (item.get('task') or '').strip()
     if item_kind == 'event':
-        # Phase 1.5 — events not yet supported; placeholder for symmetry
+        # pending_events PRIMARY KEY is event_id (not id). The earlier
+        # WHERE id = ? path silently 404'd the picker for every event,
+        # which is why On Deck appeared "missing" on real digests.
         try:
             with db._connection() as conn:
+                import sqlite3 as _sql
+                conn.row_factory = _sql.Row
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT * FROM pending_events WHERE id = ? AND user_id = ?",
+                    "SELECT * FROM pending_events WHERE event_id = ? AND user_id = ?",
                     (item_id, user_id)
                 )
                 row = cur.fetchone()
@@ -2963,7 +2967,8 @@ def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
                     return None, None
                 d = dict(row)
                 return d, (d.get('title') or '').strip()
-        except Exception:
+        except Exception as e:
+            print(f"[picker] event resolve failed for {item_id}: {e}")
             return None, None
     return None, None
 
