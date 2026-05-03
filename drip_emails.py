@@ -680,10 +680,6 @@ def _drip_8(greeting: str) -> dict:
         "4. Got a school calendar PDF? Drop it in. We pull every dated "
         "event into your timeline so they show up in upcoming digests.\n"
         "    https://dailynest.io/upload\n\n"
-        "PS: A Saturday weekly recap is launching soon. Every Saturday "
-        "your digest will look like a magazine-style summary of what "
-        "your kids' teachers shared that week. You'll see it land "
-        "naturally; nothing you need to do.\n\n"
         "Alix\n\n"
         "--\n"
         "DailyNest\n"
@@ -727,14 +723,6 @@ def _drip_8(greeting: str) -> dict:
             "<a href=\"https://dailynest.io/upload\" "
             "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
             "Upload a PDF &rarr;</a>"
-        )
-        + _para(
-            "<em style=\"color:#7C7C8A;\">PS: A Saturday weekly recap is "
-            "launching soon. Every Saturday your digest will look "
-            "like a magazine-style summary of what your kids' teachers "
-            "shared that week. You'll see it land naturally; nothing you "
-            "need to do.</em>",
-            margin='28px',
         )
         + _signoff_alix()
     )
