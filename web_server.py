@@ -4166,6 +4166,196 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+EMAIL_PREVIEW_TEMPLATES = [
+    ('drip-1',  'Drip 1', 'After-first-digest welcome'),
+    ('drip-8',  'Drip 8', 'Day 2: quick tour (recipients, kids, PDF, recap)'),
+    ('drip-2',  'Drip 2', 'Day 3: settings nudge (digest time, recipients)'),
+    ('drip-9',  'Drip 9', 'Day 5: On Deck story (no-recipients only)'),
+    ('drip-3',  'Drip 3', 'Day 7: one week in'),
+    ('drip-7',  'Drip 7', 'Day 10: PDF upload feature'),
+    ('drip-4',  'Drip 4', 'Day 14: conversion ask (no recipients)'),
+    ('drip-4-alt', 'Drip 4 alt', 'Day 14: conversion ask (has recipients)'),
+    ('drip-5',  'Drip 5', 'Day 22: late retention'),
+    ('drip-6',  'Drip 6', 'Day 28: final nudge'),
+    ('partner-invite',     'Partner invite',     'Sent when a co-parent is added as a recipient'),
+    ('coparent-reminder',  'Co-parent reminder', 'Day-5 standalone reminder (legacy; superseded by drip 9)'),
+    ('customization-nudge','Customization nudge','Day-3 standalone nudge (legacy; superseded by drip 2)'),
+    ('rescue-abandoned',   'Rescue: abandoned billing', 'Sent if user exits Stripe Checkout'),
+    ('rescue-incomplete',  'Rescue: incomplete onboarding', 'Sent if user signs up but doesn\'t pick a digest time'),
+    ('waitlist-confirmation','Waitlist confirmation', 'Sent when someone joins the waitlist'),
+    ('waitlist-launch',    'Waitlist: launch announcement', 'Sent at launch with DNFRIEND friend code'),
+]
+
+
+@app.route('/admin/preview-email/<template_key>')
+def admin_preview_email(template_key):
+    """Render an email template's HTML in the browser (no send).
+
+    Used by Alix to review every template at a glance from the admin
+    dashboard. Captures the html_body that the production sender would
+    have shipped by monkey-patching email_service.send_email for the
+    duration of the call.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    sample_user_name = 'Sarah'
+    sample_user_email = 'preview@example.com'
+    sample_user_stats = {
+        'emails_processed': 24,
+        'events_found': 12,
+        'action_items': 5,
+        'digests_sent': 7,
+    }
+
+    captured = {'subject': '', 'html_body': '', 'text_body': ''}
+
+    def _capture(to=None, subject='', html_body='', text_body=None, **kwargs):
+        captured['subject'] = subject or ''
+        captured['html_body'] = html_body or ''
+        captured['text_body'] = text_body or ''
+
+    import email_service
+    original_send = email_service.send_email
+    email_service.send_email = _capture
+
+    try:
+        if template_key.startswith('drip-'):
+            from drip_emails import get_drip_email
+            num_str = template_key[5:]
+            if num_str == '4-alt':
+                content = get_drip_email(
+                    drip_number=4, user_stats=sample_user_stats,
+                    user_name=sample_user_name, has_recipients=True,
+                )
+            else:
+                try:
+                    n = int(num_str)
+                except ValueError:
+                    return f"<p>Unknown drip: {num_str}</p>", 404
+                content = get_drip_email(
+                    drip_number=n, user_stats=sample_user_stats,
+                    user_name=sample_user_name, has_recipients=False,
+                    digest_time='07:00',
+                )
+            if not content:
+                return f"<p>No template for {template_key}</p>", 404
+            captured['subject'] = content.get('subject', '')
+            captured['html_body'] = content.get('html_body', '')
+        elif template_key == 'partner-invite':
+            email_service.send_partner_invite(sample_user_email, 'Alix Anfang', 'alix@example.com')
+        elif template_key == 'coparent-reminder':
+            email_service.send_coparent_reminder(sample_user_email, sample_user_name)
+        elif template_key == 'customization-nudge':
+            email_service.send_customization_nudge(sample_user_email, sample_user_name)
+        elif template_key == 'rescue-abandoned':
+            email_service.send_abandoned_billing_email(sample_user_email, sample_user_name)
+        elif template_key == 'rescue-incomplete':
+            email_service.send_incomplete_onboarding_email(sample_user_email, sample_user_name)
+        elif template_key == 'waitlist-confirmation':
+            captured['subject'] = "You're on the DailyNest waitlist"
+            captured['html_body'] = render_template(
+                'emails/waitlist-confirmation.html',
+                unsubscribe_url='https://dailynest.io/unsubscribe?token=demo',
+            )
+        elif template_key == 'waitlist-launch':
+            captured['subject'], captured['html_body'], _ = _build_waitlist_launch_preview('Sarah')
+        else:
+            return f"<p>Unknown template: {html.escape(template_key)}</p>", 404
+    except Exception as e:
+        import traceback
+        return f"<pre style='padding:24px;font-family:monospace;'>Error rendering {html.escape(template_key)}:\n{html.escape(str(e))}\n\n{html.escape(traceback.format_exc())}</pre>", 500
+    finally:
+        email_service.send_email = original_send
+
+    if not captured['html_body']:
+        return f"<p>No HTML captured for {html.escape(template_key)}</p>", 500
+
+    chrome = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Preview: {html.escape(template_key)}</title>
+<style>
+body {{ margin: 0; padding: 0; background: #ECECF1; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }}
+.preview-bar {{ background: #1A1A1F; color: white; padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; position: sticky; top: 0; z-index: 100; }}
+.preview-bar .meta {{ font-size: 12px; }}
+.preview-bar .meta strong {{ color: #E8726A; letter-spacing: 1.4px; text-transform: uppercase; font-size: 11px; margin-right: 12px; }}
+.preview-bar a {{ color: #4A7AE5; text-decoration: none; font-size: 13px; font-weight: 600; }}
+.preview-bar a:hover {{ text-decoration: underline; }}
+.preview-content {{ padding: 24px 16px; }}
+.preview-frame {{ background: white; max-width: 720px; margin: 0 auto; border-radius: 6px; box-shadow: 0 4px 24px rgba(0,0,0,0.08); overflow: hidden; }}
+</style>
+</head><body>
+<div class="preview-bar">
+    <div class="meta">
+        <strong>Preview</strong>
+        <span>{html.escape(template_key)} &middot; Subject: <code>{html.escape(captured['subject'])}</code></span>
+    </div>
+    <a href="/admin?key={html.escape(admin_key)}">&larr; Back to admin</a>
+</div>
+<div class="preview-content">
+    <div class="preview-frame">{captured['html_body']}</div>
+</div>
+</body></html>"""
+    return chrome
+
+
+def _build_waitlist_launch_preview(first_name: str):
+    """Return (subject, html, text) for the waitlist-launch email.
+
+    Mirrors the inline _build_email closure in admin_send_waitlist_launch
+    so the preview renders identically to what the live route ships.
+    """
+    promo_code = 'DNFRIEND'
+    subject = f"{first_name}, DailyNest is live, here's a month on me."
+    preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+    finish_url = 'https://dailynest.io/login'
+    html_body = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DailyNest is live</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{preheader}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:48px 16px;">
+    <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td style="padding:0 28px;">
+        <div style="margin:0 0 36px 0;line-height:0;">
+          <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" style="display:block;width:168px;height:auto;" />
+        </div>
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">We're live</div>
+        <h1 style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.7px;">
+          DailyNest is open. <em style="font-style:italic;font-weight:400;color:#4A7AE5;">A month's on me.</em>
+        </h1>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">Hi {first_name},</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">You signed up early, thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes.</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;">Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial.</p>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 32px 0;">
+          <tr><td style="background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:24px;text-align:center;">
+            <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">Friend code &middot; one month free</div>
+            <div style="font-family:'Fraunces',Georgia,serif;font-weight:500;font-size:34px;letter-spacing:6px;color:#4A7AE5;margin:0 0 8px 0;">{promo_code}</div>
+            <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;">Stacks with your 14-day trial. Apply at checkout.</div>
+          </td></tr>
+        </table>
+        <div style="margin:8px 0 28px 0;">
+          <a href="{finish_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 30px;border-radius:100px;text-decoration:none;">Start your trial &rarr;</a>
+        </div>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:30px 0 6px 0;">Reply if anything's off, I read every note.</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:0;">Alix</p>
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+    text_body = (
+        f"Hi {first_name}, DailyNest is officially open today. "
+        f"Use code {promo_code} for an extra month free.\n\nStart your trial: {finish_url}\n\nAlix"
+    )
+    return subject, html_body, text_body
+
+
 @app.route('/admin/preview-saturday-recap')
 def admin_preview_saturday_recap():
     """Pretend it's Saturday morning for one user, scan their last 7
@@ -6248,6 +6438,213 @@ def debug_check():
     return checks
 
 
+def _user_email_history(db, user, user_id):
+    """Compact email-history dict for a user, used by the admin dashboard.
+
+    Returns: {'drips': [...], 'one_offs': [...]}
+    Drip rows come from user_drips. One-offs are pulled from the
+    sent-at columns on the users table (rescues + rollout announce +
+    saturday recap).
+    """
+    history = {'drips': [], 'one_offs': []}
+    try:
+        import sqlite3
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            c = conn.cursor()
+            c.execute(
+                "SELECT drip_number, scheduled_at, sent_at, status FROM user_drips "
+                "WHERE user_id = ? ORDER BY drip_number",
+                (user_id,),
+            )
+            for row in c.fetchall():
+                history['drips'].append({
+                    'num': row['drip_number'],
+                    'status': row['status'],
+                    'sent_at': row['sent_at'],
+                    'scheduled_at': row['scheduled_at'],
+                })
+    except Exception as e:
+        history['error'] = str(e)
+
+    if user.get('abandoned_billing_email_sent_at'):
+        history['one_offs'].append({
+            'label': 'Rescue: abandoned billing',
+            'sent_at': user['abandoned_billing_email_sent_at'],
+        })
+    if user.get('incomplete_onboarding_email_sent_at'):
+        history['one_offs'].append({
+            'label': 'Rescue: incomplete onboarding',
+            'sent_at': user['incomplete_onboarding_email_sent_at'],
+        })
+    if user.get('rollout_announce_sent_at'):
+        history['one_offs'].append({
+            'label': 'Rollout announcement',
+            'sent_at': user['rollout_announce_sent_at'],
+        })
+    if user.get('seen_first_saturday_recap'):
+        history['one_offs'].append({
+            'label': 'Saturday recap (first send)',
+            'sent_at': 'Yes',
+        })
+    return history
+
+
+def _stripe_billing_detail(stripe_subscription_id):
+    """Fetch plan cadence + promo code from Stripe for a single subscription.
+
+    Returns dict with possible keys: cadence ('Annual'/'Monthly'),
+    amount (float, /month), promo_code (str), error (str on failure).
+    Empty dict if no subscription_id provided.
+    """
+    if not stripe_subscription_id:
+        return {}
+    try:
+        import stripe as stripe_lib
+        stripe_lib.api_key = os.environ.get('STRIPE_SECRET_KEY', '')
+        if not stripe_lib.api_key:
+            return {'error': 'no STRIPE_SECRET_KEY'}
+        sub = stripe_lib.Subscription.retrieve(
+            stripe_subscription_id,
+            expand=['discount.coupon', 'items.data.price'],
+        )
+        result = {}
+        items = sub.get('items', {}).get('data', [])
+        if items:
+            price = items[0].get('price', {}) or {}
+            recurring = price.get('recurring', {}) or {}
+            interval = recurring.get('interval')
+            if interval == 'year':
+                result['cadence'] = 'Annual'
+            elif interval == 'month':
+                result['cadence'] = 'Monthly'
+            else:
+                result['cadence'] = interval or 'Unknown'
+            unit_amount = price.get('unit_amount')
+            if unit_amount is not None:
+                result['amount_dollars'] = unit_amount / 100.0
+        discount = sub.get('discount')
+        if discount:
+            coupon = discount.get('coupon', {}) or {}
+            result['promo_code'] = coupon.get('id') or coupon.get('name') or 'unknown'
+            pct_off = coupon.get('percent_off')
+            amt_off = coupon.get('amount_off')
+            if pct_off:
+                result['promo_detail'] = f"{int(pct_off)}% off"
+            elif amt_off:
+                result['promo_detail'] = f"${amt_off / 100:.0f} off"
+        sub_status = sub.get('status')
+        if sub_status:
+            result['stripe_status'] = sub_status
+        return result
+    except Exception as e:
+        return {'error': str(e)[:200]}
+
+
+def _last_blog_post(db):
+    """Most recent published blog post from draft_events, with date.
+
+    Returns dict with title + posted_at, or None if none yet.
+    """
+    try:
+        import sqlite3
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            c = conn.cursor()
+            c.execute(
+                "SELECT blog_title, blog_page_id, event_date FROM draft_events "
+                "WHERE event_type = 'published' ORDER BY event_date DESC LIMIT 1"
+            )
+            row = c.fetchone()
+            if row:
+                return dict(row)
+    except Exception:
+        pass
+    return None
+
+
+def _last_social_posts(db):
+    """Last social post per channel, from social_posts table.
+
+    Returns dict mapping channel -> {posted_at, content_summary, url, related_blog_slug}.
+    """
+    out = {}
+    try:
+        import sqlite3
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            c = conn.cursor()
+            c.execute(
+                "SELECT channel, posted_at, content_summary, url, related_blog_slug "
+                "FROM social_posts ORDER BY posted_at DESC"
+            )
+            seen = set()
+            for row in c.fetchall():
+                ch = row['channel']
+                if ch in seen:
+                    continue
+                seen.add(ch)
+                out[ch] = dict(row)
+    except Exception:
+        pass
+    return out
+
+
+@app.route('/admin/social/log', methods=['POST'])
+def admin_social_log():
+    """Manually log a social post for the admin dashboard.
+
+    Form fields: channel (twitter/instagram/facebook/linkedin), content_summary,
+    url, related_blog_slug (optional). Returns a redirect back to /admin.
+    """
+    admin_key = request.args.get('key', '') or request.form.get('admin_key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    channel = (request.form.get('channel') or '').strip().lower()
+    content_summary = (request.form.get('content_summary') or '').strip()
+    url_field = (request.form.get('url') or '').strip()
+    related = (request.form.get('related_blog_slug') or '').strip() or None
+
+    if channel not in ('twitter', 'instagram', 'facebook', 'linkedin', 'tiktok', 'threads'):
+        return {'error': 'invalid channel'}, 400
+
+    db = Database()
+    try:
+        import sqlite3
+        from datetime import datetime as _dt
+        with db._connection() as conn:
+            c = conn.cursor()
+            c.execute(
+                "INSERT INTO social_posts (channel, posted_at, content_summary, url, related_blog_slug) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (channel, _dt.utcnow().isoformat(), content_summary, url_field, related),
+            )
+            conn.commit()
+    except Exception as e:
+        return {'error': str(e)}, 500
+
+    return redirect(url_for('admin_dashboard') + f'?key={admin_key}#social')
+
+
+@app.route('/admin/social/delete/<int:post_id>', methods=['POST'])
+def admin_social_delete(post_id):
+    admin_key = request.args.get('key', '') or request.form.get('admin_key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    try:
+        with db._connection() as conn:
+            c = conn.cursor()
+            c.execute("DELETE FROM social_posts WHERE id = ?", (post_id,))
+            conn.commit()
+    except Exception as e:
+        return {'error': str(e)}, 500
+    return redirect(url_for('admin_dashboard') + f'?key={admin_key}#social')
+
+
 @app.route('/admin')
 def admin_dashboard():
     """Clean admin dashboard showing all customers at a glance."""
@@ -6371,9 +6768,19 @@ def admin_dashboard():
             else:
                 stripe_url = f'https://dashboard.stripe.com/customers/{sc_id}'
 
+        # Per-user email history (drips + tracked one-offs)
+        email_history = _user_email_history(db, user, user_id)
+
+        # Stripe billing detail (cadence + promo) — one Stripe call per
+        # subscribed user. Acceptable while customer count is small;
+        # cache later if /admin gets slow.
+        billing_detail = _stripe_billing_detail(user.get('stripe_subscription_id'))
+
         customers.append({
             'user': user,
             'billing': billing,
+            'billing_detail': billing_detail,
+            'email_history': email_history,
             'token_ok': token_ok,
             'token_error': token_error,
             'children': children,
@@ -6396,6 +6803,10 @@ def admin_dashboard():
     # Content pipeline summary (live from Notion; quiet fallback on any error)
     pipeline = _safe_pipeline_summary()
 
+    # Last blog post + last social post per channel
+    last_blog = _last_blog_post(db)
+    last_social = _last_social_posts(db)
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -6405,6 +6816,9 @@ def admin_dashboard():
         waitlist_converted=waitlist_converted,
         briefing=briefing,
         pipeline=pipeline,
+        email_templates=EMAIL_PREVIEW_TEMPLATES,
+        last_blog=last_blog,
+        last_social=last_social,
     )
 
 

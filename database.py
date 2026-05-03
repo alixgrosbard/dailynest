@@ -912,6 +912,21 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_blog ON draft_events(blog_page_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_date ON draft_events(event_date DESC)")
 
+            # Social posts log: manual entries for last-post-per-channel display
+            # on /admin. No API integrations yet (Twitter, Meta, etc.) — Alix
+            # logs each post by hand for now.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS social_posts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel TEXT NOT NULL,
+                    posted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    content_summary TEXT,
+                    url TEXT,
+                    related_blog_slug TEXT
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_posts_channel_date ON social_posts(channel, posted_at DESC)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============

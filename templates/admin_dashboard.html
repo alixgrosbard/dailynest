@@ -387,6 +387,86 @@
             {% endif %}
         </div>
 
+        {# ============ EMAIL TEMPLATES ============ #}
+        <div class="pipeline-card" id="email-templates" style="margin-bottom: 24px;">
+            <div class="pipeline-label">Email Templates</div>
+            <p style="color:#8E8E93; font-size:12px; margin:0 0 12px;">Click to preview any template in browser. No emails are sent.</p>
+            <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px;">
+                {% for tk, label, blurb in email_templates %}
+                <a href="/admin/preview-email/{{ tk }}?key={{ admin_key }}" target="_blank" rel="noopener"
+                   style="display:block; padding:10px 12px; border:1px solid #E4DCD0; border-radius:6px; background:#FFFFFF; text-decoration:none; color:#1A1A1F; transition: background 0.1s;"
+                   onmouseover="this.style.background='#F8F0E6'" onmouseout="this.style.background='#FFFFFF'">
+                    <div style="font-size:13px; font-weight:700; color:#4A7AE5;">{{ label }}</div>
+                    <div style="font-size:11px; color:#8E8E93; margin-top:2px; line-height:1.35;">{{ blurb }}</div>
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+
+        {# ============ MARKETING — LAST BLOG + SOCIAL ============ #}
+        <div class="pipeline-card" id="social" style="margin-bottom: 24px;">
+            <div class="pipeline-label">Marketing &middot; Last Posts</div>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+                <div>
+                    <div style="font-size:11px; font-weight:800; color:#8E8E93; letter-spacing:1.6px; text-transform:uppercase; margin-bottom:6px;">Last Blog Post</div>
+                    {% if last_blog %}
+                    <div style="font-size:14px; font-weight:600; color:#1A1A1F;">{{ last_blog.blog_title or '(untitled)' }}</div>
+                    <div style="font-size:12px; color:#8E8E93; margin-top:2px;">Published {{ last_blog.event_date[:10] if last_blog.event_date else '' }}</div>
+                    {% else %}
+                    <div style="font-size:13px; color:#8E8E93;">No published blog posts yet.</div>
+                    {% endif %}
+                </div>
+                <div>
+                    <div style="font-size:11px; font-weight:800; color:#8E8E93; letter-spacing:1.6px; text-transform:uppercase; margin-bottom:6px;">Last Social Posts</div>
+                    {% set channels = [('twitter','Twitter/X'), ('instagram','Instagram'), ('facebook','Facebook'), ('linkedin','LinkedIn'), ('tiktok','TikTok'), ('threads','Threads')] %}
+                    {% for ch_key, ch_label in channels %}
+                        {% if last_social.get(ch_key) %}
+                            <div style="font-size:13px; padding:4px 0; border-bottom:1px solid #F4EFE7;">
+                                <strong style="color:#1A1A1F;">{{ ch_label }}:</strong>
+                                <span style="color:#4a4a52;">{{ last_social[ch_key].posted_at[:10] }}</span>
+                                {% if last_social[ch_key].url %}
+                                    &middot; <a href="{{ last_social[ch_key].url }}" target="_blank" rel="noopener" style="color:#4A7AE5;">link</a>
+                                {% endif %}
+                                {% if last_social[ch_key].content_summary %}
+                                    <div style="font-size:11px; color:#8E8E93; margin-top:2px;">{{ last_social[ch_key].content_summary[:120] }}</div>
+                                {% endif %}
+                            </div>
+                        {% endif %}
+                    {% endfor %}
+                    {% if not last_social %}
+                        <div style="font-size:13px; color:#8E8E93;">Nothing logged yet. Use the form below.</div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <details style="margin-top:8px;">
+                <summary style="cursor:pointer; font-size:13px; font-weight:600; color:#4A7AE5; padding:6px 0;">+ Log a new social post</summary>
+                <form method="post" action="/admin/social/log?key={{ admin_key }}" style="display:grid; grid-template-columns: 140px 1fr; gap:8px; margin-top:10px; font-size:13px;">
+                    <label style="align-self:center; color:#4a4a52;">Channel</label>
+                    <select name="channel" required style="padding:6px 8px; border:1px solid #E4DCD0; border-radius:4px;">
+                        <option value="twitter">Twitter/X</option>
+                        <option value="instagram">Instagram</option>
+                        <option value="facebook">Facebook</option>
+                        <option value="linkedin">LinkedIn</option>
+                        <option value="tiktok">TikTok</option>
+                        <option value="threads">Threads</option>
+                    </select>
+
+                    <label style="align-self:center; color:#4a4a52;">URL (optional)</label>
+                    <input type="url" name="url" placeholder="https://twitter.com/..." style="padding:6px 8px; border:1px solid #E4DCD0; border-radius:4px;">
+
+                    <label style="align-self:center; color:#4a4a52;">Summary</label>
+                    <input type="text" name="content_summary" placeholder="What was the post about?" maxlength="200" style="padding:6px 8px; border:1px solid #E4DCD0; border-radius:4px;">
+
+                    <label style="align-self:center; color:#4a4a52;">Related blog (optional)</label>
+                    <input type="text" name="related_blog_slug" placeholder="blog-slug-if-any" style="padding:6px 8px; border:1px solid #E4DCD0; border-radius:4px;">
+
+                    <span></span>
+                    <button type="submit" class="btn btn-coral" style="padding:8px 16px; justify-self:start;">Log Post</button>
+                </form>
+            </details>
+        </div>
+
         {# ============ WAITLIST ============ #}
         <div class="section-head">
             <div>
@@ -551,7 +631,26 @@
                     </div>
                     <div class="detail-box">
                         <h3>Billing</h3>
-                        <p>{{ billing.plan or 'No plan' }}{% if billing.trial_end %}<br>Trial ends: {{ billing.trial_end[:10] }}{% endif %}</p>
+                        <p>
+                            {% if c.billing_detail.cadence %}
+                                <strong>{{ c.billing_detail.cadence }}</strong>{% if c.billing_detail.amount_dollars %} &middot; ${{ '%.2f' % c.billing_detail.amount_dollars }}/{% if c.billing_detail.cadence == 'Annual' %}yr{% else %}mo{% endif %}{% endif %}<br>
+                                {% if c.billing_detail.promo_code %}
+                                    <span style="color:#E8726A; font-weight:700;">Promo: {{ c.billing_detail.promo_code }}</span>{% if c.billing_detail.promo_detail %} ({{ c.billing_detail.promo_detail }}){% endif %}<br>
+                                {% else %}
+                                    <span style="color:#8E8E93; font-size:11px;">No promo applied</span><br>
+                                {% endif %}
+                                {% if c.billing_detail.stripe_status %}<span style="color:#8E8E93; font-size:11px;">Stripe: {{ c.billing_detail.stripe_status }}</span>{% endif %}
+                            {% elif user.grandfathered %}
+                                <strong>Free (Early Supporter)</strong><br>
+                                <span style="color:#8E8E93; font-size:11px;">Grandfathered, no Stripe sub</span>
+                            {% elif billing.status == 'trialing' %}
+                                <strong>Trial</strong><br>
+                                {% if billing.trial_end %}Trial ends: {{ billing.trial_end[:10] }}{% endif %}
+                            {% else %}
+                                {{ billing.plan or 'No plan' }}{% if billing.trial_end %}<br>Trial ends: {{ billing.trial_end[:10] }}{% endif %}
+                            {% endif %}
+                            {% if c.billing_detail.error %}<br><span style="color:#C62828; font-size:11px;">Stripe lookup error: {{ c.billing_detail.error[:80] }}</span>{% endif %}
+                        </p>
                     </div>
                     {% if not c.token_ok %}
                     <div class="detail-box">
@@ -585,6 +684,35 @@
                     </div>
                 </div>
                 {% endif %}
+
+                {# ============ EMAIL HISTORY (drips + one-offs) ============ #}
+                <div class="digest-history">
+                    <h3>Email History</h3>
+                    {% if c.email_history.drips or c.email_history.one_offs %}
+                        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                        {% for d in c.email_history.drips %}
+                            {% if d.status == 'sent' %}
+                                <span class="badge badge-green" title="Sent {{ d.sent_at }}">Drip {{ d.num }} &check;</span>
+                            {% elif d.status == 'scheduled' %}
+                                <span class="badge badge-gray" title="Scheduled {{ d.scheduled_at }}">Drip {{ d.num }} (sched)</span>
+                            {% elif d.status == 'skipped' %}
+                                <span class="badge badge-gray" title="Skipped">Drip {{ d.num }} (skip)</span>
+                            {% else %}
+                                <span class="badge badge-gray">Drip {{ d.num }}: {{ d.status }}</span>
+                            {% endif %}
+                        {% endfor %}
+                        </div>
+                        {% if c.email_history.one_offs %}
+                            <div style="font-size:12px; color:#4a4a52;">
+                            {% for o in c.email_history.one_offs %}
+                                <div style="padding:2px 0;">&middot; {{ o.label }} <span style="color:#8E8E93;">{{ o.sent_at[:16] if o.sent_at and o.sent_at != 'Yes' else o.sent_at }}</span></div>
+                            {% endfor %}
+                            </div>
+                        {% endif %}
+                    {% else %}
+                        <div style="color:#8E8E93; font-size:13px;">No drips or tracked one-off emails sent yet.</div>
+                    {% endif %}
+                </div>
 
                 <div class="actions">
                     <a class="btn btn-coral" href="/admin/send-digest/{{ user.email }}?key={{ admin_key }}">Send Digest Now</a>

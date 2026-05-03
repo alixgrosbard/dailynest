@@ -1547,10 +1547,9 @@ class DigestSender:
 
     # ============ ON DECK render helpers ============
 
-    # Soft-rollout allowlist — On Deck rendering only fires for users
-    # whose email is in this set. Same pattern as Saturday recap before
-    # broader rollout. Once we've watched a couple of digests render
-    # cleanly, swap to "all users" by replacing the gate logic with `True`.
+    # On Deck is now generally available (rolled out 2026-05-03 alongside
+    # the new landing page that promotes the feature). The original
+    # allowlist set kept here for historical reference / quick rollback.
     ON_DECK_ALLOWLIST = {
         'alixgrosbard@gmail.com',
         'beckykatzdavis@gmail.com',
@@ -1558,20 +1557,8 @@ class DigestSender:
     }
 
     def _v2_on_deck_enabled(self) -> bool:
-        """True when the current user is allowlisted for On Deck rendering.
-        Cached on self to avoid repeated DB lookups across rows."""
-        if hasattr(self, '_v2_on_deck_cache'):
-            return self._v2_on_deck_cache
-        enabled = False
-        try:
-            if self.user_id and self.db:
-                u = self.db.get_user(self.user_id)
-                email = (u or {}).get('email', '').strip().lower()
-                enabled = email in self.ON_DECK_ALLOWLIST
-        except Exception as e:
-            print(f"[v2 OnDeck] allowlist check failed: {e}")
-        self._v2_on_deck_cache = enabled
-        return enabled
+        """On Deck is enabled for all users."""
+        return True
 
     def _v2_has_recipient_co_parent(self) -> bool:
         """True if the user has at least one digest_recipients row that's
