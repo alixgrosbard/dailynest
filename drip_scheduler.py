@@ -88,14 +88,13 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
             print(f"[Drip] Stripe status check failed for user {user_id}: {e}")
             return False  # Retry later, don't risk a misfire
 
-    # Drips 2 and 4 both branch on has_recipients.
-    #   Drip 2: gates the "add other recipients" bullet (omits if they have any).
-    #   Drip 4: switches between conversion ask (no recipients) and the alt
-    #           reflective copy (has recipients). Luckie's most important email.
-    # Drip 9 also runs the same check (it's the share-the-load story drip
-    # gated to no-recipients users) but does it inside get_drip_email.
+    # Drip 4 has two variants based on whether the user has added any
+    # digest recipients. With recipients = reflective alt copy. Without
+    # recipients = the conversion ask (Luckie's most important email).
+    # Drip 9 runs the same check inside get_drip_email (gated to
+    # no-recipients users only).
     has_recipients = False
-    if drip_number in (2, 4):
+    if drip_number == 4:
         try:
             recipients = db.get_user_recipients(user_id)
             has_recipients = any(r.get('is_active') for r in recipients)

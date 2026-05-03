@@ -87,7 +87,6 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
             is_pm_only=_is_pm_only(digest_time),
             is_am_only=_is_am_only(digest_time),
             time_label=_format_time_label(digest_time),
-            has_recipients=has_recipients,
         )
 
     if drip_number == 3:
@@ -313,14 +312,14 @@ def _drip_1(greeting: str, count_line: str) -> dict:
 
 
 def _drip_2(greeting: str, is_pm_only: bool = False, is_am_only: bool = False,
-            time_label: str = '', has_recipients: bool = True) -> dict:
+            time_label: str = '') -> dict:
     """Day 3. A few settings that sharpen the digest. Renders 3-4 bullets
-    depending on user state: the two universal nudges (kids' names + watch
-    list) always show; one of two mutually-exclusive time bullets shows
-    based on whether they're on AM or PM (the PM version is a stronger
-    "shift to morning" pitch, the AM version is a lighter "you can always
-    change it" reassurance); the recipient bullet shows only for users
-    who haven't added anyone else."""
+    depending on user state: the three universal nudges (recipients,
+    kids' names, watch list) always show; one of two mutually-exclusive
+    time bullets shows based on whether they're on AM or PM. The PM
+    version is a stronger "shift to morning" pitch, the AM version is
+    a lighter "you can always change it" reassurance. Twice-daily users
+    see no time bullet."""
 
     # Conditional time bullet - text version (PM = stronger nudge, AM = soft reminder)
     time_bullet_text = ''
@@ -336,19 +335,13 @@ def _drip_2(greeting: str, is_pm_only: bool = False, is_am_only: bool = False,
             "now. You can always change it to a time that works better.\n\n"
         )
 
-    recipients_bullet_text = ''
-    if not has_recipients:
-        recipients_bullet_text = (
-            "Add other recipients. Co-parent, nanny, grandparent. Everyone "
-            "gets the same digest, no group text needed.\n\n"
-        )
-
     text_body = (
         f"{greeting}\n\n"
         "You've gotten a few digests now. A few things that make them sharper:\n\n"
         + time_bullet_text
-        + recipients_bullet_text
-        + "Add your kids' names. DailyNest will skip other families' kids "
+        + "Add other recipients. Co-parent, nanny, grandparent, caretaker. "
+        "Everyone gets the same digest, no group text needed.\n\n"
+        "Add your kids' names. DailyNest will skip other families' kids "
         "who show up in class threads.\n\n"
         "Tell DailyNest what to watch for. Is there something specific you "
         "want to make sure you never miss? Tell us.\n\n"
@@ -377,19 +370,15 @@ def _drip_2(greeting: str, is_pm_only: bool = False, is_am_only: bool = False,
             "time that works better."
         )
 
-    recipients_bullet_html = ''
-    if not has_recipients:
-        recipients_bullet_html = _para(
-            "<strong>Add other recipients.</strong> Co-parent, nanny, "
-            "grandparent. Everyone gets the same digest, no group "
-            "text needed."
-        )
-
     content = (
         _greeting_block(greeting)
         + _para("You've gotten a few digests now. A few things that make them sharper:")
         + time_bullet_html
-        + recipients_bullet_html
+        + _para(
+            "<strong>Add other recipients.</strong> Co-parent, nanny, "
+            "grandparent, caretaker. Everyone gets the same digest, no "
+            "group text needed."
+        )
         + _para(
             "<strong>Add your kids' names.</strong> DailyNest will skip "
             "other families' kids who show up in class threads."
