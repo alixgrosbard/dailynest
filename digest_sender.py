@@ -783,24 +783,17 @@ class DigestSender:
         # _generate_html still safely reverts to v1 if v2 raises.
         self._use_v2_layout = True
 
-        # SUNDAY LOOKAHEAD — when it's Sunday in the user's local TZ, the
-        # daily digest takes the forward-looking weekly form instead of
-        # the standard daily layout. Same data sources (pending_events +
-        # action_items), different hero + section ordering + a top-of-
-        # body Share-the-load callout for solo users.
-        if self._should_render_sunday_lookahead(parsed_data):
-            try:
-                html_content, text_content, subject = self._render_sunday_lookahead_for_send(parsed_data)
-            except Exception as e:
-                print(f"[Sunday Lookahead] render failed, falling back to daily: {e}")
-                import traceback; traceback.print_exc()
-                html_content = self._generate_html(parsed_data, email_count)
-                text_content = self._generate_text(parsed_data, email_count)
-                subject = self._generate_subject(parsed_data)
-        else:
-            html_content = self._generate_html(parsed_data, email_count)
-            text_content = self._generate_text(parsed_data, email_count)
-            subject = self._generate_subject(parsed_data)
+        # SUNDAY LOOKAHEAD is now a SUBTLE LAYER on top of the normal
+        # daily digest, not a separate renderer. Same v2 daily layout,
+        # same affordances (kid pills, Dismiss, Who's got it?, source
+        # links). Sunday-specific touches: an eyebrow modifier showing
+        # "WEEK AHEAD", a Sunday-flavored subject, and (one-shot today)
+        # an apology block for users who got the retired 6 PM Week Ahead.
+        # The flag is read by _generate_html_v2 + _generate_subject_v2.
+        self._is_sunday_send = self._should_render_sunday_lookahead(parsed_data)
+        html_content = self._generate_html(parsed_data, email_count)
+        text_content = self._generate_text(parsed_data, email_count)
+        subject = self._generate_subject(parsed_data)
 
         from email_service import send_email as sendgrid_send
 
@@ -1855,6 +1848,19 @@ class DigestSender:
         if getattr(self, '_v2_is_sat_recap', False):
             sat_class_life = getattr(self, '_v2_sat_class_life', None) or []
             return self._v2_subject_for_saturday_recap(sat_class_life)
+
+        # Sunday subtle layer — forward-looking subject. Set by the
+        # generate_and_send wrapper before subject/body render.
+        if getattr(self, '_is_sunday_send', False):
+            _first = self._v2_first_name() or 'there'
+            cached = getattr(self, '_v2_last_buckets', None)
+            if cached and len(cached) == 4:
+                _sc, _ac, _tw, _cu = cached
+            else:
+                _sc, _ac, _tw, _cu = self._v2_bucket_items(parsed_data)
+            if not _tw and not _cu and not _ac:
+                return f"The week ahead, {_first}. (A quiet one.)"
+            return f"The week ahead, {_first}."
 
         cached = getattr(self, '_v2_last_buckets', None)
         if cached and len(cached) == 4:
@@ -4319,6 +4325,11 @@ class DigestSender:
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         today = datetime.now()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
+        # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
+        # this send is the Sunday digest. Daily v2 layout otherwise
+        # unchanged so Dismiss / Who's got it? / pills all still render.
+        if getattr(self, '_is_sunday_send', False):
+            date_label = f"{date_label} &middot; WEEK AHEAD"
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
@@ -4528,11 +4539,86 @@ class DigestSender:
             )
             top_block_html = ''
 
+            # Sunday subtle layer — override hero + narrative with
+            # forward-looking framing. Same brand-signature pattern
+            # (coral upright + italic blue), just reads as "the week"
+            # instead of "today." Body sections still render normally.
+            if getattr(self, '_is_sunday_send', False):
+                _first = self._v2_first_name() or 'there'
+                greeting_html = (
+                    f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'
+                    f'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
+                    f'margin:0 0 14px 0;letter-spacing:-0.5px;">'
+                    f'The week '
+                    f'<em style="font-style:italic;font-weight:400;color:#4A7AE5;">'
+                    f'ahead, {_esc(_first)}.</em></h1>'
+                )
+                # Sunday narrative reflects shape (any events / any actions)
+                _has_actions = bool(actions)
+                _has_events = bool(this_week) or bool(coming_up)
+                if not _has_actions and not _has_events:
+                    _sun_narr = "Quiet week ahead. Enjoy it."
+                elif _has_events and _has_actions:
+                    _sun_narr = "Here's the week ahead, plus what's still on your plate."
+                elif _has_events:
+                    _sun_narr = "Here's the week ahead."
+                else:
+                    _sun_narr = "Quiet on events, but a few things still need handling."
+                narrative_html = (
+                    f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+                    f'font-size:17px;line-height:1.6;color:#4A4A52;margin:0 0 28px 0;">'
+                    f'{_esc(_sun_narr)}</p>'
+                )
+
         # In-digest survey card: 'Do you receive a weekly recap email
         # from your kid's school?' Renders at the very top of the digest
         # body (above hero/recap) for users who haven't answered or
         # dismissed. Suppressed forever once they do either.
         survey_card_html = self._render_survey_card()
+
+        # ONE-SHOT APOLOGY (May 3, 2026 only). Renders only on tonight's
+        # Sunday send for users who actually received the retired 6 PM
+        # Week Ahead duplicate. Skip-listed accounts (whose 6 PM 429'd
+        # and never delivered) get a clean send. Auto-deactivates.
+        apology_html_v2 = ''
+        try:
+            APOLOGY_SKIP_EMAILS = {
+                'alixgrosbard@gmail.com',
+                'anne.s.bruder@gmail.com',
+                'nehaleelaruch@gmail.com',
+            }
+            if (getattr(self, '_is_sunday_send', False)
+                    and self.user_id and self.db):
+                _u = self.db.get_user(self.user_id) or {}
+                _email = (_u.get('email') or '').strip().lower()
+                try:
+                    import pytz as _pytz
+                    _tz = _pytz.timezone(_u.get('timezone') or 'America/New_York')
+                except Exception:
+                    import pytz as _pytz
+                    _tz = _pytz.timezone('America/New_York')
+                _now_user = datetime.now(_tz)
+                if (_now_user.strftime('%Y-%m-%d') == '2026-05-03'
+                        and _email not in APOLOGY_SKIP_EMAILS):
+                    settings_url = f'{self.base_url.rstrip("/")}/settings'
+                    apology_html_v2 = (
+                        f'<div style="margin:0 0 24px 0;background:#FFFFFF;'
+                        f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
+                        f'border-radius:0 12px 12px 0;padding:14px 18px;">'
+                        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+                        f'font-weight:800;color:#E8726A;letter-spacing:2px;'
+                        f'text-transform:uppercase;margin:0 0 6px 0;">A quick apology</div>'
+                        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
+                        f'line-height:1.55;color:#2A2A33;margin:0;">'
+                        f'You may have received an extra email from us earlier today. '
+                        f'That was a mistake on our end. Your briefings will arrive at '
+                        f'the time you scheduled going forward. You can change your delivery '
+                        f'time anytime in your '
+                        f'<a href="{settings_url}" style="color:#4A7AE5;font-weight:700;'
+                        f'text-decoration:none;">settings</a>.</p></div>'
+                    )
+        except Exception as e:
+            print(f"[v2 apology] render failed (non-fatal): {e}")
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
@@ -4614,6 +4700,7 @@ class DigestSender:
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
+            f'{apology_html_v2}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
