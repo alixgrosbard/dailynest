@@ -1328,12 +1328,14 @@ def _build_on_deck_items(db, user_id):
 
     Each item carries:
       when_label, item_text, kid_name (always set — 'Family' fallback),
-      is_assigned, owner_name (only when is_assigned),
-      picker_url (signed URL to /on-deck/<kind>/<id> for the
-        "Who's got it?" link or for changing an existing assignment).
+      is_assigned, owner_name, is_owner_self,
+      picker_url (signed URL to /on-deck/<kind>/<id>),
+      cal_url (Google Calendar render URL — events only),
+      source_url (signed URL to /email/<gmail_id> — only when item has
+        a stored source_email_id).
     """
     from datetime import datetime as _dt, timedelta as _td
-    from digest_sender import signed_picker_url
+    from digest_sender import signed_picker_url, signed_email_url, _gcal_url
 
     now = _dt.now()
     horizon = (now + _td(days=7)).isoformat()
@@ -1350,7 +1352,8 @@ def _build_on_deck_items(db, user_id):
 
             # Upcoming events — LEFT JOIN so unassigned items are included.
             cur.execute(
-                """SELECT pe.event_id, pe.title, pe.start_time, pe.all_day, pe.child_name,
+                """SELECT pe.event_id, pe.title, pe.description, pe.start_time, pe.end_time,
+                          pe.all_day, pe.child_name, pe.source_email_id,
                           a.parent_id, p.display_name, p.kind
                    FROM pending_events pe
                    LEFT JOIN item_assignments a
@@ -1365,6 +1368,20 @@ def _build_on_deck_items(db, user_id):
             )
             for row in cur.fetchall():
                 is_assigned = bool(row['parent_id'])
+                cal_url = ''
+                try:
+                    raw_kid = (row['child_name'] or '').lower()
+                    cal_url = _gcal_url(
+                        title=row['title'] or '',
+                        start=row['start_time'] or '',
+                        end=row['end_time'],
+                        description=row['description'],
+                        all_day=bool(row['all_day']),
+                        child_name=row['child_name'] if raw_kid not in ('family', 'both', 'unknown', '') else None,
+                    )
+                except Exception as e:
+                    print(f"[ComingUp] gcal URL error for event {row['event_id']}: {e}")
+                source_url = signed_email_url(base_url, user_id, row['source_email_id']) if row['source_email_id'] else ''
                 items.append({
                     'sort_key': row['start_time'],
                     'when_label': _format_when(row['start_time'], row['all_day']),
@@ -1374,13 +1391,18 @@ def _build_on_deck_items(db, user_id):
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
                     'picker_url': signed_picker_url(base_url, user_id, 'event', row['event_id']),
+                    'cal_url': cal_url,
+                    'source_url': source_url,
                     'item_kind': 'event',
                     'item_id': row['event_id'],
                 })
 
             # Open action items — LEFT JOIN, not done, deadline within window or no deadline.
+            # Actions don't get a Google Calendar URL (they're tasks, not events) — just
+            # Source email + Who's got it / Owner. Matches the digest action row pattern.
             cur.execute(
                 """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
+                          ai.source_email_id,
                           a.parent_id, p.display_name, p.kind
                    FROM action_items ai
                    LEFT JOIN item_assignments a
@@ -1395,6 +1417,7 @@ def _build_on_deck_items(db, user_id):
             )
             for row in cur.fetchall():
                 is_assigned = bool(row['parent_id'])
+                source_url = signed_email_url(base_url, user_id, row['source_email_id']) if row['source_email_id'] else ''
                 items.append({
                     'sort_key': row['deadline'] or '9999',
                     'when_label': _format_when(row['deadline'], False) if row['deadline'] else 'Open',
@@ -1404,6 +1427,8 @@ def _build_on_deck_items(db, user_id):
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
                     'picker_url': signed_picker_url(base_url, user_id, 'action', row['item_id']),
+                    'cal_url': '',
+                    'source_url': source_url,
                     'item_kind': 'action',
                     'item_id': row['item_id'],
                 })
@@ -1411,8 +1436,7 @@ def _build_on_deck_items(db, user_id):
         print(f"[ComingUp] Failed to build items: {e}")
         return []
 
-    # Sort merged list by sort_key, cap at 12 rows (was 8 — now showing
-    # unassigned items too, list will naturally be longer).
+    # Sort merged list by sort_key, cap at 12 rows.
     items.sort(key=lambda i: i.get('sort_key') or '')
     return items[:12]
 
@@ -2919,7 +2943,7 @@ ASSIGN_CONFIRM_TEMPLATE = """
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>On Deck — DailyNest</title>
+    <title>Who's got it? — DailyNest</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
                text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
@@ -2953,7 +2977,7 @@ ASSIGN_CONFIRM_TEMPLATE = """
         <p>{{ subhead|safe }}</p>
         {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
-        <div class="meta">DailyNest &middot; On Deck</div>
+        <div class="meta">DailyNest</div>
     </div>
 </body>
 </html>
@@ -2998,30 +3022,19 @@ PICKER_PAGE_TEMPLATE = """
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>On Deck — DailyNest</title>
+    <title>Who's got it? — DailyNest</title>
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         body { margin: 0; padding: 0; background: #FDF8F3;
                font-family: Nunito, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
                color: #1a1a1f; }
         .stage { max-width: 480px; margin: 0 auto; padding: 36px 22px 60px; }
-        .brand { margin-bottom: 32px; }
-        .brand .wordmark {
-            font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-            font-size: 22px; font-weight: 800; letter-spacing: -0.6px;
-        }
-        .brand .blue { color: #4A7AE5; }
-        .brand .coral { color: #E8726A; }
-        .eyebrow {
-            font-family: Nunito, sans-serif;
-            font-size: 11px; font-weight: 800; color: #E8726A;
-            letter-spacing: 2.4px; text-transform: uppercase;
-            margin: 0 0 10px 0;
-        }
+        .brand { margin-bottom: 32px; line-height: 0; }
+        .brand img { display: block; height: 36px; width: auto; }
         h1 {
             font-family: 'Fraunces', Georgia, serif;
-            font-weight: 400; font-size: 30px; line-height: 1.15;
-            color: #1a1a1f; margin: 0 0 8px 0; letter-spacing: -0.6px;
+            font-weight: 400; font-size: 36px; line-height: 1.15;
+            color: #1a1a1f; margin: 0 0 8px 0; letter-spacing: -0.7px;
         }
         h1 em { font-style: italic; color: #4A7AE5; font-weight: 400; }
         .item-context {
@@ -3114,23 +3127,54 @@ PICKER_PAGE_TEMPLATE = """
             padding: 9px 20px; border-radius: 100px;
             text-decoration: none; letter-spacing: 0.2px;
         }
-        .footer {
-            margin-top: 36px; padding-top: 18px;
-            border-top: 1px solid #E4DCD0;
-            text-align: center;
+        details.add-someone {
+            margin-top: 8px;
+            background: #FFFFFF;
+            border: 1px dashed #C4BCB0;
+            border-radius: 12px;
+            padding: 0;
+        }
+        details.add-someone summary {
+            list-style: none; cursor: pointer;
+            padding: 16px 18px;
             font-family: Nunito, sans-serif;
-            font-size: 11px; color: #8a8a94;
-            letter-spacing: 1.2px; text-transform: uppercase;
-            font-weight: 700;
+            font-size: 14px; font-weight: 700;
+            color: #4A7AE5; letter-spacing: 0.2px;
+        }
+        details.add-someone summary::-webkit-details-marker { display: none; }
+        details.add-someone[open] summary { border-bottom: 1px dashed #E4DCD0; }
+        details.add-someone form { padding: 14px 18px 16px; }
+        details.add-someone label {
+            display: block;
+            font-family: Nunito, sans-serif;
+            font-size: 12px; font-weight: 700;
+            color: #4a4a52;
+            margin-bottom: 6px; letter-spacing: 0.3px;
+        }
+        details.add-someone input[type="text"] {
+            display: block; width: 100%; box-sizing: border-box;
+            padding: 10px 12px; margin-bottom: 12px;
+            font-family: Nunito, sans-serif; font-size: 15px;
+            border: 1px solid #E4DCD0; border-radius: 8px;
+            background: #FDF8F3;
+        }
+        details.add-someone .form-help {
+            font-family: 'Fraunces', Georgia, serif; font-style: italic;
+            font-size: 12px; color: #8a8a94; margin: -4px 0 12px;
+        }
+        details.add-someone button {
+            background: #4A7AE5; color: white;
+            font-family: Nunito, sans-serif; font-size: 14px; font-weight: 700;
+            padding: 10px 20px; border-radius: 100px;
+            border: none; cursor: pointer; letter-spacing: 0.2px;
         }
     </style>
 </head>
 <body>
     <div class="stage">
-        <div class="brand">
-            <span class="wordmark"><span class="blue">Daily</span><span class="coral">Nest</span></span>
-        </div>
-        <div class="eyebrow">On Deck</div>
+        <a class="brand" href="https://dailynest.io">
+            <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest">
+        </a>
         <h1>Who's got it?</h1>
         <div class="item-context">
             {% if kid_name %}<div class="kid">{{ kid_name }}</div>{% endif %}
@@ -3147,17 +3191,28 @@ PICKER_PAGE_TEMPLATE = """
                 {% if option.current %}<span class="check">&#x2713;</span>{% endif %}
             </a>
             {% endfor %}
+
+            <details class="add-someone">
+                <summary>+ Add someone else</summary>
+                <form method="post" action="{{ add_someone_url }}">
+                    <label for="someone-name">Name</label>
+                    <input type="text" id="someone-name" name="display_name"
+                           placeholder="Grandma, Sitter, Coach, …" required maxlength="60">
+                    <p class="form-help">Just a label for the picker. They won't get emails.</p>
+                    <button type="submit">Add &amp; assign</button>
+                </form>
+            </details>
+
             {% if currently_assigned %}
             <a class="unassign" href="{{ unassign_url }}">— Unassign</a>
             {% endif %}
         </div>
         {% if show_partner_nudge %}
         <div class="nudge">
-            <p>Sharing the load with someone? Add a co-parent, caregiver, or grandparent to your briefing — they'll see the same plan you do.</p>
-            <a href="https://dailynest.io/settings/recipients">Add a partner</a>
+            <p>Sharing the load with a partner? Add a co-parent or recipient to your briefing — they'll see the same plan you do.</p>
+            <a href="https://dailynest.io/settings/recipients">Add a recipient</a>
         </div>
         {% endif %}
-        <div class="footer">DailyNest &middot; On Deck</div>
     </div>
 </body>
 </html>
@@ -3233,6 +3288,14 @@ def on_deck_picker(item_kind, item_id):
     except Exception:
         pass
 
+    # POST URL for the "+ Add someone else" form. We reuse the picker
+    # page's signed (u, t) tuple — same item, same user — and the new
+    # route validates them just like /assign does.
+    add_someone_url = (
+        f"{base_url}/on-deck/{item_kind}/{item_id}/add-someone"
+        f"?u={user_id}&t={token}"
+    )
+
     return render_template_string(
         PICKER_PAGE_TEMPLATE,
         item_title=item_label,
@@ -3241,7 +3304,55 @@ def on_deck_picker(item_kind, item_id):
         currently_assigned=bool(current),
         unassign_url=unassign_url,
         show_partner_nudge=show_partner_nudge,
+        add_someone_url=add_someone_url,
     )
+
+
+@app.route('/on-deck/<item_kind>/<item_id>/add-someone', methods=['POST'])
+def on_deck_add_someone(item_kind, item_id):
+    """Create a custom 'label' digest_parents row (e.g. Grandma, Coach)
+    and assign the current item to it. Same signed-token contract as
+    the picker — leaked link is single-item / single-user scoped.
+    """
+    if item_kind not in ('action', 'event'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    from digest_sender import verify_picker_token
+    if not verify_picker_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    display_name = (request.form.get('display_name') or '').strip()
+    if not display_name:
+        # Empty submit — bounce back to picker
+        base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+        return redirect(f"{base_url}/on-deck/{item_kind}/{item_id}?u={user_id}&t={token}")
+
+    db = Database()
+    item, _ = _resolve_item_for_assign(db, user_id, item_kind, item_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    parent_id = db.add_label_parent(user_id, display_name)
+    if not parent_id:
+        # Insert failed — send them back to the picker so they can retry
+        base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+        return redirect(f"{base_url}/on-deck/{item_kind}/{item_id}?u={user_id}&t={token}")
+
+    # Persist the assignment
+    try:
+        db.set_item_assignment(user_id, item_kind, item_id, parent_id)
+    except Exception as e:
+        print(f"[picker add-someone] set_item_assignment failed: {e}")
+
+    # Bounce to the assign confirmation page using the same flow as
+    # one-tap assign — signed assign URL → confirmation render.
+    from digest_sender import signed_assign_url
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    confirm_url = signed_assign_url(base_url, user_id, item_kind, item_id, parent_id)
+    return redirect(confirm_url)
 
 
 @app.route('/assign/<item_kind>/<item_id>/<parent_id>')
@@ -3304,7 +3415,7 @@ def assign_item(item_kind, item_id, parent_id):
         subhead_html = (
             "This is in tomorrow's briefing.<br><br>"
             "<span style='font-size:13px;color:#4a4a52;font-style:italic;'>"
-            "Most parents using On Deck add a partner, caregiver, or grandparent "
+            "Most parents add a partner, caregiver, or grandparent "
             "so both of you see the same plan.</span><br><br>"
             "<a href='https://dailynest.io/settings/recipients' "
             "style='display:inline-block;background:#4A7AE5;color:white;"
@@ -4193,7 +4304,7 @@ def admin_preview_drips():
 EMAIL_PREVIEW_TEMPLATES = [
     ('drip-1',  'Drip 1 (day 0)', 'After-first-digest welcome'),
     ('drip-8',  'Drip 8 (day 2)', 'Quick tour: digest time, recipients, kids, dashboard, PDF'),
-    ('drip-9',  'Drip 9 (day 5)', 'On Deck story (no-recipients only)'),
+    ('drip-9',  'Drip 9 (day 5)', 'Share-the-load story (no-recipients only)'),
     ('drip-7',  'Drip 7 (day 10)', 'PDF upload feature'),
     ('drip-4',  'Drip 4 (day 14)', 'Conversion ask (no-recipients only)'),
     ('drip-5',  'Drip 5 (day 22)', 'Late retention'),
