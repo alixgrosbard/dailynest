@@ -2315,6 +2315,102 @@ class DigestSender:
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
+    def _v2_render_time_route(self, items: list) -> list:
+        """Re-route an event/action list at render time using the same
+        title-name + school-promotion logic the parser applies to fresh
+        extractions. Necessary because items pulled from `pending_events`
+        for "Coming up" / "Looking ahead" sections may have been stored
+        with stale child_name attributions BEFORE the parser-level
+        validators existed. Without this pass, those rows render forever
+        as "Family" even when the title literally says "Lucie -- ...".
+
+        Idempotent: items already correctly attributed pass through
+        unchanged. Safe to run repeatedly.
+        """
+        if not items or not self.user_id or not self.db:
+            return items
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+        except Exception:
+            return items
+        kid_names = [(c.get('name') or '').strip() for c in children if c.get('name')]
+        if not kid_names:
+            return items
+        registered_lower = {n.lower() for n in kid_names}
+
+        # Build per-kid school tokens (mirrors the parser's algorithm)
+        kid_schools = {}
+        for c in children:
+            name = (c.get('name') or '').strip()
+            school = (c.get('school') or '').strip()
+            if name and school:
+                kid_schools[name] = school
+
+        def school_tokens(school_name: str) -> set:
+            tokens = set()
+            words = [w.strip().lower() for w in school_name.replace('-', ' ').split()]
+            for w in words:
+                if w in ('school', 'academy', 'elementary', 'middle', 'high'):
+                    continue
+                if len(w) >= 4 or w.isdigit() or (len(w) >= 2 and any(ch.isdigit() for ch in w)):
+                    tokens.add(w)
+            significant = [w for w in words if w and w not in (
+                'school', 'academy', 'elementary', 'middle', 'high', 'the', 'of', 'and'
+            )]
+            if len(significant) >= 2:
+                acronym = ''.join(w[0] for w in significant if w)
+                if len(acronym) >= 2:
+                    tokens.add(acronym)
+            if not tokens:
+                whole = school_name.lower().strip()
+                if whole:
+                    tokens.add(whole)
+            return tokens
+
+        per_kid_tokens = {kid: school_tokens(s) for kid, s in kid_schools.items()}
+
+        import re
+        kid_word_patterns = {n: re.compile(r'\b' + re.escape(n.lower()) + r'\b')
+                              for n in kid_names}
+
+        for it in items:
+            current = (it.get('child') or '').strip().lower()
+            if current and current not in ('family', 'unknown', ''):
+                # Already attributed to a real kid — leave alone
+                continue
+
+            haystack_title = ' '.join([
+                str(it.get('title') or ''),
+                str(it.get('task') or ''),
+                str(it.get('item') or ''),
+                str(it.get('change') or ''),
+            ]).lower()
+            haystack_full = ' '.join([
+                haystack_title,
+                str(it.get('source_subject') or ''),
+                str(it.get('source_subject_full') or ''),
+                str(it.get('source_sender') or ''),
+                str(it.get('description') or ''),
+            ]).lower()
+
+            # 1. Title-name routing (highest confidence)
+            name_matches = [n for n, pat in kid_word_patterns.items()
+                            if pat.search(haystack_title)]
+            if len(name_matches) == 1:
+                it['child'] = name_matches[0]
+                continue
+
+            # 2. School promotion (single-kid match only)
+            if per_kid_tokens:
+                school_matches = [
+                    kid for kid, tokens in per_kid_tokens.items()
+                    if any(t in haystack_full for t in tokens)
+                ]
+                if len(school_matches) == 1:
+                    it['child'] = school_matches[0]
+                    continue
+        return items
+
     def _v2_bucket_items(self, parsed_data: Dict):
         """Bucket parsed_data into four lists for the combined format:
           schedule_changes — today + future, rendered as a red-flag block
@@ -2419,6 +2515,18 @@ class DigestSender:
 
         this_week_events.sort(key=lambda e: (e.get('date') or ''))
         coming_up_events.sort(key=lambda e: (e.get('date') or ''))
+
+        # Render-time routing pass — heals stale child_name attributions
+        # on items that came from pending_events (extracted before the
+        # parser-side routing validators existed). Idempotent.
+        try:
+            actions = self._v2_render_time_route(actions)
+            this_week_events = self._v2_render_time_route(this_week_events)
+            coming_up_events = self._v2_render_time_route(coming_up_events)
+            schedule_changes = self._v2_render_time_route(schedule_changes)
+        except Exception as e:
+            print(f"[v2 render-time routing] failed: {e}")
+
         return schedule_changes, actions, this_week_events, coming_up_events
 
     @staticmethod

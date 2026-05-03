@@ -1500,6 +1500,16 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             'baby shower', 'bridal shower', 'bachelorette', 'bachelor party',
             'wedding', 'engagement party', 'graduation party',
             'recital', 'first communion', 'bar mitzvah', 'bat mitzvah',
+            # Parent-teacher conferences are one-per-period — two
+            # mentions for the same kid on the same date are always
+            # the same event, even when wording diverges
+            # ("Parent/guardian-teacher conferences" vs "Parent-Teacher
+            # Conference with Ms. X and Ms. Y").
+            'parent teacher conference', 'parent-teacher conference',
+            'parent guardian teacher', 'guardian-teacher',
+            'parent teacher conferences', 'parent-teacher conferences',
+            # "End of year" / "last day of school" — same idea
+            'end of year party', 'last day of school',
         )
 
         def is_one_off(norm_title: str) -> bool:
@@ -1872,25 +1882,26 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             if parsed_dt.weekday() == target_idx:
                 continue
 
-            # Mismatch — override. Anchor to email_received if available,
-            # otherwise to the parsed date itself (move forward to the
-            # next matching weekday).
-            anchor = parsed_dt
-            try:
-                rec_iso = (it.get('email_received_iso')
-                           or it.get('source_received_at') or '').strip()
-                if rec_iso:
-                    anchor = _dt.strptime(rec_iso[:10], '%Y-%m-%d')
-            except Exception:
-                pass
-
-            days_ahead = (target_idx - anchor.weekday()) % 7
-            if days_ahead == 0:
-                # Source mentions today's weekday but parser landed on
-                # a different weekday. Use today.
-                new_date = anchor
+            # Mismatch — override. The parser was DIRECTIONALLY close
+            # most of the time (off by 1-2 days), so we shift parsed_dt
+            # by the SMALLEST offset that lands on target weekday.
+            # Wed May 6, target Tue → -1 day → Tue May 5
+            # Wed May 13, target Tue → -1 day → Tue May 12
+            # If the result lands in the past, bump forward by 7.
+            today_dt = _dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            delta_back = (parsed_dt.weekday() - target_idx) % 7
+            delta_fwd = (target_idx - parsed_dt.weekday()) % 7
+            if delta_back <= delta_fwd and delta_back != 0:
+                new_date = parsed_dt - _td(days=delta_back)
+            elif delta_fwd != 0:
+                new_date = parsed_dt + _td(days=delta_fwd)
             else:
-                new_date = anchor + _td(days=days_ahead)
+                new_date = parsed_dt
+
+            # If the corrected date is in the past, the parser was
+            # likely targeting next-week's occurrence — bump forward.
+            while new_date < today_dt:
+                new_date = new_date + _td(days=7)
 
             # Preserve any time-of-day component on the original deadline
             time_suffix = ''
