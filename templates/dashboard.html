@@ -266,20 +266,43 @@
         border: 1px solid var(--coral-soft, #F6E0DD);
         border-top: 3px solid var(--coral, #E8726A);
     }
-    /* Demoted variant — used for utility cards (Pause). Smaller
-       headline, muted text, no decoration. Receeds visually so the
-       promoted card leads the eye. */
-    .setup-card-muted h3 {
-        color: #aeaeae !important;
+    /* Pause block — quiet footer below the family-setup grid.
+       Utility action, not a CTA; one inline line of muted text. */
+    .pause-block {
+        margin-top: 18px;
+        padding: 12px 16px;
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #8a8a94;
+        text-align: center;
     }
-    .setup-card-muted p {
-        color: #8a8a94 !important;
-        font-size: 13px !important;
+    .pause-block .pause-label {
+        font-family: Nunito, sans-serif;
+        font-size: 10px;
+        font-weight: 800;
+        color: #8a8a94;
+        letter-spacing: 1.4px;
+        text-transform: uppercase;
+        margin-right: 6px;
     }
-    .setup-card-muted .setup-link {
-        color: #8a8a94 !important;
-        font-size: 12px !important;
+    .pause-block .pause-body {
+        font-style: italic;
+        color: #8a8a94;
     }
+    .pause-block .pause-action {
+        background: none;
+        border: none;
+        padding: 0;
+        margin-left: 8px;
+        cursor: pointer;
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        color: #8a8a94;
+        letter-spacing: 0.3px;
+    }
+    .pause-block .pause-action:hover { color: var(--coral, #E8726A); }
     .setup-card-promoted h3 {
         font-family: 'Fraunces', Georgia, serif !important;
         font-size: 18px !important;
@@ -617,12 +640,15 @@
 {% endif %}
 
 <!-- ===== WHAT WE'RE REMEMBERING (rebranded stats grid) ===== -->
+{# Stats strip: cut from 5 cards to 2. Removed "Emails read for you"
+   (volatile, often 0), "Recipients" (redundant with card below), and
+   "Referrals" (noise for most users). The remaining two reinforce the
+   memory-product positioning: cumulative moments + cumulative mornings.
+   Hide the whole section for brand-new users (zero on both) — showing
+   "0 moments captured" is anti-marketing. #}
+{% if stats.events_found > 0 or stats.digests_sent > 0 %}
 <div class="section-eyebrow">What we're remembering for you</div>
 <div class="stats-grid">
-    <div class="stat-card">
-        <span class="stat-number">{{ stats.emails_processed }}</span>
-        <span class="stat-label">Emails read for you</span>
-    </div>
     <div class="stat-card">
         <span class="stat-number">{{ stats.events_found }}</span>
         <span class="stat-label">Moments captured</span>
@@ -631,15 +657,8 @@
         <span class="stat-number">{{ stats.digests_sent }}</span>
         <span class="stat-label">Mornings covered</span>
     </div>
-    <div class="stat-card">
-        <span class="stat-number">{{ stats.recipients_count }}</span>
-        <span class="stat-label">Recipients</span>
-    </div>
-    <div class="stat-card">
-        <span class="stat-number">{{ stats.referrals }}</span>
-        <span class="stat-label">Referrals</span>
-    </div>
 </div>
+{% endif %}
 
 <!-- ===== NEXT DIGEST CARD ===== -->
 {% if user.is_active %}
@@ -677,13 +696,13 @@
         <a href="{{ url_for('settings_recipients') }}" class="setup-link setup-link-promoted">{% if not has_recipients %}+ Add a partner &rarr;{% else %}+ Add someone else &rarr;{% endif %}</a>
     </div>
 
-    <!-- Watched senders + scan transparency. Discoverability fix:
-         this used to be the only entrypoint to /settings/senders.
-         /settings now also surfaces it; this card stays so the
-         dashboard remains useful. -->
+    <!-- What we see — was "What we're watching"; renamed for clarity
+         (Alix preferred "see" over "read" — more passive, calm voice).
+         Discoverability fix: this card surfaces sender management for
+         users who don't dig into /settings. -->
     <div class="setup-card">
-        <h3>What we're watching</h3>
-        <p>We spot kid-related email automatically. Add senders or topics we're missing.</p>
+        <h3>What we see</h3>
+        <p>DailyNest spots kid-related senders automatically. Add anything we're missing.</p>
         <div style="display: flex; gap: 14px; flex-wrap: wrap;">
             <a href="{{ url_for('scan_preview') }}" class="setup-link">Review detected emails &rarr;</a>
             <a href="{{ url_for('settings_senders') }}" class="setup-link">Manage senders &rarr;</a>
@@ -703,15 +722,17 @@
             <button type="submit" class="setup-link" style="background: none; border: none; padding: 0; cursor: pointer; font-family: Nunito, sans-serif;">Send now &rarr;</button>
         </form>
     </div>
+</div>
 
-    <!-- Pause / resume — visually demoted (utility action, not a CTA) -->
-    <div class="setup-card setup-card-muted">
-        <h3>{{ 'Resume digests' if not user.is_active else 'Pause digests' }}</h3>
-        <p>{{ 'Your digests are paused. Resume anytime.' if not user.is_active else 'Temporarily stop sending. History is preserved.' }}</p>
-        <form action="{{ url_for('settings_pause') }}" method="POST" style="margin: 0;">
-            <button type="submit" class="setup-link" style="background: none; border: none; padding: 0; cursor: pointer; font-family: Nunito, sans-serif;">{{ 'Resume' if not user.is_active else 'Pause' }} &rarr;</button>
-        </form>
-    </div>
+<!-- Pause / resume — pulled OUT of the family-setup grid. Utility
+     action that runs only on demand; doesn't deserve top-row real
+     estate. Lives as a quiet footer block below the grid. -->
+<div class="pause-block">
+    <span class="pause-label">{{ 'Resume digests' if not user.is_active else 'Pause digests' }}:</span>
+    <span class="pause-body">{{ 'Your digests are paused. Resume anytime.' if not user.is_active else 'Going on vacation? Temporarily stop sending. History is preserved.' }}</span>
+    <form action="{{ url_for('settings_pause') }}" method="POST" style="display: inline; margin: 0;">
+        <button type="submit" class="pause-action">{{ 'Resume' if not user.is_active else 'Pause' }} &rarr;</button>
+    </form>
 </div>
 
 <!-- ===== RECENT DIGESTS (DEMOTED) ===== -->
