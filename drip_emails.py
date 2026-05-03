@@ -589,9 +589,9 @@ def _drip_9(greeting: str) -> dict:
         f"{greeting}\n\n"
         "Quick story.\n\n"
         "My friend texted me: her husband forgot he was supposed to take "
-        "their son to a birthday party. He'd made other plans. They'd "
-        "both gotten the briefing. They'd both seen the invite. But "
-        "somehow the remembering still landed on her.\n\n"
+        "their son to a birthday party. He'd made other plans. They both "
+        "have access to the family calendar. They'd both seen the invite. "
+        "But somehow the remembering still landed on her.\n\n"
         "That's the part of parenting we don't talk about enough. The "
         "mental load of being the one who keeps track of everything. "
         "Sharing the calendar isn't the same as sharing the weight.\n\n"
@@ -615,7 +615,7 @@ def _drip_9(greeting: str) -> dict:
         + _para(
             "My friend texted me: her husband forgot he was supposed to "
             "take their son to a birthday party. He'd made other plans. "
-            "They'd both gotten the briefing. They'd both seen the invite. "
+            "They both have access to the family calendar. They'd both seen the invite. "
             "<em style=\"color:#4A7AE5;font-style:italic;\">"
             "But somehow the remembering still landed on her.</em>"
         )
