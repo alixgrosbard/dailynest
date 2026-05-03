@@ -715,25 +715,13 @@
 {% endif %}
 
 <!-- ===== WHAT WE'RE REMEMBERING (rebranded stats grid) ===== -->
-{# Stats strip: cut from 5 cards to 2. Removed "Emails read for you"
-   (volatile, often 0), "Recipients" (redundant with card below), and
-   "Referrals" (noise for most users). The remaining two reinforce the
-   memory-product positioning: cumulative moments + cumulative mornings.
-   Hide the whole section for brand-new users (zero on both) — showing
-   "0 moments captured" is anti-marketing. #}
-{% if stats.events_found > 0 or stats.digests_sent > 0 %}
-<div class="section-eyebrow">What we're remembering for you</div>
-<div class="stats-grid">
-    <div class="stat-card">
-        <span class="stat-number">{{ stats.events_found }}</span>
-        <span class="stat-label">Moments captured</span>
-    </div>
-    <div class="stat-card">
-        <span class="stat-number">{{ stats.digests_sent }}</span>
-        <span class="stat-label">Mornings covered</span>
-    </div>
-</div>
-{% endif %}
+{# Removed 2026-05-03: aggregate stats strip ("Moments captured" /
+   "Mornings covered"). The kid cards above and the "What we're
+   noticing" card carry the memory-product positioning more
+   emotionally. Aggregate counts read corporate. The numbers may
+   resurface on /history (family timeline) or in a future
+   year-in-review email — better surfaces for "look at the year you
+   covered" framing. #}
 
 <!-- ===== NEXT DIGEST CARD ===== -->
 {% if user.is_active %}
