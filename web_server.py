@@ -4346,6 +4346,239 @@ def _build_waitlist_launch_preview(first_name: str):
     return subject, html_body, text_body
 
 
+@app.route('/admin/preview-sunday-lookahead')
+def admin_preview_sunday_lookahead():
+    """Render and send the Sunday Lookahead email to a specified user.
+
+    Sunday Lookahead is the forward-looking weekly preview: events for
+    the week ahead, outstanding action items still due, and an On Deck
+    nudge that branches on whether the user has digest_recipients.
+
+    Usage:
+      /admin/preview-sunday-lookahead?key=...&email=alix@example.com
+      /admin/preview-sunday-lookahead?key=...&email=...&force=solo
+        → forces the no-recipients nudge variant regardless of real state
+      /admin/preview-sunday-lookahead?key=...&email=...&force=has_recipients
+        → forces the has-recipients nudge variant
+      /admin/preview-sunday-lookahead?key=...&email=...&render=html
+        → returns the HTML body in the browser instead of sending
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    force = (request.args.get('force') or '').strip().lower()
+    render_inline = (request.args.get('render') or '').strip().lower() == 'html'
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user with email {email_target}'}, 404
+    user_id = user['id']
+
+    base_url = (os.environ.get('BASE_URL') or 'https://dailynest.io').rstrip('/')
+
+    # Determine recipient state
+    real_recipients = db.get_user_recipients(user_id) or []
+    has_recipients_real = any(r.get('is_active') for r in real_recipients)
+    if force == 'solo':
+        has_recipients = False
+    elif force == 'has_recipients':
+        has_recipients = True
+    else:
+        has_recipients = has_recipients_real
+
+    # User name
+    user_first_name = (user.get('display_name') or '').strip().split()[0] or 'there'
+
+    # Sunday date label (today's date in user's TZ — fall back to NYC)
+    try:
+        tz = pytz.timezone(user.get('timezone') or 'America/New_York')
+    except Exception:
+        tz = pytz.timezone('America/New_York')
+    now_user = datetime.now(tz)
+    date_label = now_user.strftime('%A, %B %-d')
+
+    # Pull this week's events from pending_events
+    week_events_raw = db.get_week_ahead_events(user_id) or []
+
+    # Pull outstanding action items with deadlines this week
+    outstanding_raw = []
+    try:
+        end_of_week_iso = (now_user + timedelta(days=7)).strftime('%Y-%m-%d')
+        with db._connection() as conn:
+            import sqlite3 as _sql
+            conn.row_factory = _sql.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT * FROM action_items
+                   WHERE user_id = ? AND done = 0
+                     AND deadline IS NOT NULL AND deadline != ''
+                     AND substr(deadline, 1, 10) <= ?
+                   ORDER BY deadline ASC""",
+                (user_id, end_of_week_iso),
+            )
+            outstanding_raw = [dict(r) for r in cur.fetchall()]
+    except Exception as e:
+        print(f"[SundayLookahead] outstanding actions query failed: {e}")
+
+    # Build week_blocks: 7 days forward, each with grouped events
+    from digest_sender import (
+        signed_picker_url, render_sunday_lookahead_email,
+    )
+    today_iso = now_user.strftime('%Y-%m-%d')
+    week_dates = [(now_user + timedelta(days=i)).strftime('%Y-%m-%d') for i in range(7)]
+    week_labels = {d: (now_user + timedelta(days=i)).strftime('%A · %B %-d')
+                   for i, d in enumerate(week_dates)}
+
+    # Group events by date
+    events_by_date = {d: [] for d in week_dates}
+    for ev in week_events_raw:
+        d = (ev.get('start_time') or '')[:10]
+        if d in events_by_date:
+            events_by_date[d].append(ev)
+
+    def _on_deck_html_for_event(ev: dict) -> str:
+        eid = ev.get('event_id') or ev.get('id')
+        if not eid:
+            return ''
+        try:
+            existing = db.get_item_assignment(user_id, 'event', eid)
+        except Exception:
+            existing = None
+        picker_url = signed_picker_url(base_url, user_id, 'event', eid)
+        if not picker_url:
+            return ''
+        if existing:
+            name = (existing.get('display_name') or '').strip()
+            initial = (name[:1] or '?').upper()
+            return (
+                f'<a href="{picker_url}" style="display:inline-flex;align-items:center;gap:5px;'
+                f'text-decoration:none;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                f'color:#1a1a1f;letter-spacing:0.2px;">'
+                f'<span style="display:inline-flex;align-items:center;justify-content:center;'
+                f'width:14px;height:14px;border-radius:100px;background:#E8726A;color:white;'
+                f'font-size:8px;font-weight:800;">{html.escape(initial)}</span>'
+                f'<span>{html.escape(name)}</span></a>'
+            )
+        return (
+            f'<a href="{picker_url}" style="font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:700;color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
+            f"Who's got it? &rarr;</a>"
+        )
+
+    def _on_deck_html_for_action(action: dict) -> str:
+        aid = action.get('item_id') or action.get('action_id')
+        if not aid:
+            return ''
+        try:
+            existing = db.get_item_assignment(user_id, 'action', aid)
+        except Exception:
+            existing = None
+        picker_url = signed_picker_url(base_url, user_id, 'action', aid)
+        if not picker_url:
+            return ''
+        if existing:
+            name = (existing.get('display_name') or '').strip()
+            initial = (name[:1] or '?').upper()
+            return (
+                f'<a href="{picker_url}" style="display:inline-flex;align-items:center;gap:5px;'
+                f'text-decoration:none;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                f'color:#1a1a1f;letter-spacing:0.2px;">'
+                f'<span style="display:inline-flex;align-items:center;justify-content:center;'
+                f'width:14px;height:14px;border-radius:100px;background:#E8726A;color:white;'
+                f'font-size:8px;font-weight:800;">{html.escape(initial)}</span>'
+                f'<span>{html.escape(name)}</span></a>'
+            )
+        return (
+            f'<a href="{picker_url}" style="font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:700;color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
+            f"Who's got it? &rarr;</a>"
+        )
+
+    week_blocks = []
+    for d in week_dates:
+        evs = events_by_date.get(d, [])
+        items = []
+        for ev in evs:
+            full_date = ev.get('start_time') or ''
+            time_lbl = ''
+            if not ev.get('all_day') and len(full_date) > 10 and ':' in full_date:
+                try:
+                    dt_local = datetime.strptime(full_date[:16], '%Y-%m-%d %H:%M')
+                    time_lbl = dt_local.strftime('%-I:%M %p').lower().replace(':00', '')
+                except Exception:
+                    time_lbl = ''
+            items.append({
+                'kind': 'event',
+                'kid': ev.get('child_name') or 'Family',
+                'time_label': time_lbl,
+                'title': ev.get('title') or 'Event',
+                'on_deck_html': _on_deck_html_for_event(ev),
+            })
+        if items:
+            week_blocks.append({'day_label': week_labels[d], 'items': items})
+
+    # Build outstanding_actions list (only if any)
+    outstanding_actions = []
+    for a in outstanding_raw:
+        deadline = (a.get('deadline') or '')[:10]
+        deadline_lbl = ''
+        if deadline:
+            try:
+                d_dt = datetime.strptime(deadline, '%Y-%m-%d')
+                deadline_lbl = f"Due {d_dt.strftime('%a, %b %-d')}"
+            except Exception:
+                deadline_lbl = f"Due {deadline}"
+        outstanding_actions.append({
+            'kind': 'action',
+            'kid': a.get('child_name') or 'Family',
+            'time_label': deadline_lbl,
+            'title': a.get('task') or '',
+            'on_deck_html': _on_deck_html_for_action(a),
+        })
+
+    rendered = render_sunday_lookahead_email(
+        user_first_name=user_first_name,
+        date_label=date_label,
+        week_blocks=week_blocks,
+        outstanding_actions=outstanding_actions,
+        has_recipients=has_recipients,
+        base_url=base_url,
+    )
+
+    if render_inline:
+        # Return HTML in browser, no send
+        return rendered['html_body'], 200, {'Content-Type': 'text/html; charset=utf-8'}
+
+    # Send for real
+    try:
+        from email_service import send_email
+        send_email(
+            to=email_target,
+            subject=f"[PREVIEW] {rendered['subject']}",
+            html_body=rendered['html_body'],
+            text_body=rendered['text_body'],
+        )
+    except Exception as e:
+        return {'error': f'send failed: {e}'}, 500
+
+    return {
+        'sent_to': email_target,
+        'subject': rendered['subject'],
+        'has_recipients_used': has_recipients,
+        'has_recipients_real': has_recipients_real,
+        'forced': force or None,
+        'event_count': sum(len(b['items']) for b in week_blocks),
+        'outstanding_count': len(outstanding_actions),
+    }
+
+
 @app.route('/admin/preview-saturday-recap')
 def admin_preview_saturday_recap():
     """Pretend it's Saturday morning for one user, scan their last 7

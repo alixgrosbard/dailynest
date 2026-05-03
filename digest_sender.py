@@ -160,6 +160,300 @@ def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) 
     return hmac.compare_digest(expected, token)
 
 
+def render_sunday_lookahead_email(
+    user_first_name: str,
+    date_label: str,
+    week_blocks: list,
+    outstanding_actions: list,
+    has_recipients: bool,
+    base_url: str = 'https://dailynest.io',
+) -> dict:
+    """Render the Sunday Lookahead email body.
+
+    Standalone module-level helper so admin preview routes and the
+    eventual scheduler can both call it without instantiating
+    DigestSender. Returns {'subject', 'html_body', 'text_body'}.
+
+    Args:
+      user_first_name: greeting target. "Sarah" → "The week ahead, Sarah."
+      date_label: "Sunday, May 4"
+      week_blocks: list of dicts:
+        [{
+          'day_label': 'Monday · May 5',
+          'items': [{
+            'kind': 'event' | 'action',
+            'kid': 'Lily',
+            'time_label': '12:00 PM' or '',
+            'title': 'Early dismissal. Parent-teacher conferences.',
+            'on_deck_html': '<a href="...">Who\\'s got it?</a>' or '',
+          }, ...]
+        }, ...]
+      outstanding_actions: list of dicts (same shape as items above) for
+        action items with deadlines this week, rendered after the day
+        blocks.
+      has_recipients: True if user has 1+ digest_recipients. Drives nudge.
+      base_url: for CTA links (e.g. dailynest.io)
+    """
+    BLUE = '#4A7AE5'
+    BLUE_DEEP = '#3565C7'
+    CORAL = '#E8726A'
+    CREAM = '#FDF8F3'
+    INK = '#1A1A1F'
+    TEXT = '#2A2A33'
+    TEXT_DIM = '#4A4A52'
+    TEXT_MUTE = '#8A8A94'
+    LINE = '#E4DCD0'
+    PAPER = '#FFFFFF'
+
+    safe_name = (user_first_name or 'there').split()[0] if user_first_name else 'there'
+
+    # Counts for narrative
+    event_count = sum(1 for b in week_blocks for it in b.get('items', []) if it.get('kind') == 'event')
+    unassigned_count = sum(
+        1 for b in week_blocks for it in b.get('items', [])
+        if 'Who&rsquo;s got it' in (it.get('on_deck_html') or '') or "Who's got it" in (it.get('on_deck_html') or '')
+    )
+
+    # Narrative
+    if event_count == 0 and not outstanding_actions:
+        narrative = "Quiet week ahead. Enjoy it."
+    elif event_count == 0:
+        narrative = (
+            f"{len(outstanding_actions)} item{'s' if len(outstanding_actions) != 1 else ''} "
+            "still need handling this week. Here's what's on your plate."
+        )
+    else:
+        if has_recipients and unassigned_count > 0:
+            narrative = (
+                f"{event_count} event{'s' if event_count != 1 else ''} this week. "
+                f"{unassigned_count} still need{'s' if unassigned_count == 1 else ''} a name on "
+                f"{'it' if unassigned_count == 1 else 'them'}. Here's the week."
+            )
+        else:
+            narrative = (
+                f"{event_count} event{'s' if event_count != 1 else ''} this week. "
+                "Here's the lay of the land."
+            )
+
+    # Subject line
+    if event_count == 0:
+        subject = f"The week ahead, {safe_name}. (A quiet one.)"
+    else:
+        subject = f"The week ahead, {safe_name}. {event_count} thing{'s' if event_count != 1 else ''} on the radar."
+
+    # Build week-block rows
+    def _kid_pill(kid: str) -> str:
+        kid_clean = (kid or 'Family').strip() or 'Family'
+        # Generic warm tone — actual digest renders kid-specific colors;
+        # for the lookahead we use a single calm tone so the eye lands
+        # on the title, not the pill.
+        return (
+            f'<span style="display:inline-block;background:#F4EFE7;color:#5A4A3A;'
+            f'font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
+            f'padding:2px 7px;border-radius:4px;letter-spacing:0.3px;'
+            f'margin-right:8px;vertical-align:1px;">{_esc(kid_clean)}</span>'
+        )
+
+    def _row_html(item: dict) -> str:
+        kid = item.get('kid', 'Family')
+        time_lbl = item.get('time_label') or ''
+        title = item.get('title') or ''
+        on_deck = item.get('on_deck_html') or ''
+        time_html = (
+            f'<span style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:600;color:{TEXT_MUTE};letter-spacing:0.3px;'
+            f'margin-right:12px;white-space:nowrap;">{_esc(time_lbl)}</span>'
+        ) if time_lbl else ''
+        on_deck_wrap = (
+            '<div style="margin-top:5px;">' + on_deck + '</div>'
+        ) if on_deck else ''
+        return (
+            f'<tr><td style="padding:12px 0;border-bottom:1px solid {LINE};">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            f'line-height:1.45;color:{INK};font-weight:400;">'
+            f'{time_html}{_kid_pill(kid)}{_esc(title)}'
+            f'</div>'
+            f'{on_deck_wrap}'
+            f'</td></tr>'
+        )
+
+    week_html_blocks = []
+    for block in week_blocks:
+        items = block.get('items') or []
+        if not items:
+            continue
+        rows = ''.join(_row_html(it) for it in items)
+        week_html_blocks.append(
+            f'<div style="margin:0 0 22px 0;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;'
+            f'margin:0 0 8px 0;">{_esc(block.get("day_label", ""))}</div>'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
+            f'</div>'
+        )
+    week_html = ''.join(week_html_blocks) or (
+        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+        f'font-size:16px;color:{TEXT_DIM};margin:0;">Nothing scheduled this week. '
+        f'Could be a real one for the books.</p>'
+    )
+
+    # Outstanding actions block
+    actions_html = ''
+    if outstanding_actions:
+        action_rows = ''.join(_row_html(a) for a in outstanding_actions)
+        actions_html = (
+            f'<div style="margin:32px 0 0 0;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;'
+            f'margin:0 0 8px 0;">Still due this week</div>'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{action_rows}</table>'
+            f'</div>'
+        )
+
+    # Nudge — branches by recipient state
+    add_recipient_url = f'{base_url.rstrip("/")}/settings/recipients'
+    if not has_recipients:
+        nudge_html = f"""
+<div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {CORAL};border-radius:0 14px 14px 0;padding:24px 28px;">
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">On Deck &middot; New</div>
+  <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:24px;line-height:1.2;color:{INK};letter-spacing:-0.4px;margin:0 0 14px 0;">
+    Share the load. <em style="font-style:italic;color:{BLUE};font-weight:400;">Add someone to your briefing.</em>
+  </div>
+  <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 14px 0;">
+    Co-parent. Sitter. Grandparent. Anyone who helps run your week. They'll get the same briefing in their own inbox &mdash; no app, no account.
+  </p>
+  <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 18px 0;">
+    Then tap <strong>Who's got it?</strong> next to any event up there and put a name on it. Tomorrow's briefing shows the same plan to both of you, with names attached.
+  </p>
+  <a href="{add_recipient_url}" style="display:inline-block;background:{BLUE};color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:12px 24px;border-radius:100px;letter-spacing:0.2px;">Add a recipient &rarr;</a>
+  <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:{TEXT_MUTE};margin:18px 0 0 0;">A quiet end to "I thought you had it."</p>
+</div>"""
+    else:
+        # Has recipients — quieter nudge that points at this week's open items
+        if unassigned_count > 0:
+            nudge_html = f"""
+<div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {CORAL};border-radius:0 14px 14px 0;padding:24px 28px;">
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">On Deck</div>
+  <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:24px;line-height:1.2;color:{INK};letter-spacing:-0.4px;margin:0 0 12px 0;">
+    Who's got <em style="font-style:italic;color:{BLUE};font-weight:400;">what this week?</em>
+  </div>
+  <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 6px 0;">
+    {unassigned_count} item{'s' if unassigned_count != 1 else ''} above still need{'s' if unassigned_count == 1 else ''} a name. Tap <strong>Who's got it?</strong> next to any of them.
+  </p>
+</div>"""
+        else:
+            nudge_html = f"""
+<div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {BLUE};border-radius:0 14px 14px 0;padding:24px 28px;">
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{BLUE};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">All set</div>
+  <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:16px;line-height:1.6;color:{TEXT};margin:0;">Names on every event. The week's already decoded.</p>
+</div>"""
+
+    # Full body
+    html_body = f"""<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only">
+<title>{_esc(subject)}</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,300;0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-hero {{ font-size: 36px !important; }}
+  }}
+</style>
+</head>
+<body style="margin:0;padding:0;background:{CREAM};font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{CREAM};">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 36px 0;line-height:0;">
+          <img src="{base_url.rstrip('/')}/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" height="44" style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:{CORAL};letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">Sunday Lookahead &middot; {_esc(date_label)}</div>
+
+        <h1 class="dn-hero" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:44px;line-height:1.05;letter-spacing:-1.1px;color:{CORAL};margin:0 0 18px 0;">
+          The week <em style="font-style:italic;color:{BLUE};font-weight:400;">ahead, {_esc(safe_name)}.</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:17px;line-height:1.6;color:{TEXT_DIM};margin:0 0 32px 0;">{_esc(narrative)}</p>
+
+        {week_html}
+        {actions_html}
+        {nudge_html}
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:16px;line-height:1.6;color:{TEXT_DIM};margin:36px 0 0 0;">See you tomorrow morning.</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:16px;color:{TEXT_DIM};margin:6px 0 0 0;">Alix</p>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 18px;">&nbsp;</div>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:{BLUE};line-height:1.5;">
+            <a href="{base_url.rstrip('/')}/dashboard" style="color:{BLUE};text-decoration:none;">Open Dashboard</a>
+            <span style="color:{TEXT_MUTE};font-weight:400;">&nbsp; &middot; &nbsp;</span>
+            <a href="{base_url.rstrip('/')}/settings" style="color:{BLUE};text-decoration:none;">Settings</a>
+            <span style="color:{TEXT_MUTE};font-weight:400;">&nbsp; &middot; &nbsp;</span>
+            <a href="{base_url.rstrip('/')}/unsubscribe" style="color:{TEXT_MUTE};text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:{TEXT_MUTE};padding-top:10px;">
+            <a href="{base_url.rstrip('/')}" style="color:{TEXT_MUTE};text-decoration:none;">dailynest.io</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+    # Plain text fallback
+    text_lines = [
+        f"The week ahead, {safe_name}.",
+        f"Sunday Lookahead — {date_label}",
+        '',
+        narrative,
+        '',
+    ]
+    for block in week_blocks:
+        items = block.get('items') or []
+        if not items:
+            continue
+        text_lines.append(f"--- {block.get('day_label', '')} ---")
+        for it in items:
+            time_lbl = it.get('time_label') or ''
+            line = f"  {time_lbl + '  ' if time_lbl else ''}[{it.get('kid', 'Family')}] {it.get('title', '')}"
+            text_lines.append(line)
+        text_lines.append('')
+    if outstanding_actions:
+        text_lines.append("--- Still due this week ---")
+        for a in outstanding_actions:
+            text_lines.append(f"  [{a.get('kid', 'Family')}] {a.get('title', '')}")
+        text_lines.append('')
+    if not has_recipients:
+        text_lines.append("Share the load. Add someone to your briefing:")
+        text_lines.append(add_recipient_url)
+    elif unassigned_count > 0:
+        text_lines.append(f"{unassigned_count} item(s) still need a name on them. Tap any item above to assign.")
+    text_lines.append('')
+    text_lines.append("See you tomorrow morning.")
+    text_lines.append("Alix")
+    text_body = '\n'.join(text_lines)
+
+    return {
+        'subject': subject,
+        'html_body': html_body,
+        'text_body': text_body,
+    }
+
+
 def signed_assign_url(base_url: str, user_id: str, item_kind: str, item_id: str,
                        parent_id: str) -> str:
     """Build a tamper-proof one-tap URL to assign an item to a parent.
