@@ -257,13 +257,28 @@
         border-radius: 12px;
         padding: 18px 20px;
     }
-    /* Promoted variant — used for the Recipients card when the user
-       has no co-parent on the digest yet. Coral top-rule, slightly
-       larger headline, brand-voice subhead. Visually leads the row. */
+    /* Promoted variant — used for the Recipients card always.
+       Adding people to the briefing is the highest-value action on
+       this row; it shouldn't share visual weight with Pause/Test.
+       Coral top-rule, soft warm gradient, Fraunces headline. */
     .setup-card-promoted {
         background: linear-gradient(135deg, #FDF8F3 0%, #FFF1F0 100%);
         border: 1px solid var(--coral-soft, #F6E0DD);
         border-top: 3px solid var(--coral, #E8726A);
+    }
+    /* Demoted variant — used for utility cards (Pause). Smaller
+       headline, muted text, no decoration. Receeds visually so the
+       promoted card leads the eye. */
+    .setup-card-muted h3 {
+        color: #aeaeae !important;
+    }
+    .setup-card-muted p {
+        color: #8a8a94 !important;
+        font-size: 13px !important;
+    }
+    .setup-card-muted .setup-link {
+        color: #8a8a94 !important;
+        font-size: 12px !important;
     }
     .setup-card-promoted h3 {
         font-family: 'Fraunces', Georgia, serif !important;
@@ -640,22 +655,26 @@
 <!-- ===== FAMILY SETUP ROW (consolidated — recipients + senders + actions) ===== -->
 <div class="section-eyebrow">Family setup</div>
 <div class="setup-grid">
-    <!-- Recipients -- visually promoted when solo (no co-parent yet) -->
+    <!-- Recipients — always promoted. Adding people is high-value;
+         it shouldn't share visual weight with Pause. Copy + CTA shift
+         based on whether the user has anyone else on the digest yet. -->
     {% set has_recipients = recipients and recipients|length > 0 %}
-    <div class="setup-card{% if not has_recipients %} setup-card-promoted{% endif %}">
-        <h3>{% if not has_recipients %}Share the load{% else %}Recipients{% endif %}</h3>
-        {% if not has_recipients %}
+    <div class="setup-card setup-card-promoted">
+        <h3>{% if not has_recipients %}Share the load{% else %}Your briefing team{% endif %}</h3>
         <p style="font-family: 'Fraunces', Georgia, serif; font-size: 14px; line-height: 1.5; color: #4a4a52; margin: 0 0 12px 0;">
+            {% if not has_recipients %}
             Right now, you get the briefing alone. Add a co-parent, caregiver, or grandparent and they'll see the same plan you do.
+            {% else %}
+            {{ recipients|length + 1 }} {% if recipients|length + 1 == 2 %}people get{% else %}people get{% endif %} the same briefing each day. Add a caregiver or grandparent if there's anyone else who should be in the loop.
+            {% endif %}
         </p>
-        {% endif %}
         <div class="recipient-chips">
             <span class="recipient-chip">{{ user.email }} (you)</span>
             {% for recipient in recipients if recipients %}
             <span class="recipient-chip">{{ recipient.name or recipient.email }}{% if recipient.relationship %} &middot; {{ recipient.relationship }}{% endif %}</span>
             {% endfor %}
         </div>
-        <a href="{{ url_for('settings_recipients') }}" class="setup-link{% if not has_recipients %} setup-link-promoted{% endif %}">{% if not has_recipients %}+ Add a partner &rarr;{% else %}Manage recipients &rarr;{% endif %}</a>
+        <a href="{{ url_for('settings_recipients') }}" class="setup-link setup-link-promoted">{% if not has_recipients %}+ Add a partner &rarr;{% else %}+ Add someone else &rarr;{% endif %}</a>
     </div>
 
     <!-- Watched senders + scan transparency. Discoverability fix:
@@ -685,8 +704,8 @@
         </form>
     </div>
 
-    <!-- Pause / resume -->
-    <div class="setup-card">
+    <!-- Pause / resume — visually demoted (utility action, not a CTA) -->
+    <div class="setup-card setup-card-muted">
         <h3>{{ 'Resume digests' if not user.is_active else 'Pause digests' }}</h3>
         <p>{{ 'Your digests are paused. Resume anytime.' if not user.is_active else 'Temporarily stop sending. History is preserved.' }}</p>
         <form action="{{ url_for('settings_pause') }}" method="POST" style="margin: 0;">
