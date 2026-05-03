@@ -276,12 +276,29 @@ class ClaudeParser:
         # See _enforce_user_name_guard's docstring for the full order
         # rationale. Each step is fail-soft.
 
-        # 1. School routing (highest-confidence institutional signal)
+        # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
             try:
                 all_results[k] = self._enforce_school_routing(all_results[k])
             except Exception as e:
                 print(f"[parser] school routing failed for {k}: {e}")
+
+        # 1a. Title-name routing (NEW — highest-confidence promote: title
+        #     literally contains a single registered kid's name)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_title_name_routing(all_results[k])
+            except Exception as e:
+                print(f"[parser] title-name routing failed for {k}: {e}")
+
+        # 1b. School promotion (NEW — companion to school routing:
+        #     PROMOTE Family/Unknown items when the kid's school is in
+        #     source haystack)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_school_promotion(all_results[k])
+            except Exception as e:
+                print(f"[parser] school promotion failed for {k}: {e}")
 
         # 2. Activity routing (kid_profiles activity priors)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
@@ -1792,6 +1809,53 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
     # When a validator changes a kid attribution it sets _routing_source so
     # later validators don't clobber a high-confidence match.
 
+    def _enforce_title_name_routing(self, items: List[Dict]) -> List[Dict]:
+        """Highest-confidence routing signal: if the title/task literally
+        contains a registered kid's name as a whole word AND the current
+        attribution is generic ('Family', 'Unknown', empty), promote to
+        that kid.
+
+        Example caught by this validator:
+          parser output: child='Family', title='Lucie -- Pre-K Rooftop Welcome'
+          fix:          child='Lucie',  title unchanged
+
+        Whole-word match (with case-insensitive boundaries) so 'Jack' in
+        'jacket' doesn't false-positive. If multiple registered kids are
+        named in the title, leave as 'Family' (ambiguous).
+        """
+        if not self.known_children or not items:
+            return items
+        import re
+        kid_names = [c.get('name') for c in self.known_children if c.get('name')]
+        if not kid_names:
+            return items
+        # Lowercase word-boundary regex per kid name
+        kid_patterns = {
+            n: re.compile(r'\b' + re.escape(n.lower()) + r'\b')
+            for n in kid_names
+        }
+
+        for it in items:
+            current = (it.get('child') or '').strip().lower()
+            if current and current not in ('family', 'unknown', ''):
+                continue
+            if it.get('_routing_source') == 'school':
+                continue
+            haystack = ' '.join([
+                str(it.get('title') or ''),
+                str(it.get('task') or ''),
+                str(it.get('item') or ''),
+                str(it.get('change') or ''),
+            ]).lower()
+            if not haystack.strip():
+                continue
+            matches = [n for n, pat in kid_patterns.items() if pat.search(haystack)]
+            if len(matches) == 1:
+                it['child'] = matches[0]
+                it['_routing_source'] = 'title_name'
+            # 0 or >1 → leave unchanged
+        return items
+
     def _enforce_user_name_guard(self, items: List[Dict]) -> List[Dict]:
         """Strip the parent's name from `child` when it leaks through.
 
@@ -1831,6 +1895,83 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                 it['child'] = 'Family'
                 it['_routing_source'] = 'user_name_guard'
                 it['low_confidence'] = True
+        return items
+
+    def _enforce_school_promotion(self, items: List[Dict]) -> List[Dict]:
+        """Companion to `_enforce_school_routing` (which DEMOTES wrong
+        attributions). This one PROMOTES generic-attribution items to a
+        specific kid when the source haystack mentions that kid's
+        registered school. Single-kid match only — multi-kid same-school
+        leaves the item generic.
+
+        Example caught by this validator:
+          parser output: child='Family', title='Brownstone School Art Show'
+          known_children: [{name: Lucie, school: 'Brownstone School'}, ...]
+          fix:          child='Lucie'
+
+        Reuses the school-token logic from `_enforce_school_routing` so
+        token coverage (acronyms, NYC PS-N numerics, etc.) stays
+        consistent.
+        """
+        if not self.known_children or not items:
+            return items
+
+        # Build (kid -> school tokens) the same way as routing
+        kid_schools = {}
+        for c in self.known_children:
+            name = (c.get('name') or '').strip()
+            school = (c.get('school') or '').strip()
+            if name and school:
+                kid_schools[name] = school
+        if not kid_schools:
+            return items
+
+        def school_tokens(school_name: str) -> set:
+            tokens = set()
+            words = [w.strip().lower() for w in school_name.replace('-', ' ').split()]
+            for w in words:
+                if w in ('school', 'academy', 'elementary', 'middle', 'high'):
+                    continue
+                if len(w) >= 4 or w.isdigit() or (len(w) >= 2 and any(ch.isdigit() for ch in w)):
+                    tokens.add(w)
+            significant = [w for w in words if w and w not in (
+                'school', 'academy', 'elementary', 'middle', 'high', 'the', 'of', 'and'
+            )]
+            if len(significant) >= 2:
+                acronym = ''.join(w[0] for w in significant if w)
+                if len(acronym) >= 2:
+                    tokens.add(acronym)
+            if not tokens:
+                whole = school_name.lower().strip()
+                if whole:
+                    tokens.add(whole)
+            return tokens
+
+        per_kid_tokens = {kid: school_tokens(s) for kid, s in kid_schools.items()}
+
+        for it in items:
+            current = (it.get('child') or '').strip().lower()
+            if current and current not in ('family', 'unknown', ''):
+                continue
+            if it.get('_routing_source') in ('school', 'title_name'):
+                continue
+            haystack = ' '.join([
+                str(it.get('source_subject', '') or ''),
+                str(it.get('source_subject_full', '') or ''),
+                str(it.get('source_sender', '') or ''),
+                str(it.get('title', '') or ''),
+                str(it.get('description', '') or ''),
+            ]).lower()
+            if not haystack.strip():
+                continue
+            matches = []
+            for kid, tokens in per_kid_tokens.items():
+                if any(t in haystack for t in tokens):
+                    matches.append(kid)
+            if len(matches) == 1:
+                it['child'] = matches[0]
+                it['_routing_source'] = 'school_promotion'
+            # 0 or >1 → leave unchanged (multi-kid same-school is ambiguous)
         return items
 
     def _enforce_activity_routing(self, items: List[Dict]) -> List[Dict]:

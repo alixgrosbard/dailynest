@@ -2482,11 +2482,35 @@ class DigestSender:
             pass
         return ''
 
+    def _v2_now_local(self):
+        """datetime.now() in the recipient's timezone — falls back to
+        America/New_York. Cached on self for the lifetime of the render
+        so repeated greeting/headline lookups don't hit the DB twice.
+
+        Critical for the greeting word: a 10:15 AM ET digest was rendering
+        as "Good afternoon" because datetime.now() returned UTC (14:15)
+        on the Render host.
+        """
+        if hasattr(self, '_v2_local_now_cache'):
+            return self._v2_local_now_cache
+        tz_name = 'America/New_York'
+        try:
+            if self.user_id and self.db:
+                u = self.db.get_user(self.user_id)
+                if u and (u.get('timezone') or '').strip():
+                    tz_name = u['timezone'].strip()
+        except Exception:
+            pass
+        try:
+            import pytz
+            self._v2_local_now_cache = datetime.now(pytz.timezone(tz_name))
+        except Exception:
+            self._v2_local_now_cache = datetime.now()
+        return self._v2_local_now_cache
+
     def _v2_greeting(self) -> str:
-        """Time-of-day greeting fallback (used only when no specific item
-        leads the daily hero). Lower-priority path now that the daily
-        hero composer normally produces a content-led headline."""
-        hour = datetime.now().hour
+        """Time-of-day greeting fallback in the recipient's local TZ."""
+        hour = self._v2_now_local().hour
         if hour < 12:
             tod = 'morning'
         elif hour < 17:
@@ -2560,9 +2584,12 @@ class DigestSender:
         if not coral and items_today == 0 and (this_week or []):
             coral = f"A quiet {weekday_long}"
         if not coral:
-            # Fall back to greeting fallback — still gets a closer.
+            # Fall back to greeting fallback — still gets a closer. Uses
+            # the recipient's local TZ so a 10 AM ET send doesn't read as
+            # afternoon.
             first_name = self._v2_first_name()
-            tod = 'morning' if today.hour < 12 else 'afternoon' if today.hour < 17 else 'evening'
+            local_hour = self._v2_now_local().hour
+            tod = 'morning' if local_hour < 12 else 'afternoon' if local_hour < 17 else 'evening'
             coral = f"Good {tod}, {first_name}" if first_name else f"Good {tod}"
 
         # Decide content tone for closer override
