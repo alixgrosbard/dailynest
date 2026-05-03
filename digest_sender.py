@@ -2315,6 +2315,73 @@ class DigestSender:
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
+    def _v2_render_time_dedup_one_off(self, items: list,
+                                        date_field: str = 'date') -> list:
+        """Render-time companion to claude_parser._dedupe_one_off_events_across_emails.
+
+        The parser-level dedup runs only on items extracted in a single
+        batch. Items already sitting in pending_events from prior
+        digests are never re-deduped by the parser — so two
+        parent-teacher-conference rows from two different newsletters
+        for the same kid + same date persist forever. This pass uses
+        the same one-off-pattern signatures (parent-teacher conference,
+        end-of-year party, last-day-of-school, etc.) and collapses
+        any pair that hits a signature with same (kid, date).
+
+        Operates on whatever date field the items use — 'date' for
+        parsed events, 'start_time' for pending_events rows.
+        """
+        if not items:
+            return items
+        import re
+
+        def normalize(title):
+            t = (title or '').strip().lower()
+            t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+            t = re.sub(r"['']s\b", '', t)
+            t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
+            t = re.sub(r'[^\w\s]', ' ', t)
+            t = re.sub(r'\s+', ' ', t).strip()
+            return t
+
+        one_off_patterns = (
+            'birthday party', 'bday party', 'birthday', 'bday',
+            'parent teacher conference', 'parent-teacher conference',
+            'parent guardian teacher', 'guardian-teacher',
+            'parent teacher conferences', 'parent-teacher conferences',
+            'end of year party', 'last day of school',
+            'graduation party', 'recital',
+        )
+        def is_one_off(norm_title):
+            return any(p in norm_title for p in one_off_patterns)
+
+        kept = []
+        for it in items:
+            d = (it.get(date_field) or '')[:10]
+            kid = (it.get('child') or it.get('child_name') or 'Family').strip().lower()
+            norm = normalize(it.get('title') or '')
+            if not is_one_off(norm):
+                kept.append(it)
+                continue
+            replaced = False
+            for i, prev in enumerate(kept):
+                p_d = (prev.get(date_field) or '')[:10]
+                p_kid = (prev.get('child') or prev.get('child_name') or 'Family').strip().lower()
+                p_norm = normalize(prev.get('title') or '')
+                if d == p_d and kid == p_kid and is_one_off(p_norm):
+                    # Same kid + same date + both one-off → collapse.
+                    # Keep the row with the longer description (more
+                    # detail) or longer title as a tiebreak.
+                    prev_detail = len((prev.get('description') or '')) * 10 + len((prev.get('title') or ''))
+                    new_detail = len((it.get('description') or '')) * 10 + len((it.get('title') or ''))
+                    if new_detail > prev_detail:
+                        kept[i] = it
+                    replaced = True
+                    break
+            if not replaced:
+                kept.append(it)
+        return kept
+
     def _v2_render_time_route(self, items: list) -> list:
         """Re-route an event/action list at render time using the same
         title-name + school-promotion logic the parser applies to fresh
@@ -2537,6 +2604,16 @@ class DigestSender:
             schedule_changes = self._v2_render_time_route(schedule_changes)
         except Exception as e:
             print(f"[v2 render-time routing] failed: {e}")
+
+        # Render-time one-off dedup — collapses parent-teacher
+        # conferences and similar one-off events that survive
+        # the parser-level dedup because they live in pending_events
+        # from prior parses with divergent wording.
+        try:
+            this_week_events = self._v2_render_time_dedup_one_off(this_week_events, date_field='date')
+            coming_up_events = self._v2_render_time_dedup_one_off(coming_up_events, date_field='date')
+        except Exception as e:
+            print(f"[v2 render-time one-off dedup] failed: {e}")
 
         return schedule_changes, actions, this_week_events, coming_up_events
 
@@ -3455,6 +3532,16 @@ class DigestSender:
             week_events_deduped = self._v2_render_time_route(week_events_deduped)
         except Exception as e:
             print(f"[Sunday Lookahead] render-time routing failed: {e}")
+
+        # Render-time one-off dedup so e.g. parent-teacher conferences
+        # rendered for the same kid on the same date collapse. Operates
+        # on pending_events shape (start_time / child_name fields).
+        try:
+            week_events_deduped = self._v2_render_time_dedup_one_off(
+                week_events_deduped, date_field='start_time'
+            )
+        except Exception as e:
+            print(f"[Sunday Lookahead] render-time one-off dedup failed: {e}")
 
         events_by_date = {d: [] for d in week_dates}
         for ev in week_events_deduped:
