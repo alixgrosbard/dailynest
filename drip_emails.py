@@ -12,18 +12,15 @@ are no longer needed — both are folded into this main sequence.
 
 DRIP_SCHEDULE = {
     1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
-    # Drip 8 — Day-2 tour. Recipients, kid details, dashboard, PDF
-    # upload, Saturday recap PS. Slotted before drip 2 (which is the
-    # focused settings nudge at day 3) so the user sees the broader
-    # tour first and the focused nudge second.
+    # Drip 8 — Day-2 tour. Time change first, then recipients, kid
+    # details, dashboard, PDF upload. Drip 2 was retired May 2026
+    # (its surviving "fill in details about your kids" bullet already
+    # lives in drip 8, and the time-change nudge moved here too).
     8: {'day_offset': 2, 'hour_offset': 0},
-    2: {'day_offset': 3, 'hour_offset': 0},
-    # Drip 9 — Day-5 share-the-load. The Jordan-inspired story drip,
+    # Drip 9 — Day-5 share-the-load. The friend-texted-me story drip,
     # gated to users who still have zero co-parent recipients. If
     # they've already added someone, get_drip_email returns None and
-    # the scheduler skips. Sits between drip 2's settings nudge and
-    # drip 3's "one week in" so the partner-add idea has its own
-    # moment instead of competing with the broader tour.
+    # the scheduler skips.
     9: {'day_offset': 5, 'hour_offset': 0},
     3: {'day_offset': 7, 'hour_offset': 0},
     # Drip 7 — PDF upload feature announcement (added May 1, 2026).
@@ -81,14 +78,6 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
             )
         return _drip_1(greeting, count_line)
 
-    if drip_number == 2:
-        return _drip_2(
-            greeting,
-            is_pm_only=_is_pm_only(digest_time),
-            is_am_only=_is_am_only(digest_time),
-            time_label=_format_time_label(digest_time),
-        )
-
     if drip_number == 3:
         emails_processed = stats.get('emails_processed', 0)
         events_found = stats.get('events_found', 0)
@@ -117,7 +106,7 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
         return _drip_7(greeting)
 
     if drip_number == 8:
-        return _drip_8(greeting)
+        return _drip_8(greeting, time_label=_format_time_label(digest_time))
 
     if drip_number == 9:
         # Skip if user already added a recipient. Returning None makes
@@ -306,94 +295,6 @@ def _drip_1(greeting: str, count_line: str) -> dict:
 
     return {
         'subject': 'Your first digest is in',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_2(greeting: str, is_pm_only: bool = False, is_am_only: bool = False,
-            time_label: str = '') -> dict:
-    """Day 3. A few settings that sharpen the digest. Renders 3-4 bullets
-    depending on user state: the three universal nudges (recipients,
-    kids' names, watch list) always show; one of two mutually-exclusive
-    time bullets shows based on whether they're on AM or PM. The PM
-    version is a stronger "shift to morning" pitch, the AM version is
-    a lighter "you can always change it" reassurance. Twice-daily users
-    see no time bullet."""
-
-    # Conditional time bullet - text version (PM = stronger nudge, AM = soft reminder)
-    time_bullet_text = ''
-    if is_pm_only:
-        time_bullet_text = (
-            f"Shift to a morning digest. You're set for {time_label} ET right "
-            "now. Most users prefer mornings. Picture day, what to pack, "
-            "today's pickup, all surfaced before the day starts.\n\n"
-        )
-    elif is_am_only:
-        time_bullet_text = (
-            f"Change your digest time. You're set for {time_label} ET right "
-            "now. You can always change it to a time that works better.\n\n"
-        )
-
-    text_body = (
-        f"{greeting}\n\n"
-        "You've gotten a few digests now. A few things that make them sharper:\n\n"
-        + time_bullet_text
-        + "Add other recipients. Co-parent, nanny, grandparent, caretaker. "
-        "Everyone gets the same digest, no group text needed.\n\n"
-        "Add your kids' names. DailyNest will skip other families' kids "
-        "who show up in class threads.\n\n"
-        "Tell DailyNest what to watch for. Is there something specific you "
-        "want to make sure you never miss? Tell us.\n\n"
-        "All quick. About thirty seconds each in Settings: "
-        "https://dailynest.io/settings\n\n"
-        "If the digests already feel right, ignore this.\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    # Conditional time bullet - HTML version
-    time_bullet_html = ''
-    if is_pm_only:
-        time_bullet_html = _para(
-            f"<strong>Shift to a morning digest.</strong> You're set for "
-            f"{time_label} ET right now. Most users prefer mornings. "
-            "Picture day, what to pack, today's pickup, all surfaced before "
-            "the day starts."
-        )
-    elif is_am_only:
-        time_bullet_html = _para(
-            f"<strong>Change your digest time.</strong> You're set for "
-            f"{time_label} ET right now. You can always change it to a "
-            "time that works better."
-        )
-
-    content = (
-        _greeting_block(greeting)
-        + _para("You've gotten a few digests now. A few things that make them sharper:")
-        + time_bullet_html
-        + _para(
-            "<strong>Add other recipients.</strong> Co-parent, nanny, "
-            "grandparent, caretaker. Everyone gets the same digest, no "
-            "group text needed."
-        )
-        + _para(
-            "<strong>Add your kids' names.</strong> DailyNest will skip "
-            "other families' kids who show up in class threads."
-        )
-        + _para(
-            "<strong>Tell DailyNest what to watch for.</strong> Is there "
-            "something specific you want to make sure you never miss? Tell us."
-        )
-        + _cta_button("https://dailynest.io/settings", "Open Settings")
-        + _para("If the digests already feel right, ignore this.", margin='24px')
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'A few settings to sharpen your digest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }
@@ -657,27 +558,61 @@ def _drip_7(greeting: str) -> dict:
     }
 
 
-def _drip_8(greeting: str) -> dict:
-    """Day 2 — quick tour of DailyNest. Four numbered asks (recipients,
-    kid info, dashboard, PDF upload) plus a Saturday recap heads-up.
-    Slotted at day 2 so the user sees the broader tour BEFORE the
-    focused settings nudge in drip 2 (day 3)."""
+def _drip_8(greeting: str, time_label: str = '') -> dict:
+    """Day 2 — quick tour of DailyNest. Five numbered asks: digest time
+    change, recipients, kid info, dashboard, PDF upload. The first
+    bullet is dynamic — pulls the user's current digest time when
+    available, falls back to a generic line otherwise.
+
+    Drip 2 was retired May 2026; its time-change nudge and "fill in
+    details about your kids" bullet both moved here."""
+
+    if time_label:
+        time_text = (
+            f"1. Change your digest time. You're set for {time_label} ET "
+            "right now. You can always change it to a time that works "
+            "better.\n"
+            "    https://dailynest.io/settings\n\n"
+        )
+        time_html = _para(
+            f"<strong>1. Change your digest time.</strong> You're set for "
+            f"{time_label} ET right now. You can always change it to a "
+            "time that works better. "
+            "<a href=\"https://dailynest.io/settings\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Change time &rarr;</a>"
+        )
+    else:
+        time_text = (
+            "1. Change your digest time. Pick the moment in your day that "
+            "actually works for you.\n"
+            "    https://dailynest.io/settings\n\n"
+        )
+        time_html = _para(
+            "<strong>1. Change your digest time.</strong> Pick the moment "
+            "in your day that actually works for you. "
+            "<a href=\"https://dailynest.io/settings\" "
+            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
+            "Change time &rarr;</a>"
+        )
+
     text_body = (
         f"{greeting}\n\n"
         "You've gotten a couple of digests now. A few things that make "
         "DailyNest work better for your family:\n\n"
-        "1. Add a co-parent, caregiver, or grandparent. They'll get the "
+        + time_text
+        + "2. Add a co-parent, caregiver, or grandparent. They'll get the "
         "same daily digest you do, no setup on their end.\n"
         "    https://dailynest.io/settings/recipients\n\n"
-        "2. Fill in details about your kids. School name, class, "
+        "3. Fill in details about your kids. School name, class, "
         "activities, allergies. The more we know, the more accurately "
         "we route emails to the right kid.\n"
         "    https://dailynest.io/settings/children\n\n"
-        "3. Open your dashboard. Each kid has their own running timeline "
+        "4. Open your dashboard. Each kid has their own running timeline "
         "of moments. Field trips, teachers, friends mentioned. The "
         "longer DailyNest runs, the richer their record gets.\n"
         "    https://dailynest.io/dashboard\n\n"
-        "4. Got a school calendar PDF? Drop it in. We pull every dated "
+        "5. Got a school calendar PDF? Drop it in. We pull every dated "
         "event into your timeline so they show up in upcoming digests.\n"
         "    https://dailynest.io/upload\n\n"
         "Alix\n\n"
@@ -692,15 +627,16 @@ def _drip_8(greeting: str) -> dict:
             "You've gotten a couple of digests now. A few things that "
             "make DailyNest work better for your family:"
         )
+        + time_html
         + _para(
-            "<strong>1. Add a co-parent, caregiver, or grandparent.</strong> "
+            "<strong>2. Add a co-parent, caregiver, or grandparent.</strong> "
             "They'll get the same daily digest you do, no setup on their end. "
             "<a href=\"https://dailynest.io/settings/recipients\" "
             "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
             "Add a recipient &rarr;</a>"
         )
         + _para(
-            "<strong>2. Fill in details about your kids.</strong> "
+            "<strong>3. Fill in details about your kids.</strong> "
             "School name, class, activities, allergies. The more we know, "
             "the more accurately we route emails to the right kid. "
             "<a href=\"https://dailynest.io/settings/children\" "
@@ -708,7 +644,7 @@ def _drip_8(greeting: str) -> dict:
             "Open Family settings &rarr;</a>"
         )
         + _para(
-            "<strong>3. Open your dashboard.</strong> Each kid has their "
+            "<strong>4. Open your dashboard.</strong> Each kid has their "
             "own running timeline of moments. Field trips, teachers, "
             "friends mentioned. The longer DailyNest runs, the richer "
             "their record gets. "
@@ -717,7 +653,7 @@ def _drip_8(greeting: str) -> dict:
             "Open dashboard &rarr;</a>"
         )
         + _para(
-            "<strong>4. Got a school calendar PDF?</strong> Drop it in. "
+            "<strong>5. Got a school calendar PDF?</strong> Drop it in. "
             "We pull every dated event into your timeline so they show "
             "up in upcoming digests. "
             "<a href=\"https://dailynest.io/upload\" "
@@ -742,10 +678,10 @@ def _drip_9(greeting: str) -> dict:
     text_body = (
         f"{greeting}\n\n"
         "Quick story.\n\n"
-        "A DailyNest user texted me this weekend: her husband forgot he "
-        "was supposed to take their son to a birthday party. He'd made "
-        "other plans. They'd both gotten the briefing. They'd both seen "
-        "the invite. But somehow the remembering still landed on her.\n\n"
+        "My friend texted me: her husband forgot he was supposed to take "
+        "their son to a birthday party. He'd made other plans. They'd "
+        "both gotten the briefing. They'd both seen the invite. But "
+        "somehow the remembering still landed on her.\n\n"
         "That's the part of parenting we don't talk about enough. The "
         "mental load of being the one who keeps track of everything. "
         "Sharing the calendar isn't the same as sharing the weight.\n\n"
@@ -767,10 +703,10 @@ def _drip_9(greeting: str) -> dict:
         _greeting_block(greeting)
         + _para("Quick story.")
         + _para(
-            "A DailyNest user texted me this weekend: her husband forgot "
-            "he was supposed to take their son to a birthday party. He'd "
-            "made other plans. They'd both gotten the briefing. They'd "
-            "both seen the invite. <em style=\"color:#4A7AE5;font-style:italic;\">"
+            "My friend texted me: her husband forgot he was supposed to "
+            "take their son to a birthday party. He'd made other plans. "
+            "They'd both gotten the briefing. They'd both seen the invite. "
+            "<em style=\"color:#4A7AE5;font-style:italic;\">"
             "But somehow the remembering still landed on her.</em>"
         )
         + _para(
