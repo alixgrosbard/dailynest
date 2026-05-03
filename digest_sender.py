@@ -330,23 +330,27 @@ def render_sunday_lookahead_email(
             f'</div>'
         )
 
-    # Nudge — branches by recipient state
+    # Nudge — branches by recipient state. SOLO callout now appears at the
+    # TOP of the email (rendered as `top_nudge_html` below the narrative)
+    # so the prompt to share the load isn't buried under the week schedule.
+    # Has-recipients users still get the quiet inline reminder where the
+    # action items live.
     add_recipient_url = f'{base_url.rstrip("/")}/settings/recipients'
+    top_nudge_html = ''
+    nudge_html = ''
     if not has_recipients:
-        nudge_html = f"""
-<div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {CORAL};border-radius:0 14px 14px 0;padding:24px 28px;">
-  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">On Deck &middot; New</div>
-  <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:24px;line-height:1.2;color:{INK};letter-spacing:-0.4px;margin:0 0 14px 0;">
+        # Compact, tighter version — sits above the week so it can't
+        # bury the meat of the briefing.
+        top_nudge_html = f"""
+<div style="margin:0 0 28px 0;background:{PAPER};border:1px solid {LINE};border-left:3px solid {CORAL};border-radius:0 12px 12px 0;padding:16px 20px;">
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">On Deck &middot; New</div>
+  <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:19px;line-height:1.25;color:{INK};letter-spacing:-0.3px;margin:0 0 8px 0;">
     Share the load. <em style="font-style:italic;color:{BLUE};font-weight:400;">Add someone to your briefing.</em>
   </div>
-  <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 14px 0;">
-    Co-parent. Sitter. Grandparent. Anyone who helps run your week. They'll get the same briefing in their own inbox &mdash; no app, no account.
+  <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.55;color:{TEXT};margin:0 0 12px 0;">
+    Co-parent, sitter, grandparent. They get the same briefing in their inbox &mdash; no app. Then tap <strong>Who's got it?</strong> on any event below to put a name on it.
   </p>
-  <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 18px 0;">
-    Then tap <strong>Who's got it?</strong> next to any event up there and put a name on it. Tomorrow's briefing shows the same plan to both of you, with names attached.
-  </p>
-  <a href="{add_recipient_url}" style="display:inline-block;background:{BLUE};color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:12px 24px;border-radius:100px;letter-spacing:0.2px;">Add a recipient &rarr;</a>
-  <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:{TEXT_MUTE};margin:18px 0 0 0;">A quiet end to "I thought you had it."</p>
+  <a href="{add_recipient_url}" style="display:inline-block;background:{BLUE};color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">Add a recipient &rarr;</a>
 </div>"""
     else:
         # Has recipients — quieter nudge that points at this week's open items
@@ -403,14 +407,12 @@ def render_sunday_lookahead_email(
           The week <em style="font-style:italic;color:{BLUE};font-weight:400;">ahead, {_esc(safe_name)}.</em>
         </h1>
 
-        <p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:17px;line-height:1.6;color:{TEXT_DIM};margin:0 0 32px 0;">{_esc(narrative)}</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:17px;line-height:1.6;color:{TEXT_DIM};margin:0 0 28px 0;">{_esc(narrative)}</p>
 
+        {top_nudge_html}
         {week_html}
         {actions_html}
         {nudge_html}
-
-        <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:16px;line-height:1.6;color:{TEXT_DIM};margin:36px 0 0 0;">See you tomorrow morning.</p>
-        <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:16px;color:{TEXT_DIM};margin:6px 0 0 0;">Alix</p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 18px;">&nbsp;</div>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
@@ -456,13 +458,12 @@ def render_sunday_lookahead_email(
             text_lines.append(f"  [{a.get('kid', 'Family')}] {a.get('title', '')}")
         text_lines.append('')
     if not has_recipients:
-        text_lines.append("Share the load. Add someone to your briefing:")
-        text_lines.append(add_recipient_url)
+        text_lines.insert(4, "Share the load. Add someone to your briefing:")
+        text_lines.insert(5, add_recipient_url)
+        text_lines.insert(6, '')
     elif has_unassigned:
         text_lines.append("A few items still need a name on them. Tap any item above to assign.")
-    text_lines.append('')
-    text_lines.append("See you tomorrow morning.")
-    text_lines.append("Alix")
+        text_lines.append('')
     text_body = '\n'.join(text_lines)
 
     return {
@@ -692,9 +693,24 @@ class DigestSender:
         # _generate_html still safely reverts to v1 if v2 raises.
         self._use_v2_layout = True
 
-        html_content = self._generate_html(parsed_data, email_count)
-        text_content = self._generate_text(parsed_data, email_count)
-        subject = self._generate_subject(parsed_data)
+        # SUNDAY LOOKAHEAD — when it's Sunday in the user's local TZ, the
+        # daily digest takes the forward-looking weekly form instead of
+        # the standard daily layout. Same data sources (pending_events +
+        # action_items), different hero + section ordering + a top-of-
+        # body Share-the-load callout for solo users.
+        if self._should_render_sunday_lookahead(parsed_data):
+            try:
+                html_content, text_content, subject = self._render_sunday_lookahead_for_send(parsed_data)
+            except Exception as e:
+                print(f"[Sunday Lookahead] render failed, falling back to daily: {e}")
+                import traceback; traceback.print_exc()
+                html_content = self._generate_html(parsed_data, email_count)
+                text_content = self._generate_text(parsed_data, email_count)
+                subject = self._generate_subject(parsed_data)
+        else:
+            html_content = self._generate_html(parsed_data, email_count)
+            text_content = self._generate_text(parsed_data, email_count)
+            subject = self._generate_subject(parsed_data)
 
         from email_service import send_email as sendgrid_send
 
@@ -2006,6 +2022,51 @@ class DigestSender:
             f"Who's got it? &rarr;</a>"
         )
 
+    def _v2_render_share_load_top_callout(self) -> str:
+        """Compact 'Share the load' callout for users with zero
+        recipients. Sits at the top of the daily digest body, above the
+        "Today / Coming up / Looking ahead" sections, so the share-the-
+        load prompt isn't buried under the schedule. Honors the
+        partner_nudge_dismissed_at user setting (14-day silence after
+        an explicit dismiss).
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            u = self.db.get_user(self.user_id) or {}
+            dismissed = u.get('partner_nudge_dismissed_at')
+            if dismissed:
+                from datetime import datetime as _dt
+                try:
+                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
+                    if (_dt.now() - dt).days < 14:
+                        return ''
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        add_recipient_url = f'{self.base_url.rstrip("/")}/settings/recipients'
+        return (
+            f'<div style="margin:0 0 24px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
+            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
+            f'On Deck &middot; New</div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:19px;'
+            f'line-height:1.25;color:#1A1A1F;letter-spacing:-0.3px;margin:0 0 8px 0;">'
+            f'Share the load. <em style="font-style:italic;color:#4A7AE5;font-weight:400;">'
+            f'Add someone to your briefing.</em></div>'
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+            f'color:#2A2A33;margin:0 0 12px 0;">Co-parent, sitter, grandparent. They get the same '
+            f'briefing in their inbox &mdash; no app. Then tap <strong>Who\'s got it?</strong> '
+            f'on any event below to put a name on it.</p>'
+            f'<a href="{add_recipient_url}" style="display:inline-block;background:#4A7AE5;'
+            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
+            f'Add a recipient &rarr;</a>'
+            f'</div>'
+        )
+
     def _v2_render_top_strip(self, actions: List[Dict], today_events: List[Dict]) -> str:
         """Top-of-digest "Who's got what" strip. Renders ONLY when at
         least one of today's items has an assignment. Empty/no-data state
@@ -3173,6 +3234,257 @@ class DigestSender:
     # self.db is missing (preview mode, ad-hoc test renders) so the
     # daily path is never blocked.
 
+    def _should_render_sunday_lookahead(self, parsed_data: Dict) -> bool:
+        """True when the user's local time-of-day is Sunday and we should
+        render the forward-looking weekly format. Saturday recap takes
+        precedence on Saturdays. Force-overridable via
+        self._v2_force_sunday for admin previews.
+        """
+        if getattr(self, '_v2_force_sunday', False):
+            return True
+        # If Saturday recap is active, that wins
+        try:
+            if self._v2_is_saturday_recap(parsed_data):
+                return False
+        except Exception:
+            pass
+        if not self.user_id or not self.db:
+            return False
+        try:
+            user = self.db.get_user(self.user_id) or {}
+            tz_name = user.get('timezone') or 'America/New_York'
+            try:
+                import pytz
+                tz = pytz.timezone(tz_name)
+            except Exception:
+                import pytz
+                tz = pytz.timezone('America/New_York')
+            return datetime.now(tz).weekday() == 6  # 6 = Sunday
+        except Exception:
+            return False
+
+    def _render_sunday_lookahead_for_send(self, parsed_data: Dict):
+        """Build the (html, text, subject) tuple for a Sunday Lookahead
+        send by adapting parsed_data + pending_events into the shape
+        render_sunday_lookahead_email expects.
+
+        Reuses the standalone module-level renderer so admin previews
+        and live sends produce identical output.
+        """
+        from datetime import timedelta as _td
+        # Resolve user + tz
+        user = self.db.get_user(self.user_id) or {}
+        try:
+            import pytz
+            tz = pytz.timezone(user.get('timezone') or 'America/New_York')
+        except Exception:
+            import pytz
+            tz = pytz.timezone('America/New_York')
+        now_user = datetime.now(tz)
+        date_label = now_user.strftime('%A, %B %-d')
+
+        first_name = (user.get('display_name') or '').strip().split()[0] or 'there'
+
+        recipients = self.db.get_user_recipients(self.user_id) or []
+        has_recipients = any(r.get('is_active') for r in recipients)
+
+        # Build week_blocks from pending_events (today + 6 forward)
+        week_dates = [(now_user + _td(days=i)).strftime('%Y-%m-%d') for i in range(7)]
+        def _day_label(idx):
+            if idx == 0:
+                return f"Today &middot; {(now_user).strftime('%A, %B %-d')}"
+            if idx == 1:
+                return f"Tomorrow &middot; {(now_user + _td(days=1)).strftime('%A, %B %-d')}"
+            return (now_user + _td(days=idx)).strftime('%A, %B %-d')
+        week_labels = {d: _day_label(i) for i, d in enumerate(week_dates)}
+
+        try:
+            week_events_raw = self.db.get_week_ahead_events(self.user_id) or []
+        except Exception:
+            week_events_raw = []
+
+        # Fuzzy dedup on events
+        try:
+            from database import _normalize_event_title, _events_are_similar
+            kept = []
+            for ev in week_events_raw:
+                d = (ev.get('start_time') or '')[:10]
+                kid = (ev.get('child_name') or '').strip().lower()
+                norm = _normalize_event_title(ev.get('title') or '')
+                replaced = False
+                for i, prev in enumerate(kept):
+                    if d == (prev.get('start_time') or '')[:10] and \
+                       kid == (prev.get('child_name') or '').strip().lower() and \
+                       _events_are_similar(norm, _normalize_event_title(prev.get('title') or '')):
+                        prev_detail = len((prev.get('description') or '')) * 10 + len((prev.get('title') or ''))
+                        new_detail = len((ev.get('description') or '')) * 10 + len((ev.get('title') or ''))
+                        if new_detail > prev_detail:
+                            kept[i] = ev
+                        replaced = True
+                        break
+                if not replaced:
+                    kept.append(ev)
+            week_events_deduped = kept
+        except Exception:
+            week_events_deduped = week_events_raw
+
+        events_by_date = {d: [] for d in week_dates}
+        for ev in week_events_deduped:
+            d = (ev.get('start_time') or '')[:10]
+            if d in events_by_date:
+                events_by_date[d].append(ev)
+
+        def _on_deck_html_for_event(ev):
+            eid = ev.get('event_id') or ev.get('id')
+            if not eid:
+                return ''
+            try:
+                existing = self.db.get_item_assignment(self.user_id, 'event', eid)
+            except Exception:
+                existing = None
+            picker_url = signed_picker_url(self.base_url, self.user_id, 'event', eid)
+            if not picker_url:
+                return ''
+            if existing:
+                name = (existing.get('display_name') or '').strip()
+                initial = (name[:1] or '?').upper()
+                return (
+                    f'<a href="{picker_url}" style="display:inline-flex;align-items:center;gap:5px;'
+                    f'text-decoration:none;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                    f'color:#1a1a1f;letter-spacing:0.2px;">'
+                    f'<span style="display:inline-flex;align-items:center;justify-content:center;'
+                    f'width:14px;height:14px;border-radius:100px;background:#E8726A;color:white;'
+                    f'font-size:8px;font-weight:800;">{_esc(initial)}</span>'
+                    f'<span>{_esc(name)}</span></a>'
+                )
+            return (
+                f'<a href="{picker_url}" style="font-family:Nunito,sans-serif;font-size:11px;'
+                f'font-weight:700;color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
+                f"Who's got it? &rarr;</a>"
+            )
+
+        week_blocks = []
+        for d in week_dates:
+            evs = events_by_date.get(d, [])
+            items = []
+            for ev in evs:
+                full_date = ev.get('start_time') or ''
+                time_lbl = ''
+                if not ev.get('all_day') and len(full_date) > 10 and ':' in full_date:
+                    try:
+                        dt_local = datetime.strptime(full_date[:16], '%Y-%m-%d %H:%M')
+                        time_lbl = dt_local.strftime('%-I:%M %p').lower().replace(':00', '')
+                    except Exception:
+                        time_lbl = ''
+                cal_url = ''
+                try:
+                    cal_url = _gcal_url(
+                        title=ev.get('title') or 'Event',
+                        start=full_date,
+                        end=ev.get('end_time'),
+                        description=ev.get('description') or '',
+                        all_day=bool(ev.get('all_day')),
+                        child_name=(ev.get('child_name') or None) if ev.get('child_name') not in ('Family', '', 'Unknown') else None,
+                    )
+                except Exception:
+                    cal_url = ''
+                items.append({
+                    'kind': 'event',
+                    'kid': ev.get('child_name') or 'Family',
+                    'time_label': time_lbl,
+                    'title': ev.get('title') or 'Event',
+                    'cal_url': cal_url,
+                    'source_url': self._v2_source_url(ev.get('source_email_id') or ''),
+                    'on_deck_html': _on_deck_html_for_event(ev),
+                })
+            if items:
+                week_blocks.append({'day_label': week_labels[d], 'items': items})
+
+        # Outstanding action items — this week only, undone, deduped
+        outstanding_actions = []
+        try:
+            import sqlite3 as _sql
+            with self.db._connection() as conn:
+                conn.row_factory = _sql.Row
+                cur = conn.cursor()
+                today_iso = now_user.strftime('%Y-%m-%d')
+                end_iso = (now_user + _td(days=6)).strftime('%Y-%m-%d')
+                cur.execute(
+                    """SELECT * FROM action_items
+                       WHERE user_id = ? AND done = 0
+                         AND deadline IS NOT NULL AND deadline != ''
+                         AND substr(deadline, 1, 10) >= ?
+                         AND substr(deadline, 1, 10) <= ?
+                       ORDER BY deadline ASC""",
+                    (self.user_id, today_iso, end_iso),
+                )
+                outstanding_raw = [dict(r) for r in cur.fetchall()]
+
+            for a in outstanding_raw:
+                deadline = (a.get('deadline') or '')[:10]
+                deadline_lbl = ''
+                if deadline:
+                    try:
+                        d_dt = datetime.strptime(deadline, '%Y-%m-%d')
+                        if deadline == now_user.strftime('%Y-%m-%d'):
+                            deadline_lbl = "Due today"
+                        elif deadline == (now_user + _td(days=1)).strftime('%Y-%m-%d'):
+                            deadline_lbl = "Due tomorrow"
+                        else:
+                            deadline_lbl = f"Due {d_dt.strftime('%a, %b %-d')}"
+                    except Exception:
+                        deadline_lbl = f"Due {deadline}"
+                action_id = a.get('item_id') or a.get('action_id') or ''
+                done_url = f"{self.base_url}/done/{action_id}" if action_id else ''
+                # On-deck for action
+                on_deck = ''
+                if action_id:
+                    picker_url = signed_picker_url(self.base_url, self.user_id, 'action', action_id)
+                    if picker_url:
+                        try:
+                            existing = self.db.get_item_assignment(self.user_id, 'action', action_id)
+                        except Exception:
+                            existing = None
+                        if existing:
+                            name = (existing.get('display_name') or '').strip()
+                            initial = (name[:1] or '?').upper()
+                            on_deck = (
+                                f'<a href="{picker_url}" style="display:inline-flex;align-items:center;gap:5px;'
+                                f'text-decoration:none;font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                                f'color:#1a1a1f;letter-spacing:0.2px;">'
+                                f'<span style="display:inline-flex;align-items:center;justify-content:center;'
+                                f'width:14px;height:14px;border-radius:100px;background:#E8726A;color:white;'
+                                f'font-size:8px;font-weight:800;">{_esc(initial)}</span>'
+                                f'<span>{_esc(name)}</span></a>'
+                            )
+                        else:
+                            on_deck = (
+                                f'<a href="{picker_url}" style="font-family:Nunito,sans-serif;font-size:11px;'
+                                f'font-weight:700;color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
+                                f"Who's got it? &rarr;</a>"
+                            )
+                outstanding_actions.append({
+                    'kind': 'action',
+                    'kid': a.get('child_name') or 'Family',
+                    'time_label': deadline_lbl,
+                    'title': a.get('task') or '',
+                    'done_url': done_url,
+                    'source_url': self._v2_source_url(a.get('source_email_id') or ''),
+                    'on_deck_html': on_deck,
+                })
+        except Exception as e:
+            print(f"[Sunday Lookahead] outstanding actions failed: {e}")
+
+        rendered = render_sunday_lookahead_email(
+            user_first_name=first_name,
+            date_label=date_label,
+            week_blocks=week_blocks,
+            outstanding_actions=outstanding_actions,
+            has_recipients=has_recipients,
+            base_url=self.base_url,
+        )
+        return rendered['html_body'], rendered['text_body'], rendered['subject']
+
     def _v2_is_saturday_recap(self, parsed_data: Dict) -> bool:
         """True when this digest should render as the Saturday recap.
         Conditions:
@@ -3587,10 +3899,23 @@ class DigestSender:
         coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
 
         sections = []
-        # On Deck top strip — only renders when allowlisted AND at least
-        # one of today's items is assigned. Sits between the narrative
-        # paragraph and the "Today" eyebrow as a quick "who's got what"
-        # summary. Self-suppresses when there are no assignments.
+
+        # On Deck "Share the load" callout for users with NO recipients.
+        # Rendered at the very top of the body so the prompt to share
+        # the load isn't buried under the day's items. Compact size so
+        # the actual digest content still leads. Suppressed when the
+        # user already has a co-parent on the briefing.
+        try:
+            if not self._v2_has_recipient_co_parent():
+                share_load_html = self._v2_render_share_load_top_callout()
+                if share_load_html:
+                    sections.append(share_load_html)
+        except Exception as e:
+            print(f"[v2 OnDeck] share-load top callout failed: {e}")
+
+        # On Deck top strip — only renders when at least one of today's
+        # items is already assigned. Self-suppresses when there are no
+        # assignments. Sits below the share-load callout (when present).
         try:
             top_strip_html = self._v2_render_top_strip(today_actions, today_events)
             if top_strip_html:
