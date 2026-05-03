@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}{% if is_onboarding %}Priorities{% else %}Your Priorities - DailyNest{% endif %}{% endblock %}
+{% block container_class %}{% if not is_onboarding %}container-wide{% endif %}{% endblock %}
 
 {% block content %}
 <style>
