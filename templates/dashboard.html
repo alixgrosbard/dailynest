@@ -244,12 +244,17 @@
         letter-spacing: 1.2px;
     }
 
-    /* Setup row (recipients + senders + send-test + pause) */
+    /* Setup row — 3 cards (Recipients, Where we look, Send test).
+       Pause is no longer in this grid. Force 3-up on desktop so the
+       row stays symmetric; stack on narrow screens. */
     .setup-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        grid-template-columns: repeat(3, 1fr);
         gap: 14px;
         margin-bottom: 24px;
+    }
+    @media (max-width: 720px) {
+        .setup-grid { grid-template-columns: 1fr; }
     }
     .setup-card {
         background: white;
@@ -696,12 +701,13 @@
         <a href="{{ url_for('settings_recipients') }}" class="setup-link setup-link-promoted">{% if not has_recipients %}+ Add a partner &rarr;{% else %}+ Add someone else &rarr;{% endif %}</a>
     </div>
 
-    <!-- What we see — was "What we're watching"; renamed for clarity
-         (Alix preferred "see" over "read" — more passive, calm voice).
-         Discoverability fix: this card surfaces sender management for
-         users who don't dig into /settings. -->
+    <!-- Where we look — was "What we're watching" → "What we see" →
+         "Where we look". Renamed to pair cleanly with "What we're
+         noticing" placeholder card (Where we look → What we notice).
+         Surfaces sender management for users who don't dig into
+         /settings. -->
     <div class="setup-card">
-        <h3>What we see</h3>
+        <h3>Where we look</h3>
         <p>DailyNest spots kid-related senders automatically. Add anything we're missing.</p>
         <div style="display: flex; gap: 14px; flex-wrap: wrap;">
             <a href="{{ url_for('scan_preview') }}" class="setup-link">Review detected emails &rarr;</a>
