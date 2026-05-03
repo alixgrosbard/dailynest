@@ -46,35 +46,33 @@
     <p style="color: var(--text-secondary); font-size: 15px;">Your digest goes to you automatically. Add others who should get a copy.</p>
 </div>
 
-<!-- Share with Partner CTA -->
+<!-- Share the load — single form, replaces the two-form confusion -->
 <div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF; margin-bottom: 24px;">
     <div style="display: flex; align-items: flex-start; gap: 14px;">
         <div style="font-size: 28px; flex-shrink: 0; line-height: 1;">&#x1F4E9;</div>
-        <div>
+        <div style="flex: 1;">
             <h2 style="font-size: 17px; font-weight: 700; color: #1C1C1E; margin-bottom: 6px;">Share the load with a co-parent, caregiver, or grandparent</h2>
-            <p style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-bottom: 16px;">They'll get the same morning briefing you do. No account needed. No more "did you see that email?"</p>
+            <p style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-bottom: 16px;">They'll get the same daily briefing you do, in their own inbox. No account needed. We send them a quick welcome email so they know what's coming.</p>
             <form action="{{ url_for('settings_recipients') }}" method="POST">
-                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;">
-                    <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 160px;">
-                        <label for="partner-name" style="font-size: 13px;">Their name</label>
-                        <input type="text" id="partner-name" name="name" placeholder="e.g., Jordan" style="font-size: 14px;">
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0; flex: 1.5; min-width: 200px;">
-                        <label for="partner-email" style="font-size: 13px;">Their email</label>
-                        <input type="email" id="partner-email" name="email" required placeholder="e.g., jordan@email.com" style="font-size: 14px;">
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0; min-width: 140px;">
-                        <label for="partner-relationship" style="font-size: 13px;">Relationship</label>
-                        <select id="partner-relationship" name="relationship" style="font-size: 14px;">
-                            <option value="Co-parent">Co-parent</option>
-                            <option value="Spouse/Partner">Spouse/Partner</option>
-                            <option value="Caretaker">Caretaker</option>
-                            <option value="Grandparent">Grandparent</option>
-                            <option value="Other">Other</option>
-                        </select>
-                    </div>
+                <div class="form-group">
+                    <label for="recipient-email" style="font-size: 13px;">Their email</label>
+                    <input type="email" id="recipient-email" name="email" required placeholder="jordan@email.com" style="font-size: 14px;">
                 </div>
-                <button type="submit" class="btn btn-primary" style="margin-top: 14px;">Send Invite</button>
+                <div class="form-group">
+                    <label for="recipient-name" style="font-size: 13px;">Their name (optional)</label>
+                    <input type="text" id="recipient-name" name="name" placeholder="Jordan" style="font-size: 14px;">
+                </div>
+                <div class="form-group">
+                    <label for="recipient-relationship" style="font-size: 13px;">Their role</label>
+                    <select id="recipient-relationship" name="relationship" style="font-size: 14px;">
+                        <option value="Co-parent">Co-parent or partner</option>
+                        <option value="Caretaker">Nanny or caregiver</option>
+                        <option value="Grandparent">Grandparent</option>
+                        <option value="Other">Other</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-primary">Add to your briefing</button>
+                <p style="font-size: 12px; color: #8a8a94; margin: 10px 0 0 0; font-style: italic;">A welcome email goes to them so they know what DailyNest is. Then they're on the list.</p>
             </form>
         </div>
     </div>
@@ -109,34 +107,5 @@
     {% else %}
         <p class="text-muted" style="padding: 10px 0; font-size: 14px;">No additional recipients yet.</p>
     {% endif %}
-</div>
-
-<!-- Add recipient (simple fallback form) -->
-<div class="section-label">Add a Recipient</div>
-<div class="card">
-    <form action="{{ url_for('settings_recipients') }}" method="POST">
-        <div class="form-group">
-            <label for="email">Email address</label>
-            <input type="email" id="email" name="email" required placeholder="e.g., coparent@email.com">
-        </div>
-
-        <div class="form-group">
-            <label for="name">Name (optional)</label>
-            <input type="text" id="name" name="name" placeholder="e.g., Jordan">
-        </div>
-
-        <div class="form-group">
-            <label for="relationship">Relationship</label>
-            <select id="relationship" name="relationship">
-                <option value="Co-parent">Co-parent</option>
-                <option value="Spouse/Partner">Spouse/Partner</option>
-                <option value="Caretaker">Caretaker</option>
-                <option value="Grandparent">Grandparent</option>
-                <option value="Other">Other</option>
-            </select>
-        </div>
-
-        <button type="submit" class="btn btn-primary">Add Recipient</button>
-    </form>
 </div>
 {% endblock %}

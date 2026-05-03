@@ -257,6 +257,37 @@
         border-radius: 12px;
         padding: 18px 20px;
     }
+    /* Promoted variant — used for the Recipients card when the user
+       has no co-parent on the digest yet. Coral top-rule, slightly
+       larger headline, brand-voice subhead. Visually leads the row. */
+    .setup-card-promoted {
+        background: linear-gradient(135deg, #FDF8F3 0%, #FFF1F0 100%);
+        border: 1px solid var(--coral-soft, #F6E0DD);
+        border-top: 3px solid var(--coral, #E8726A);
+    }
+    .setup-card-promoted h3 {
+        font-family: 'Fraunces', Georgia, serif !important;
+        font-size: 18px !important;
+        font-weight: 400 !important;
+        color: var(--coral, #E8726A) !important;
+        text-transform: none !important;
+        letter-spacing: -0.3px !important;
+        margin-bottom: 8px !important;
+    }
+    .setup-link-promoted {
+        display: inline-block;
+        background: var(--blue, #4A7AE5);
+        color: white !important;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        padding: 9px 18px;
+        border-radius: 100px;
+        text-decoration: none;
+        margin-top: 4px;
+        letter-spacing: 0.2px;
+    }
+    .setup-link-promoted:hover { background: var(--blue-deep, #3565C7); color: white !important; }
     .setup-card h3 {
         font-family: Nunito, sans-serif;
         font-size: 11px;
@@ -609,16 +640,22 @@
 <!-- ===== FAMILY SETUP ROW (consolidated — recipients + senders + actions) ===== -->
 <div class="section-eyebrow">Family setup</div>
 <div class="setup-grid">
-    <!-- Recipients -->
-    <div class="setup-card">
-        <h3>Recipients</h3>
+    <!-- Recipients -- visually promoted when solo (no co-parent yet) -->
+    {% set has_recipients = recipients and recipients|length > 0 %}
+    <div class="setup-card{% if not has_recipients %} setup-card-promoted{% endif %}">
+        <h3>{% if not has_recipients %}Share the load{% else %}Recipients{% endif %}</h3>
+        {% if not has_recipients %}
+        <p style="font-family: 'Fraunces', Georgia, serif; font-size: 14px; line-height: 1.5; color: #4a4a52; margin: 0 0 12px 0;">
+            Right now, you get the briefing alone. Add a co-parent, caregiver, or grandparent and they'll see the same plan you do.
+        </p>
+        {% endif %}
         <div class="recipient-chips">
             <span class="recipient-chip">{{ user.email }} (you)</span>
             {% for recipient in recipients if recipients %}
             <span class="recipient-chip">{{ recipient.name or recipient.email }}{% if recipient.relationship %} &middot; {{ recipient.relationship }}{% endif %}</span>
             {% endfor %}
         </div>
-        <a href="{{ url_for('settings_recipients') }}" class="setup-link">Manage recipients &rarr;</a>
+        <a href="{{ url_for('settings_recipients') }}" class="setup-link{% if not has_recipients %} setup-link-promoted{% endif %}">{% if not has_recipients %}+ Add a partner &rarr;{% else %}Manage recipients &rarr;{% endif %}</a>
     </div>
 
     <!-- Watched senders + scan transparency. Discoverability fix:
