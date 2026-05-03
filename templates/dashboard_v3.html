@@ -322,19 +322,22 @@
         color: var(--ink, #1a1a1f);
         vertical-align: middle;
     }
+    /* Affordance row — sized + spaced to match the digest email's
+       _v2_blue_link / _v2_coral_link helpers exactly: Nunito 11px / 700,
+       letter-spacing 0.3px, 14px between adjacent affordances. */
     .dash3-ondeck-affordances {
         margin-top: 6px;
         display: flex;
         flex-wrap: wrap;
-        gap: 18px;
+        gap: 14px;
         align-items: baseline;
     }
     .dash3-ondeck-aff {
-        font-family: Nunito, sans-serif;
-        font-size: 12px;
+        font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+        font-size: 11px;
         font-weight: 700;
         text-decoration: none;
-        letter-spacing: 0.2px;
+        letter-spacing: 0.3px;
         white-space: nowrap;
         transition: color 0.15s;
     }
@@ -346,34 +349,48 @@
         color: var(--ink, #1a1a1f);
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-    }
-    .dash3-ondeck-aff.owner::before {
-        content: '';
-        display: inline-block;
-        width: 6px;
-        height: 6px;
-        border-radius: 100px;
-        background: var(--coral, #E8726A);
-    }
-    .dash3-ondeck-aff.owner.you::before {
-        background: var(--blue, #4A7AE5);
+        gap: 5px;
     }
     .dash3-ondeck-aff.owner:hover { color: var(--blue, #4A7AE5); }
+    /* Initial-circle avatar to match digest _v2_avatar(size=14). */
+    .dash3-ondeck-avatar {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 14px;
+        height: 14px;
+        border-radius: 100px;
+        font-family: Nunito, sans-serif;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: -0.3px;
+        vertical-align: middle;
+    }
     .dash3-ondeck-aff.muted { color: #6e6e78; }
     .dash3-ondeck-aff.muted:hover { color: var(--blue, #4A7AE5); }
-    .dash3-ondeck-aff.danger { color: var(--coral, #E8726A); background: none; border: none; padding: 0; cursor: pointer; }
+    .dash3-ondeck-aff.danger {
+        color: var(--coral, #E8726A);
+        background: none;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+    }
     .dash3-ondeck-aff.danger:hover { color: var(--coral-deep, #D55A53); }
 
     /* Inline edit drawer (mirrors kid timeline pattern — <details>/<summary>) */
     .dash3-ondeck-edit-summary {
-        font-family: Nunito, sans-serif;
-        font-size: 12px;
+        font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+        font-size: 11px;
         font-weight: 700;
         color: #6e6e78;
         cursor: pointer;
         list-style: none;
         user-select: none;
+        letter-spacing: 0.3px;
     }
     .dash3-ondeck-edit-summary::-webkit-details-marker { display: none; }
     .dash3-ondeck-edit-summary:hover { color: var(--blue, #4A7AE5); }
@@ -735,7 +752,10 @@
                     <a href="{{ item.source_url }}" target="_blank" rel="noopener" class="dash3-ondeck-aff blue">Source email</a>
                     {% endif %}
                     {% if item.is_assigned %}
-                    <a href="{{ item.picker_url }}" class="dash3-ondeck-aff owner {% if item.is_owner_self %}you{% endif %}">{{ item.owner_name }}</a>
+                    <a href="{{ item.picker_url }}" class="dash3-ondeck-aff owner">
+                        <span class="dash3-ondeck-avatar" style="background:{{ item.avatar_bg }}; color:{{ item.avatar_fg }};">{{ item.avatar_initial }}</span>
+                        <span>{{ item.owner_name }}</span>
+                    </a>
                     {% else %}
                     <a href="{{ item.picker_url }}" class="dash3-ondeck-aff blue">Who's got it? &rarr;</a>
                     {% endif %}

@@ -1382,6 +1382,7 @@ def _build_on_deck_items(db, user_id):
                 except Exception as e:
                     print(f"[ComingUp] gcal URL error for event {row['event_id']}: {e}")
                 source_url = signed_email_url(base_url, user_id, row['source_email_id']) if row['source_email_id'] else ''
+                avatar = _compute_avatar(row['display_name'], row['kind']) if is_assigned else None
                 items.append({
                     'sort_key': row['start_time'],
                     'when_label': _format_when(row['start_time'], row['all_day']),
@@ -1391,6 +1392,9 @@ def _build_on_deck_items(db, user_id):
                     'is_assigned': is_assigned,
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
+                    'avatar_bg': avatar['bg'] if avatar else '',
+                    'avatar_fg': avatar['fg'] if avatar else '',
+                    'avatar_initial': avatar['initial'] if avatar else '',
                     'picker_url': signed_picker_url(base_url, user_id, 'event', row['event_id']),
                     'cal_url': cal_url,
                     'source_url': source_url,
@@ -1441,6 +1445,7 @@ def _build_on_deck_items(db, user_id):
                     )
                 except Exception as e:
                     print(f"[ComingUp] gcal URL error for action {row['item_id']}: {e}")
+                avatar = _compute_avatar(row['display_name'], row['kind']) if is_assigned else None
                 items.append({
                     'sort_key': row['deadline'],
                     'when_label': _format_when(row['deadline'], True),
@@ -1450,6 +1455,9 @@ def _build_on_deck_items(db, user_id):
                     'is_assigned': is_assigned,
                     'owner_name': (row['display_name'] or '') if is_assigned else '',
                     'is_owner_self': (row['kind'] == 'owner') if is_assigned else False,
+                    'avatar_bg': avatar['bg'] if avatar else '',
+                    'avatar_fg': avatar['fg'] if avatar else '',
+                    'avatar_initial': avatar['initial'] if avatar else '',
                     'picker_url': signed_picker_url(base_url, user_id, 'action', row['item_id']),
                     'cal_url': cal_url,
                     'source_url': source_url,
@@ -1499,6 +1507,22 @@ def _format_when(iso_string, all_day):
 
     time_part = dt.strftime('%-I:%M %p').lstrip('0')
     return f"{day_part} · {time_part}"
+
+
+def _compute_avatar(display_name, kind):
+    """Compute the small initial-circle avatar shown next to an assigned
+    owner's name in the dashboard "Coming up" rows + the per-kid timeline.
+    Mirrors the digest's _v2_avatar() pattern so the dashboard and email
+    feel like one product. Returns dict with bg, fg, initial."""
+    name = (display_name or '?').strip() or '?'
+    initial = name[:1].upper()
+    if kind == 'owner':
+        return {'bg': '#4A7AE5', 'fg': '#FFFFFF', 'initial': initial}
+    if kind == 'recipient':
+        return {'bg': '#E8726A', 'fg': '#FFFFFF', 'initial': initial}
+    # Custom labels and any unknown kind get the sand fill so they read
+    # as "neither parent" without competing for the brand colors.
+    return {'bg': '#E8E4DC', 'fg': '#5A4A3A', 'initial': initial}
 
 
 def _to_datetime_local(iso_string):
@@ -9402,8 +9426,16 @@ def kid_timeline(name):
                         r['is_assigned'] = is_assigned
                         r['owner_name'] = (match['display_name'] or '') if is_assigned else ''
                         r['is_owner_self'] = (match['kind'] == 'owner') if is_assigned else False
+                        if is_assigned:
+                            av = _compute_avatar(match['display_name'], match['kind'])
+                            r['avatar_bg'] = av['bg']
+                            r['avatar_fg'] = av['fg']
+                            r['avatar_initial'] = av['initial']
                 except Exception as e:
                     print(f"[KidTimeline] picker resolve failed: {e}")
+            r.setdefault('avatar_bg', '')
+            r.setdefault('avatar_fg', '')
+            r.setdefault('avatar_initial', '')
 
     for g in upcoming_groups:
         _attach_row_affordances(g['rows'], allow_picker=True)

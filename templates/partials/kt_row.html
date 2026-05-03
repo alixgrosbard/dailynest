@@ -17,42 +17,54 @@
         <div class="kt-row-detail">{{ item.detail }}</div>
         {% endif %}
 
-        <div style="margin-top: 8px; display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap;">
+        {# Affordance row — same Nunito 11px / 700 / 0.3px / 14px gap as the
+           digest's _v2_blue_link / _v2_coral_link helpers. Owner uses an
+           initial-circle avatar (size 14, blue for owner / coral for recipient
+           / sand for custom labels) — same treatment as the digest assignment block. #}
+        <div style="margin-top: 8px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap;">
             {% if item.cal_url %}
             <a href="{{ item.cal_url }}" target="_blank" rel="noopener"
-               style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700;
-                      color: var(--coral, #E8726A); text-decoration: none; letter-spacing: 0.2px;">
+               style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                      font-size: 11px; font-weight: 700;
+                      color: var(--coral, #E8726A); text-decoration: none; letter-spacing: 0.3px;">
                 + Add to calendar
             </a>
             {% endif %}
             {% if item.source_url %}
             <a href="{{ item.source_url }}" target="_blank" rel="noopener"
-               style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700;
-                      color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.2px;">
+               style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                      font-size: 11px; font-weight: 700;
+                      color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;">
                 Source email
             </a>
             {% endif %}
             {% if item.picker_url %}
                 {% if item.is_assigned %}
                 <a href="{{ item.picker_url }}"
-                   style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700;
-                          color: var(--ink, #1a1a1f); text-decoration: none; letter-spacing: 0.2px;
-                          display: inline-flex; align-items: center; gap: 6px;">
-                    <span style="display: inline-block; width: 6px; height: 6px; border-radius: 100px;
-                                 background: {% if item.is_owner_self %}var(--blue, #4A7AE5){% else %}var(--coral, #E8726A){% endif %};"></span>
+                   style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                          font-size: 11px; font-weight: 700;
+                          color: var(--ink, #1a1a1f); text-decoration: none; letter-spacing: 0.3px;
+                          display: inline-flex; align-items: center; gap: 5px;">
+                    <span style="display: inline-flex; align-items: center; justify-content: center;
+                                 width: 14px; height: 14px; border-radius: 100px;
+                                 background: {{ item.avatar_bg or '#E8726A' }}; color: {{ item.avatar_fg or '#FFFFFF' }};
+                                 font-size: 9px; font-weight: 800; letter-spacing: -0.3px;
+                                 vertical-align: middle;">{{ item.avatar_initial or '?' }}</span>
                     {{ item.owner_name }}
                 </a>
                 {% else %}
                 <a href="{{ item.picker_url }}"
-                   style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700;
-                          color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.2px;">
+                   style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                          font-size: 11px; font-weight: 700;
+                          color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;">
                     Who's got it? &rarr;
                 </a>
                 {% endif %}
             {% endif %}
             <details style="display: inline-block;">
-                <summary style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 600;
-                                color: var(--text-mute, #8A8A94); cursor: pointer; list-style: none;
+                <summary style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                                font-size: 11px; font-weight: 700; letter-spacing: 0.3px;
+                                color: #6e6e78; cursor: pointer; list-style: none;
                                 user-select: none;">
                     Edit
                 </summary>
@@ -117,8 +129,10 @@
                   onsubmit="return confirm('Remove this item from the timeline? This can&apos;t be undone.');">
                 <button type="submit"
                         style="background: transparent; color: var(--coral, #E8726A); border: none;
-                               padding: 0; font-family: Nunito, sans-serif; font-size: 12px;
-                               font-weight: 600; cursor: pointer;">
+                               padding: 0;
+                               font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                               font-size: 11px; font-weight: 700; letter-spacing: 0.3px;
+                               cursor: pointer;">
                     Delete
                 </button>
             </form>
