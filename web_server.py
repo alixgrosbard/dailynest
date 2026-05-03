@@ -4181,8 +4181,35 @@ def admin_preview_on_deck_digest():
     # Ensure parent rows exist (idempotent)
     db.ensure_owner_parent(user_id)
     parents = db.get_digest_parents(user_id)
-    # Render even with just the owner — the picker still shows + partner
-    # nudge fires, which is the more useful verification anyway.
+
+    # If the user has only themselves on the digest, the preview is
+    # misleading (picker shows 1 option). Seed two TEMPORARY demo parents
+    # — Jordan + Nina — so the preview shows a realistic 3-person picker.
+    # They get cleaned up before the response returns.
+    import uuid as _uuid
+    demo_parent_ids = []
+    try:
+        non_owner_count = sum(1 for p in parents if p.get('kind') != 'owner')
+        if non_owner_count == 0:
+            for demo in [
+                {'name': 'Jordan', 'email': 'demo-partner@example.invalid', 'kind': 'recipient'},
+                {'name': 'Nina (nanny)', 'email': 'demo-nanny@example.invalid', 'kind': 'recipient'},
+            ]:
+                pid = str(_uuid.uuid4())
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "INSERT INTO digest_parents "
+                        "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                        "VALUES (?, ?, NULL, NULL, ?, ?, ?)",
+                        (pid, user_id, demo['name'], demo['email'], demo['kind'])
+                    )
+                    conn.commit()
+                demo_parent_ids.append(pid)
+            # Refresh parents list so renderer sees them
+            parents = db.get_digest_parents(user_id)
+    except Exception as e:
+        print(f"[OnDeck preview] demo parent seeding warning: {e}")
 
     # Synthetic action items (never persisted)
     from datetime import datetime as _dt, timedelta as _td
@@ -4282,6 +4309,15 @@ def admin_preview_on_deck_digest():
                     conn.commit()
             except Exception:
                 pass
+        for pid in demo_parent_ids:
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM item_assignments WHERE parent_id = ?", (pid,))
+                    cur.execute("DELETE FROM digest_parents WHERE parent_id = ?", (pid,))
+                    conn.commit()
+            except Exception:
+                pass
         return {'error': f'render failed: {e}'}, 500
 
     # Cleanup stub items so they don't leak into the user's real digest.
@@ -4297,6 +4333,17 @@ def admin_preview_on_deck_digest():
                 conn.commit()
     except Exception as e:
         print(f'[OnDeck preview] cleanup warning: {e}')
+
+    # Clean up demo parents we seeded for the preview
+    try:
+        for pid in demo_parent_ids:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM item_assignments WHERE parent_id = ?", (pid,))
+                cur.execute("DELETE FROM digest_parents WHERE parent_id = ?", (pid,))
+                conn.commit()
+    except Exception as e:
+        print(f'[OnDeck preview] demo parent cleanup warning: {e}')
 
     # Return the rendered HTML directly (browser-viewable)
     response = make_response(html_body)
