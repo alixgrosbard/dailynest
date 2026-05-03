@@ -2251,17 +2251,20 @@ class DigestSender:
             today_str = today.strftime('%Y-%m-%d')
             actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
             events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+            # Brand-voice rule: never imply we only watch the last 24 hours.
+            # When the inbox is quiet, pivot to what's still on the radar
+            # from earlier emails — that's the actual product promise.
             if schedule_changes:
                 text = "Schedule change to flag at the top. Skim the alert below before the day gets going."
             elif actions_today or events_today:
                 count = len(actions_today) + len(events_today)
                 text = f"{count} thing{'s' if count != 1 else ''} on your radar today, plus a quick look at the rest of the week."
             elif this_week:
-                text = "Quiet today, but a few things to know about later this week."
+                text = "Quiet morning. Here's what's still on the radar this week."
             elif coming_up:
-                text = "Nothing on the radar this week. Just a couple of dates further out."
+                text = "Quiet morning. Here's what's still ahead from earlier emails."
             else:
-                text = "Inbox is quiet today. Enjoy it."
+                text = "All clear. Nothing new, and nothing on the radar from before."
         return (
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
             f'font-size:17px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'

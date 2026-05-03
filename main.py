@@ -114,9 +114,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
         if not emails:
+            # Leave summary empty so the digest renderer's context-aware
+            # narrative fallback can pivot to what's still on the radar
+            # (coming_up events, action items still due). Avoids implying
+            # we only look at the last 24 hours of inbox — DailyNest's job
+            # is to surface the thing from two weeks ago that matters
+            # tomorrow, even on quiet email mornings.
             parsed_data = {
-                'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
-                'summary': 'No school emails in the past 24 hours. Enjoy the quiet!'
+                'events': [], 'action_items': [], 'schedule_changes': [],
+                'items_to_bring': [], 'summary': ''
             }
         else:
             user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
