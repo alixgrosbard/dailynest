@@ -82,6 +82,25 @@ def _reject_trace_methods():
         return Response('Method Not Allowed', status=405, mimetype='text/plain')
 
 
+# join.dailynest.io was the pre-launch waitlist host. Now that we're
+# live, every request to that host 301-redirects to the same path on
+# dailynest.io so the waitlist concept goes away cleanly. Exception:
+# the cross-origin /waitlist POST stays alive on the join host so any
+# in-flight signup pages still work — we don't want to bounce a POST
+# (which would lose the body).
+@app.before_request
+def _redirect_join_subdomain():
+    host = (request.host or '').lower()
+    if 'join.dailynest.io' not in host:
+        return None
+    if request.method != 'GET':
+        return None
+    path = request.full_path if request.query_string else request.path
+    if path.endswith('?'):
+        path = path[:-1]
+    return redirect(f'https://dailynest.io{path}', code=301)
+
+
 # Routes whose responses are safe to cache publicly.
 _CACHEABLE_PATH_PREFIXES = ('/static/',)
 _CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/favicon.ico'}
@@ -474,13 +493,6 @@ def format_datetime_filter(value):
 @app.route('/')
 def index():
     """Landing page or redirect to dashboard if logged in."""
-    if 'join.dailynest.io' in request.host:
-        resp = make_response(render_template('join.html'))
-        resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
-        resp.headers['Pragma'] = 'no-cache'
-        resp.headers['Expires'] = '0'
-        return resp
-
     # Capture referral parameter
     ref = request.args.get('ref')
     if ref:
@@ -655,12 +667,9 @@ def waitlist_signup():
 
 @app.route('/join')
 def join_waitlist():
-    """Dedicated waitlist signup page for join.dailynest.io."""
-    resp = make_response(render_template('join.html'))
-    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
-    resp.headers['Pragma'] = 'no-cache'
-    resp.headers['Expires'] = '0'
-    return resp
+    """Pre-launch waitlist page is retired. Bounce visitors to the
+    real landing page so they can start a trial directly."""
+    return redirect('https://dailynest.io/', code=301)
 
 
 @app.route('/auth/login')
@@ -6122,6 +6131,219 @@ def admin_send_waitlist_launch():
         'force_resend': force_resend,
         'state_path': str(state_path),
         'results': results,
+    }
+
+
+@app.route('/admin/send-waitlist-postlaunch')
+def admin_send_waitlist_postlaunch():
+    """Send the launch announcement to anyone on the waitlist DB who
+    didn't get the original 4-person send. Pulls from the `waitlist`
+    table, skips anyone already in `waitlist_launch_sent.json`, and
+    uses a generic 'Hi there' greeting since waitlist rows don't carry
+    a first name. Same idempotency state file as the original send.
+
+    Usage:
+      /admin/send-waitlist-postlaunch?key=...                 → live send
+      /admin/send-waitlist-postlaunch?key=...&dry_run=1       → no send, returns plan
+      /admin/send-waitlist-postlaunch?key=...&only=foo@bar    → restrict to one address
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry_run = request.args.get('dry_run', '').strip() in ('1', 'true', 'yes')
+    only = (request.args.get('only') or '').strip().lower()
+
+    import json
+    from pathlib import Path
+    db_path = os.environ.get('DATABASE_PATH', str(Path(__file__).parent / 'data' / 'dailynest.db'))
+    state_path = Path(db_path).parent / 'waitlist_launch_sent.json'
+    try:
+        sent_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    except Exception as e:
+        print(f'[WaitlistLaunch] State file unreadable, starting fresh: {e}')
+        sent_state = {}
+    if not isinstance(sent_state, dict):
+        sent_state = {}
+
+    promo_code = 'DNFRIEND'
+    finish_url = 'https://dailynest.io/login'
+
+    def _build_email():
+        subject = "DailyNest is live — here's a month on me."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+        html = f"""<!doctype html>
+<html lang=\"en\"><head>
+<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
+<meta name=\"x-apple-disable-message-reformatting\">
+<meta name=\"color-scheme\" content=\"light only\"><meta name=\"supported-color-schemes\" content=\"light only\">
+<title>DailyNest is live</title>
+<link href=\"https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap\" rel=\"stylesheet\">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 30px !important; }}
+    .dn-promo-code {{ font-size: 28px !important; letter-spacing: 4px !important; }}
+  }}
+</style></head>
+<body style=\"margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;\">
+<div style=\"display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;\">{preheader}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>
+<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FDF8F3;\">
+  <tr><td align=\"center\" style=\"padding:48px 16px;\">
+    <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
+      <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
+
+        <div style=\"margin:0 0 36px 0;line-height:0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+               width=\"168\" height=\"44\"
+               style=\"display:block;width:168px;height:auto;max-width:168px;\" />
+        </div>
+
+        <div style=\"font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;\">
+          We're live
+        </div>
+
+        <h1 class=\"dn-headline\" style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.7px;\">
+          DailyNest is open. <em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">A month's on me.</em>
+        </h1>
+
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;\">
+          Hi there,
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;\">
+          You signed up early — thank you. DailyNest is officially open. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
+          As a thank-you for joining the waitlist, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
+        </p>
+
+        <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
+          <tr><td style=\"background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:24px 24px;text-align:center;\">
+            <div style=\"font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;\">
+              Friend code &middot; one month free
+            </div>
+            <div class=\"dn-promo-code\" style=\"font-family:'Fraunces',Georgia,serif;font-weight:500;font-size:34px;letter-spacing:6px;color:#4A7AE5;margin:0 0 8px 0;\">
+              {promo_code}
+            </div>
+            <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
+              Stacks with your 14-day trial. Apply at checkout.
+            </div>
+          </td></tr>
+        </table>
+
+        <div style=\"margin:8px 0 28px 0;\">
+          <a href=\"{finish_url}\" style=\"display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 30px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;\">
+            Start your trial &rarr;
+          </a>
+          <span style=\"display:inline-block;margin-left:14px;font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#8a8a94;vertical-align:middle;\">Takes two minutes.</span>
+        </div>
+
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:30px 0 6px 0;font-weight:400;\">
+          Reply if anything's off — I read every note.
+        </p>
+        <p style=\"font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;font-weight:400;\">
+          — Alix
+        </p>
+
+        <div style=\"height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;\">&nbsp;</div>
+
+        <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;\">
+          <tr><td style=\"font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;\">
+            <a href=\"https://dailynest.io\" style=\"color:#8a8a94;text-decoration:none;\">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href=\"https://dailynest.io/unsubscribe\" style=\"color:#8a8a94;text-decoration:none;\">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+        text = (
+            "Hi there,\n\n"
+            "DailyNest is officially open. Connect your Gmail, add your "
+            "kids, and your first daily briefing lands within minutes — school "
+            "emails, sports sign-ups, birthday invites, permission slips, all "
+            "sorted into one calm note each morning.\n\n"
+            "As a thank-you for joining the waitlist, I'm adding an extra "
+            f"month free on top of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
+            f"Start your trial: {finish_url}\n\n"
+            "Reply if anything's off — I read every note.\n"
+            "— Alix\n\n"
+            "dailynest.io"
+        )
+        return subject, html, text
+
+    db = Database()
+    entries = db.get_all_waitlist() or []
+
+    # Plan: every valid email NOT already sent. The `only` filter narrows
+    # to a single address for a precision live send (paste in dry_run mode
+    # first to verify the address parses + isn't already sent).
+    plan = []
+    skipped = []
+    for w in entries:
+        email_addr = (w.get('email') or '').strip().lower()
+        if not email_addr or not _is_valid_email(email_addr):
+            skipped.append({'email': email_addr or '(blank)', 'reason': 'invalid email'})
+            continue
+        if only and email_addr != only:
+            continue
+        if email_addr in sent_state:
+            skipped.append({'email': email_addr, 'reason': f'already sent at {sent_state[email_addr]}'})
+            continue
+        plan.append(email_addr)
+
+    from email_service import send_email
+    from datetime import datetime as _dt
+
+    subject, html_body, text_body = _build_email()
+
+    if dry_run:
+        return {
+            'mode': 'dry_run',
+            'subject': subject,
+            'targets': plan,
+            'skipped': skipped,
+            'state_path': str(state_path),
+        }
+
+    results = []
+    for email_addr in plan:
+        try:
+            send_email(
+                to=email_addr,
+                subject=subject,
+                html_body=html_body,
+                text_body=text_body,
+                extra_headers={
+                    'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+            )
+            sent_at = _dt.utcnow().isoformat() + 'Z'
+            sent_state[email_addr] = sent_at
+            try:
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(json.dumps(sent_state, indent=2))
+            except Exception as e:
+                print(f'[WaitlistPostLaunch] FAILED to persist sent state for {email_addr}: {e}')
+            results.append({'email': email_addr, 'status': 'sent', 'sent_at': sent_at})
+        except Exception as e:
+            print(f'[WaitlistPostLaunch] Send failed for {email_addr}: {e}')
+            results.append({'email': email_addr, 'status': 'error', 'error': str(e)})
+
+    return {
+        'mode': 'live',
+        'subject': subject,
+        'state_path': str(state_path),
+        'results': results,
+        'skipped': skipped,
     }
 
 
