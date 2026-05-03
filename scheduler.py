@@ -240,20 +240,15 @@ class MultiUserScheduler:
                 misfire_grace_time=3600,
             )
 
-        # Schedule Week Ahead email every Sunday at 6 PM in the user's timezone
+        # Legacy Week Ahead job (Sun 6 PM hardcoded) is RETIRED. Sunday
+        # Lookahead — a forward-looking format that auto-replaces the
+        # Sunday daily digest at the user's chosen digest_time — is the
+        # current product. We defensively remove any in-memory Week Ahead
+        # job carried over from a previous deploy so the duplicate 6 PM
+        # send doesn't keep firing for already-loaded users.
         week_ahead_job_id = f'week_ahead_{user_id}'
         if self.scheduler.get_job(week_ahead_job_id):
             self.scheduler.remove_job(week_ahead_job_id)
-
-        self.scheduler.add_job(
-            func=self._run_week_ahead,
-            trigger=CronTrigger(hour=18, minute=0, day_of_week='sun', timezone=tz),
-            args=[user_id],
-            id=week_ahead_job_id,
-            name=f"Week Ahead for {user.get('email', user_id)}",
-            replace_existing=True,
-            misfire_grace_time=3600,
-        )
 
         print(f"Scheduled digest for {user.get('email', user_id)} at {digest_time} {timezone_str} ({digest_frequency}, {digest_days})")
 

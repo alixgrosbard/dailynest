@@ -212,6 +212,7 @@ def render_sunday_lookahead_email(
     has_recipients: bool,
     base_url: str = 'https://dailynest.io',
     flagged_items: list = None,
+    apology_html: str = '',
 ) -> dict:
     """Render the Sunday Lookahead email body.
 
@@ -496,6 +497,7 @@ def render_sunday_lookahead_email(
 
         <p style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:17px;line-height:1.6;color:{TEXT_DIM};margin:0 0 28px 0;">{_esc(narrative)}</p>
 
+        {apology_html}
         {top_nudge_html}
         {week_html}
         {actions_html}
@@ -3929,6 +3931,36 @@ class DigestSender:
         except Exception as e:
             print(f"[Sunday Lookahead] outstanding actions failed: {e}")
 
+        # ONE-SHOT APOLOGY (May 3, 2026 ET only). The legacy 6 PM
+        # "Week Ahead" cron fired today before we retired it; users in
+        # the 7 PM+ slot get an apology preamble at the top of their
+        # Sunday Lookahead. The check is gated on user-local date so
+        # late-night PT users still see it. Auto-deactivates after today.
+        apology_html = ''
+        if now_user.strftime('%Y-%m-%d') == '2026-05-03':
+            CORAL = '#E8726A'
+            BLUE = '#4A7AE5'
+            INK = '#1A1A1F'
+            TEXT = '#2A2A33'
+            LINE = '#E4DCD0'
+            PAPER = '#FFFFFF'
+            settings_url = f'{self.base_url.rstrip("/")}/settings'
+            apology_html = (
+                f'<div style="margin:0 0 24px 0;background:{PAPER};border:1px solid {LINE};'
+                f'border-left:3px solid {CORAL};border-radius:0 12px 12px 0;padding:14px 18px;">'
+                f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+                f'color:{CORAL};letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
+                f'A quick apology</div>'
+                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+                f'color:{TEXT};margin:0;">'
+                f'You may have received an extra email from us earlier today. '
+                f'That was a mistake on our end. Your briefings will arrive at '
+                f'the time you scheduled going forward. You can change your delivery '
+                f'time anytime in your '
+                f'<a href="{settings_url}" style="color:{BLUE};font-weight:700;text-decoration:none;">settings</a>.'
+                f'</p></div>'
+            )
+
         rendered = render_sunday_lookahead_email(
             user_first_name=first_name,
             date_label=date_label,
@@ -3936,6 +3968,7 @@ class DigestSender:
             outstanding_actions=outstanding_actions,
             has_recipients=has_recipients,
             base_url=self.base_url,
+            apology_html=apology_html,
         )
         return rendered['html_body'], rendered['text_body'], rendered['subject']
 
