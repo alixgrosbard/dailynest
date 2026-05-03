@@ -4482,6 +4482,17 @@ def admin_preview_sunday_lookahead():
 
     week_events_deduped = _dedup_events(week_events_raw)
 
+    # Heal stale child_name attribution via DigestSender's render-time
+    # router (same logic as the auto-fire path uses). Lets a Sunday
+    # preview match what the Sunday auto-fire produces.
+    try:
+        from digest_sender import DigestSender
+        _sender = DigestSender(None, base_url, db, user_id=user_id)
+        week_events_deduped = _sender._v2_render_time_route(week_events_deduped)
+        outstanding_raw = _sender._v2_render_time_route(outstanding_raw)
+    except Exception as e:
+        print(f"[preview Sunday] render-time routing failed: {e}")
+
     # Group events by date (today + 6 forward)
     events_by_date = {d: [] for d in week_dates}
     for ev in week_events_deduped:

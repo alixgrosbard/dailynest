@@ -2374,9 +2374,11 @@ class DigestSender:
                               for n in kid_names}
 
         for it in items:
-            current = (it.get('child') or '').strip().lower()
+            # Items from parsed_data use 'child', items from pending_events
+            # rows use 'child_name'. Read whichever is present.
+            current_raw = it.get('child') or it.get('child_name') or ''
+            current = current_raw.strip().lower()
             if current and current not in ('family', 'unknown', ''):
-                # Already attributed to a real kid — leave alone
                 continue
 
             haystack_title = ' '.join([
@@ -2393,22 +2395,31 @@ class DigestSender:
                 str(it.get('description') or ''),
             ]).lower()
 
+            chosen = None
             # 1. Title-name routing (highest confidence)
             name_matches = [n for n, pat in kid_word_patterns.items()
                             if pat.search(haystack_title)]
             if len(name_matches) == 1:
-                it['child'] = name_matches[0]
-                continue
-
+                chosen = name_matches[0]
             # 2. School promotion (single-kid match only)
-            if per_kid_tokens:
+            elif per_kid_tokens:
                 school_matches = [
                     kid for kid, tokens in per_kid_tokens.items()
                     if any(t in haystack_full for t in tokens)
                 ]
                 if len(school_matches) == 1:
-                    it['child'] = school_matches[0]
-                    continue
+                    chosen = school_matches[0]
+
+            if chosen:
+                # Write to whichever field this item uses (and to both
+                # if both are present, so downstream code consuming
+                # either gets the corrected value).
+                if 'child' in it:
+                    it['child'] = chosen
+                if 'child_name' in it:
+                    it['child_name'] = chosen
+                if 'child' not in it and 'child_name' not in it:
+                    it['child'] = chosen
         return items
 
     def _v2_bucket_items(self, parsed_data: Dict):
@@ -3435,6 +3446,15 @@ class DigestSender:
             week_events_deduped = kept
         except Exception:
             week_events_deduped = week_events_raw
+
+        # Heal stale child_name attribution on items that came from
+        # pending_events before the parser-side routing validators
+        # existed. Same logic the daily-digest renderer applies in
+        # _v2_bucket_items.
+        try:
+            week_events_deduped = self._v2_render_time_route(week_events_deduped)
+        except Exception as e:
+            print(f"[Sunday Lookahead] render-time routing failed: {e}")
 
         events_by_date = {d: [] for d in week_dates}
         for ev in week_events_deduped:
