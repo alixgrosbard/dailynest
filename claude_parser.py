@@ -321,6 +321,18 @@ class ClaudeParser:
             except Exception as e:
                 print(f"[parser] promo backstop failed for {k}: {e}")
 
+        # 4b. Weekday-date sanity check — catch Tuesday→Wednesday slips
+        #     that the prompt's rule 2c didn't prevent. Acts on items
+        #     whose source mentions a single weekday and whose computed
+        #     date lands on a different weekday.
+        try:
+            all_results['events'] = self._enforce_weekday_sanity(all_results['events'], 'date')
+            all_results['action_items'] = self._enforce_weekday_sanity(all_results['action_items'], 'deadline')
+            all_results['items_to_bring'] = self._enforce_weekday_sanity(all_results['items_to_bring'], 'date_needed')
+            all_results['schedule_changes'] = self._enforce_weekday_sanity(all_results['schedule_changes'], 'date')
+        except Exception as e:
+            print(f"[parser] weekday sanity failed: {e}")
+
         # 5. Filter past deadlines/dates (today and future only)
         today = datetime.now().strftime('%Y-%m-%d')
         all_results['events'] = [
@@ -1808,6 +1820,89 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
     # Each validator is fail-open: any exception leaves items unchanged.
     # When a validator changes a kid attribution it sets _routing_source so
     # later validators don't clobber a high-confidence match.
+
+    def _enforce_weekday_sanity(self, items: List[Dict], date_field: str) -> List[Dict]:
+        """Catch the Tuesday->Wednesday class of date-math errors.
+
+        Rule 2c in the prompt asks Claude to verify weekday matches the
+        date it computed. Claude sometimes doesn't. When the source
+        email's subject (or full subject) mentions a single weekday and
+        the parsed date doesn't fall on that weekday, we override the
+        date to the next matching weekday on or after the email's
+        received date — and only when there's exactly one weekday
+        mentioned (so we don't over-correct multi-weekday newsletters).
+
+        The override goes to the FIRST matching weekday on or after the
+        email's received date because activity senders almost always
+        send the reminder for the very-next occurrence.
+        """
+        if not items:
+            return items
+        import re
+        from datetime import datetime as _dt, timedelta as _td
+
+        weekday_names = ['monday', 'tuesday', 'wednesday', 'thursday',
+                          'friday', 'saturday', 'sunday']
+        weekday_idx = {n: i for i, n in enumerate(weekday_names)}
+        weekday_pattern = re.compile(
+            r'\b(' + '|'.join(weekday_names) + r')\b', re.IGNORECASE
+        )
+
+        for it in items:
+            d = (it.get(date_field) or '').strip()
+            if not d:
+                continue
+            try:
+                parsed_dt = _dt.strptime(d[:10], '%Y-%m-%d')
+            except Exception:
+                continue
+            haystack = ' '.join([
+                str(it.get('source_subject', '') or ''),
+                str(it.get('source_subject_full', '') or ''),
+                str(it.get('title', '') or ''),
+                str(it.get('task', '') or ''),
+            ])
+            mentioned = set()
+            for m in weekday_pattern.findall(haystack):
+                mentioned.add(m.lower())
+            if len(mentioned) != 1:
+                continue
+            target_name = next(iter(mentioned))
+            target_idx = weekday_idx[target_name]
+            if parsed_dt.weekday() == target_idx:
+                continue
+
+            # Mismatch — override. Anchor to email_received if available,
+            # otherwise to the parsed date itself (move forward to the
+            # next matching weekday).
+            anchor = parsed_dt
+            try:
+                rec_iso = (it.get('email_received_iso')
+                           or it.get('source_received_at') or '').strip()
+                if rec_iso:
+                    anchor = _dt.strptime(rec_iso[:10], '%Y-%m-%d')
+            except Exception:
+                pass
+
+            days_ahead = (target_idx - anchor.weekday()) % 7
+            if days_ahead == 0:
+                # Source mentions today's weekday but parser landed on
+                # a different weekday. Use today.
+                new_date = anchor
+            else:
+                new_date = anchor + _td(days=days_ahead)
+
+            # Preserve any time-of-day component on the original deadline
+            time_suffix = ''
+            if len(d) > 10 and (' ' in d or 'T' in d):
+                # YYYY-MM-DD HH:MM[:SS] form — keep the time portion
+                time_suffix = d[10:]
+            it[date_field] = new_date.strftime('%Y-%m-%d') + time_suffix
+            it['_routing_source'] = 'weekday_sanity'
+            it['low_confidence'] = True
+            print(f"[parser] weekday-sanity override: '{(it.get('title') or it.get('task') or '')[:60]}' "
+                   f"{d[:10]} ({parsed_dt.strftime('%a')}) -> {it[date_field][:10]} ({target_name})")
+        return items
 
     def _enforce_title_name_routing(self, items: List[Dict]) -> List[Dict]:
         """Highest-confidence routing signal: if the title/task literally

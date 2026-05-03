@@ -7412,6 +7412,67 @@ def admin_customers_csv():
     }
 
 
+@app.route('/admin/last-digest-html')
+def admin_last_digest_html():
+    """Render the most recent digest_history row's stored body so we can
+    inspect what actually got sent. Used to diagnose Gmail-clipping
+    reports (Gmail truncates bodies > ~102KB) and "did this section
+    render" questions.
+
+    Usage:
+      /admin/last-digest-html?key=...&email=...
+      /admin/last-digest-html?key=...&email=...&n=2  → second-most-recent
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+    n = int(request.args.get('n') or 1)
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user with email {email_target}'}, 404
+    user_id = user['id']
+
+    rows = db.get_user_digest_history(user_id, limit=max(n, 1))
+    if not rows or len(rows) < n:
+        return f"<p>No digest #{n} found for {html.escape(email_target)}.</p>", 404
+    row = rows[n - 1]
+    body = row.get('digest_content') or ''
+    body_size = len(body.encode('utf-8'))
+    sent_at = row.get('sent_at') or row.get('created_at') or ''
+    chrome = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f'<title>Last digest #{n} for {html.escape(email_target)}</title>'
+        '<style>'
+        'body { margin: 0; background: #ECECF1; font-family: -apple-system, sans-serif; }'
+        '.bar { background: #1A1A1F; color: white; padding: 12px 24px;'
+              ' display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;'
+              ' position: sticky; top: 0; z-index: 100; }'
+        '.bar strong { color: #E8726A; letter-spacing: 1.4px;'
+              ' text-transform: uppercase; font-size: 11px; margin-right: 12px; }'
+        '.bar .meta { font-size: 12px; }'
+        '.bar .warn { color: #FFD66B; }'
+        '.frame { background: white; max-width: 720px; margin: 24px auto;'
+              ' border-radius: 6px; box-shadow: 0 4px 24px rgba(0,0,0,0.08); overflow: hidden; }'
+        '</style></head><body>'
+        f'<div class="bar"><div class="meta"><strong>Last digest</strong> #{n} '
+        f'sent {html.escape(str(sent_at))} &middot; body {body_size:,} bytes'
+        + (' &middot; <span class="warn">over Gmail 102KB clip threshold</span>'
+           if body_size > 102 * 1024 else '')
+        + f'</div><a href="/admin?key={html.escape(admin_key)}" '
+        'style="color:#4A7AE5;text-decoration:none;font-size:13px;font-weight:600;">'
+        '&larr; back to admin</a></div>'
+        f'<div class="frame">{body}</div></body></html>'
+    )
+    return chrome, 200, {'Content-Type': 'text/html; charset=utf-8'}
+
+
 @app.route('/admin/event-search')
 def admin_event_search():
     """Diagnostic: find every place a query string appears in this user's
