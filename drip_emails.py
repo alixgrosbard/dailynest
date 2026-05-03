@@ -46,13 +46,15 @@ _TEXT_MUTE = '#AEAEB2'
 
 
 def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
-                   has_recipients: bool = False) -> dict:
+                   has_recipients: bool = False, digest_time: str = None) -> dict:
     """
     Return the drip email template for the given drip number.
 
     drip_number: int 1-6. When drip_number == 4, the `has_recipients`
     flag selects between the conversion ask (4) and the alt reflection
-    email (4_alt) per Luckie's runtime branch.
+    email (4_alt) per Luckie's runtime branch. Drip 2 also reads
+    `has_recipients` and `digest_time` to render conditional bullets
+    (shift-to-morning, add-recipients) only when relevant.
 
     user_stats keys used by the templates:
         - emails_processed: int (drips 1, 3)
@@ -80,7 +82,13 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
         return _drip_1(greeting, count_line)
 
     if drip_number == 2:
-        return _drip_2(greeting)
+        return _drip_2(
+            greeting,
+            is_pm_only=_is_pm_only(digest_time),
+            is_am_only=_is_am_only(digest_time),
+            time_label=_format_time_label(digest_time),
+            has_recipients=has_recipients,
+        )
 
     if drip_number == 3:
         emails_processed = stats.get('emails_processed', 0)
@@ -120,6 +128,52 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
         return _drip_9(greeting)
 
     return None
+
+
+# ============ HELPERS FOR CONDITIONAL DRIP COPY ============
+
+
+def _is_pm_only(digest_time: str) -> bool:
+    """Returns True if the user's digest_time is a single PM-time slot
+    (noon or later). Used to gate the "shift to morning" bullet in drip 2.
+    Twice-daily users (comma-separated times) are excluded - they already
+    have an AM digest, so the nudge doesn't apply."""
+    if not digest_time or ',' in digest_time:
+        return False
+    try:
+        return int(digest_time.split(':')[0]) >= 12
+    except (ValueError, IndexError):
+        return False
+
+
+def _is_am_only(digest_time: str) -> bool:
+    """Returns True if the user's digest_time is a single AM-time slot
+    (before noon). Used to gate the lighter "you can always change your
+    digest time" bullet in drip 2 - a reassurance, not a strong nudge."""
+    if not digest_time or ',' in digest_time:
+        return False
+    try:
+        return int(digest_time.split(':')[0]) < 12
+    except (ValueError, IndexError):
+        return False
+
+
+def _format_time_label(digest_time: str) -> str:
+    """Convert a 24h time string ('19:00') into a friendly label ('7 PM').
+    Returns the input unchanged if it can't be parsed (e.g. comma-list)."""
+    if not digest_time or ',' in digest_time:
+        return digest_time or ''
+    try:
+        hour = int(digest_time.split(':')[0])
+    except (ValueError, IndexError):
+        return digest_time
+    if hour == 0:
+        return '12 AM'
+    if hour < 12:
+        return f'{hour} AM'
+    if hour == 12:
+        return '12 PM'
+    return f'{hour - 12} PM'
 
 
 # ============ EMAIL SHELL ============
@@ -258,17 +312,48 @@ def _drip_1(greeting: str, count_line: str) -> dict:
     }
 
 
-def _drip_2(greeting: str) -> dict:
-    """Day 3. Two settings most people change in week one (folds in the
-    old standalone customization nudge)."""
+def _drip_2(greeting: str, is_pm_only: bool = False, is_am_only: bool = False,
+            time_label: str = '', has_recipients: bool = True) -> dict:
+    """Day 3. A few settings that sharpen the digest. Renders 3-4 bullets
+    depending on user state: the two universal nudges (kids' names + watch
+    list) always show; one of two mutually-exclusive time bullets shows
+    based on whether they're on AM or PM (the PM version is a stronger
+    "shift to morning" pitch, the AM version is a lighter "you can always
+    change it" reassurance); the recipient bullet shows only for users
+    who haven't added anyone else."""
+
+    # Conditional time bullet - text version (PM = stronger nudge, AM = soft reminder)
+    time_bullet_text = ''
+    if is_pm_only:
+        time_bullet_text = (
+            f"Shift to a morning digest. You're set for {time_label} ET right "
+            "now. Most users prefer mornings. Picture day, what to pack, "
+            "today's pickup, all surfaced before the day starts.\n\n"
+        )
+    elif is_am_only:
+        time_bullet_text = (
+            f"Change your digest time. You're set for {time_label} ET right "
+            "now. You can always change it to a time that works better.\n\n"
+        )
+
+    recipients_bullet_text = ''
+    if not has_recipients:
+        recipients_bullet_text = (
+            "Add other recipients. Co-parent, nanny, grandparent. Everyone "
+            "gets the same digest, no group text needed.\n\n"
+        )
+
     text_body = (
         f"{greeting}\n\n"
-        "You've gotten a few digests now. Two things that make them sharper:\n\n"
-        "Add your kids' names. DailyNest will skip other families' kids "
+        "You've gotten a few digests now. A few things that make them sharper:\n\n"
+        + time_bullet_text
+        + recipients_bullet_text
+        + "Add your kids' names. DailyNest will skip other families' kids "
         "who show up in class threads.\n\n"
-        "Tell DailyNest what to watch for. Allergies, permission slips, "
-        "Coach Miller's emails, whatever you don't want to miss.\n\n"
-        "Both take about thirty seconds: https://dailynest.io/settings\n\n"
+        "Tell DailyNest what to watch for. Is there something specific you "
+        "want to make sure you never miss? Tell us.\n\n"
+        "All quick. About thirty seconds each in Settings: "
+        "https://dailynest.io/settings\n\n"
         "If the digests already feel right, ignore this.\n\n"
         "Alix\n\n"
         "--\n"
@@ -276,17 +361,42 @@ def _drip_2(greeting: str) -> dict:
         "Manage preferences: https://dailynest.io/settings"
     )
 
+    # Conditional time bullet - HTML version
+    time_bullet_html = ''
+    if is_pm_only:
+        time_bullet_html = _para(
+            f"<strong>Shift to a morning digest.</strong> You're set for "
+            f"{time_label} ET right now. Most users prefer mornings. "
+            "Picture day, what to pack, today's pickup, all surfaced before "
+            "the day starts."
+        )
+    elif is_am_only:
+        time_bullet_html = _para(
+            f"<strong>Change your digest time.</strong> You're set for "
+            f"{time_label} ET right now. You can always change it to a "
+            "time that works better."
+        )
+
+    recipients_bullet_html = ''
+    if not has_recipients:
+        recipients_bullet_html = _para(
+            "<strong>Add other recipients.</strong> Co-parent, nanny, "
+            "grandparent. Everyone gets the same digest, no group "
+            "text needed."
+        )
+
     content = (
         _greeting_block(greeting)
-        + _para("You've gotten a few digests now. Two things that make them sharper:")
+        + _para("You've gotten a few digests now. A few things that make them sharper:")
+        + time_bullet_html
+        + recipients_bullet_html
         + _para(
             "<strong>Add your kids' names.</strong> DailyNest will skip "
             "other families' kids who show up in class threads."
         )
         + _para(
-            "<strong>Tell DailyNest what to watch for.</strong> Allergies, "
-            "permission slips, Coach Miller's emails, whatever you don't "
-            "want to miss."
+            "<strong>Tell DailyNest what to watch for.</strong> Is there "
+            "something specific you want to make sure you never miss? Tell us."
         )
         + _cta_button("https://dailynest.io/settings", "Open Settings")
         + _para("If the digests already feel right, ignore this.", margin='24px')
@@ -294,7 +404,7 @@ def _drip_2(greeting: str) -> dict:
     )
 
     return {
-        'subject': 'Two settings most people change in week one',
+        'subject': 'A few settings to sharpen your digest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

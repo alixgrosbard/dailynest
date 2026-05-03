@@ -1356,7 +1356,7 @@ def settings_digest():
     db = Database()
     user_id = session['user_id']
 
-    digest_time = request.form.get('digest_time', '19:00')
+    digest_time = request.form.get('digest_time', '07:00')
     timezone = request.form.get('timezone', 'America/New_York')
     freq_value = request.form.get('digest_frequency', 'daily')
 

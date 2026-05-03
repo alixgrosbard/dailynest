@@ -117,7 +117,7 @@ class Database:
                     display_name TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     last_login TIMESTAMP,
-                    digest_time TEXT DEFAULT '19:00',
+                    digest_time TEXT DEFAULT '07:00',
                     timezone TEXT DEFAULT 'America/New_York',
                     onboarding_complete INTEGER DEFAULT 0,
                     is_active INTEGER DEFAULT 1
