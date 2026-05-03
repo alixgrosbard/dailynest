@@ -86,6 +86,8 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `cron_blog_drafter.py` | Render cron entry point for the weekly blog drafter. |
 | `cron_publish_reminder.py` | Render cron entry point for the daily publish reminder. |
 | `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
+| `templates/dashboard.html` | Customer dashboard (v2 layout — kid cards, family-setup grid, Recent digests, Completed). Live for everyone NOT in the v3 allowlist. |
+| `templates/dashboard_v3.html` | Customer dashboard v3 (cleaner layout, action pills row, "On Deck this week" section). Live for `alixgrosbard@gmail.com`, `beckykatzdavis@gmail.com`, `jpkafenbaum@gmail.com` only. The `dashboard()` route in `web_server.py` selects between v2 and v3 via the `DASHBOARD_V3_ALLOWLIST` set. See `memory/dashboard_v3_allowlist.md`. |
 | `render.yaml` | Documents all Render services (web + 3 cron). |
 
 ## Database tables (SQLite)
@@ -155,6 +157,7 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 - **Blog draft trigger:** https://dailynest.io/admin/blog/draft-next?key=...
 - **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
 - **Health check:** https://dailynest.io/health and https://dailynest.io/admin/health?key=...
+- **Scheduler safety valve:** https://dailynest.io/admin/scheduler/reload?key=... (manually re-runs `_load_user_jobs()` if the interval scheduler ever wedges; see `memory/scheduler_resilience_pattern.md`)
 - **Waitlist signup form:** https://join.dailynest.io
 - **Repo:** https://github.com/alixgrosbard/dailynest
 
@@ -171,6 +174,16 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 - **Don't reformat unrelated code.** The web_server.py file is long but flat — keep it that way unless asked.
 
 ## Recent work
+
+**May 2–3, 2026 — Launch night cleanup batch.** Long session covering five interconnected workstreams. Full backstory + design rationale in the per-topic memory files; one-paragraph each below.
+
+- **24-hr rescue email funnel.** Two parallel auto-emails 24h after signup that catch users who bail at different stages. Case 1 (Dani): completed `/onboard/schedule` but never paid → `send_abandoned_billing_email`, gated on `users.abandoned_billing_email_sent_at`. Case 2 (Julie): Google-signed-in but never submitted the schedule form → `send_incomplete_onboarding_email`, gated on `users.incomplete_onboarding_email_sent_at` (NEW column). Both use the v2 brand template `_build_rescue_v2_html` in `email_service.py` with the headline "You started signing up yesterday but didn't finish. *Your first digest is waiting.*" Hourly processors in `drip_scheduler.py`. Eligibility queries in `database.py`. **`memory/rescue_email_funnel.md`**.
+- **APScheduler resilience.** A wedge incident on launch night (hung Anthropic/Gmail call inside `_catch_up_missed_digests` locked APScheduler's `max_instances=1` slot, freezing all four interval jobs for hours). Fix: every interval job in `web_server.py:_start_scheduler` is now wrapped with `_threaded(func, label)` which dispatches the work into a daemon thread so the slot returns immediately. Adjacent fixes: `/billing/success` now calls `app._scheduler.update_user_schedule(user_id)` immediately so paid signups don't depend on the 30-min reload, and a manual safety valve `GET /admin/scheduler/reload?key=$ADMIN_KEY` runs `_load_user_jobs()` on demand. **`memory/scheduler_resilience_pattern.md`**.
+- **Dashboard v3 allowlisted rollout.** New `templates/dashboard_v3.html` ships to `alixgrosbard@gmail.com`, `beckykatzdavis@gmail.com`, `jpkafenbaum@gmail.com` only. Heavy de-carding (7 cards → 2), action pills row at top (Upload schedule PDF, Add a recipient, Send a test digest, Settings), new "On Deck this week" section pulling real data from `pending_events`/`action_items` joined to `item_assignments`+`digest_parents` via `_build_on_deck_items()`, "Recent digests" → "Recent days" rename, "Recently completed" cut entirely. Smart `{kid}'s week.` headline preserved with `Welcome` fallbacks. Allowlist gate in `dashboard()` route. **`memory/dashboard_v3_allowlist.md`**.
+- **Drip 2 retired + em-dash sweep.** Drip 2 was rebuilt to be state-aware mid-day, then retired entirely; its bullets (kids' names, time-change nudge) folded into drip 8. Drip 4 lost its alt variant — now returns `None` for users with recipients, scheduler short-circuits. Helpers `_is_pm_only`/`_is_am_only`/`_format_time_label` kept in `drip_emails.py` for drip 8. Em-dashes (— and `&mdash;`) stripped from all customer-facing email copy across `digest_sender.py`, `email_service.py`, `drip_emails.py` — they read as AI-generated to the suburban-mom audience. **`memory/drip_campaign_restructure.md`**.
+- **Onboarding default time 7 PM → 7 AM.** Form was pre-selecting `7:00 PM (recommended)` since launch; founder noticed customer list was 7-PM-heavy and the path of least resistance was driving it. Edits in `templates/onboard/schedule.html`, `web_server.py` form fallbacks, and `database.py` column DEFAULT. Existing 7-PM users not migrated — drip 8's state-aware bullet nudges them toward morning. **`memory/onboarding_default_time_7am.md`**.
+- **Container width pattern.** Dashboard, kid timeline, and settings pages now use `{% block container_class %}container-wide{% endblock %}` (1100px); marketing/blog/onboarding pages keep the default 720px reading column. CSS rule `.container.container-wide` in `templates/base.html`.
+- **OAuth re-consent investigation (no fix yet).** Founder reports the full Google consent screen re-appears regularly despite verification being live and ticking the "ongoing access" checkbox. Top hypothesis: `dn_authed` cookie is host-only on `dailynest.io` (no `domain=` kwarg at `web_server.py:753`), not visible to `join.dailynest.io`. Fix options + diagnostic steps documented but not shipped — pending verification of which hypothesis is real. **`memory/oauth_reconsent_findings.md`**.
 
 **Apr 24, 2026 — Chief of Staff briefing system shipped (Week 1 of 4).** Hourly briefing card at the top of `/admin`. Powered by `briefing_snapshots` + `briefing_generator.py` + the `dailynest-briefing` Render cron at :05 UTC.
 
