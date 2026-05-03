@@ -170,29 +170,23 @@ def render_sunday_lookahead_email(
 ) -> dict:
     """Render the Sunday Lookahead email body.
 
-    Standalone module-level helper so admin preview routes and the
-    eventual scheduler can both call it without instantiating
-    DigestSender. Returns {'subject', 'html_body', 'text_body'}.
+    Item shape per row:
+      {
+        'kind': 'event' | 'action',
+        'kid': 'Lily',
+        'time_label': '12:00 PM' or 'Due Mon, May 5' or '',
+        'title': 'Early dismissal. Parent-teacher conferences.',
+        'cal_url': '<gcal url>' or '',     # events
+        'done_url': '<done url>' or '',    # actions
+        'source_url': '<source url>' or '',
+        'on_deck_html': '<a>Who\\'s got it?</a>' or assignee link,
+      }
 
-    Args:
-      user_first_name: greeting target. "Sarah" → "The week ahead, Sarah."
-      date_label: "Sunday, May 4"
-      week_blocks: list of dicts:
-        [{
-          'day_label': 'Monday · May 5',
-          'items': [{
-            'kind': 'event' | 'action',
-            'kid': 'Lily',
-            'time_label': '12:00 PM' or '',
-            'title': 'Early dismissal. Parent-teacher conferences.',
-            'on_deck_html': '<a href="...">Who\\'s got it?</a>' or '',
-          }, ...]
-        }, ...]
-      outstanding_actions: list of dicts (same shape as items above) for
-        action items with deadlines this week, rendered after the day
-        blocks.
-      has_recipients: True if user has 1+ digest_recipients. Drives nudge.
-      base_url: for CTA links (e.g. dailynest.io)
+    Brand voice rule baked in: no hard numbers in the narrative.
+    Counts read as facts to verify; "here's what's coming" reads as a
+    calm capable friend. Caller is responsible for deduping items
+    upstream (fuzzy title match) so the same parent-teacher conference
+    doesn't appear three times with different detail.
     """
     BLUE = '#4A7AE5'
     BLUE_DEEP = '#3565C7'
@@ -207,39 +201,35 @@ def render_sunday_lookahead_email(
 
     safe_name = (user_first_name or 'there').split()[0] if user_first_name else 'there'
 
-    # Counts for narrative
-    event_count = sum(1 for b in week_blocks for it in b.get('items', []) if it.get('kind') == 'event')
-    unassigned_count = sum(
-        1 for b in week_blocks for it in b.get('items', [])
-        if 'Who&rsquo;s got it' in (it.get('on_deck_html') or '') or "Who's got it" in (it.get('on_deck_html') or '')
+    # Soft narrative — no counts. The number rule: never assert a quantity
+    # we can't 100% guarantee, because parser slips make those numbers
+    # feel untrustworthy and that distrust spreads to the rest of the
+    # email. Branch on shape (any events / any actions / quiet) only.
+    has_events = any(b.get('items') for b in week_blocks)
+    has_actions = bool(outstanding_actions)
+    has_unassigned = any(
+        "Who&rsquo;s got it" in (it.get('on_deck_html') or '')
+        or "Who's got it" in (it.get('on_deck_html') or '')
+        for b in week_blocks for it in b.get('items', [])
     )
 
-    # Narrative
-    if event_count == 0 and not outstanding_actions:
+    if not has_events and not has_actions:
         narrative = "Quiet week ahead. Enjoy it."
-    elif event_count == 0:
-        narrative = (
-            f"{len(outstanding_actions)} item{'s' if len(outstanding_actions) != 1 else ''} "
-            "still need handling this week. Here's what's on your plate."
-        )
-    else:
-        if has_recipients and unassigned_count > 0:
-            narrative = (
-                f"{event_count} event{'s' if event_count != 1 else ''} this week. "
-                f"{unassigned_count} still need{'s' if unassigned_count == 1 else ''} a name on "
-                f"{'it' if unassigned_count == 1 else 'them'}. Here's the week."
-            )
+    elif has_events and has_actions:
+        if has_recipients and has_unassigned:
+            narrative = "Here's the week. A few things still need a name on them."
         else:
-            narrative = (
-                f"{event_count} event{'s' if event_count != 1 else ''} this week. "
-                "Here's the lay of the land."
-            )
+            narrative = "Here's the week ahead, plus what's still on your plate."
+    elif has_events:
+        narrative = "Here's the week ahead."
+    else:
+        narrative = "Quiet on events, but a few things still need handling."
 
-    # Subject line
-    if event_count == 0:
+    # Subject line — also no counts
+    if not has_events and not has_actions:
         subject = f"The week ahead, {safe_name}. (A quiet one.)"
     else:
-        subject = f"The week ahead, {safe_name}. {event_count} thing{'s' if event_count != 1 else ''} on the radar."
+        subject = f"The week ahead, {safe_name}."
 
     # Build week-block rows
     def _kid_pill(kid: str) -> str:
@@ -254,26 +244,54 @@ def render_sunday_lookahead_email(
             f'margin-right:8px;vertical-align:1px;">{_esc(kid_clean)}</span>'
         )
 
+    def _link(href: str, label: str, color: str) -> str:
+        return (
+            f'<a href="{href}" style="display:inline-block;'
+            f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:11px;font-weight:700;color:{color};text-decoration:none;'
+            f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
+        )
+
     def _row_html(item: dict) -> str:
         kid = item.get('kid', 'Family')
         time_lbl = item.get('time_label') or ''
         title = item.get('title') or ''
         on_deck = item.get('on_deck_html') or ''
+        cal_url = item.get('cal_url') or ''
+        done_url = item.get('done_url') or ''
+        source_url = item.get('source_url') or ''
+
         time_html = (
             f'<span style="font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:600;color:{TEXT_MUTE};letter-spacing:0.3px;'
             f'margin-right:12px;white-space:nowrap;">{_esc(time_lbl)}</span>'
         ) if time_lbl else ''
-        on_deck_wrap = (
-            '<div style="margin-top:5px;">' + on_deck + '</div>'
-        ) if on_deck else ''
+
+        # Full affordance set, in the same order/treatment as the daily
+        # digest: action surface (Mark done / Add to cal) is coral; meta
+        # links (Source email) blue; On Deck blue italic prompt or
+        # avatar+name. Order: primary first, then meta, then assignment.
+        affordances = []
+        if item.get('kind') == 'action' and done_url:
+            affordances.append(_link(done_url, 'Mark done', CORAL))
+        if cal_url:
+            affordances.append(_link(cal_url, '+ Add to calendar', CORAL))
+        if source_url:
+            affordances.append(_link(source_url, 'Source email', BLUE))
+        if on_deck:
+            affordances.append(on_deck)
+
+        affordance_wrap = (
+            f'<div style="margin-top:6px;">{"".join(affordances)}</div>'
+        ) if affordances else ''
+
         return (
             f'<tr><td style="padding:12px 0;border-bottom:1px solid {LINE};">'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:{INK};font-weight:400;">'
             f'{time_html}{_kid_pill(kid)}{_esc(title)}'
             f'</div>'
-            f'{on_deck_wrap}'
+            f'{affordance_wrap}'
             f'</td></tr>'
         )
 
@@ -332,7 +350,7 @@ def render_sunday_lookahead_email(
 </div>"""
     else:
         # Has recipients — quieter nudge that points at this week's open items
-        if unassigned_count > 0:
+        if has_unassigned:
             nudge_html = f"""
 <div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {CORAL};border-radius:0 14px 14px 0;padding:24px 28px;">
   <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">On Deck</div>
@@ -340,7 +358,7 @@ def render_sunday_lookahead_email(
     Who's got <em style="font-style:italic;color:{BLUE};font-weight:400;">what this week?</em>
   </div>
   <p style="font-family:'Fraunces',Georgia,serif;font-size:16px;line-height:1.6;color:{TEXT};margin:0 0 6px 0;">
-    {unassigned_count} item{'s' if unassigned_count != 1 else ''} above still need{'s' if unassigned_count == 1 else ''} a name. Tap <strong>Who's got it?</strong> next to any of them.
+    A few items above still need a name. Tap <strong>Who's got it?</strong> next to any of them.
   </p>
 </div>"""
         else:
@@ -440,8 +458,8 @@ def render_sunday_lookahead_email(
     if not has_recipients:
         text_lines.append("Share the load. Add someone to your briefing:")
         text_lines.append(add_recipient_url)
-    elif unassigned_count > 0:
-        text_lines.append(f"{unassigned_count} item(s) still need a name on them. Tap any item above to assign.")
+    elif has_unassigned:
+        text_lines.append("A few items still need a name on them. Tap any item above to assign.")
     text_lines.append('')
     text_lines.append("See you tomorrow morning.")
     text_lines.append("Alix")

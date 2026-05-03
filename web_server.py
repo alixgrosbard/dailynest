@@ -4404,13 +4404,18 @@ def admin_preview_sunday_lookahead():
     now_user = datetime.now(tz)
     date_label = now_user.strftime('%A, %B %-d')
 
-    # Pull this week's events from pending_events
+    # Pull this week's events from pending_events. Range covers TODAY +
+    # 6 forward (so a Sunday-morning email always shows Sunday's stuff
+    # at the top, not just Monday onward).
     week_events_raw = db.get_week_ahead_events(user_id) or []
 
-    # Pull outstanding action items with deadlines this week
+    # Pull outstanding action items with deadlines this week (today
+    # through end of week). Including today so things due Sunday are
+    # surfaced.
     outstanding_raw = []
     try:
-        end_of_week_iso = (now_user + timedelta(days=7)).strftime('%Y-%m-%d')
+        end_of_week_iso = (now_user + timedelta(days=6)).strftime('%Y-%m-%d')
+        today_iso_for_actions = now_user.strftime('%Y-%m-%d')
         with db._connection() as conn:
             import sqlite3 as _sql
             conn.row_factory = _sql.Row
@@ -4419,29 +4424,94 @@ def admin_preview_sunday_lookahead():
                 """SELECT * FROM action_items
                    WHERE user_id = ? AND done = 0
                      AND deadline IS NOT NULL AND deadline != ''
+                     AND substr(deadline, 1, 10) >= ?
                      AND substr(deadline, 1, 10) <= ?
                    ORDER BY deadline ASC""",
-                (user_id, end_of_week_iso),
+                (user_id, today_iso_for_actions, end_of_week_iso),
             )
             outstanding_raw = [dict(r) for r in cur.fetchall()]
     except Exception as e:
         print(f"[SundayLookahead] outstanding actions query failed: {e}")
 
-    # Build week_blocks: 7 days forward, each with grouped events
+    # Build week_blocks: 7 days forward INCLUDING today, each with
+    # grouped events. Today (Sunday when this fires) is week_dates[0].
     from digest_sender import (
-        signed_picker_url, render_sunday_lookahead_email,
+        signed_picker_url, render_sunday_lookahead_email, signed_email_url,
+        _gcal_url,
     )
+    from database import _normalize_event_title, _events_are_similar
     today_iso = now_user.strftime('%Y-%m-%d')
     week_dates = [(now_user + timedelta(days=i)).strftime('%Y-%m-%d') for i in range(7)]
-    week_labels = {d: (now_user + timedelta(days=i)).strftime('%A · %B %-d')
-                   for i, d in enumerate(week_dates)}
 
-    # Group events by date
+    def _day_label(idx, iso):
+        if idx == 0:
+            return f"Today · {(now_user).strftime('%A · %B %-d')}"
+        if idx == 1:
+            return f"Tomorrow · {(now_user + timedelta(days=1)).strftime('%A · %B %-d')}"
+        return (now_user + timedelta(days=idx)).strftime('%A · %B %-d')
+
+    week_labels = {d: _day_label(i, d) for i, d in enumerate(week_dates)}
+
+    # FUZZY DEDUP across the event pool. Same kid + similar title on
+    # the same date collapses to a single row, keeping the version
+    # with the longest description (richest detail). Eliminates the
+    # "parent-teacher conference appears 3 times" problem.
+    def _dedup_events(rows):
+        kept = []
+        for ev in rows:
+            d = (ev.get('start_time') or '')[:10]
+            kid = (ev.get('child_name') or '').strip().lower()
+            norm = _normalize_event_title(ev.get('title') or '')
+            replaced = False
+            for i, prev in enumerate(kept):
+                p_d = (prev.get('start_time') or '')[:10]
+                p_kid = (prev.get('child_name') or '').strip().lower()
+                p_norm = _normalize_event_title(prev.get('title') or '')
+                if d == p_d and kid == p_kid and _events_are_similar(norm, p_norm):
+                    # Keep the one with more detail. "More detail" =
+                    # longer description, then longer title as tiebreak.
+                    prev_detail = len((prev.get('description') or '')) * 10 + len((prev.get('title') or ''))
+                    new_detail = len((ev.get('description') or '')) * 10 + len((ev.get('title') or ''))
+                    if new_detail > prev_detail:
+                        kept[i] = ev
+                    replaced = True
+                    break
+            if not replaced:
+                kept.append(ev)
+        return kept
+
+    week_events_deduped = _dedup_events(week_events_raw)
+
+    # Group events by date (today + 6 forward)
     events_by_date = {d: [] for d in week_dates}
-    for ev in week_events_raw:
+    for ev in week_events_deduped:
         d = (ev.get('start_time') or '')[:10]
         if d in events_by_date:
             events_by_date[d].append(ev)
+
+    # FUZZY DEDUP outstanding actions same way (same task fuzzy-matched
+    # on same deadline date → keep one).
+    def _dedup_actions(rows):
+        kept = []
+        for a in rows:
+            d = (a.get('deadline') or '')[:10]
+            norm = _normalize_event_title(a.get('task') or '')
+            replaced = False
+            for i, prev in enumerate(kept):
+                if d == (prev.get('deadline') or '')[:10] and _events_are_similar(
+                    norm, _normalize_event_title(prev.get('task') or '')
+                ):
+                    prev_detail = len(prev.get('task') or '')
+                    new_detail = len(a.get('task') or '')
+                    if new_detail > prev_detail:
+                        kept[i] = a
+                    replaced = True
+                    break
+            if not replaced:
+                kept.append(a)
+        return kept
+
+    outstanding_deduped = _dedup_actions(outstanding_raw)
 
     def _on_deck_html_for_event(ev: dict) -> str:
         eid = ev.get('event_id') or ev.get('id')
@@ -4501,6 +4571,14 @@ def admin_preview_sunday_lookahead():
             f"Who's got it? &rarr;</a>"
         )
 
+    def _source_url(gmail_id):
+        if not gmail_id:
+            return ''
+        try:
+            return signed_email_url(base_url, user_id, gmail_id)
+        except Exception:
+            return ''
+
     week_blocks = []
     for d in week_dates:
         evs = events_by_date.get(d, [])
@@ -4514,11 +4592,26 @@ def admin_preview_sunday_lookahead():
                     time_lbl = dt_local.strftime('%-I:%M %p').lower().replace(':00', '')
                 except Exception:
                     time_lbl = ''
+            # Build google calendar URL for this event
+            cal_url = ''
+            try:
+                cal_url = _gcal_url(
+                    title=ev.get('title') or 'Event',
+                    start=full_date,
+                    end=ev.get('end_time'),
+                    description=ev.get('description') or '',
+                    all_day=bool(ev.get('all_day')),
+                    child_name=(ev.get('child_name') or None) if ev.get('child_name') not in ('Family', '', 'Unknown') else None,
+                )
+            except Exception as ge:
+                print(f"[SundayLookahead] gcal url failed: {ge}")
             items.append({
                 'kind': 'event',
                 'kid': ev.get('child_name') or 'Family',
                 'time_label': time_lbl,
                 'title': ev.get('title') or 'Event',
+                'cal_url': cal_url,
+                'source_url': _source_url(ev.get('source_email_id') or ''),
                 'on_deck_html': _on_deck_html_for_event(ev),
             })
         if items:
@@ -4526,20 +4619,29 @@ def admin_preview_sunday_lookahead():
 
     # Build outstanding_actions list (only if any)
     outstanding_actions = []
-    for a in outstanding_raw:
+    for a in outstanding_deduped:
         deadline = (a.get('deadline') or '')[:10]
         deadline_lbl = ''
         if deadline:
             try:
                 d_dt = datetime.strptime(deadline, '%Y-%m-%d')
-                deadline_lbl = f"Due {d_dt.strftime('%a, %b %-d')}"
+                if deadline == today_iso:
+                    deadline_lbl = "Due today"
+                elif deadline == (now_user + timedelta(days=1)).strftime('%Y-%m-%d'):
+                    deadline_lbl = "Due tomorrow"
+                else:
+                    deadline_lbl = f"Due {d_dt.strftime('%a, %b %-d')}"
             except Exception:
                 deadline_lbl = f"Due {deadline}"
+        action_id = a.get('item_id') or a.get('action_id') or ''
+        done_url = f"{base_url}/done/{action_id}" if action_id else ''
         outstanding_actions.append({
             'kind': 'action',
             'kid': a.get('child_name') or 'Family',
             'time_label': deadline_lbl,
             'title': a.get('task') or '',
+            'done_url': done_url,
+            'source_url': _source_url(a.get('source_email_id') or ''),
             'on_deck_html': _on_deck_html_for_action(a),
         })
 
