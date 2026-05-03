@@ -3936,8 +3936,18 @@ class DigestSender:
         # the 7 PM+ slot get an apology preamble at the top of their
         # Sunday Lookahead. The check is gated on user-local date so
         # late-night PT users still see it. Auto-deactivates after today.
+        # Skip these 3 accounts — their 6 PM Week Ahead 429'd and never
+        # delivered, so an apology for an email they didn't receive
+        # would just confuse them.
+        APOLOGY_SKIP_EMAILS = {
+            'alixgrosbard@gmail.com',
+            'anne.s.bruder@gmail.com',
+            'nehaleelaruch@gmail.com',
+        }
         apology_html = ''
-        if now_user.strftime('%Y-%m-%d') == '2026-05-03':
+        user_email = (user.get('email') or '').strip().lower()
+        if (now_user.strftime('%Y-%m-%d') == '2026-05-03'
+                and user_email not in APOLOGY_SKIP_EMAILS):
             CORAL = '#E8726A'
             BLUE = '#4A7AE5'
             INK = '#1A1A1F'
