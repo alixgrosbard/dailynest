@@ -923,7 +923,7 @@ def onboard_schedule():
             evening = request.form.get('digest_time_evening', '19:00')
             digest_time = f"{morning},{evening}"
         else:
-            digest_time = request.form.get('digest_time', '19:00')
+            digest_time = request.form.get('digest_time', '07:00')
 
         # Map the form value to digest_frequency + digest_days (same logic as settings_digest)
         if digest_frequency == 'weekdays':
@@ -1298,6 +1298,32 @@ def dashboard():
                           done_actions=done_actions)
 
 
+def _maybe_auto_dismiss_explainer(user_id: str):
+    """Auto-mark the dashboard explainer as dismissed when the user
+    clicks into a tracked dashboard action — kid timeline, recipients,
+    test digest, schedule, history. Idempotent: if already dismissed,
+    no-op. Failure is non-fatal — the action continues either way."""
+    try:
+        from datetime import datetime as _dt
+        db = Database()
+        user = db.get_user(user_id)
+        if user and not user.get('explainer_dismissed_at'):
+            db.update_user(user_id, explainer_dismissed_at=_dt.utcnow().isoformat())
+    except Exception as e:
+        print(f"[Explainer] auto-dismiss failed (non-fatal): {e}")
+
+
+@app.route('/dashboard/dismiss-explainer', methods=['POST'])
+@onboarding_required
+def dismiss_explainer():
+    """Explicit dismissal of the dashboard explainer card. POST so
+    refresh-resubmits don't keep firing; redirects back to dashboard."""
+    user_id = session.get('user_id')
+    if user_id:
+        _maybe_auto_dismiss_explainer(user_id)
+    return redirect(url_for('dashboard'))
+
+
 @app.route('/settings')
 @onboarding_required
 def settings():
@@ -1660,6 +1686,10 @@ def settings_recipients():
     """Manage digest recipients."""
     db = Database()
     user_id = session['user_id']
+
+    # Auto-dismiss the dashboard explainer — user has demonstrably
+    # used the dashboard by clicking into recipient management.
+    _maybe_auto_dismiss_explainer(user_id)
 
     if request.method == 'POST':
         email = request.form.get('email', '').strip().lower()
@@ -2075,6 +2105,9 @@ def trigger_digest():
     """Manually trigger a digest in the background with job tracking."""
     user_id = session['user_id']
     db = Database()
+
+    # Auto-dismiss the dashboard explainer — they've used the test action.
+    _maybe_auto_dismiss_explainer(user_id)
 
     # Rate limit: no more than one digest every 5 minutes
     recent = db.get_user_digest_history(user_id, limit=1)
@@ -7815,6 +7848,7 @@ def history():
     """
     db = Database()
     user_id = session['user_id']
+    _maybe_auto_dismiss_explainer(user_id)  # demonstrated dashboard fluency
     stats = db.get_history_stats(user_id)
     return render_template('history.html', stats=stats)
 
@@ -7835,6 +7869,7 @@ def kid_timeline(name):
     """
     db = Database()
     user_id = session['user_id']
+    _maybe_auto_dismiss_explainer(user_id)  # demonstrated dashboard fluency
 
     children = db.get_user_children(user_id)
     slug = (name or '').strip().lower()

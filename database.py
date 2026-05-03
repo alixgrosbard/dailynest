@@ -863,6 +863,21 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] On Deck nudge columns warning: {e}")
 
+            # Dashboard explainer dismissal. One column. Set when the user
+            # taps Dismiss on the explainer card OR clicks into any of the
+            # tracked dashboard actions (kid timeline, recipients, test
+            # digest, schedule). Either source hides the explainer
+            # permanently for that user.
+            try:
+                cursor.execute("SELECT explainer_dismissed_at FROM users LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN explainer_dismissed_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added explainer_dismissed_at column to users")
+                except Exception as e:
+                    print(f"[DB Migration] explainer_dismissed_at warning: {e}")
+
             # === End On Deck wiring ===========================================
 
             # Chief of Staff: hourly briefing snapshots
@@ -951,7 +966,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False

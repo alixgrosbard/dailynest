@@ -244,6 +244,68 @@
         letter-spacing: 1.2px;
     }
 
+    /* Dashboard explainer card — orienting tour at the top. */
+    .explainer-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-top: 3px solid var(--coral, #E8726A);
+        border-radius: 12px;
+        padding: 22px 26px;
+        margin-bottom: 22px;
+        position: relative;
+    }
+    .explainer-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 11px; font-weight: 800;
+        color: var(--coral, #E8726A);
+        letter-spacing: 2px; text-transform: uppercase;
+        margin: 0 0 8px 0;
+    }
+    .explainer-h2 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400; font-size: 22px; line-height: 1.2;
+        color: var(--ink, #1a1a1f);
+        margin: 0 0 16px 0; letter-spacing: -0.4px;
+    }
+    .explainer-h2 em {
+        font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400;
+    }
+    .explainer-list {
+        list-style: none; padding: 0; margin: 0 0 14px 0;
+    }
+    .explainer-list li {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 15px; line-height: 1.55;
+        color: #4a4a52;
+        padding: 8px 0 8px 22px;
+        position: relative;
+    }
+    .explainer-list li::before {
+        content: '→';
+        position: absolute; left: 0;
+        color: var(--blue, #4A7AE5);
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+    }
+    .explainer-list li strong {
+        color: var(--ink, #1a1a1f); font-weight: 700;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        margin-right: 4px;
+    }
+    .explainer-time {
+        color: var(--blue, #4A7AE5); font-weight: 700;
+        font-family: Nunito, sans-serif;
+    }
+    .explainer-dismiss-form { margin: 0; }
+    .explainer-dismiss {
+        background: none; border: none; padding: 0; cursor: pointer;
+        font-family: Nunito, sans-serif;
+        font-size: 12px; font-weight: 700;
+        color: #8a8a94; letter-spacing: 0.3px;
+    }
+    .explainer-dismiss:hover { color: var(--coral, #E8726A); }
+
     /* Setup row — 3 cards (Recipients, Where we look, Send test).
        Pause is no longer in this grid. Force 3-up on desktop so the
        row stays symmetric; stack on narrow screens. */
@@ -489,6 +551,28 @@
     </span>
 </div>
 
+<!-- ===== DASHBOARD EXPLAINER ===== =
+     Visible until the user explicitly dismisses it OR auto-dismissed
+     when they click into a tracked dashboard action (kid timeline,
+     recipients, test digest, history, schedule). Brief brand-voice
+     orientation; coral top-rule, blue arrow bullets. -->
+{% if not user.explainer_dismissed_at %}
+<div class="explainer-card">
+    <div class="explainer-eyebrow">How DailyNest works</div>
+    <h2 class="explainer-h2">Your dashboard, <em>briefly.</em></h2>
+    <ul class="explainer-list">
+        <li>Each kid above has their own timeline. Tap a name to see their year so far &mdash; field trips, lost teeth, the day Coach pulled you aside. Everything we surface lives there permanently.</li>
+        <li><strong>YOUR BRIEFING:</strong> arrives at <span class="explainer-time">{{ user.digest_time|format_time }} {{ user.timezone|format_timezone }}</span> daily. Change the time under <strong>Settings &rarr; Digest schedule</strong>.</li>
+        <li><strong>RECIPIENTS:</strong> add a co-parent, sitter, or grandparent and they'll get the same briefing in their inbox. No account, no app. See "Share the load" below.</li>
+        <li><strong>TEST IT:</strong> "Send a test digest" runs against the last 24 hours of email anytime &mdash; no schedule change.</li>
+        <li><strong>EVERYTHING ELSE:</strong> kids, senders, billing &mdash; gear icon top-right.</li>
+    </ul>
+    <form action="{{ url_for('dismiss_explainer') }}" method="POST" class="explainer-dismiss-form">
+        <button type="submit" class="explainer-dismiss">Don't show this again &rarr;</button>
+    </form>
+</div>
+{% endif %}
+
 <!-- ===== STATUS BANNERS (preserved) ===== -->
 
 <!-- First digest welcome banner (post-billing celebration) -->
@@ -581,23 +665,9 @@
 </div>
 {% endif %}
 
-<!-- ===== UPLOAD CALENDAR PROMO (NEW feature CTA) ===== -->
-<a href="{{ url_for('upload_calendar') }}" style="display: block; text-decoration: none; color: inherit; background: white; border: 1px solid var(--line, #E4DCD0); border-left: 3px solid var(--coral, #E8726A); border-radius: 12px; padding: 22px 26px; margin-bottom: 22px; transition: border-color 0.15s, box-shadow 0.15s;" onmouseover="this.style.borderColor='var(--coral, #E8726A)'; this.style.boxShadow='0 4px 14px rgba(232, 114, 106, 0.08)';" onmouseout="this.style.borderColor='var(--line, #E4DCD0)'; this.style.borderLeftColor='var(--coral, #E8726A)'; this.style.boxShadow='none';">
-    <div style="display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;">
-        <div>
-            <div style="font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; color: var(--coral, #E8726A); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 6px;">New</div>
-            <div style="font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 22px; line-height: 1.25; color: var(--ink, #1A1A1F); margin-bottom: 4px;">
-                Got a school calendar PDF? <em style="font-style: italic; color: var(--blue, #4A7AE5);">Drop it here.</em>
-            </div>
-            <div style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 14px; color: var(--text-dim, #4A4A52); line-height: 1.5;">
-                Upload a calendar — school year, camp schedule, activity flyer — and we'll pull every dated event into your timeline.
-            </div>
-        </div>
-        <div style="font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--coral, #E8726A); white-space: nowrap;">
-            Upload PDF &rarr;
-        </div>
-    </div>
-</a>
+<!-- (PDF upload promo previously sat here; moved below Family setup
+     so it doesn't compete with the explainer + family cards for
+     above-fold attention.) -->
 
 <!-- ===== YOUR FAMILY (NEW — the heart of the page) ===== -->
 {% if kid_cards %}
@@ -740,6 +810,27 @@
         <button type="submit" class="pause-action">{{ 'Resume' if not user.is_active else 'Pause' }} &rarr;</button>
     </form>
 </div>
+
+<!-- ===== UPLOAD CALENDAR PROMO (moved down from above the family
+     section — it was competing with the explainer and family cards
+     for above-fold attention. Lives here as a discoverable but
+     non-prime CTA.) ===== -->
+<a href="{{ url_for('upload_calendar') }}" style="display: block; text-decoration: none; color: inherit; background: white; border: 1px solid var(--line, #E4DCD0); border-left: 3px solid var(--coral, #E8726A); border-radius: 12px; padding: 22px 26px; margin: 28px 0 22px 0; transition: border-color 0.15s, box-shadow 0.15s;" onmouseover="this.style.borderColor='var(--coral, #E8726A)'; this.style.boxShadow='0 4px 14px rgba(232, 114, 106, 0.08)';" onmouseout="this.style.borderColor='var(--line, #E4DCD0)'; this.style.borderLeftColor='var(--coral, #E8726A)'; this.style.boxShadow='none';">
+    <div style="display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;">
+        <div>
+            <div style="font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; color: var(--coral, #E8726A); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 6px;">More to add</div>
+            <div style="font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 22px; line-height: 1.25; color: var(--ink, #1A1A1F); margin-bottom: 4px;">
+                Got a school calendar PDF? <em style="font-style: italic; color: var(--blue, #4A7AE5);">Drop it here.</em>
+            </div>
+            <div style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 14px; color: var(--text-dim, #4A4A52); line-height: 1.5;">
+                Upload a calendar &mdash; school year, camp schedule, activity flyer &mdash; and we'll pull every dated event into your timeline.
+            </div>
+        </div>
+        <div style="font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; color: var(--coral, #E8726A); white-space: nowrap;">
+            Upload PDF &rarr;
+        </div>
+    </div>
+</a>
 
 <!-- ===== RECENT DIGESTS (DEMOTED) ===== -->
 <div class="section-eyebrow">Recent digests</div>
