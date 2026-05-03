@@ -9338,20 +9338,77 @@ def kid_timeline(name):
 
     # Sign source-email URLs for each row that has a gmail_id, so the
     # template can render a "View source" link without re-auth on the
-    # parent's part.
-    from digest_sender import signed_email_url
+    # parent's part. Also attach an Add-to-calendar URL (using item_date
+    # as an all-day calendar entry) and — for UPCOMING rows — try to
+    # resolve a matching pending_events row so the "Who's got it?"
+    # picker affordance can render.
+    from digest_sender import signed_email_url, signed_picker_url, _gcal_url
     base_url = request.url_root.rstrip('/')
-    for groups in (upcoming_groups, past_groups):
-        for g in groups:
-            for r in g['rows']:
-                gid = r.get('source_email_id')
-                if gid:
-                    try:
-                        r['source_url'] = signed_email_url(base_url, user_id, gid)
-                    except Exception:
-                        r['source_url'] = ''
-                else:
+
+    def _attach_row_affordances(rows, allow_picker):
+        for r in rows:
+            gid = r.get('source_email_id')
+            if gid:
+                try:
+                    r['source_url'] = signed_email_url(base_url, user_id, gid)
+                except Exception:
                     r['source_url'] = ''
+            else:
+                r['source_url'] = ''
+
+            try:
+                cn = (r.get('child_name') or '')
+                r['cal_url'] = _gcal_url(
+                    title=r.get('title') or '',
+                    start=r.get('item_date') or '',
+                    end=None,
+                    description=r.get('detail'),
+                    all_day=True,
+                    child_name=cn if cn.lower() not in ('family', 'both', 'unknown', '') else None,
+                )
+            except Exception:
+                r['cal_url'] = ''
+
+            r['picker_url'] = ''
+            r['is_assigned'] = False
+            r['owner_name'] = ''
+            r['is_owner_self'] = False
+            if allow_picker and gid:
+                # Match this child_history row back to its source pending_events
+                # row by (source_email_id, title). If found, use its event_id
+                # for the picker URL + read its current assignment.
+                try:
+                    import sqlite3 as _sq2
+                    with db._connection() as conn:
+                        conn.row_factory = _sq2.Row
+                        cur = conn.cursor()
+                        cur.execute(
+                            """SELECT pe.event_id, a.parent_id, p.display_name, p.kind
+                               FROM pending_events pe
+                               LEFT JOIN item_assignments a
+                                 ON a.item_id = pe.event_id AND a.item_kind = 'event'
+                                 AND a.user_id = pe.user_id
+                               LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
+                               WHERE pe.user_id = ?
+                                 AND pe.source_email_id = ?
+                                 AND pe.title = ?
+                               LIMIT 1""",
+                            (user_id, gid, r.get('title') or '')
+                        )
+                        match = cur.fetchone()
+                    if match:
+                        is_assigned = bool(match['parent_id'])
+                        r['picker_url'] = signed_picker_url(base_url, user_id, 'event', match['event_id'])
+                        r['is_assigned'] = is_assigned
+                        r['owner_name'] = (match['display_name'] or '') if is_assigned else ''
+                        r['is_owner_self'] = (match['kind'] == 'owner') if is_assigned else False
+                except Exception as e:
+                    print(f"[KidTimeline] picker resolve failed: {e}")
+
+    for g in upcoming_groups:
+        _attach_row_affordances(g['rows'], allow_picker=True)
+    for g in past_groups:
+        _attach_row_affordances(g['rows'], allow_picker=False)
 
     return render_template(
         'kid_timeline.html',
