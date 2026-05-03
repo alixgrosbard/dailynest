@@ -4262,6 +4262,10 @@ def admin_preview_on_deck_digest():
     sender._use_v2_layout = True
     sender._v2_on_deck_cache = True  # force-enable for preview
     sender._v2_skip_survey_card = True
+    # Force the regular operational digest path even on Saturdays — the
+    # Saturday recap strips operational sections (Today / Coming up) and
+    # would hide the On Deck picker we're trying to verify.
+    sender._v2_is_saturday_recap = lambda parsed_data: False
 
     try:
         html_body = sender._generate_html(synthetic_parsed, 0)
