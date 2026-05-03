@@ -97,7 +97,7 @@ DAILY_QUIET_CLOSERS = (
 )
 DAILY_HEAVY_CLOSERS = (
     "Big day, all sorted.",
-    "Lots happening — easy to skim.",
+    "Lots happening. Easy to skim.",
     "Full plate, organized.",
     "Busy, but covered.",
 )
@@ -1045,7 +1045,7 @@ class DigestSender:
                 date = self._format_date(event.get('start_time', ''))
                 child = event.get('child_name') or ''
                 child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
-                lines.append(f"  {title} — {date}{child_str}")
+                lines.append(f"  {title}: {date}{child_str}")
 
         # Surface discovered kid suggestions in plain text too
         if self.user_id and self.db:
@@ -1083,7 +1083,7 @@ class DigestSender:
         lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
         lines.append(f"Give them a free month: {referral_url}")
         lines.append("")
-        lines.append("Forward-proof your family — add your co-parent: https://dailynest.io/settings/recipients")
+        lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -1411,7 +1411,7 @@ class DigestSender:
         lines.append(f"You've got {total_items} thing{'s' if total_items != 1 else ''} on the radar this week.")
         lines.append(f"Know a parent who needs this? Give them a free month: {referral_url}")
         lines.append("")
-        lines.append("Forward-proof your family — add your co-parent: https://dailynest.io/settings/recipients")
+        lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
@@ -2265,7 +2265,7 @@ class DigestSender:
             actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
             events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
             if schedule_changes:
-                text = "Schedule change to flag at the top — please skim the alert below before the day gets going."
+                text = "Schedule change to flag at the top. Skim the alert below before the day gets going."
             elif actions_today or events_today:
                 count = len(actions_today) + len(events_today)
                 text = f"{count} thing{'s' if count != 1 else ''} on your radar today, plus a quick look at the rest of the week."
@@ -2314,8 +2314,8 @@ class DigestSender:
         else:
             joined = ', '.join(parts[:-1]) + ' and ' + parts[-1]
         copy = (
-            f"First time we've seen {joined} — "
-            f"<a href=\"{self.base_url}/settings\" style=\"color:#4A7AE5;text-decoration:none;\">flag if these aren't real</a>."
+            f"First time we've seen {joined}. "
+            f"<a href=\"{self.base_url}/settings\" style=\"color:#4A7AE5;text-decoration:none;\">Flag if these aren't real</a>."
         )
         return (
             f'<div style="background:#FDF8F3;border:1px solid #E4DCD0;border-radius:10px;'
@@ -2518,7 +2518,7 @@ class DigestSender:
             'text-transform:uppercase;margin-bottom:8px;">DailyNest is asking</div>'
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:17px;'
             'line-height:1.5;color:#1a1a1f;margin:0 0 14px 0;">'
-            'Quick question — we\'re building something new and your answer will help shape it. '
+            'Quick question. We\'re building something new and your answer will help shape it. '
             'Takes 10 seconds.</p>'
             f'<a href="{answer_url}" style="display:inline-block;background:#4A7AE5;color:white;'
             'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:9px 18px;'
@@ -3083,7 +3083,7 @@ class DigestSender:
             'text-transform:uppercase;margin-bottom:8px;">New on Saturdays</div>'
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
             'font-size:17px;line-height:1.5;color:#1a1a1f;margin:0;">'
-            "Each Saturday, your kids' week — kept in your family's record. "
+            "Each Saturday, your kids' week, kept in your family's record. "
             "Nothing to do, just to read. "
             '<a href="' + self.base_url + '/settings" '
             'style="color:#4A7AE5;font-family:Nunito,sans-serif;font-size:13px;'

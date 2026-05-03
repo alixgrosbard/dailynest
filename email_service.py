@@ -102,11 +102,11 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
-            Great news — you're now in the loop. {display_name} uses DailyNest to automatically scan their family's school emails, activity updates, and calendar invites, and turn them into one simple daily summary.
+            Great news. You're now in the loop. {display_name} uses DailyNest to automatically scan their family's school emails, activity updates, and calendar invites, and turn them into one simple daily summary.
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
-            Starting now, you'll get the same daily digest they do — so you'll both know what's happening with the kids without having to ask "did you see that email?"
+            Starting now, you'll get the same daily digest they do, so you'll both know what's happening with the kids without having to ask "did you see that email?"
         </div>
 
         <div style="background-color: #F8F9FC; border-radius: 10px; padding: 18px 20px; margin-bottom: 20px;">
@@ -120,7 +120,7 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 24px;">
-            No account needed on your end — the digest will arrive in your inbox automatically.
+            No account needed on your end. The digest will arrive in your inbox automatically.
         </div>
 
         <div style="text-align: center; margin-bottom: 8px;">
@@ -151,17 +151,17 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
 
     text_body = (
         f"{display_name} added you to their DailyNest digest\n\n"
-        f"Great news — you're now in the loop. {display_name} uses DailyNest to "
+        f"Great news. You're now in the loop. {display_name} uses DailyNest to "
         "automatically scan their family's school emails, activity updates, and "
         "calendar invites, and turn them into one simple daily summary.\n\n"
-        "Starting now, you'll get the same daily digest they do — so you'll both "
+        "Starting now, you'll get the same daily digest they do, so you'll both "
         "know what's happening with the kids without having to ask \"did you see that email?\"\n\n"
         "What you'll get:\n"
         "- Action items and to-dos\n"
         "- Upcoming events and schedule changes\n"
         "- Things to pack or bring\n"
         "- Urgent updates that need attention\n\n"
-        "No account needed on your end — the digest will arrive in your inbox automatically.\n\n"
+        "No account needed on your end. The digest will arrive in your inbox automatically.\n\n"
         "Learn more: https://dailynest.io\n\n"
         "--\n"
         "DailyNest\n"
@@ -220,7 +220,7 @@ def send_coparent_reminder(to_email: str, user_name: str):
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
-            You've been using DailyNest for a few days now — love it! Did you know you can share your daily digest with your co-parent, caretaker, or anyone who helps with the kids?
+            You've been using DailyNest for a few days now. Love it! Did you know you can share your daily digest with your co-parent, caretaker, or anyone who helps with the kids?
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 20px;">
@@ -228,7 +228,7 @@ def send_coparent_reminder(to_email: str, user_name: str):
         </div>
 
         <div style="font-size: 15px; line-height: 1.7; color: #3A3A3C; margin-bottom: 24px;">
-            It takes about 10 seconds — just add their email address and they'll start getting the digest too.
+            It takes about 10 seconds. Just add their email address and they'll start getting the digest too.
         </div>
 
         <div style="text-align: center; margin-bottom: 8px;">
@@ -259,12 +259,12 @@ def send_coparent_reminder(to_email: str, user_name: str):
 
     text_body = (
         f"Hey {display_name}, quick idea for you\n\n"
-        "You've been using DailyNest for a few days now — love it! "
+        "You've been using DailyNest for a few days now. Love it! "
         "Did you know you can share your daily digest with your co-parent, "
         "caretaker, or anyone who helps with the kids?\n\n"
         "They'll get the same organized summary you do, so you're both in the loop. "
         "No more \"did you see that email from the school?\"\n\n"
-        "It takes about 10 seconds — just add their email address and "
+        "It takes about 10 seconds. Just add their email address and "
         "they'll start getting the digest too.\n\n"
         "Add your co-parent: https://dailynest.io/settings/recipients\n\n"
         "--\n"
@@ -356,7 +356,7 @@ def send_customization_nudge(to_email: str, user_name: str):
         </div>
 
         <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-top: 24px;">
-            &mdash; Alix, founder of DailyNest
+            Alix, founder of DailyNest
         </div>
 
     </td></tr>
@@ -555,12 +555,12 @@ def send_abandoned_billing_email(to_email: str, user_name: str):
     subject = "Your DailyNest setup is one card-entry away"
     body_paragraph = (
         "You're a card-entry away. Add a payment method and you'll get your "
-        "first digest at the time you chose &mdash; school emails, soccer "
+        "first digest at the time you chose. School emails, soccer "
         "practice updates, schedule changes, all sorted by kid in one quick read."
     )
     body_text = (
         "You're a card-entry away. Add a payment method and you'll get your "
-        "first digest at the time you chose — school emails, soccer practice "
+        "first digest at the time you chose. School emails, soccer practice "
         "updates, schedule changes, all sorted by kid in one quick read."
     )
     finish_url = 'https://dailynest.io/billing/setup-required'
@@ -593,13 +593,13 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
     subject = "Your DailyNest setup is two minutes away"
     body_paragraph = (
         "Two minutes from here. Pick a time you'd like your digest, add a "
-        "card for your free trial, and you're done &mdash; school emails, "
+        "card for your free trial, and you're done. School emails, "
         "soccer practice updates, schedule changes, all sorted by kid in one "
         "quick read."
     )
     body_text = (
         "Two minutes from here. Pick a time you'd like your digest, add a "
-        "card for your free trial, and you're done — school emails, soccer "
+        "card for your free trial, and you're done. School emails, soccer "
         "practice updates, schedule changes, all sorted by kid in one quick "
         "read."
     )

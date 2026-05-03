@@ -612,13 +612,13 @@ def _drip_7(greeting: str) -> dict:
         "or an activity flyer) sitting in a PDF somewhere. Now you can "
         "drop it into DailyNest.\n\n"
         "We use AI to read the file and pull every dated event out. You "
-        "review the list — uncheck what you don't need, edit titles "
-        "inline if you want — and the ones you keep land in your "
+        "review the list. Uncheck what you don't need, edit titles "
+        "inline if you want. The ones you keep land in your "
         "DailyNest timeline. They'll show up in your daily digests "
         "under \"Coming up this week\" and \"Looking ahead\" so you "
         "stop having to look them up.\n\n"
         "Try it: https://dailynest.io/upload\n\n"
-        "Free for all users. PDFs only for now — photo support is "
+        "Free for all users. PDFs only for now. Photo support is "
         "coming.\n\n"
         "Alix\n\n"
         "--\n"
@@ -635,8 +635,8 @@ def _drip_7(greeting: str) -> dict:
         )
         + _para(
             "We use AI to read the file and pull every dated event out. "
-            "You review the list — uncheck what you don't need, edit "
-            "titles inline if you want — and the ones you keep land in "
+            "You review the list. Uncheck what you don't need, edit "
+            "titles inline if you want. The ones you keep land in "
             "your DailyNest timeline. They'll show up in your daily "
             "digests under <strong>Coming up this week</strong> and "
             "<strong>Looking ahead</strong>, so you stop having to look "
@@ -644,7 +644,7 @@ def _drip_7(greeting: str) -> dict:
         )
         + _cta_button("https://dailynest.io/upload", "Upload a PDF")
         + _para(
-            "Free for all users. PDFs only for now &mdash; photo support is coming.",
+            "Free for all users. PDFs only for now. Photo support is coming.",
             margin='24px',
         )
         + _signoff_alix()
@@ -674,13 +674,13 @@ def _drip_8(greeting: str) -> dict:
         "we route emails to the right kid.\n"
         "    https://dailynest.io/settings/children\n\n"
         "3. Open your dashboard. Each kid has their own running timeline "
-        "of moments — field trips, teachers, friends mentioned. The "
+        "of moments. Field trips, teachers, friends mentioned. The "
         "longer DailyNest runs, the richer their record gets.\n"
         "    https://dailynest.io/dashboard\n\n"
         "4. Got a school calendar PDF? Drop it in. We pull every dated "
         "event into your timeline so they show up in upcoming digests.\n"
         "    https://dailynest.io/upload\n\n"
-        "PS: A Saturday weekly recap is launching soon — every Saturday "
+        "PS: A Saturday weekly recap is launching soon. Every Saturday "
         "your digest will look like a magazine-style summary of what "
         "your kids' teachers shared that week. You'll see it land "
         "naturally; nothing you need to do.\n\n"
@@ -713,7 +713,7 @@ def _drip_8(greeting: str) -> dict:
         )
         + _para(
             "<strong>3. Open your dashboard.</strong> Each kid has their "
-            "own running timeline of moments &mdash; field trips, teachers, "
+            "own running timeline of moments. Field trips, teachers, "
             "friends mentioned. The longer DailyNest runs, the richer "
             "their record gets. "
             "<a href=\"https://dailynest.io/dashboard\" "
@@ -730,7 +730,7 @@ def _drip_8(greeting: str) -> dict:
         )
         + _para(
             "<em style=\"color:#7C7C8A;\">PS: A Saturday weekly recap is "
-            "launching soon &mdash; every Saturday your digest will look "
+            "launching soon. Every Saturday your digest will look "
             "like a magazine-style summary of what your kids' teachers "
             "shared that week. You'll see it land naturally; nothing you "
             "need to do.</em>",
@@ -758,11 +758,11 @@ def _drip_9(greeting: str) -> dict:
         "was supposed to take their son to a birthday party. He'd made "
         "other plans. They'd both gotten the briefing. They'd both seen "
         "the invite. But somehow the remembering still landed on her.\n\n"
-        "That's the part of parenting we don't talk about enough — the "
+        "That's the part of parenting we don't talk about enough. The "
         "mental load of being the one who keeps track of everything. "
         "Sharing the calendar isn't the same as sharing the weight.\n\n"
         "On Deck is the part of DailyNest that helps with that.\n\n"
-        "Add a co-parent, a sitter, a grandparent — anyone who helps run "
+        "Add a co-parent, a sitter, a grandparent. Anyone who helps run "
         "your week. They'll get the same briefing in their own inbox. "
         "No app. No account. Then tap \"Who's on deck?\" next to any "
         "event in your briefing and pick a name. Tomorrow's briefing "
@@ -786,8 +786,8 @@ def _drip_9(greeting: str) -> dict:
             "But somehow the remembering still landed on her.</em>"
         )
         + _para(
-            "That's the part of parenting we don't talk about enough — "
-            "the mental load of being the one who keeps track of "
+            "That's the part of parenting we don't talk about enough. "
+            "The mental load of being the one who keeps track of "
             "everything. Sharing the calendar isn't the same as sharing "
             "the weight."
         )
@@ -796,7 +796,7 @@ def _drip_9(greeting: str) -> dict:
             "helps with that."
         )
         + _para(
-            "Add a co-parent, a sitter, a grandparent — anyone who helps "
+            "Add a co-parent, a sitter, a grandparent. Anyone who helps "
             "run your week. They'll get the same briefing in their own "
             "inbox. Then tap <em style=\"color:#4A7AE5;font-style:italic;\">"
             "\"Who's on deck?\"</em> next to any event and pick a name. "
@@ -816,7 +816,7 @@ def _drip_9(greeting: str) -> dict:
     )
 
     return {
-        'subject': "On Deck — for the parent who's tired of being the planner",
+        'subject': "On Deck. For the parent who's tired of being the planner.",
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }
