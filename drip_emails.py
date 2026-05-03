@@ -580,10 +580,11 @@ def _drip_8(greeting: str, time_label: str = '') -> dict:
 
 
 def _drip_9(greeting: str) -> dict:
-    """Day 5 — On Deck intro for solo digest readers. Gated to users
-    with zero co-parent recipients (get_drip_email returns None when
+    """Day 5 — share-the-load story drip. Gated to users with zero
+    co-parent recipients (get_drip_email returns None when
     has_recipients=True). Anonymized story drawn from a real customer
-    incident."""
+    incident.
+    """
     text_body = (
         f"{greeting}\n\n"
         "Quick story.\n\n"
@@ -594,13 +595,13 @@ def _drip_9(greeting: str) -> dict:
         "That's the part of parenting we don't talk about enough. The "
         "mental load of being the one who keeps track of everything. "
         "Sharing the calendar isn't the same as sharing the weight.\n\n"
-        "On Deck is the part of DailyNest that helps with that.\n\n"
+        "DailyNest can help with that.\n\n"
         "Add a co-parent, a sitter, a grandparent. Anyone who helps run "
         "your week. They'll get the same briefing in their own inbox. "
-        "No app. No account. Then tap \"Who's on deck?\" next to any "
-        "event in your briefing and pick a name. Tomorrow's briefing "
+        "No app. No account. Then tap \"Who's got it?\" next to any "
+        "event in your briefing and put a name on it. Tomorrow's briefing "
         "shows the plan to both of you, with names attached.\n\n"
-        "Names on every event. A quiet end to \"I thought you had it.\"\n\n"
+        "A quiet end to \"I thought you had it.\"\n\n"
         "Add someone to your briefing: https://dailynest.io/settings/recipients\n\n"
         "Alix\n\n"
         "--\n"
@@ -624,16 +625,13 @@ def _drip_9(greeting: str) -> dict:
             "everything. Sharing the calendar isn't the same as sharing "
             "the weight."
         )
-        + _para(
-            "<strong>On Deck</strong> is the part of DailyNest that "
-            "helps with that."
-        )
+        + _para("DailyNest can help with that.")
         + _para(
             "Add a co-parent, a sitter, a grandparent. Anyone who helps "
             "run your week. They'll get the same briefing in their own "
             "inbox. Then tap <em style=\"color:#4A7AE5;font-style:italic;\">"
-            "\"Who's on deck?\"</em> next to any event and pick a name. "
-            "Tomorrow's briefing shows the plan to both of you, with "
+            "\"Who's got it?\"</em> next to any event and put a name on "
+            "it. Tomorrow's briefing shows the plan to both of you, with "
             "names attached."
         )
         + _cta_button(
@@ -641,15 +639,15 @@ def _drip_9(greeting: str) -> dict:
             "Add someone to your briefing"
         )
         + _para(
-            "<em style=\"color:#7C7C8A;\">Names on every event. A quiet "
-            "end to \"I thought you had it.\"</em>",
+            "<em style=\"color:#7C7C8A;\">A quiet end to \"I thought you "
+            "had it.\"</em>",
             margin='8px',
         )
         + _signoff_alix()
     )
 
     return {
-        'subject': "On Deck. For the parent who's tired of being the planner.",
+        'subject': "For the parent who's tired of being the planner.",
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

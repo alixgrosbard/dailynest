@@ -2209,6 +2209,34 @@ class Database:
                 print(f"[DB] ensure_owner_parent insert failed for {user_id}: {e}")
                 return None
 
+    def add_label_parent(self, user_id: str, display_name: str) -> Optional[str]:
+        """Create a 'label' kind digest_parents row for a custom name like
+        Grandma, Nanny, or Coach. These are NOT recipients — they don't
+        receive briefings. They just exist as assignable labels in the
+        Who's-got-it picker for items that go to someone outside the
+        recipient list.
+
+        Returns the new parent_id, or None on failure.
+        """
+        clean = (display_name or '').strip()[:60]
+        if not clean:
+            return None
+        parent_uuid = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (?, ?, NULL, NULL, ?, NULL, 'label')",
+                    (parent_uuid, user_id, clean)
+                )
+                conn.commit()
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] add_label_parent failed for {user_id}: {e}")
+                return None
+
     def ensure_recipient_parent(self, user_id: str, recipient_id: str) -> Optional[str]:
         """Ensure a recipient has a digest_parents row. Returns parent_id.
         Called when a new recipient is added so they're immediately

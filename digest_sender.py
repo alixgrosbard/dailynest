@@ -386,9 +386,9 @@ def render_sunday_lookahead_email(
         # bury the meat of the briefing.
         top_nudge_html = f"""
 <div style="margin:0 0 28px 0;background:{PAPER};border:1px solid {LINE};border-left:3px solid {CORAL};border-radius:0 12px 12px 0;padding:16px 20px;">
-  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">On Deck &middot; New</div>
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">Share the load</div>
   <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:19px;line-height:1.25;color:{INK};letter-spacing:-0.3px;margin:0 0 8px 0;">
-    Share the load. <em style="font-style:italic;color:{BLUE};font-weight:400;">Add someone to your briefing.</em>
+    Add someone <em style="font-style:italic;color:{BLUE};font-weight:400;">to your briefing.</em>
   </div>
   <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.55;color:{TEXT};margin:0 0 12px 0;">
     Co-parent, sitter, grandparent. They get the same briefing in their inbox &mdash; no app. Then tap <strong>Who's got it?</strong> on any event below to put a name on it.
@@ -400,7 +400,7 @@ def render_sunday_lookahead_email(
         if has_unassigned:
             nudge_html = f"""
 <div style="margin:36px 0 8px 0;background:{PAPER};border:1px solid {LINE};border-left:4px solid {CORAL};border-radius:0 14px 14px 0;padding:24px 28px;">
-  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">On Deck</div>
+  <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{CORAL};letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">Share the load</div>
   <div style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:24px;line-height:1.2;color:{INK};letter-spacing:-0.4px;margin:0 0 12px 0;">
     Who's got <em style="font-style:italic;color:{BLUE};font-weight:400;">what this week?</em>
   </div>
@@ -2095,7 +2095,7 @@ class DigestSender:
             f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
             f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
             f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
-            f'On Deck &middot; New</div>'
+            f'Share the load</div>'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:19px;'
             f'line-height:1.25;color:#1A1A1F;letter-spacing:-0.3px;margin:0 0 8px 0;">'
             f'Share the load. <em style="font-style:italic;color:#4A7AE5;font-weight:400;">'
