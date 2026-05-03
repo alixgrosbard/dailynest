@@ -4181,12 +4181,8 @@ def admin_preview_on_deck_digest():
     # Ensure parent rows exist (idempotent)
     db.ensure_owner_parent(user_id)
     parents = db.get_digest_parents(user_id)
-    if len(parents) < 2:
-        return {
-            'note': 'Need at least 2 parents (owner + 1 recipient) to preview the picker.',
-            'current_parents': [{'kind': p['kind'], 'name': p['display_name']} for p in parents],
-            'add_recipient_url': f"https://dailynest.io/settings/recipients",
-        }, 200
+    # Render even with just the owner — the picker still shows + partner
+    # nudge fires, which is the more useful verification anyway.
 
     # Synthetic action items (never persisted)
     from datetime import datetime as _dt, timedelta as _td
