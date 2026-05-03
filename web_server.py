@@ -4170,15 +4170,11 @@ EMAIL_PREVIEW_TEMPLATES = [
     ('drip-1',  'Drip 1 (day 0)', 'After-first-digest welcome'),
     ('drip-8',  'Drip 8 (day 2)', 'Quick tour: digest time, recipients, kids, dashboard, PDF'),
     ('drip-9',  'Drip 9 (day 5)', 'On Deck story (no-recipients only)'),
-    ('drip-3',  'Drip 3 (day 7)', 'One week in'),
     ('drip-7',  'Drip 7 (day 10)', 'PDF upload feature'),
-    ('drip-4',  'Drip 4 (day 14)', 'Conversion ask (no recipients)'),
-    ('drip-4-alt', 'Drip 4 alt (day 14)', 'Conversion ask (has recipients)'),
+    ('drip-4',  'Drip 4 (day 14)', 'Conversion ask (no-recipients only)'),
     ('drip-5',  'Drip 5 (day 22)', 'Late retention'),
     ('drip-6',  'Drip 6 (day 28)', 'Final nudge'),
     ('partner-invite',     'Partner invite',     'Sent when a co-parent is added as a recipient'),
-    ('coparent-reminder',  'Co-parent reminder', 'Day-5 standalone reminder (legacy; superseded by drip 9)'),
-    ('customization-nudge','Customization nudge','Day-3 standalone nudge (legacy; superseded by drip 2)'),
     ('rescue-abandoned',   'Rescue: abandoned billing', 'Sent if user exits Stripe Checkout'),
     ('rescue-incomplete',  'Rescue: incomplete onboarding', 'Sent if user signs up but doesn\'t pick a digest time'),
     ('waitlist-confirmation','Waitlist confirmation', 'Sent when someone joins the waitlist'),
@@ -4224,31 +4220,21 @@ def admin_preview_email(template_key):
         if template_key.startswith('drip-'):
             from drip_emails import get_drip_email
             num_str = template_key[5:]
-            if num_str == '4-alt':
-                content = get_drip_email(
-                    drip_number=4, user_stats=sample_user_stats,
-                    user_name=sample_user_name, has_recipients=True,
-                )
-            else:
-                try:
-                    n = int(num_str)
-                except ValueError:
-                    return f"<p>Unknown drip: {num_str}</p>", 404
-                content = get_drip_email(
-                    drip_number=n, user_stats=sample_user_stats,
-                    user_name=sample_user_name, has_recipients=False,
-                    digest_time='07:00',
-                )
+            try:
+                n = int(num_str)
+            except ValueError:
+                return f"<p>Unknown drip: {num_str}</p>", 404
+            content = get_drip_email(
+                drip_number=n, user_stats=sample_user_stats,
+                user_name=sample_user_name, has_recipients=False,
+                digest_time='07:00',
+            )
             if not content:
                 return f"<p>No template for {template_key}</p>", 404
             captured['subject'] = content.get('subject', '')
             captured['html_body'] = content.get('html_body', '')
         elif template_key == 'partner-invite':
             email_service.send_partner_invite(sample_user_email, 'Alix Anfang', 'alix@example.com')
-        elif template_key == 'coparent-reminder':
-            email_service.send_coparent_reminder(sample_user_email, sample_user_name)
-        elif template_key == 'customization-nudge':
-            email_service.send_customization_nudge(sample_user_email, sample_user_name)
         elif template_key == 'rescue-abandoned':
             email_service.send_abandoned_billing_email(sample_user_email, sample_user_name)
         elif template_key == 'rescue-incomplete':

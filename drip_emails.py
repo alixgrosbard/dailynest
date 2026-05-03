@@ -22,11 +22,8 @@ DRIP_SCHEDULE = {
     # they've already added someone, get_drip_email returns None and
     # the scheduler skips.
     9: {'day_offset': 5, 'hour_offset': 0},
-    3: {'day_offset': 7, 'hour_offset': 0},
     # Drip 7 — PDF upload feature announcement (added May 1, 2026).
-    # Slotted at day 10 between the "one week in" drip and the day-14
-    # conversion ask. Only fires for new signups going forward;
-    # existing users got the rollout announcement separately.
+    # Slotted at day 10. Only fires for new signups going forward.
     7: {'day_offset': 10, 'hour_offset': 0},
     4: {'day_offset': 14, 'hour_offset': 0},
     5: {'day_offset': 22, 'hour_offset': 0},
@@ -78,23 +75,12 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
             )
         return _drip_1(greeting, count_line)
 
-    if drip_number == 3:
-        emails_processed = stats.get('emails_processed', 0)
-        events_found = stats.get('events_found', 0)
-        # Luckie's rule: only render stats when they're large enough to
-        # impress. Otherwise the line is omitted entirely.
-        if emails_processed >= 30 and events_found >= 3:
-            stats_line = (
-                f"DailyNest pulled {emails_processed} school and activity "
-                f"emails out of your inbox and surfaced {events_found} events "
-                "you'd otherwise have hunted for."
-            )
-        else:
-            stats_line = ""
-        return _drip_3(greeting, stats_line)
-
     if drip_number == 4:
-        return _drip_4_alt(greeting) if has_recipients else _drip_4(greeting)
+        # Day-14 conversion ask, gated to solo users. If they've already
+        # added a recipient, skip cleanly — no separate reflective email.
+        if has_recipients:
+            return None
+        return _drip_4(greeting)
 
     if drip_number == 5:
         return _drip_5(greeting)
@@ -300,43 +286,6 @@ def _drip_1(greeting: str, count_line: str) -> dict:
     }
 
 
-def _drip_3(greeting: str, stats_line: str) -> dict:
-    """Day 7. One week in. stats_line only renders when emails_processed >= 30
-    AND events_found >= 3."""
-    body_lead = "A week of DailyNest."
-    if stats_line:
-        body_lead = f"A week of DailyNest. {stats_line}"
-
-    text_body = (
-        f"{greeting}\n\n"
-        f"{body_lead}\n\n"
-        "Most people use the first week to figure out what they actually want "
-        "in the digest and what they don't. If yours feels noisy, tighten it. "
-        "If it feels thin, add senders.\n\n"
-        "Settings live here: https://dailynest.io/settings\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    paras = [_greeting_block(greeting), _para(body_lead)]
-    paras.append(_para(
-        "Most people use the first week to figure out what they actually "
-        "want in the digest and what they don't. If yours feels noisy, "
-        "tighten it. If it feels thin, add senders."
-    ))
-    paras.append(_cta_button("https://dailynest.io/settings", "Open Settings"))
-    paras.append(_signoff_alix(margin_top='8px'))
-    content = ''.join(paras)
-
-    return {
-        'subject': 'One week in',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
 def _drip_4(greeting: str) -> dict:
     """Day 14. The conversion email. Sent only when user has 0 active
     digest recipients. Replaces the old standalone Day-5 co-parent reminder."""
@@ -377,46 +326,6 @@ def _drip_4(greeting: str) -> dict:
 
     return {
         'subject': 'The thing that makes DailyNest actually work',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_4_alt(greeting: str) -> dict:
-    """Day 14, alt branch. Sent when user already has at least one active
-    digest recipient. Reflective rather than conversion-y."""
-    text_body = (
-        f"{greeting}\n\n"
-        "Two weeks in. If DailyNest is doing its job, you've stopped "
-        "opening school emails one by one.\n\n"
-        "If you haven't yet, that's the real shift. The product works "
-        "once the inbox stops feeling like a thing you have to manage.\n\n"
-        "Reply with anything you'd change. I read these.\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para(
-            "Two weeks in. If DailyNest is doing its job, you've stopped "
-            "opening school emails one by one."
-        )
-        + _para(
-            "If you haven't yet, that's the real shift. The product works "
-            "once the inbox stops feeling like a thing you have to manage."
-        )
-        + _para(
-            "Reply with anything you'd change. I read these.",
-            margin='24px',
-        )
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'A week of quiet mornings',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

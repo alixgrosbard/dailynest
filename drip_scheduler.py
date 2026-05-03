@@ -152,39 +152,6 @@ def process_pending_drips(db: Database = None):
         send_drip(drip['user_id'], drip['drip_number'], db=db)
 
 
-def process_coparent_reminders(db: Database = None):
-    """
-    Check for and send co-parent reminder emails to eligible users.
-    Sends once to users who signed up 5+ days ago, have completed onboarding,
-    have received at least 1 digest, and have 0 digest recipients.
-    Called periodically by the scheduler alongside drip processing.
-    """
-    db = db or Database()
-
-    try:
-        eligible_users = db.get_coparent_reminder_eligible_users()
-    except Exception as e:
-        print(f"[CoparentReminder] Error querying eligible users: {e}")
-        return
-
-    if not eligible_users:
-        return
-
-    print(f"[CoparentReminder] Found {len(eligible_users)} eligible user(s)")
-
-    from email_service import send_coparent_reminder
-
-    for user in eligible_users:
-        try:
-            send_coparent_reminder(
-                to_email=user['email'],
-                user_name=user.get('display_name', '')
-            )
-            db.mark_coparent_reminder_sent(user['id'])
-        except Exception as e:
-            print(f"[CoparentReminder] Failed to send to {user['email']}: {e}")
-
-
 def process_abandoned_billing_emails(db: Database = None):
     """Send the abandoned-billing follow-up email.
 
@@ -251,39 +218,6 @@ def process_incomplete_onboarding_emails(db: Database = None):
             db.mark_incomplete_onboarding_email_sent(user['id'])
         except Exception as e:
             print(f"[IncompleteOnboarding] Failed to send to {user['email']}: {e}")
-
-
-def process_customization_nudges(db: Database = None):
-    """Check for and send 'Make DailyNest Yours' customization nudges.
-
-    Sends once to users who signed up 3+ days ago, completed onboarding,
-    received at least 1 digest, and haven't added kids or priorities yet.
-    Called periodically by the scheduler.
-    """
-    db = db or Database()
-
-    try:
-        eligible_users = db.get_customization_nudge_eligible_users()
-    except Exception as e:
-        print(f"[CustomizationNudge] Error querying eligible users: {e}")
-        return
-
-    if not eligible_users:
-        return
-
-    print(f"[CustomizationNudge] Found {len(eligible_users)} eligible user(s)")
-
-    from email_service import send_customization_nudge
-
-    for user in eligible_users:
-        try:
-            send_customization_nudge(
-                to_email=user['email'],
-                user_name=user.get('display_name', '')
-            )
-            db.mark_customization_nudge_sent(user['id'])
-        except Exception as e:
-            print(f"[CustomizationNudge] Failed to send to {user['email']}: {e}")
 
 
 def _get_user_stats(user_id: str, db: Database) -> dict:
