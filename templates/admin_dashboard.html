@@ -467,66 +467,6 @@
             </details>
         </div>
 
-        {# ============ WAITLIST ============ #}
-        <div class="section-head">
-            <div>
-                <h2 style="display:inline;">Waitlist</h2>
-                <span class="section-count">
-                    {{ waitlist_count }} total
-                    {% if waitlist_count %}&middot; {{ waitlist_converted }} converted{% endif %}
-                </span>
-            </div>
-            <div class="section-controls">
-                <button class="btn btn-outline" onclick="copyEmails('waitlist')">Copy Emails</button>
-                <a class="btn btn-outline" href="/admin/waitlist.csv?key={{ admin_key }}">Download CSV</a>
-                <form method="post" action="/admin/waitlist/clean?key={{ admin_key }}" style="display:inline;"
-                      onsubmit="return confirm('Delete every waitlist entry that is not a valid email address (scanner payloads, malformed inputs)?');">
-                    <button class="btn btn-outline" style="color:#C62828; border-color:#C62828;" type="submit">Clean Invalid Entries</button>
-                </form>
-            </div>
-        </div>
-
-        <div class="wl-card">
-            {% if waitlist_entries %}
-            <table class="wl-table" id="waitlist-table">
-                <thead>
-                    <tr>
-                        <th>Email</th>
-                        <th>Source</th>
-                        <th>Signed Up</th>
-                        <th>Converted</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                {% for w in waitlist_entries %}
-                    <tr>
-                        <td data-email="{{ w.email }}">{{ w.email }}</td>
-                        <td>{{ w.source or '—' }}</td>
-                        <td>{{ w.created_at[:16] if w.created_at else '' }}</td>
-                        <td>
-                            {% if w.converted %}
-                                <span class="badge badge-green">Yes</span>
-                            {% else %}
-                                <span class="badge badge-gray">No</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            <form method="post" action="/admin/waitlist/delete?key={{ admin_key }}" style="display:inline;"
-                                  onsubmit="return confirm('Delete this waitlist entry?');">
-                                <input type="hidden" name="email" value="{{ w.email }}">
-                                <button class="btn btn-outline" style="color:#C62828; border-color:#C62828; padding:4px 10px; font-size:11px;" type="submit">Delete</button>
-                            </form>
-                        </td>
-                    </tr>
-                {% endfor %}
-                </tbody>
-            </table>
-            {% else %}
-            <div class="wl-empty">No waitlist signups yet.</div>
-            {% endif %}
-        </div>
-
         {# ============ CUSTOMERS ============ #}
         <div class="section-head">
             <div>
@@ -729,6 +669,74 @@
             </div>
         </div>
         {% endfor %}
+        </div>
+
+        {# ============ WAITLIST (DEPRECATED — moved to last position) ============
+           join.dailynest.io now redirects to dailynest.io as of the post-launch
+           cleanup, so the waitlist no longer accepts new signups in the normal
+           flow. Kept here so the founder can still see the historical 6 entries,
+           run the post-launch send for the 2 stragglers (tdeghunter, jmiddleton),
+           and clean up scanner payloads. Move-or-remove decision: hold for now,
+           drop entirely once the 2 pending sends are out and the table is
+           archived.
+        #}
+        <div class="section-head" style="margin-top: 36px;">
+            <div>
+                <h2 style="display:inline;">Waitlist</h2>
+                <span class="section-count" style="font-style: italic; color: #8a8a94;">
+                    Deprecated &middot; {{ waitlist_count }} total
+                    {% if waitlist_count %}&middot; {{ waitlist_converted }} converted{% endif %}
+                </span>
+            </div>
+            <div class="section-controls">
+                <button class="btn btn-outline" onclick="copyEmails('waitlist')">Copy Emails</button>
+                <a class="btn btn-outline" href="/admin/waitlist.csv?key={{ admin_key }}">Download CSV</a>
+                <form method="post" action="/admin/waitlist/clean?key={{ admin_key }}" style="display:inline;"
+                      onsubmit="return confirm('Delete every waitlist entry that is not a valid email address (scanner payloads, malformed inputs)?');">
+                    <button class="btn btn-outline" style="color:#C62828; border-color:#C62828;" type="submit">Clean Invalid Entries</button>
+                </form>
+            </div>
+        </div>
+
+        <div class="wl-card">
+            {% if waitlist_entries %}
+            <table class="wl-table" id="waitlist-table">
+                <thead>
+                    <tr>
+                        <th>Email</th>
+                        <th>Source</th>
+                        <th>Signed Up</th>
+                        <th>Converted</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for w in waitlist_entries %}
+                    <tr>
+                        <td data-email="{{ w.email }}">{{ w.email }}</td>
+                        <td>{{ w.source or '—' }}</td>
+                        <td>{{ w.created_at[:16] if w.created_at else '' }}</td>
+                        <td>
+                            {% if w.converted %}
+                                <span class="badge badge-green">Yes</span>
+                            {% else %}
+                                <span class="badge badge-gray">No</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <form method="post" action="/admin/waitlist/delete?key={{ admin_key }}" style="display:inline;"
+                                  onsubmit="return confirm('Delete this waitlist entry?');">
+                                <input type="hidden" name="email" value="{{ w.email }}">
+                                <button class="btn btn-outline" style="color:#C62828; border-color:#C62828; padding:4px 10px; font-size:11px;" type="submit">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="wl-empty">No waitlist signups yet.</div>
+            {% endif %}
         </div>
     </div>
 
