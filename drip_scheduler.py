@@ -215,6 +215,41 @@ def process_abandoned_billing_emails(db: Database = None):
             print(f"[AbandonedBilling] Failed to send to {user['email']}: {e}")
 
 
+def process_incomplete_onboarding_emails(db: Database = None):
+    """Send the incomplete-onboarding follow-up email.
+
+    Sends once to users who Google-signed-in 24+ hours ago but never
+    submitted /onboard/schedule (so onboarding_complete = 0). These users
+    never picked a digest time and never reached Stripe Checkout, so the
+    abandoned-billing follow-up doesn't catch them. Called periodically
+    by the scheduler alongside drip processing.
+    """
+    db = db or Database()
+
+    try:
+        eligible_users = db.get_incomplete_onboarding_eligible_users()
+    except Exception as e:
+        print(f"[IncompleteOnboarding] Error querying eligible users: {e}")
+        return
+
+    if not eligible_users:
+        return
+
+    print(f"[IncompleteOnboarding] Found {len(eligible_users)} eligible user(s)")
+
+    from email_service import send_incomplete_onboarding_email
+
+    for user in eligible_users:
+        try:
+            send_incomplete_onboarding_email(
+                to_email=user['email'],
+                user_name=user.get('display_name', '')
+            )
+            db.mark_incomplete_onboarding_email_sent(user['id'])
+        except Exception as e:
+            print(f"[IncompleteOnboarding] Failed to send to {user['email']}: {e}")
+
+
 def process_customization_nudges(db: Database = None):
     """Check for and send 'Make DailyNest Yours' customization nudges.
 

@@ -3,6 +3,7 @@ Multi-user scheduler for DailyNest.
 Manages digest scheduling for multiple users.
 """
 
+import threading
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -139,12 +140,22 @@ class MultiUserScheduler:
                     if last_job.get('status') == 'success' and last_time >= expected_last:
                         continue  # They're up to date
 
-                # They missed a digest — catch up
+                # They missed a digest — catch up.
+                # Run in a daemon thread so a hung Gmail/Claude call can't
+                # lock the scheduler's reload slot indefinitely. APScheduler
+                # uses max_instances=1 by default, and a synchronous catch-up
+                # here previously wedged the entire interval reload (along
+                # with every other interval job behind it).
                 print(f"[Scheduler] Catching up missed digest for {email}")
                 job_id = self.db.create_digest_job(user_id, trigger_source='catch_up')
                 from main import run_digest_for_user
-                run_digest_for_user(user_id, job_id=job_id)
-                print(f"[Scheduler] Catch-up digest sent for {email}")
+                threading.Thread(
+                    target=run_digest_for_user,
+                    args=(user_id,),
+                    kwargs={'job_id': job_id},
+                    daemon=True,
+                ).start()
+                print(f"[Scheduler] Catch-up digest dispatched for {email}")
 
             except Exception as e:
                 print(f"[Scheduler] Catch-up failed for {user.get('email', '?')}: {e}")
