@@ -4,6 +4,8 @@ Uses Resend API to send digest emails instead of user's Gmail.
 """
 
 import os
+import time
+import threading
 import requests
 
 
@@ -12,11 +14,33 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
 
 
+# Resend's account default is ~5 requests/second. The Sunday Lookahead
+# scheduler fires every per-user job in parallel, so we'd burst well past
+# that without any throttle. A simple process-wide spacing lock keeps us
+# under the limit and removes the need for callers to sleep between sends.
+_RESEND_MIN_INTERVAL_SEC = 0.25  # 4 req/s ceiling, leaves slack on bursts
+_resend_send_lock = threading.Lock()
+_resend_last_send_at = 0.0
+
+
+def _resend_throttle():
+    """Block until the next send is allowed under the global rate cap."""
+    global _resend_last_send_at
+    with _resend_send_lock:
+        now = time.monotonic()
+        wait = (_resend_last_send_at + _RESEND_MIN_INTERVAL_SEC) - now
+        if wait > 0:
+            time.sleep(wait)
+        _resend_last_send_at = time.monotonic()
+
+
 def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                extra_headers: dict = None):
     """Send an email via Resend API.
 
     Raises an exception if the send fails so callers can handle/log it.
+    Includes 429 retry-with-backoff because Resend caps the account at ~5
+    requests/second and parallel digest sends will otherwise stack up.
     """
     api_key = os.environ.get('RESEND_API_KEY')
     if not api_key:
@@ -39,22 +63,54 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
     if extra_headers:
         payload['headers'] = extra_headers
 
-    response = requests.post(
-        RESEND_API_URL,
-        headers={
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        },
-        json=payload,
-        timeout=30,
-    )
+    max_attempts = 5
+    last_response = None
+    for attempt in range(1, max_attempts + 1):
+        _resend_throttle()
+        response = requests.post(
+            RESEND_API_URL,
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+            json=payload,
+            timeout=30,
+        )
+        last_response = response
 
-    if response.status_code not in (200, 201):
+        if response.status_code in (200, 201):
+            print(f"Email sent to {to} via Resend (subject: {subject[:50]})")
+            return
+
+        # Retry only on rate-limit and transient 5xx. Permanent errors
+        # (4xx other than 429) raise immediately so callers see them.
+        if response.status_code == 429 or 500 <= response.status_code < 600:
+            retry_after = response.headers.get('Retry-After')
+            try:
+                wait = float(retry_after) if retry_after else 0
+            except (TypeError, ValueError):
+                wait = 0
+            if wait <= 0:
+                # Exponential backoff: 1s, 2s, 4s, 8s
+                wait = 2 ** (attempt - 1)
+            print(
+                f"[Resend] {response.status_code} on attempt {attempt}/{max_attempts} "
+                f"for {to}; sleeping {wait}s before retry"
+            )
+            if attempt < max_attempts:
+                time.sleep(wait)
+                continue
+
         raise RuntimeError(
             f"Resend API error {response.status_code}: {response.text}"
         )
 
-    print(f"Email sent to {to} via Resend (subject: {subject[:50]})")
+    # Loop exhausted on retryable errors
+    detail = last_response.text if last_response is not None else 'no response'
+    code = last_response.status_code if last_response is not None else 'unknown'
+    raise RuntimeError(
+        f"Resend API error {code} after {max_attempts} attempts: {detail}"
+    )
 
 
 def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
