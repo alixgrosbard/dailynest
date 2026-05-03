@@ -7491,11 +7491,12 @@ def admin_event_search():
 
         try:
             cur.execute(
-                """SELECT message_id, subject, sender, processed_at
+                """SELECT email_id, subject, sender, processed_at
                    FROM processed_emails
-                   WHERE user_id = ? AND LOWER(subject) LIKE LOWER(?)
+                   WHERE user_id = ?
+                     AND (LOWER(subject) LIKE LOWER(?) OR LOWER(sender) LIKE LOWER(?))
                    ORDER BY processed_at DESC LIMIT 50""",
-                (user_id, like),
+                (user_id, like, like),
             )
             out['processed_emails'] = [dict(r) for r in cur.fetchall()]
         except Exception as e:
