@@ -1285,17 +1285,165 @@ def dashboard():
 
     done_actions = db.get_done_actions(user_id, limit=20)
 
-    return render_template('dashboard.html',
+    # ===== Dashboard v3 allowlisted rollout (2026-05-03) =====
+    # Allowlisted users see the cleaner v3 dashboard with action pills,
+    # de-carded sections, and the new On Deck section. Everyone else
+    # stays on the v2 layout. Roll out widely once verified.
+    DASHBOARD_V3_ALLOWLIST = {
+        'alixgrosbard@gmail.com',
+        'beckykatzdavis@gmail.com',
+        'jpkafenbaum@gmail.com',
+    }
+    use_v3 = (user.get('email') or '').lower() in DASHBOARD_V3_ALLOWLIST
+
+    on_deck_items = []
+    today_label = ''
+    if use_v3:
+        today_label = datetime.now().strftime('%A, %b %-d')
+        on_deck_items = _build_on_deck_items(db, user_id)
+
+    template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
+
+    return render_template(template_name,
                           user=user,
                           digests=digests,
                           recipients=recipients,
                           children=children,
                           kid_cards=kid_cards,
                           hero_possessive=hero_possessive,
+                          today_label=today_label,
                           stats=stats,
                           scan_senders=scan_senders,
                           digest_job=latest_digest_job,
-                          done_actions=done_actions)
+                          done_actions=done_actions,
+                          on_deck_items=on_deck_items)
+
+
+def _build_on_deck_items(db, user_id):
+    """Build the "On Deck this week" list for the v3 dashboard.
+    Returns upcoming pending events + open action items in the next
+    7 days that have an explicit assignment (or default to owner=You).
+    Each item: when_label, item_text, kid_name, owner_name, is_owner.
+    Only items with explicit assignments are shown — unassigned items
+    are not duplicated here (they're assignable from the digest).
+    """
+    from datetime import datetime as _dt, timedelta as _td
+    now = _dt.now()
+    horizon = (now + _td(days=7)).isoformat()
+    now_iso = now.isoformat()
+
+    items = []
+
+    try:
+        with db._connection() as conn:
+            import sqlite3 as _sq
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+
+            # Upcoming events with assignments
+            cur.execute(
+                """SELECT pe.event_id, pe.title, pe.start_time, pe.all_day, pe.child_name,
+                          a.parent_id, p.display_name, p.kind
+                   FROM pending_events pe
+                   INNER JOIN item_assignments a
+                     ON a.item_id = pe.event_id AND a.item_kind = 'event' AND a.user_id = pe.user_id
+                   LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
+                   WHERE pe.user_id = ?
+                     AND pe.start_time >= ?
+                     AND pe.start_time <= ?
+                   ORDER BY pe.start_time ASC
+                   LIMIT 15""",
+                (user_id, now_iso, horizon)
+            )
+            for row in cur.fetchall():
+                items.append({
+                    'sort_key': row['start_time'],
+                    'when_label': _format_when(row['start_time'], row['all_day']),
+                    'item_text': row['title'] or '',
+                    'kid_name': _format_kid_tag(row['child_name']),
+                    'owner_name': row['display_name'] or 'You',
+                    'is_owner': (row['kind'] == 'owner'),
+                    'item_kind': 'event',
+                    'item_id': row['event_id'],
+                })
+
+            # Open action items with assignments (not done, deadline within window or no deadline)
+            cur.execute(
+                """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
+                          a.parent_id, p.display_name, p.kind
+                   FROM action_items ai
+                   INNER JOIN item_assignments a
+                     ON a.item_id = ai.item_id AND a.item_kind = 'action' AND a.user_id = ai.user_id
+                   LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
+                   WHERE ai.user_id = ?
+                     AND (ai.done IS NULL OR ai.done = 0)
+                     AND (ai.deadline IS NULL OR ai.deadline <= ?)
+                   ORDER BY COALESCE(ai.deadline, '9999') ASC
+                   LIMIT 15""",
+                (user_id, horizon)
+            )
+            for row in cur.fetchall():
+                items.append({
+                    'sort_key': row['deadline'] or '9999',
+                    'when_label': _format_when(row['deadline'], False) if row['deadline'] else 'Open',
+                    'item_text': row['task'] or '',
+                    'kid_name': _format_kid_tag(row['child_name']),
+                    'owner_name': row['display_name'] or 'You',
+                    'is_owner': (row['kind'] == 'owner'),
+                    'item_kind': 'action',
+                    'item_id': row['item_id'],
+                })
+    except Exception as e:
+        print(f"[OnDeck] Failed to build items: {e}")
+        return []
+
+    # Sort merged list by sort_key, cap at 8 rows
+    items.sort(key=lambda i: i.get('sort_key') or '')
+    return items[:8]
+
+
+def _format_when(iso_string, all_day):
+    """Format an ISO datetime as 'Today 8:30 AM', 'Tomorrow', 'Wed 3:30 PM', etc."""
+    from datetime import datetime as _dt
+    if not iso_string:
+        return ''
+    try:
+        # Handle both date-only and full datetimes
+        if 'T' in iso_string or ' ' in iso_string:
+            dt = _dt.fromisoformat(iso_string.replace('Z', '+00:00').split('+')[0])
+        else:
+            dt = _dt.fromisoformat(iso_string)
+    except Exception:
+        return ''
+
+    today = _dt.now().date()
+    delta_days = (dt.date() - today).days
+
+    if delta_days == 0:
+        day_part = 'Today'
+    elif delta_days == 1:
+        day_part = 'Tomorrow'
+    elif 2 <= delta_days <= 6:
+        day_part = dt.strftime('%a')  # 'Mon', 'Tue', etc.
+    else:
+        day_part = dt.strftime('%b %-d')
+
+    if all_day or (dt.hour == 0 and dt.minute == 0):
+        return day_part
+
+    time_part = dt.strftime('%-I:%M %p').lstrip('0')
+    return f"{day_part} {time_part}"
+
+
+def _format_kid_tag(child_name):
+    """Convert raw child_name into a short display tag, or '' if not a real kid."""
+    if not child_name:
+        return ''
+    cleaned = child_name.strip()
+    if cleaned.lower() in ('family', 'both', 'unknown', ''):
+        return ''
+    # Use first name only
+    return cleaned.split()[0]
 
 
 def _maybe_auto_dismiss_explainer(user_id: str):
