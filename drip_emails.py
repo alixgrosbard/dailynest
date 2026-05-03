@@ -18,6 +18,13 @@ DRIP_SCHEDULE = {
     # tour first and the focused nudge second.
     8: {'day_offset': 2, 'hour_offset': 0},
     2: {'day_offset': 3, 'hour_offset': 0},
+    # Drip 9 — Day-5 share-the-load. The Jordan-inspired story drip,
+    # gated to users who still have zero co-parent recipients. If
+    # they've already added someone, get_drip_email returns None and
+    # the scheduler skips. Sits between drip 2's settings nudge and
+    # drip 3's "one week in" so the partner-add idea has its own
+    # moment instead of competing with the broader tour.
+    9: {'day_offset': 5, 'hour_offset': 0},
     3: {'day_offset': 7, 'hour_offset': 0},
     # Drip 7 — PDF upload feature announcement (added May 1, 2026).
     # Slotted at day 10 between the "one week in" drip and the day-14
@@ -104,6 +111,13 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
 
     if drip_number == 8:
         return _drip_8(greeting)
+
+    if drip_number == 9:
+        # Skip if user already added a recipient. Returning None makes
+        # the scheduler short-circuit cleanly and mark the drip sent.
+        if has_recipients:
+            return None
+        return _drip_9(greeting)
 
     return None
 
@@ -628,6 +642,82 @@ def _drip_8(greeting: str) -> dict:
 
     return {
         'subject': 'A quick tour of DailyNest',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_9(greeting: str) -> dict:
+    """Day 5 — On Deck intro for solo digest readers. Gated to users
+    with zero co-parent recipients (get_drip_email returns None when
+    has_recipients=True). Anonymized story drawn from a real customer
+    incident."""
+    text_body = (
+        f"{greeting}\n\n"
+        "Quick story.\n\n"
+        "A DailyNest user texted me this weekend: her husband forgot he "
+        "was supposed to take their son to a birthday party. He'd made "
+        "other plans. They'd both gotten the briefing. They'd both seen "
+        "the invite. But somehow the remembering still landed on her.\n\n"
+        "That's the part of parenting we don't talk about enough — the "
+        "mental load of being the one who keeps track of everything. "
+        "Sharing the calendar isn't the same as sharing the weight.\n\n"
+        "On Deck is the part of DailyNest that helps with that.\n\n"
+        "Add a co-parent, a sitter, a grandparent — anyone who helps run "
+        "your week. They'll get the same briefing in their own inbox. "
+        "No app. No account. Then tap \"Who's on deck?\" next to any "
+        "event in your briefing and pick a name. Tomorrow's briefing "
+        "shows the plan to both of you, with names attached.\n\n"
+        "Names on every event. A quiet end to \"I thought you had it.\"\n\n"
+        "Add someone to your briefing: https://dailynest.io/settings/recipients\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "Manage preferences: https://dailynest.io/settings"
+    )
+
+    content = (
+        _greeting_block(greeting)
+        + _para("Quick story.")
+        + _para(
+            "A DailyNest user texted me this weekend: her husband forgot "
+            "he was supposed to take their son to a birthday party. He'd "
+            "made other plans. They'd both gotten the briefing. They'd "
+            "both seen the invite. <em style=\"color:#4A7AE5;font-style:italic;\">"
+            "But somehow the remembering still landed on her.</em>"
+        )
+        + _para(
+            "That's the part of parenting we don't talk about enough — "
+            "the mental load of being the one who keeps track of "
+            "everything. Sharing the calendar isn't the same as sharing "
+            "the weight."
+        )
+        + _para(
+            "<strong>On Deck</strong> is the part of DailyNest that "
+            "helps with that."
+        )
+        + _para(
+            "Add a co-parent, a sitter, a grandparent — anyone who helps "
+            "run your week. They'll get the same briefing in their own "
+            "inbox. Then tap <em style=\"color:#4A7AE5;font-style:italic;\">"
+            "\"Who's on deck?\"</em> next to any event and pick a name. "
+            "Tomorrow's briefing shows the plan to both of you, with "
+            "names attached."
+        )
+        + _cta_button(
+            "https://dailynest.io/settings/recipients",
+            "Add someone to your briefing"
+        )
+        + _para(
+            "<em style=\"color:#7C7C8A;\">Names on every event. A quiet "
+            "end to \"I thought you had it.\"</em>",
+            margin='8px',
+        )
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': "On Deck — for the parent who's tired of being the planner",
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

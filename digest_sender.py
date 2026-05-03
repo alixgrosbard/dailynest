@@ -9,7 +9,7 @@ import html
 import os
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from urllib.parse import quote as url_quote
 
@@ -130,6 +130,58 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
         return False
     secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
     payload = f"{user_id}:{gmail_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def signed_assign_url(base_url: str, user_id: str, item_kind: str, item_id: str,
+                       parent_id: str) -> str:
+    """Build a tamper-proof one-tap URL to assign an item to a parent.
+
+    URL format: {base_url}/assign/{item_kind}/{item_id}/{parent_id}?u={user_id}&t={hmac}
+
+    HMAC ties (user_id, item_kind, item_id, parent_id) to SECRET_KEY so
+    a leaked link can only flip THIS one item to THIS one parent for THIS
+    user — no privilege escalation, no replay against other items, no
+    cross-account leakage. Same threat model as signed_email_url. GET-only,
+    idempotent (re-tapping is a no-op state-wise).
+    """
+    if not user_id or not item_id or not parent_id or item_kind not in ('action', 'event'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"assign:{user_id}:{item_kind}:{item_id}:{parent_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/assign/{item_kind}/{item_id}/{parent_id}?u={user_id}&t={sig}"
+
+
+def verify_assign_token(user_id: str, item_kind: str, item_id: str,
+                         parent_id: str, token: str) -> bool:
+    """Counterpart used by /assign/<item_kind>/<item_id>/<parent_id>."""
+    if not all([user_id, item_id, parent_id, token]) or item_kind not in ('action', 'event'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"assign:{user_id}:{item_kind}:{item_id}:{parent_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def signed_unassign_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
+    """One-tap unassign URL. Separate signature from assign so a leaked
+    assign-token can't be used to unassign and vice-versa."""
+    if not user_id or not item_id or item_kind not in ('action', 'event'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unassign:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/unassign/{item_kind}/{item_id}?u={user_id}&t={sig}"
+
+
+def verify_unassign_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
+    """Counterpart used by /unassign/<item_kind>/<item_id>."""
+    if not all([user_id, item_id, token]) or item_kind not in ('action', 'event'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unassign:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
 
@@ -1467,6 +1519,316 @@ class DigestSender:
                 pass
         return ''
 
+    # ============ ON DECK render helpers ============
+
+    # Soft-rollout allowlist — On Deck rendering only fires for users
+    # whose email is in this set. Same pattern as Saturday recap before
+    # broader rollout. Once we've watched a couple of digests render
+    # cleanly, swap to "all users" by replacing the gate logic with `True`.
+    ON_DECK_ALLOWLIST = {
+        'alixgrosbard@gmail.com',
+        'beckykatzdavis@gmail.com',
+        'jpkafenbaum@gmail.com',
+    }
+
+    def _v2_on_deck_enabled(self) -> bool:
+        """True when the current user is allowlisted for On Deck rendering.
+        Cached on self to avoid repeated DB lookups across rows."""
+        if hasattr(self, '_v2_on_deck_cache'):
+            return self._v2_on_deck_cache
+        enabled = False
+        try:
+            if self.user_id and self.db:
+                u = self.db.get_user(self.user_id)
+                email = (u or {}).get('email', '').strip().lower()
+                enabled = email in self.ON_DECK_ALLOWLIST
+        except Exception as e:
+            print(f"[v2 OnDeck] allowlist check failed: {e}")
+        self._v2_on_deck_cache = enabled
+        return enabled
+
+    def _v2_has_recipient_co_parent(self) -> bool:
+        """True if the user has at least one digest_recipients row that's
+        active (i.e. a co-parent already on the briefing). Used to gate the
+        partner-add nudges so they don't show to users who already share."""
+        parents = self._v2_load_parents()
+        return any(p.get('kind') == 'recipient' for p in parents)
+
+    def _v2_load_parents(self) -> List[Dict]:
+        """Load digest_parents once per render, cache on self. Used by
+        the assignment picker to render avatars + pills."""
+        if hasattr(self, '_v2_parents_cache'):
+            return self._v2_parents_cache
+        if not self.user_id or not self.db:
+            self._v2_parents_cache = []
+            return self._v2_parents_cache
+        try:
+            self._v2_parents_cache = self.db.get_digest_parents(self.user_id)
+        except Exception as e:
+            print(f"[v2 OnDeck] failed to load parents: {e}")
+            self._v2_parents_cache = []
+        return self._v2_parents_cache
+
+    def _v2_avatar(self, parent: Dict, size: int = 18) -> str:
+        """Render a small initial-circle avatar for a digest_parent.
+        Color is determined by kind + position: owner=blue, first
+        recipient=coral, others=sand."""
+        if not parent:
+            return ''
+        name = parent.get('display_name') or '?'
+        initial = (name[:1] or '?').upper()
+        kind = parent.get('kind') or 'recipient'
+        # Color: owner=blue, first non-owner recipient=coral, rest=sand
+        bg = '#E8E4DC'
+        fg = '#5A4A3A'
+        if kind == 'owner':
+            bg = '#4A7AE5'
+            fg = 'white'
+        else:
+            parents = self._v2_load_parents()
+            non_owner_recipients = [p for p in parents if p.get('kind') == 'recipient']
+            if non_owner_recipients and parent.get('parent_id') == non_owner_recipients[0].get('parent_id'):
+                bg = '#E8726A'
+                fg = 'white'
+        font_size = max(9, size - 8)
+        return (
+            f'<span style="display:inline-flex;align-items:center;justify-content:center;'
+            f'width:{size}px;height:{size}px;border-radius:100px;background:{bg};color:{fg};'
+            f'font-family:Nunito,sans-serif;font-size:{font_size}px;font-weight:800;'
+            f'letter-spacing:-0.3px;vertical-align:middle;">{_esc(initial)}</span>'
+        )
+
+    def _v2_render_assignment_block(self, item_kind: str, item_id: str,
+                                     existing_assignment: Optional[Dict]) -> str:
+        """Render the assignment affordance for a row.
+
+        - If existing_assignment: show "(A) Alex" inline + small "change" link
+          that links to a change page (Phase 1.5; for now points to the picker
+          render again).
+        - Else: render compact pills, one per parent, each a signed-URL link
+          to /assign/<kind>/<id>/<parent_id>. Plus an "unassign" pill if it
+          was previously assigned (omitted at this state since assignment is None).
+        """
+        if not self.user_id or not self.db or item_kind not in ('action', 'event'):
+            return ''
+        # Soft-rollout gate: only render for allowlisted users
+        if not self._v2_on_deck_enabled():
+            return ''
+        parents = self._v2_load_parents()
+        if not parents:
+            return ''
+
+        # If assigned, render compact "(A) Alex · change" line
+        if existing_assignment:
+            assigned_parent = {
+                'parent_id': existing_assignment.get('parent_id'),
+                'display_name': existing_assignment.get('display_name'),
+                'kind': existing_assignment.get('kind'),
+            }
+            avatar = self._v2_avatar(assigned_parent, size=18)
+            name = _esc(assigned_parent.get('display_name') or '')
+            unassign_url = signed_unassign_url(self.base_url, self.user_id, item_kind, item_id)
+            change_link = (
+                f'<a href="{unassign_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:11px;font-weight:700;color:#8a8a94;text-decoration:none;'
+                f'margin-left:10px;letter-spacing:0.2px;">change</a>'
+            ) if unassign_url else ''
+            return (
+                f'<div style="display:inline-flex;align-items:center;gap:6px;'
+                f'margin-right:14px;vertical-align:middle;">{avatar}'
+                f'<span style="font-family:Nunito,sans-serif;font-size:12px;font-weight:700;'
+                f'color:#1a1a1f;letter-spacing:0.2px;">{name}</span>{change_link}</div>'
+            )
+
+        # Unassigned — render "Who's on deck?" + compact pills
+        prompt = (
+            f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+            f'font-size:12px;color:#8a8a94;margin-right:8px;">Who\'s on deck?</span>'
+        )
+        pill_strs = []
+        for p in parents[:4]:  # cap at 4 pills inline; "+ Add someone" comes Phase 1.5
+            url = signed_assign_url(
+                self.base_url, self.user_id, item_kind, item_id, p['parent_id']
+            )
+            if not url:
+                continue
+            avatar = self._v2_avatar(p, size=14)
+            pill_strs.append(
+                f'<a href="{url}" style="display:inline-flex;align-items:center;gap:4px;'
+                f'padding:3px 9px;margin-right:5px;border:1px solid #4A7AE5;border-radius:100px;'
+                f'background:white;color:#4A7AE5;font-family:Nunito,sans-serif;font-size:10px;'
+                f'font-weight:700;text-decoration:none;letter-spacing:0.2px;'
+                f'vertical-align:middle;">{avatar}<span>{_esc(p.get("display_name") or "")}</span></a>'
+            )
+
+        # In-picker partner nudge: when the user has no co-parent recipient,
+        # quietly suggest adding one at the bottom of the picker. Soft, brand-
+        # voice. Skips if they already have a co-parent.
+        nudge_html = ''
+        if not self._v2_has_recipient_co_parent():
+            nudge_html = (
+                f'<div style="margin-top:8px;padding-top:8px;border-top:1px solid #E4DCD0;">'
+                f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+                f'font-size:11px;color:#8a8a94;margin-right:6px;">'
+                f'Sharing the load with someone?</span>'
+                f'<a href="{self.base_url}/settings/recipients" '
+                f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;">'
+                f'&rarr; Add a partner</a>'
+                f'</div>'
+            )
+
+        return (
+            f'<div style="margin-top:4px;line-height:1.6;">'
+            f'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">'
+            f'{prompt}{"".join(pill_strs)}</div>'
+            f'{nudge_html}'
+            f'</div>'
+        )
+
+    def _v2_render_top_strip(self, actions: List[Dict], today_events: List[Dict]) -> str:
+        """Top-of-digest "Who's got what" strip. Renders ONLY when at
+        least one of today's items has an assignment. Empty/no-data state
+        suppresses the strip entirely so solo-recipient digests stay clean.
+
+        Layout:
+          eyebrow: WHO'S GOT WHAT (or WHO'S ON DECK?)
+          rows: [avatar] [time] [item title]
+          (open items shown as a muted final row if any)
+        """
+        if not self._v2_on_deck_enabled() or not self.user_id or not self.db:
+            return ''
+        # Build the list of (item_kind, item_id, item_label, time_label) for today's items
+        item_specs = []
+        labels = {}
+        for a in (actions or []):
+            aid = a.get('_action_id')
+            if not aid:
+                continue
+            item_specs.append((aid, 'action'))
+            labels[(aid, 'action')] = {
+                'title': (a.get('task') or '').strip(),
+                'time': '',
+            }
+        for e in (today_events or []):
+            eid = e.get('id') or e.get('_event_id')
+            if not eid:
+                continue
+            item_specs.append((eid, 'event'))
+            time_lbl = ''
+            full_date = e.get('date') or e.get('start_time') or ''
+            if not e.get('all_day') and len(full_date) > 10 and ':' in full_date:
+                try:
+                    dt = datetime.strptime(full_date[:16], '%Y-%m-%d %H:%M')
+                    time_lbl = dt.strftime('%-I:%M %p').lower().replace(':00', '')
+                except Exception:
+                    pass
+            labels[(eid, 'event')] = {
+                'title': (e.get('title') or '').strip(),
+                'time': time_lbl,
+            }
+        if not item_specs:
+            return ''
+        try:
+            assignments = self.db.get_assignments_for_items(self.user_id, item_specs)
+        except Exception as e:
+            print(f"[v2 OnDeck] top strip batch fetch failed: {e}")
+            return ''
+        if not assignments:
+            # User-spec'd: only show the strip when at least one item is assigned
+            return ''
+
+        # Render rows: assigned items grouped by parent, then open items
+        assigned_rows = []
+        open_rows = []
+        parents = self._v2_load_parents()
+        parent_by_id = {p['parent_id']: p for p in parents}
+        for spec in item_specs:
+            ass = assignments.get(spec)
+            label = labels.get(spec, {})
+            title = label.get('title') or ''
+            time_lbl = label.get('time') or ''
+            time_html = (
+                f'<span style="font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
+                f'color:#8a8a94;letter-spacing:0.4px;text-transform:uppercase;">{_esc(time_lbl)}</span>'
+            ) if time_lbl else (
+                f'<span style="font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
+                f'color:#8a8a94;letter-spacing:0.4px;text-transform:uppercase;">today</span>'
+            )
+            if ass:
+                p = parent_by_id.get(ass['parent_id']) or {
+                    'parent_id': ass['parent_id'],
+                    'display_name': ass.get('display_name'),
+                    'kind': ass.get('kind'),
+                }
+                avatar = self._v2_avatar(p, size=18)
+                pname = _esc(p.get('display_name') or '')
+                avatar_with_name = (
+                    f'<span style="display:inline-flex;align-items:center;gap:6px;">'
+                    f'{avatar}<span style="font-family:Nunito,sans-serif;font-size:11px;'
+                    f'font-weight:700;color:#1a1a1f;letter-spacing:0.2px;">{pname}</span></span>'
+                )
+                assigned_rows.append(
+                    f'<tr><td style="padding:5px 14px 5px 0;width:90px;vertical-align:middle;">{avatar_with_name}</td>'
+                    f'<td style="padding:5px 10px 5px 0;width:60px;vertical-align:middle;">{time_html}</td>'
+                    f'<td style="padding:5px 0;vertical-align:middle;">'
+                    f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:13px;'
+                    f'color:#1a1a1f;line-height:1.4;">{_esc(title)}</span></td></tr>'
+                )
+            else:
+                open_rows.append(
+                    f'<tr><td style="padding:5px 14px 5px 0;width:90px;"></td>'
+                    f'<td style="padding:5px 10px 5px 0;width:60px;vertical-align:middle;">'
+                    f'<span style="font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
+                    f'color:#8a8a94;font-style:italic;letter-spacing:0.4px;">open</span></td>'
+                    f'<td style="padding:5px 0;vertical-align:middle;">'
+                    f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+                    f'font-size:13px;color:#8a8a94;line-height:1.4;">{_esc(title)}</span></td></tr>'
+                )
+
+        # Top-strip partner nudge: if no co-parent recipient AND nudge wasn't
+        # dismissed in the last 14 days, append a small line. Otherwise skip.
+        nudge_html = ''
+        if not self._v2_has_recipient_co_parent():
+            should_nudge = True
+            try:
+                u = self.db.get_user(self.user_id) or {}
+                dismissed = u.get('partner_nudge_dismissed_at')
+                if dismissed:
+                    from datetime import datetime as _dt
+                    try:
+                        dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
+                        days_since = (_dt.now() - dt).days
+                        if days_since < 14:
+                            should_nudge = False
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            if should_nudge:
+                nudge_html = (
+                    f'<tr><td colspan="3" style="padding:10px 0 2px 0;border-top:1px solid #E4DCD0;">'
+                    f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+                    f'font-size:12px;color:#4a4a52;">Sharing next week with someone?</span> '
+                    f'<a href="{self.base_url}/settings/recipients" '
+                    f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+                    f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;margin-left:6px;">'
+                    f'&rarr; Add a partner</a></td></tr>'
+                )
+
+        eyebrow = (
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#E8726A;letter-spacing:1.8px;text-transform:uppercase;margin:0 0 8px 0;">'
+            f'Today &middot; Who\'s got what</div>'
+        )
+        return (
+            f'<div style="background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;'
+            f'border-radius:10px;padding:14px 16px;margin:6px 0 22px 0;">'
+            f'{eyebrow}'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">'
+            f'{"".join(assigned_rows)}{"".join(open_rows)}{nudge_html}</table></div>'
+        )
+
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         kid = action_dict.get('child') or 'Family'
         task = (action_dict.get('task') or '').strip()
@@ -1475,12 +1837,24 @@ class DigestSender:
         gmail_id = action_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
         done_url = action_dict.get('_done_url') or ''
+        action_id = action_dict.get('_action_id') or ''
         affordances = []
         if done_url:
             affordances.append(self._v2_coral_link(done_url, 'Mark done'))
         if source_url:
             affordances.append(self._v2_blue_link(source_url, 'Source email'))
         affordances_html = ''.join(affordances)
+
+        # On Deck: assignment block (above affordances when present)
+        assignment_html = ''
+        if action_id:
+            try:
+                existing = self.db.get_item_assignment(self.user_id, 'action', action_id) if self.db and self.user_id else None
+                assignment_html = self._v2_render_assignment_block('action', action_id, existing)
+            except Exception as e:
+                print(f"[v2 OnDeck] action row assignment render failed: {e}")
+                assignment_html = ''
+
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
             f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
@@ -1489,6 +1863,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
             f'{self._v2_kid_pill(kid)} &nbsp;{_esc(task)}</div>'
+            f'{assignment_html}'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
@@ -1534,6 +1909,21 @@ class DigestSender:
             affordances.append(self._v2_blue_link(source_url, 'Source email'))
         affordances_html = ''.join(affordances)
 
+        # On Deck: assignment block for events with a stable id (i.e.
+        # events from pending_events / Coming Up). Today's freshly-extracted
+        # events without an id render without the picker — they still get
+        # all other affordances, just no assignment. Phase 1.5 plumbs ids
+        # for today's events too.
+        assignment_html = ''
+        event_id = event_dict.get('id') or event_dict.get('_event_id') or ''
+        if event_id:
+            try:
+                existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
+                assignment_html = self._v2_render_assignment_block('event', event_id, existing)
+            except Exception as e:
+                print(f"[v2 OnDeck] event row assignment render failed: {e}")
+                assignment_html = ''
+
         return (
             f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
             f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
@@ -1542,6 +1932,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
             f'{self._v2_kid_pill(kid)} &nbsp;{_esc(title)}{time_html}</div>'
+            f'{assignment_html}'
             f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
         )
 
@@ -2848,6 +3239,17 @@ class DigestSender:
         coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
 
         sections = []
+        # On Deck top strip — only renders when allowlisted AND at least
+        # one of today's items is assigned. Sits between the narrative
+        # paragraph and the "Today" eyebrow as a quick "who's got what"
+        # summary. Self-suppresses when there are no assignments.
+        try:
+            top_strip_html = self._v2_render_top_strip(today_actions, today_events)
+            if top_strip_html:
+                sections.append(top_strip_html)
+        except Exception as e:
+            print(f"[v2 OnDeck] top strip render failed: {e}")
+
         if today_combined:
             sections.append(self._v2_eyebrow('Today'))
             sections.append(

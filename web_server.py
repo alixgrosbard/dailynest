@@ -230,7 +230,11 @@ def _start_scheduler():
         # co-parent reminder and customization nudge cron jobs were removed
         # when Luckie's Apr 24 rewrite folded both into the main 6-email
         # sequence (drips 2 and 4).
-        from drip_scheduler import process_pending_drips, process_abandoned_billing_emails
+        from drip_scheduler import (
+            process_pending_drips,
+            process_abandoned_billing_emails,
+            process_incomplete_onboarding_emails,
+        )
         from apscheduler.triggers.interval import IntervalTrigger
         scheduler.scheduler.add_job(
             func=process_pending_drips,
@@ -250,6 +254,19 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Abandoned-billing follow-up processor started (every 1 hour)")
+
+        # Incomplete-onboarding follow-up: hourly check, one-shot send per user.
+        # Catches users who Google-OAuth'd but never submitted /onboard/schedule
+        # (so they have onboarding_complete=0 and never reached Stripe Checkout).
+        # Parallel to abandoned-billing but covers the earlier-bail case.
+        scheduler.scheduler.add_job(
+            func=process_incomplete_onboarding_emails,
+            trigger=IntervalTrigger(hours=1),
+            id='incomplete_onboarding_processor',
+            name='Incomplete-onboarding follow-up processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Incomplete-onboarding follow-up processor started (every 1 hour)")
 
         # Stale digest sweep: when Render rolls a restart mid-digest, the
         # APScheduler in-flight job dies and digest_jobs.status stays
@@ -1965,6 +1982,16 @@ def billing_success():
     thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
     thread.start()
 
+    # Register the recurring digest cron immediately. Without this, the
+    # new paid user wouldn't appear in the scheduler until the next
+    # 30-min _load_user_jobs reload — and if that reload is wedged for
+    # any reason, they'd silently miss their next scheduled digest.
+    try:
+        if hasattr(app, '_scheduler') and app._scheduler:
+            app._scheduler.update_user_schedule(user_id)
+    except Exception as e:
+        print(f"[Billing] Failed to register scheduler for {user_id}: {e}")
+
     # Meta Pixel: paid-flow users land here after Stripe checkout. Both
     # events fire on the next render — they finished setup AND started
     # the trial in the same beat. Grandfathered users hit a different
@@ -2581,7 +2608,12 @@ def discovered_no(suggestion_id):
 def done_action(item_id):
     """Mark an action item as done (single tap from email).
     Intentionally unauthenticated: accessed via links in digest emails.
-    Safe because item_ids are UUIDs and the action is a simple flag flip."""
+    Safe because item_ids are UUIDs and the action is a simple flag flip.
+
+    On Deck attribution: if the action was assigned to a parent, write a
+    durable child_history entry attributing the action to that parent so
+    the kid timeline at /k/<name> shows who covered what.
+    """
     db = Database()
     item = db.get_action_item(item_id)
 
@@ -2592,6 +2624,36 @@ def done_action(item_id):
         return render_template_string(ALREADY_DONE_TEMPLATE)
 
     db.mark_action_done(item_id)
+
+    # On Deck: if assigned, attribute on the kid timeline.
+    try:
+        user_id = item.get('user_id')
+        kid_name = (item.get('child_name') or '').strip()
+        if user_id and kid_name and kid_name.lower() not in ('family', 'unknown', 'both', ''):
+            assignment = db.get_item_assignment(user_id, 'action', item_id)
+            if assignment:
+                attributed_name = assignment.get('display_name') or 'A parent'
+                title = (item.get('task') or 'Completed').strip()
+                detail = f"{attributed_name} took care of this."
+                from datetime import datetime as _dt
+                today_iso = _dt.now().strftime('%Y-%m-%d')
+                history_id = str(uuid.uuid4())
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        """INSERT INTO child_history
+                           (id, user_id, child_name, item_type, title, detail,
+                            item_date, source_email_id, memory_type)
+                           VALUES (?, ?, ?, 'completed_action', ?, ?, ?, ?, 'durable')""",
+                        (history_id, user_id, kid_name, title, detail,
+                         today_iso, item.get('source_email_id') or '')
+                    )
+                    conn.commit()
+                print(f"[OnDeck] Attributed completed action to {attributed_name} on {kid_name}'s timeline")
+    except Exception as e:
+        # Attribution failure is non-fatal — the mark-done already happened.
+        print(f"[OnDeck] Attribution failed (non-fatal): {e}")
+
     return render_template_string(DONE_SUCCESS_TEMPLATE, task=item['task'], item_id=item_id)
 
 
@@ -2629,6 +2691,193 @@ def undone_action(item_id):
 </body>
 </html>
 """)
+
+
+# ============ ON DECK assignment routes ============
+
+ASSIGN_CONFIRM_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>On Deck — DailyNest</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+               text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 44px 32px;
+                     border-radius: 14px; border: 1px solid #E4DCD0; }
+        .avatar { display: inline-flex; align-items: center; justify-content: center;
+                  width: 56px; height: 56px; border-radius: 100px;
+                  font-family: -apple-system, sans-serif; font-size: 24px; font-weight: 800;
+                  color: white; margin-bottom: 18px; }
+        h1 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px;
+             line-height: 1.2; color: #E8726A; margin: 0 0 14px 0; letter-spacing: -0.4px; }
+        h1 em { font-style: italic; color: #4A7AE5; font-weight: 400; }
+        p { color: #4a4a52; font-size: 15px; line-height: 1.6;
+            font-family: 'Fraunces', Georgia, serif; margin: 0 0 22px 0; }
+        .item { background: #FDF8F3; border-left: 3px solid #E8726A; padding: 12px 16px;
+                margin: 0 0 22px 0; border-radius: 0 6px 6px 0; text-align: left;
+                font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: #1a1a1f; }
+        a.cta { display: inline-block; background: #4A7AE5; color: white;
+                font-family: -apple-system, sans-serif; font-size: 14px; font-weight: 700;
+                padding: 12px 28px; border-radius: 100px; text-decoration: none;
+                letter-spacing: 0.2px; }
+        .meta { font-family: -apple-system, sans-serif; font-size: 11px; font-weight: 700;
+                color: #8a8a94; letter-spacing: 1.6px; text-transform: uppercase;
+                margin-top: 28px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="avatar" style="background:{{ avatar_bg }};">{{ initial }}</div>
+        <h1>{{ headline|safe }}</h1>
+        <p>{{ subhead|safe }}</p>
+        {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
+        <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+        <div class="meta">DailyNest &middot; On Deck</div>
+    </div>
+</body>
+</html>
+"""
+
+
+def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
+    """Look up the item being assigned. Returns (item_dict, label_string)
+    or (None, None) if item doesn't exist for this user."""
+    if item_kind == 'action':
+        item = db.get_action_item(item_id)
+        if not item or item.get('user_id') != user_id:
+            return None, None
+        return item, (item.get('task') or '').strip()
+    if item_kind == 'event':
+        # Phase 1.5 — events not yet supported; placeholder for symmetry
+        try:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT * FROM pending_events WHERE id = ? AND user_id = ?",
+                    (item_id, user_id)
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None, None
+                d = dict(row)
+                return d, (d.get('title') or '').strip()
+        except Exception:
+            return None, None
+    return None, None
+
+
+@app.route('/assign/<item_kind>/<item_id>/<parent_id>')
+def assign_item(item_kind, item_id, parent_id):
+    """One-tap assignment from the digest email. Token-verified, idempotent.
+
+    URL: /assign/<action|event>/<item_id>/<parent_id>?u=<user_id>&t=<sig>
+    """
+    if item_kind not in ('action', 'event'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_assign_token
+    if not verify_assign_token(user_id, item_kind, item_id, parent_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    parent = db.get_digest_parent(parent_id, user_id=user_id)
+    if not parent:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    item, item_label = _resolve_item_for_assign(db, user_id, item_kind, item_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db.set_item_assignment(user_id, item_kind, item_id, parent_id, assigned_by=parent_id)
+
+    name = parent.get('display_name') or 'them'
+    initial = (name[:1] or '?').upper()
+    kind = parent.get('kind') or 'recipient'
+    if kind == 'owner':
+        bg = '#4A7AE5'
+    else:
+        parents = db.get_digest_parents(user_id)
+        first_recipient = next((p for p in parents if p.get('kind') == 'recipient'), None)
+        bg = '#E8726A' if first_recipient and first_recipient.get('parent_id') == parent_id else '#E8E4DC'
+
+    # First-assignment nudge: one-shot prompt to add a partner if the
+    # user doesn't have one yet. Gated by users.first_assign_nudge_seen_at
+    # so it never re-fires for the same account.
+    show_partner_nudge = False
+    try:
+        u = db.get_user(user_id) or {}
+        if not u.get('first_assign_nudge_seen_at'):
+            parents = db.get_digest_parents(user_id)
+            has_recipient = any(p.get('kind') == 'recipient' for p in parents)
+            if not has_recipient:
+                show_partner_nudge = True
+            from datetime import datetime as _dt
+            db.update_user(user_id, first_assign_nudge_seen_at=_dt.utcnow().isoformat())
+    except Exception as e:
+        print(f"[OnDeck] first_assign_nudge check failed (non-fatal): {e}")
+
+    subhead_html = "Both of you will see this in tomorrow's briefing."
+    if show_partner_nudge:
+        subhead_html = (
+            "This is in tomorrow's briefing.<br><br>"
+            "<span style='font-size:13px;color:#4a4a52;font-style:italic;'>"
+            "Most parents using On Deck add a partner, caregiver, or grandparent "
+            "so both of you see the same plan.</span><br><br>"
+            "<a href='https://dailynest.io/settings/recipients' "
+            "style='display:inline-block;background:#4A7AE5;color:white;"
+            "font-family:-apple-system,sans-serif;font-size:13px;font-weight:700;"
+            "padding:10px 22px;border-radius:100px;text-decoration:none;'>"
+            "Add someone to your briefing</a>"
+        )
+
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg=bg,
+        initial=initial,
+        headline=f"{name} <em>is on deck.</em>",
+        subhead=subhead_html,
+        item_text=item_label,
+    )
+
+
+@app.route('/unassign/<item_kind>/<item_id>')
+def unassign_item(item_kind, item_id):
+    """One-tap unassignment from the digest. Token-verified."""
+    if item_kind not in ('action', 'event'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_unassign_token
+    if not verify_unassign_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    item, item_label = _resolve_item_for_assign(db, user_id, item_kind, item_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db.set_item_assignment(user_id, item_kind, item_id, None)
+
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg='#8a8a94',
+        initial='—',
+        headline=f"Unassigned. <em>Open again.</em>",
+        subhead=f"Tap a name in tomorrow's briefing to put someone back on deck.",
+        item_text=item_label,
+    )
 
 
 def _survey_resolve_user(path: str = '/survey/recap-cadence'):
@@ -3899,6 +4148,161 @@ def _rescue_synthetic_card(db, user_id: str, base_url: str) -> str:
         'items_to_bring': [],
     }
     return _rescue_render_preview_card(parsed_data, db, user_id, base_url, max_per_section=2)
+
+
+@app.route('/admin/preview-on-deck-digest')
+def admin_preview_on_deck_digest():
+    """Render a sample v2 digest with On Deck assignments inline so we can
+    verify the picker, top strip, and avatars render correctly before
+    flipping the allowlist open.
+
+    Usage:
+      /admin/preview-on-deck-digest?key=...&email=alix@...
+
+    Renders against the user's real account so kid pill colors and
+    digest_parents are real, but uses synthetic action_items / events so
+    no real inbox data is touched. The synthetic items are NEVER persisted.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found with email {email_target}'}, 404
+    user_id = user['id']
+
+    # Ensure parent rows exist (idempotent)
+    db.ensure_owner_parent(user_id)
+    parents = db.get_digest_parents(user_id)
+    if len(parents) < 2:
+        return {
+            'note': 'Need at least 2 parents (owner + 1 recipient) to preview the picker.',
+            'current_parents': [{'kind': p['kind'], 'name': p['display_name']} for p in parents],
+            'add_recipient_url': f"https://dailynest.io/settings/recipients",
+        }, 200
+
+    # Synthetic action items (never persisted)
+    from datetime import datetime as _dt, timedelta as _td
+    now = _dt.now()
+    today_iso = now.strftime('%Y-%m-%d')
+    fri_iso = (now + _td(days=5)).strftime('%Y-%m-%d')
+
+    # Manually create stub action_items in DB so the assignment URLs work.
+    # They get created with item_type='action' and a synthetic task. Mark
+    # one of them assigned (to the first non-owner parent) so the top strip
+    # shows up; leave another unassigned to show the picker.
+    import uuid as _uuid
+    stub_ids = []
+    try:
+        # Stub 1: assigned to first recipient (or owner if no recipient)
+        stub1 = str(_uuid.uuid4())
+        db.add_action_item(
+            item_id=stub1, task='[PREVIEW] Buy gift for Sophia\'s party',
+            user_id=user_id, deadline=today_iso, urgency='medium',
+            child_name='Lily', source_email_id='', source_subject='[On Deck preview]',
+            item_type='action',
+        )
+        first_non_owner = next((p for p in parents if p.get('kind') != 'owner'), parents[0])
+        db.set_item_assignment(user_id, 'action', stub1, first_non_owner['parent_id'])
+        stub_ids.append(stub1)
+
+        # Stub 2: unassigned (shows the picker)
+        stub2 = str(_uuid.uuid4())
+        db.add_action_item(
+            item_id=stub2, task='[PREVIEW] Sign field-trip permission slip',
+            user_id=user_id, deadline=today_iso, urgency='medium',
+            child_name='Ethan', source_email_id='', source_subject='[On Deck preview]',
+            item_type='action',
+        )
+        stub_ids.append(stub2)
+    except Exception as e:
+        return {'error': f'failed to seed stub items: {e}'}, 500
+
+    # Build a synthetic parsed_data
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    synthetic_parsed = {
+        'action_items': [
+            {
+                '_action_id': stub1,
+                '_done_url': f'{base_url}/done/{stub1}',
+                'task': 'Buy gift for Sophia\'s party',
+                'child': 'Lily',
+                'deadline': today_iso,
+                'gmail_id': '',
+            },
+            {
+                '_action_id': stub2,
+                '_done_url': f'{base_url}/done/{stub2}',
+                'task': 'Sign field-trip permission slip',
+                'child': 'Ethan',
+                'deadline': today_iso,
+                'gmail_id': '',
+            },
+        ],
+        'items_to_bring': [],
+        'events': [
+            {
+                'title': 'Sophia\'s birthday party at Bouncerland',
+                'child': 'Lily',
+                'date': f'{today_iso} 14:00:00',
+                'all_day': False,
+                'gmail_id': '',
+            },
+        ],
+        'schedule_changes': [],
+    }
+
+    # Override the allowlist for this preview so the user sees On Deck
+    # rendering even if they're not in production allowlist yet.
+    from digest_sender import DigestSender
+    sender = DigestSender(None, base_url, db, user_id=user_id)
+    sender._use_v2_layout = True
+    sender._v2_on_deck_cache = True  # force-enable for preview
+    sender._v2_skip_survey_card = True
+
+    try:
+        html_body = sender._generate_html(synthetic_parsed, 0)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        # Cleanup stubs even on error
+        for sid in stub_ids:
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM item_assignments WHERE item_id = ?", (sid,))
+                    cur.execute("DELETE FROM action_items WHERE item_id = ?", (sid,))
+                    conn.commit()
+            except Exception:
+                pass
+        return {'error': f'render failed: {e}'}, 500
+
+    # Cleanup stub items so they don't leak into the user's real digest.
+    # Leave the assignment row for stub1 since it's keyed to a deleted
+    # action_item — get_assignments_for_items joins to digest_parents but
+    # doesn't validate item existence, so we delete both here.
+    try:
+        for sid in stub_ids:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM item_assignments WHERE item_id = ?", (sid,))
+                cur.execute("DELETE FROM action_items WHERE item_id = ?", (sid,))
+                conn.commit()
+    except Exception as e:
+        print(f'[OnDeck preview] cleanup warning: {e}')
+
+    # Return the rendered HTML directly (browser-viewable)
+    response = make_response(html_body)
+    response.headers['Content-Type'] = 'text/html; charset=utf-8'
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.route('/admin/preview-rescue-email-mock')
@@ -5274,6 +5678,37 @@ def debug_scheduler():
     info['scheduler_lock'] = getattr(_start_scheduler, '_lock_fd', None) is not None
 
     return info
+
+
+@app.route('/admin/scheduler/reload')
+def admin_scheduler_reload():
+    """Manually trigger _load_user_jobs() — safety valve for when the
+    30-min interval reload is wedged. Reads all active users from the
+    DB, schedules a digest cron for each onboarded + paid user, and
+    fires catch-up digests for anyone who missed their last scheduled
+    one. Requires admin key.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    sched = getattr(app, '_scheduler', None)
+    if not sched:
+        return {'error': 'no scheduler instance found on this worker'}, 503
+
+    try:
+        sched._load_user_jobs()
+    except Exception as e:
+        import traceback
+        return {'error': f'reload failed: {e}', 'trace': traceback.format_exc()}, 500
+
+    jobs = sched.scheduler.get_jobs()
+    return {
+        'status': 'reloaded',
+        'scheduled_jobs': len(jobs),
+        'jobs': [{'id': j.id, 'name': j.name, 'next_run': str(j.next_run_time)} for j in jobs],
+    }
 
 
 @app.route('/debug/check')

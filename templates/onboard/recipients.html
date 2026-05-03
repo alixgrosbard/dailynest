@@ -5,8 +5,8 @@
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
     <div class="step-indicator">Step 3 of 4</div>
-    <h1>Who should receive the digest?</h1>
-    <p>Your digest will be sent to you automatically. Add other people who should get a copy.</p>
+    <h1>Who else should be in the loop?</h1>
+    <p>Add anyone who helps run your week — a co-parent, your nanny, a grandparent, a sitter. They'll get the same morning briefing you do, in their own inbox. No account or app needed on their end. Just an email address.</p>
 </div>
 
 <div class="card">
@@ -38,27 +38,26 @@
     <h3>Add a recipient</h3>
     <form action="{{ url_for('onboard_recipients') }}" method="POST">
         <div class="form-group">
-            <label for="email">Email address</label>
-            <input type="email" id="email" name="email" required placeholder="e.g., coparent@email.com">
+            <label for="email">Their email</label>
+            <input type="email" id="email" name="email" required placeholder="jordan@email.com">
         </div>
 
         <div class="form-group">
-            <label for="name">Name (optional)</label>
-            <input type="text" id="name" name="name" placeholder="e.g., Jordan">
+            <label for="name">Their name (optional)</label>
+            <input type="text" id="name" name="name" placeholder="Jordan">
         </div>
 
         <div class="form-group">
-            <label for="relationship">Relationship</label>
+            <label for="relationship">Their role</label>
             <select id="relationship" name="relationship">
-                <option value="Co-parent">Co-parent</option>
-                <option value="Spouse/Partner">Spouse/Partner</option>
-                <option value="Caretaker">Caretaker</option>
+                <option value="Co-parent">Co-parent / Partner</option>
+                <option value="Caretaker">Nanny or caregiver</option>
                 <option value="Grandparent">Grandparent</option>
                 <option value="Other">Other</option>
             </select>
         </div>
 
-        <button type="submit" class="btn btn-secondary">Add recipient</button>
+        <button type="submit" class="btn btn-secondary">Add to digest</button>
     </form>
 </div>
 

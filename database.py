@@ -322,6 +322,15 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Track when the "you signed in but didn't pick a digest time"
+            # follow-up email was sent — for users who Google-OAuth'd but
+            # never submitted /onboard/schedule. Parallel to the
+            # abandoned-billing column above, separate one-shot tracker.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN incomplete_onboarding_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # Survey: school weekly recap cadence. Powers the in-digest
             # survey card + the dashboard backfill prompt + the signup-flow
             # questions. Once a user answers OR dismisses, both surfaces
@@ -728,6 +737,134 @@ class Database:
 
             # === End memory product wiring ====================================
 
+            # === On Deck wiring (May 2026) ====================================
+            # On Deck is the per-item ownership layer in the briefing.
+            # Two tables capture it:
+            #
+            # 1. digest_parents — one row per "parent" who can own work.
+            #    Owner (account holder, kind='owner'), each digest_recipient
+            #    (kind='recipient'), and Phase 1.5 custom labels (kind='label').
+            #    Auto-backfilled below.
+            #
+            # 2. item_assignments — polymorphic assignment record across
+            #    actions and events. PRIMARY KEY (item_id, item_kind) makes
+            #    last-writer-wins atomic via INSERT OR REPLACE.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS digest_parents (
+                    parent_id        TEXT PRIMARY KEY,
+                    user_id          TEXT NOT NULL REFERENCES users(id),
+                    user_account_id  TEXT REFERENCES users(id),
+                    recipient_id     TEXT REFERENCES digest_recipients(id),
+                    display_name     TEXT NOT NULL,
+                    email            TEXT,
+                    kind             TEXT NOT NULL DEFAULT 'recipient',
+                    created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_digest_parents_user "
+                "ON digest_parents(user_id)"
+            )
+            # Dedup index: prevents a user from having two owners, two
+            # recipient rows for the same email, or two labels with the
+            # same display name. Expression in a UNIQUE INDEX is allowed
+            # (vs. inline UNIQUE constraint which SQLite rejects).
+            cursor.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_digest_parents_dedup "
+                "ON digest_parents(user_id, kind, COALESCE(email, LOWER(display_name)))"
+            )
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS item_assignments (
+                    item_id        TEXT NOT NULL,
+                    item_kind      TEXT NOT NULL CHECK(item_kind IN ('action','event')),
+                    user_id        TEXT NOT NULL REFERENCES users(id),
+                    parent_id      TEXT REFERENCES digest_parents(parent_id),
+                    assigned_by    TEXT REFERENCES digest_parents(parent_id),
+                    assigned_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (item_id, item_kind)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_item_assignments_user "
+                "ON item_assignments(user_id)"
+            )
+
+            # Backfill: ensure every existing user has a digest_parents
+            # 'owner' row, plus one 'recipient' row per existing
+            # digest_recipients entry. Idempotent via the UNIQUE
+            # constraint above.
+            try:
+                cursor.execute(
+                    "SELECT id, display_name, email FROM users "
+                    "WHERE id NOT IN (SELECT user_id FROM digest_parents WHERE kind='owner')"
+                )
+                pending_owners = cursor.fetchall()
+                for u in pending_owners:
+                    uid = u[0] if isinstance(u, tuple) else u['id']
+                    name = (u[1] if isinstance(u, tuple) else u['display_name']) or ''
+                    email = (u[2] if isinstance(u, tuple) else u['email']) or ''
+                    first = name.split()[0] if name else (email.split('@')[0] if email else 'You')
+                    parent_uuid = str(uuid.uuid4())
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO digest_parents "
+                        "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                        "VALUES (?, ?, ?, NULL, ?, ?, 'owner')",
+                        (parent_uuid, uid, uid, first, email)
+                    )
+                if pending_owners:
+                    print(f"[DB Migration] Backfilled {len(pending_owners)} digest_parents owner rows")
+            except Exception as e:
+                print(f"[DB Migration] digest_parents owner backfill warning: {e}")
+
+            try:
+                cursor.execute(
+                    "SELECT r.id, r.user_id, r.email, r.name, r.relationship "
+                    "FROM digest_recipients r "
+                    "WHERE r.is_active = 1 "
+                    "AND r.id NOT IN (SELECT recipient_id FROM digest_parents WHERE recipient_id IS NOT NULL)"
+                )
+                pending_recips = cursor.fetchall()
+                for r in pending_recips:
+                    rid = r[0] if isinstance(r, tuple) else r['id']
+                    uid = r[1] if isinstance(r, tuple) else r['user_id']
+                    email = (r[2] if isinstance(r, tuple) else r['email']) or ''
+                    rname = (r[3] if isinstance(r, tuple) else r['name']) or ''
+                    if not rname:
+                        rname = email.split('@')[0] if email else 'Recipient'
+                    first = rname.split()[0]
+                    parent_uuid = str(uuid.uuid4())
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO digest_parents "
+                        "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                        "VALUES (?, ?, NULL, ?, ?, ?, 'recipient')",
+                        (parent_uuid, uid, rid, first, email)
+                    )
+                if pending_recips:
+                    print(f"[DB Migration] Backfilled {len(pending_recips)} digest_parents recipient rows")
+            except Exception as e:
+                print(f"[DB Migration] digest_parents recipient backfill warning: {e}")
+
+            # On Deck nudge state. Two timestamp columns on users:
+            #   first_assign_nudge_seen_at — set after the user makes their
+            #     first-ever assignment. Gates the one-shot post-assignment
+            #     "want to add a partner?" prompt.
+            #   partner_nudge_dismissed_at — set when the user dismisses the
+            #     top-strip "share the load" nudge. 14-day cooldown before
+            #     it re-appears.
+            try:
+                cursor.execute("SELECT first_assign_nudge_seen_at FROM users LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN first_assign_nudge_seen_at TIMESTAMP")
+                    cursor.execute("ALTER TABLE users ADD COLUMN partner_nudge_dismissed_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added On Deck nudge state columns to users")
+                except Exception as e:
+                    print(f"[DB Migration] On Deck nudge columns warning: {e}")
+
+            # === End On Deck wiring ===========================================
+
             # Chief of Staff: hourly briefing snapshots
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS briefing_snapshots (
@@ -814,7 +951,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -1837,7 +1974,9 @@ class Database:
     # ============ DIGEST RECIPIENTS MANAGEMENT ============
 
     def add_recipient(self, user_id: str, email: str, name: str = None, relationship: str = None) -> str:
-        """Add a digest recipient for a user. Returns the recipient ID."""
+        """Add a digest recipient for a user. Returns the recipient ID.
+        Also creates a digest_parents row so the recipient is immediately
+        assignable in On Deck pickers without waiting for a migration sweep."""
         recipient_id = str(uuid.uuid4())
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -1847,6 +1986,13 @@ class Database:
                 (recipient_id, user_id, email, name, relationship)
             )
             conn.commit()
+        # On Deck: create the parent row so this recipient shows in pickers
+        # right away. Failure here is non-fatal — the next full migration
+        # sweep on _init_db will pick it up.
+        try:
+            self.ensure_recipient_parent(user_id, recipient_id)
+        except Exception as e:
+            print(f"[OnDeck] ensure_recipient_parent on add_recipient failed: {e}")
         return recipient_id
 
     def get_user_recipients(self, user_id: str) -> List[Dict]:
@@ -1881,6 +2027,196 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM digest_recipients WHERE id = ?", (recipient_id,))
             conn.commit()
+
+    # ============ ON DECK (per-item ownership) ============
+
+    def get_digest_parents(self, user_id: str) -> List[Dict]:
+        """Get all assignable parents for a user — owner + active recipients
+        + custom labels. Ordered: owner first, then recipients by created_at,
+        then custom labels. Used to render the picker."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT p.*
+                   FROM digest_parents p
+                   LEFT JOIN digest_recipients r ON p.recipient_id = r.id
+                   WHERE p.user_id = ?
+                     AND (p.kind != 'recipient' OR r.is_active = 1)
+                   ORDER BY
+                     CASE p.kind
+                       WHEN 'owner' THEN 0
+                       WHEN 'recipient' THEN 1
+                       WHEN 'label' THEN 2
+                       ELSE 3
+                     END,
+                     p.created_at ASC""",
+                (user_id,)
+            )
+            rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    def get_digest_parent(self, parent_id: str, user_id: str = None) -> Optional[Dict]:
+        """Get a single digest_parent. If user_id is provided, scope to
+        that user (security: prevents cross-account ID guessing)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    "SELECT * FROM digest_parents WHERE parent_id = ? AND user_id = ?",
+                    (parent_id, user_id)
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM digest_parents WHERE parent_id = ?",
+                    (parent_id,)
+                )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def set_item_assignment(self, user_id: str, item_kind: str, item_id: str,
+                             parent_id: Optional[str], assigned_by: Optional[str] = None) -> bool:
+        """Assign (or unassign — pass parent_id=None) an item to a parent.
+        Last-writer-wins via INSERT OR REPLACE on the (item_id, item_kind) PK.
+        Returns True on success.
+
+        Idempotent: re-running with the same args is a no-op state-wise."""
+        if item_kind not in ('action', 'event'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if parent_id is None:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE item_id = ? AND item_kind = ? AND user_id = ?",
+                    (item_id, item_kind, user_id)
+                )
+            else:
+                cursor.execute(
+                    """INSERT OR REPLACE INTO item_assignments
+                       (item_id, item_kind, user_id, parent_id, assigned_by, assigned_at)
+                       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                    (item_id, item_kind, user_id, parent_id, assigned_by)
+                )
+            conn.commit()
+            return True
+
+    def get_item_assignment(self, user_id: str, item_kind: str, item_id: str) -> Optional[Dict]:
+        """Get the current assignment for an item (or None if unassigned).
+        Returns the joined digest_parent row so the caller has display_name etc."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT a.parent_id, a.assigned_at, a.assigned_by,
+                          p.display_name, p.email, p.kind
+                   FROM item_assignments a
+                   JOIN digest_parents p ON a.parent_id = p.parent_id
+                   WHERE a.item_id = ? AND a.item_kind = ? AND a.user_id = ?""",
+                (item_id, item_kind, user_id)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_assignments_for_items(self, user_id: str, item_specs: List[tuple]) -> Dict[tuple, Dict]:
+        """Batch fetch assignments for many items at once (for digest render).
+        item_specs is a list of (item_id, item_kind) tuples. Returns a dict
+        keyed by (item_id, item_kind) → assignment dict (or missing key
+        means unassigned)."""
+        if not item_specs:
+            return {}
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            placeholders = ' OR '.join(['(a.item_id = ? AND a.item_kind = ?)'] * len(item_specs))
+            params = [user_id]
+            for iid, ikind in item_specs:
+                params.extend([iid, ikind])
+            cursor.execute(
+                f"""SELECT a.item_id, a.item_kind, a.parent_id, a.assigned_at,
+                           p.display_name, p.email, p.kind
+                    FROM item_assignments a
+                    JOIN digest_parents p ON a.parent_id = p.parent_id
+                    WHERE a.user_id = ? AND ({placeholders})""",
+                params
+            )
+            out = {}
+            for row in cursor.fetchall():
+                d = dict(row)
+                out[(d['item_id'], d['item_kind'])] = d
+            return out
+
+    def ensure_owner_parent(self, user_id: str) -> Optional[str]:
+        """Ensure the user has an 'owner' digest_parents row. Returns the
+        parent_id of the owner row (creates if missing). Used as a safety
+        net for users who signed up before the migration."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT parent_id FROM digest_parents WHERE user_id = ? AND kind = 'owner'",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0] if isinstance(row, tuple) else row['parent_id']
+            user = self.get_user(user_id)
+            if not user:
+                return None
+            name = user.get('display_name') or ''
+            email = user.get('email') or ''
+            first = name.split()[0] if name else (email.split('@')[0] if email else 'You')
+            parent_uuid = str(uuid.uuid4())
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (?, ?, ?, NULL, ?, ?, 'owner')",
+                    (parent_uuid, user_id, user_id, first, email)
+                )
+                conn.commit()
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] ensure_owner_parent insert failed for {user_id}: {e}")
+                return None
+
+    def ensure_recipient_parent(self, user_id: str, recipient_id: str) -> Optional[str]:
+        """Ensure a recipient has a digest_parents row. Returns parent_id.
+        Called when a new recipient is added so they're immediately
+        assignable in the picker without waiting for migration sweep."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT parent_id FROM digest_parents WHERE recipient_id = ?",
+                (recipient_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0] if isinstance(row, tuple) else row['parent_id']
+            cursor.execute(
+                "SELECT email, name FROM digest_recipients WHERE id = ? AND user_id = ?",
+                (recipient_id, user_id)
+            )
+            r = cursor.fetchone()
+            if not r:
+                return None
+            email = (r[0] if isinstance(r, tuple) else r['email']) or ''
+            rname = (r[1] if isinstance(r, tuple) else r['name']) or ''
+            if not rname:
+                rname = email.split('@')[0] if email else 'Recipient'
+            first = rname.split()[0]
+            parent_uuid = str(uuid.uuid4())
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (?, ?, NULL, ?, ?, ?, 'recipient')",
+                    (parent_uuid, user_id, recipient_id, first, email)
+                )
+                conn.commit()
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] ensure_recipient_parent failed for recipient {recipient_id}: {e}")
+                return None
 
     # ============ CONTENT CATEGORIES MANAGEMENT ============
 
@@ -2880,6 +3216,39 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE users SET abandoned_billing_email_sent_at = ? WHERE id = ?",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def get_incomplete_onboarding_eligible_users(self) -> List[Dict]:
+        """Find users who Google-signed-in 24+ hours ago but never finished
+        onboarding (never submitted /onboard/schedule). Eligible if:
+          - Account active
+          - onboarding_complete = 0 (never picked a digest time)
+          - Created 24+ hours ago
+          - NOT grandfathered
+          - incomplete_onboarding_email_sent_at IS NULL (only send once)
+        """
+        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, email, display_name
+                FROM users
+                WHERE is_active = 1
+                  AND (onboarding_complete IS NULL OR onboarding_complete = 0)
+                  AND created_at <= ?
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND incomplete_onboarding_email_sent_at IS NULL
+            """, (cutoff,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_incomplete_onboarding_email_sent(self, user_id: str):
+        """Record that the incomplete-onboarding follow-up email was sent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET incomplete_onboarding_email_sent_at = ? WHERE id = ?",
                 (datetime.now().isoformat(), user_id)
             )
 
