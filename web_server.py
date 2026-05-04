@@ -970,27 +970,40 @@ def onboard_schedule():
 
             def send_first_digest(app_context, uid, jid):
                 with app_context:
-                    # Phase 1: 30-day backfill (silent). Populates
-                    # pending_events for upcoming items, child_history
-                    # for past moments, extracted_entities for the
-                    # "people in your world" sidebar, kid_profiles for
-                    # current school/teacher/grade. The first digest
-                    # only renders current+upcoming (existing date
-                    # filters in digest_sender), but the backfill
-                    # makes the timeline immediately rich on day one.
-                    # Failure is non-fatal — fall through to the
-                    # regular 24h digest.
+                    try:
+                        _u = db.get_user(uid) or {}
+                        _email = _u.get('email', uid)
+                    except Exception:
+                        _email = uid
+
+                    # Phase 1: 30-day backfill. Populates pending_events,
+                    # child_history, extracted_entities, kid_profiles
+                    # so the timeline is rich on day one. Non-fatal but
+                    # no longer silent — alert the founder so the
+                    # Dani-shape failure surfaces immediately.
                     try:
                         from main import run_initial_scan_for_user
                         run_initial_scan_for_user(uid, hours_back=720)
                     except Exception as e:
-                        print(f"[Onboarding] 30-day backfill failed (continuing): {e}")
+                        import traceback as _tb
+                        tb = _tb.format_exc()
+                        print(f"[Onboarding] 30-day backfill failed for user={uid}: {e}\n{tb}")
+                        _send_admin_alert(
+                            subject=f"30-day backfill failed for {_email} (grandfathered)",
+                            details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
+                        )
                     # Phase 2: regular first digest (24h scan + send).
                     try:
                         from main import run_digest_for_user
                         run_digest_for_user(uid, job_id=jid)
-                    except Exception:
-                        pass  # Error already logged to digest_jobs
+                    except Exception as e:
+                        import traceback as _tb
+                        tb = _tb.format_exc()
+                        print(f"[Onboarding] First-digest send failed for user={uid}: {e}\n{tb}")
+                        _send_admin_alert(
+                            subject=f"First digest failed for {_email} (grandfathered)",
+                            details=f"User: {_email}\nUser ID: {uid}\nJob ID: {jid}\n\n{tb}",
+                        )
 
             thread = threading.Thread(
                 target=send_first_digest,
@@ -2366,22 +2379,49 @@ def billing_success():
 
     def send_first(app_context, uid, jid):
         with app_context:
+            # Look up the user's email once so failure alerts are
+            # actionable. Fail-soft if the lookup itself blows up.
+            try:
+                _u = db.get_user(uid) or {}
+                _email = _u.get('email', uid)
+            except Exception:
+                _email = uid
+
             # Phase 1: 30-day backfill before the first digest. Same
             # rationale as the grandfathered onboarding path —
             # populates pending_events, child_history, entities,
             # kid_profiles so the new customer's first dashboard +
-            # first digest are immediately rich. Failure is non-fatal.
+            # first digest are immediately rich.
             try:
                 from main import run_initial_scan_for_user
                 run_initial_scan_for_user(uid, hours_back=720)
             except Exception as e:
-                print(f"[Billing] 30-day backfill failed (continuing): {e}")
-            # Phase 2: regular first digest (24h scan + send).
+                # Non-fatal but no longer silent — alert the founder so
+                # the Dani-shape failure (signup + paid + token OK but
+                # 0 digests) surfaces immediately instead of waiting
+                # for a customer to flag it.
+                import traceback as _tb
+                tb = _tb.format_exc()
+                print(f"[Billing] 30-day backfill failed for user={uid}: {e}\n{tb}")
+                _send_admin_alert(
+                    subject=f"30-day backfill failed for {_email}",
+                    details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
+                )
+            # Phase 2: regular first digest (24h scan + send). Failures
+            # here are tracked via digest_jobs (run_digest_for_user
+            # writes status=failed on exception), but the bare except
+            # used to swallow the traceback before it could be alerted.
             try:
                 from main import run_digest_for_user
                 run_digest_for_user(uid, job_id=jid)
-            except Exception:
-                pass  # Error already logged to digest_jobs
+            except Exception as e:
+                import traceback as _tb
+                tb = _tb.format_exc()
+                print(f"[Billing] First-digest send failed for user={uid}: {e}\n{tb}")
+                _send_admin_alert(
+                    subject=f"First digest failed for {_email}",
+                    details=f"User: {_email}\nUser ID: {uid}\nJob ID: {jid}\n\n{tb}",
+                )
 
     thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
     thread.start()
