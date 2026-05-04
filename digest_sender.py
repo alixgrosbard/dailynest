@@ -49,7 +49,11 @@ EXPERIMENTAL_DIGEST_EMAILS = {'alixgrosbard@gmail.com'}
 # Typography is sentence-case (Jack, Lucie, Family — never JACK, LUCIE,
 # FAMILY) which reads as a name, not a category tag. No border, lighter
 # font weight (600 not 800), zero letter-spacing.
-KID_PILL_FAMILY = {'bg': '#F8F0E6', 'fg': '#1A1A1F'}    # cream-deep / ink
+KID_PILL_FAMILY = {'bg': '#DCE7FB', 'fg': '#3565C7'}    # blue-soft / blue-deep
+                                                         # (was cream-deep, blended into the
+                                                         # cream email background; soft blue
+                                                         # signals "household-wide" distinct
+                                                         # from per-kid pills)
 KID_PILL_PALETTE = (
     {'bg': '#E8EFDF', 'fg': '#506342'},                  # sage
     {'bg': '#F4E1E1', 'fg': '#8A4848'},                  # rose
@@ -1871,6 +1875,37 @@ class DigestSender:
             schedule_changes, actions, this_week, coming_up,
         )
 
+    def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
+        """Strip a redundant leading kid-name prefix from an event title.
+
+        The parser sometimes produces titles like "Lucie -- Pre-K Rooftop
+        Welcome" where the kid name appears in the title AND will appear
+        in the kid pill rendered next to it. The duplication reads as
+        sloppy and the double dashes read as typo. Stripped at render
+        time only — parser output is preserved for /k/<name> and the
+        Saturday recap, which read titles directly.
+
+        Defensive against several separator variants the parser has
+        produced: ' -- ', ' - ', ' — ' (em-dash), ' – ' (en-dash), ': '.
+        Case-insensitive on the kid name. Falls back to first-token
+        match (e.g. parser produced "Jack S." but registered as "Jack").
+        Skips when kid is a generic label (Family / Unknown / Both) so
+        a "Family BBQ" title doesn't get mangled.
+        """
+        if not title or not kid_name:
+            return title
+        kid = (kid_name or '').strip()
+        if not kid or kid.lower() in ('family', 'unknown', 'both'):
+            return title
+        import re as _re
+        for candidate in (kid, kid.split()[0]):
+            esc = _re.escape(candidate)
+            pattern = r'^' + esc + r"['’]?s?\s*[-–—:]+\s*"
+            stripped = _re.sub(pattern, '', title, count=1, flags=_re.IGNORECASE)
+            if stripped != title and stripped.strip():
+                return stripped.strip()
+        return title
+
     def _v2_kid_pill_colors(self, kid_name: str) -> dict:
         """Resolve a kid name to {bg, fg} colors. Family / unknown gets
         the neutral cream pill. Registered kids get a stable color from
@@ -2118,7 +2153,8 @@ class DigestSender:
         )
 
     def _v2_render_assignment_block(self, item_kind: str, item_id: str,
-                                     existing_assignment: Optional[Dict]) -> str:
+                                     existing_assignment: Optional[Dict],
+                                     inline: bool = False) -> str:
         """Render the assignment affordance for a row — a single inline
         link, alongside the existing affordances (Mark done / Source email).
 
@@ -2140,8 +2176,16 @@ class DigestSender:
         if not picker_url:
             return ''
 
-        # ASSIGNED — small avatar + name, tap to land on picker (which
-        # supports change + unassign on the web).
+        # Spacing: action rows depend on the built-in margin-right to
+        # space the chip from neighbouring affordances. Event rows
+        # render the chip inside a primary-tier group with explicit
+        # middot separators, so they pass inline=True to suppress the
+        # margin and let the row-side spacing system handle it.
+        margin_style = '' if inline else 'margin-right:14px;'
+
+        # ASSIGNED — small avatar + name in primary blue. (Was ink
+        # before; brought up to brand primary because the chip sits in
+        # the primary action tier alongside "+ Add to calendar".)
         if existing_assignment:
             assigned_parent = {
                 'parent_id': existing_assignment.get('parent_id'),
@@ -2154,16 +2198,17 @@ class DigestSender:
                 f'<a href="{picker_url}" '
                 f'style="display:inline-flex;align-items:center;gap:5px;'
                 f'text-decoration:none;font-family:Nunito,sans-serif;'
-                f'font-size:11px;font-weight:700;color:#1a1a1f;letter-spacing:0.2px;'
-                f'margin-right:14px;">{avatar}<span>{name}</span></a>'
+                f'font-size:11px;font-weight:700;color:#4A7AE5;letter-spacing:0.2px;'
+                f'{margin_style}">{avatar}<span>{name}</span></a>'
             )
 
-        # UNASSIGNED — single brand-voice prompt link
+        # UNASSIGNED — single brand-voice prompt link. Arrow removed;
+        # link styling alone signals affordance per Apr 2026 design.
         return (
             f'<a href="{picker_url}" '
             f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
-            f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;margin-right:14px;">'
-            f"Who's got it? &rarr;</a>"
+            f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;{margin_style}">'
+            f"Who's got it?</a>"
         )
 
     def _v2_render_share_load_top_callout(self) -> str:
@@ -2394,7 +2439,12 @@ class DigestSender:
 
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         kid = event_dict.get('child') or 'Family'
-        title = (event_dict.get('title') or '').strip()
+        # Strip a redundant kid-name prefix from the title at render
+        # time so e.g. "Lucie -- Pre-K Welcome" becomes "Pre-K Welcome"
+        # (the kid pill already attributes ownership). Render-layer only
+        # so the parser output remains untouched for /k/<name> + recap.
+        raw_title = (event_dict.get('title') or '').strip()
+        title = self._v2_strip_kid_prefix(raw_title, kid)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
@@ -2423,48 +2473,115 @@ class DigestSender:
 
         gmail_id = event_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
+        # Time span: white-space:nowrap so " &middot; 7 pm" never
+        # orphans "pm" onto its own line. Slightly smaller (13px / 600)
+        # so the title is the loudest element on the row.
         time_html = (
-            f' <span style="color:#8a8a94;font-family:Nunito,sans-serif;'
-            f'font-size:14px;">&middot; {_esc(time_label)}</span>'
+            f'<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+            f'font-size:13px;font-weight:600;white-space:nowrap;margin-left:4px;">'
+            f'&middot; {_esc(time_label)}</span>'
         ) if time_label else ''
-        affordances = []
-        if cal_url:
-            affordances.append(self._v2_blue_link(cal_url, '+ Add to calendar'))
-        if source_url:
-            affordances.append(self._v2_blue_link(source_url, 'Source email'))
 
-        # On Deck: small inline link sits alongside the other affordances.
-        # Only renders when event has a stable id (Coming Up events from
-        # pending_events). Phase 1.5 plumbs ids for today's events too.
+        # ============ Affordance row — two visual tiers ============
+        # Primary (blue 700, 11px): "+ Add to calendar" + assignee chip
+        # Secondary (mute 600, 10px): Source email + Dismiss
+        # Within-tier separator: small middot, ~12px gap.
+        # Between-tier gap: 18px transparent spacer (the only legal
+        # wrap point on the line).
+        primary_links = []
+        secondary_links = []
+
+        if cal_url:
+            primary_links.append(
+                f'<a href="{cal_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                f'letter-spacing:0.3px;">+ Add to calendar</a>'
+            )
+
+        # On Deck assignee chip / "Who's got it?" — primary tier.
+        # Only renders when the event has a stable id (so the picker
+        # token can verify the link).
         event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
         if event_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
-                assign_link = self._v2_render_assignment_block('event', event_id, existing)
+                assign_link = self._v2_render_assignment_block('event', event_id, existing, inline=True)
                 if assign_link:
-                    affordances.append(assign_link)
+                    primary_links.append(assign_link)
             except Exception as e:
                 print(f"[v2 OnDeck] event row assignment render failed: {e}")
+
+        if source_url:
+            secondary_links.append(
+                f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                f'letter-spacing:0.3px;">Source email</a>'
+            )
 
         if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
             try:
                 dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
                 if dismiss_url:
-                    affordances.append(self._v2_blue_link(dismiss_url, 'Dismiss'))
+                    secondary_links.append(
+                        f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Dismiss</a>'
+                    )
             except Exception as e:
                 print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
 
-        affordances_html = ''.join(affordances)
+        sep = (
+            '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
+            'font-size:11px;margin:0 6px;">&middot;</span>'
+        )
+        tier_gap = '<span style="display:inline-block;width:18px;"></span>'
+
+        affordance_parts = []
+        if primary_links:
+            affordance_parts.append(
+                '<span style="white-space:nowrap;">'
+                + sep.join(primary_links)
+                + '</span>'
+            )
+        if secondary_links:
+            if affordance_parts:
+                affordance_parts.append(tier_gap)
+            affordance_parts.append(
+                '<span style="white-space:nowrap;">'
+                + sep.join(secondary_links)
+                + '</span>'
+            )
+        affordances_html = ''.join(affordance_parts)
+
+        # ============ Row layout ============
+        # Desktop: two-column — date in 108px left col (uppercase
+        # eyebrow style), event content in right col.
+        # Mobile (@media max-width:480px): cells stack — desktop date
+        # cell hides, mobile date eyebrow shows above the title.
+        date_cell_html = (
+            f'<td class="dn-evt-date" style="padding:18px 16px 18px 0;'
+            f'font-family:Nunito,sans-serif;color:#8a8a94;font-size:11px;'
+            f'font-weight:800;letter-spacing:1.6px;text-transform:uppercase;'
+            f'vertical-align:top;width:108px;white-space:nowrap;">'
+            f'{_esc(date_label)}</td>'
+        )
 
         return (
-            f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
-            f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
-            f'width:108px;white-space:nowrap;">{_esc(date_label)}</td>'
-            f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
-            f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
-            f'{self._v2_kid_pill(kid)} &nbsp;{_esc(title)}{time_html}</div>'
-            f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
+            f'<tr class="dn-evt-row">'
+            f'{date_cell_html}'
+            f'<td class="dn-evt-content" style="padding:18px 0;'
+            f'border-bottom:1px solid #E4DCD0;vertical-align:top;">'
+            # Mobile-only date eyebrow — display:none on desktop, the
+            # @media query in the email <style> block flips it to block
+            # on viewports <=480px.
+            f'<div class="dn-evt-date-mobile" style="display:none;'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#8a8a94;letter-spacing:1.6px;text-transform:uppercase;'
+            f'margin:0 0 6px 0;">{_esc(date_label)}</div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+            f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+            f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
+            f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
     def _v2_partition_low_confidence(self, *lists):
@@ -2753,7 +2870,12 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
-        end_of_week = (today + timedelta(days=(6 - today.weekday()))).strftime('%Y-%m-%d')
+        # "Coming up this week" = within 7 days inclusive of today.
+        # "Looking ahead" = day 8 onward. Previously end_of_week was
+        # "the upcoming Sunday this calendar week," which collapsed to
+        # only today on Sundays and pushed events 5+ days out into
+        # Looking ahead instead of This week.
+        end_of_week = (today + timedelta(days=7)).strftime('%Y-%m-%d')
 
         actions = []
         for a in parsed_data.get('action_items', []) or []:
@@ -4690,6 +4812,21 @@ class DigestSender:
             '    .dn-pad { padding-left: 24px !important; padding-right: 24px !important; }\n'
             '    .dn-headline { font-size: 24px !important; }\n'
             '  }\n'
+            # Event row mobile collapse — the desktop two-column
+            # (date + content) layout stacks into a single column,
+            # with the date moving to a small uppercase eyebrow above
+            # the title. Forces tr/td to render as block so the cells
+            # can stack; modern email clients (Gmail web/iOS, Apple
+            # Mail, Outlook iOS/Android) honor this. Outlook on
+            # Windows ignores @media + class selectors and falls back
+            # to the inline 108px desktop column, which also reads
+            # fine on its native wide layout.
+            '  @media only screen and (max-width: 480px) {\n'
+            '    .dn-evt-row { display: block !important; }\n'
+            '    .dn-evt-date { display: none !important; }\n'
+            '    .dn-evt-content { display: block !important; width: 100% !important; padding: 18px 0 !important; }\n'
+            '    .dn-evt-date-mobile { display: block !important; }\n'
+            '  }\n'
             '</style></head>\n'
             '<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
             f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{_esc(preheader)}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
@@ -4729,8 +4866,14 @@ class DigestSender:
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">\n'
             f'    <a href="{self.base_url}/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>\n'
             '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
-            f'    <a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;">Digest Settings</a>\n'
-            '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
+            f'    <a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;">Digest Settings</a></td></tr>\n'
+            # Unsubscribe sits on its own quieter line below the primary
+            # footer links — smaller, mute color — so it never wraps
+            # awkwardly off the end of "Open Dashboard · Settings ·" on
+            # mobile. (List-Unsubscribe header still works for Gmail's
+            # native unsubscribe button; this link is the in-body
+            # backup for clients that don't surface the header button.)
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:11px;font-weight:600;color:#8a8a94;padding-top:8px;letter-spacing:0.3px;">\n'
             f'    <a href="{self.base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>\n'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">\n'
             '    <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>\n'
