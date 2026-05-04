@@ -953,6 +953,27 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_user ON dismiss_signals(user_id, dismissed_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_sender ON dismiss_signals(user_id, sender_domain)")
 
+            # admin_actions audit trail. Every call to a tightly-scoped
+            # admin endpoint logs here so we have forensic visibility
+            # into who-touched-what when scope expands beyond the
+            # founder's own account. Idempotent migration.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS admin_actions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    action_type TEXT NOT NULL,
+                    target_user_id TEXT,
+                    target_user_email TEXT,
+                    parameters TEXT,
+                    result_summary TEXT,
+                    rows_affected INTEGER,
+                    ip_address TEXT,
+                    actor_note TEXT
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_created ON admin_actions(created_at DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_target ON admin_actions(target_user_id, created_at DESC)")
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -2299,6 +2320,38 @@ class Database:
                 conn.commit()
         except Exception as e:
             print(f"[DB] log_dismiss_signal failed: {e}")
+
+    def log_admin_action(self, action_type: str,
+                          target_user_id: Optional[str] = None,
+                          target_user_email: Optional[str] = None,
+                          parameters: Optional[Dict] = None,
+                          result_summary: Optional[str] = None,
+                          rows_affected: Optional[int] = None,
+                          ip_address: Optional[str] = None,
+                          actor_note: Optional[str] = None) -> Optional[int]:
+        """Append a row to admin_actions for forensic auditing of
+        admin-endpoint operations. Best-effort — failure is non-fatal
+        because we never want a missing audit row to block the actual
+        admin operation."""
+        try:
+            params_json = json.dumps(parameters) if parameters else None
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO admin_actions
+                       (action_type, target_user_id, target_user_email,
+                        parameters, result_summary, rows_affected,
+                        ip_address, actor_note)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (action_type, target_user_id, target_user_email,
+                     params_json, result_summary, rows_affected,
+                     ip_address, actor_note),
+                )
+                conn.commit()
+                return cursor.lastrowid
+        except Exception as e:
+            print(f"[DB] log_admin_action failed (non-fatal): {e}")
+            return None
 
     def add_label_parent(self, user_id: str, display_name: str) -> Optional[str]:
         """Create a 'label' kind digest_parents row for a custom name like

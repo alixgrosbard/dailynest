@@ -8770,6 +8770,218 @@ def admin_add_child(email):
     }
 
 
+def _admin_client_ip():
+    """Best-effort client IP for audit logging. Behind Render's edge
+    proxy, the real IP is in X-Forwarded-For (first hop)."""
+    fwd = (request.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
+    return fwd or request.remote_addr or ''
+
+
+def _admin_cleanup_token(user_id: str, name: str, status: str) -> str:
+    """Day-scoped HMAC token that binds (user_id, name, status, today).
+    Returned by the preview action; required by the delete action so an
+    accidental URL paste of the delete-with-action can't fire — you
+    must have just run preview first to get the token, and it expires
+    at midnight UTC. SHA-256 truncated to 16 chars."""
+    import hmac as _hmac
+    import hashlib as _hashlib
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    today_iso = datetime.utcnow().strftime('%Y-%m-%d')
+    payload = f"admin-cleanup:{user_id}:{name}:{status}:{today_iso}".encode('utf-8')
+    return _hmac.new(secret, payload, _hashlib.sha256).hexdigest()[:16]
+
+
+# Hard allowlist of user emails this endpoint will operate on. Adding
+# someone here is an explicit code-review event. Keep it tiny.
+DISCOVERED_KIDS_CLEANUP_EMAIL_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+}
+
+
+@app.route('/admin/discovered-kids/cleanup', methods=['GET'])
+def admin_discovered_kids_cleanup():
+    """Tightly-scoped endpoint to clean specific discovered_kids rows.
+
+    Two-step contract: preview returns rows + a confirm token, delete
+    requires the token. No general-purpose SQL surface — only the
+    discovered_kids table, only the (target_user_id, name, status)
+    triplet, and only for users in DISCOVERED_KIDS_CLEANUP_EMAIL_ALLOWLIST.
+
+    Usage:
+      Preview:
+        /admin/discovered-kids/cleanup?key=...&email=alix@gmail.com
+            &name=Ethan&action=preview
+      Delete (requires confirm token from preview):
+        /admin/discovered-kids/cleanup?key=...&email=alix@gmail.com
+            &name=Ethan&action=delete&confirm=<token>
+
+    Optional &status=pending|added|dismissed (default pending — the
+    only enum value that surfaces in the digest's "Is this your child?"
+    block; we don't want to accidentally delete a confirmed kid).
+
+    Every call (including failures) writes to admin_actions for audit.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    name = (request.args.get('name') or '').strip()
+    action = (request.args.get('action') or 'preview').strip().lower()
+    status = (request.args.get('status') or 'pending').strip().lower()
+    confirm = (request.args.get('confirm') or '').strip()
+    ip = _admin_client_ip()
+
+    db = Database()
+
+    # Helper: log + return error
+    def _bail(http_status: int, msg: str, **extra):
+        db.log_admin_action(
+            action_type=f'discovered_kids_{action}_rejected',
+            target_user_email=email or None,
+            parameters={'email': email, 'name': name, 'action': action,
+                        'status': status, 'has_confirm': bool(confirm)},
+            result_summary=msg,
+            rows_affected=0,
+            ip_address=ip,
+            actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
+        )
+        return ({'error': msg, **extra}, http_status)
+
+    # Validate inputs
+    if action not in ('preview', 'delete'):
+        return _bail(400, "action must be 'preview' or 'delete'")
+    if not email or not name:
+        return _bail(400, "missing required params: email, name")
+    if status not in ('pending', 'added', 'dismissed'):
+        return _bail(400, "status must be one of: pending, added, dismissed")
+    if email not in DISCOVERED_KIDS_CLEANUP_EMAIL_ALLOWLIST:
+        return _bail(403, "email not in cleanup allowlist")
+
+    # Resolve user
+    user = db.get_user_by_email(email)
+    if not user:
+        return _bail(404, f"no user with email {email}")
+    user_id = user['id']
+
+    # Always SELECT first — both preview and delete need the row list
+    # before they can do their thing.
+    with db._connection() as conn:
+        import sqlite3 as _sql
+        conn.row_factory = _sql.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT id, user_id, name, status, first_seen, last_seen,
+                      mention_count, inferred_school
+               FROM discovered_kids
+               WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
+            (user_id, name, status),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+
+    if action == 'preview':
+        token = _admin_cleanup_token(user_id, name, status)
+        db.log_admin_action(
+            action_type='discovered_kids_preview',
+            target_user_id=user_id,
+            target_user_email=email,
+            parameters={'name': name, 'status': status},
+            result_summary=f'matched {len(rows)} row(s)',
+            rows_affected=len(rows),
+            ip_address=ip,
+            actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
+        )
+        return {
+            'mode': 'preview',
+            'target_user_id': user_id,
+            'target_user_email': email,
+            'name': name,
+            'status': status,
+            'rows': rows,
+            'row_count': len(rows),
+            'confirm_token': token,
+            'next_step': (
+                f"To delete these rows, re-call with "
+                f"&action=delete&confirm={token}"
+            ),
+        }
+
+    # action == 'delete' below
+    expected_token = _admin_cleanup_token(user_id, name, status)
+    if not confirm:
+        return _bail(400, "delete requires &confirm=<token from preview>")
+    import hmac as _hmac
+    if not _hmac.compare_digest(expected_token, confirm):
+        return _bail(403, "invalid or expired confirm token (re-run preview to get a fresh one)")
+
+    if not rows:
+        db.log_admin_action(
+            action_type='discovered_kids_delete',
+            target_user_id=user_id,
+            target_user_email=email,
+            parameters={'name': name, 'status': status},
+            result_summary='no rows to delete',
+            rows_affected=0,
+            ip_address=ip,
+            actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
+        )
+        return {
+            'mode': 'delete',
+            'target_user_email': email,
+            'name': name,
+            'status': status,
+            'rows_deleted': 0,
+            'note': 'no matching rows found at delete time',
+        }
+
+    deleted = 0
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """DELETE FROM discovered_kids
+               WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
+            (user_id, name, status),
+        )
+        deleted = cur.rowcount
+        conn.commit()
+
+    db.log_admin_action(
+        action_type='discovered_kids_delete',
+        target_user_id=user_id,
+        target_user_email=email,
+        parameters={'name': name, 'status': status,
+                    'matched_at_preview_time': len(rows)},
+        result_summary=f'deleted {deleted} row(s)',
+        rows_affected=deleted,
+        ip_address=ip,
+        actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
+    )
+
+    # Re-SELECT to confirm zero remaining
+    with db._connection() as conn:
+        import sqlite3 as _sql
+        conn.row_factory = _sql.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT COUNT(*) AS remaining FROM discovered_kids
+               WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
+            (user_id, name, status),
+        )
+        remaining = cur.fetchone()['remaining']
+
+    return {
+        'mode': 'delete',
+        'target_user_email': email,
+        'target_user_id': user_id,
+        'name': name,
+        'status': status,
+        'rows_deleted': deleted,
+        'remaining_after_delete': remaining,
+        'verified_clean': remaining == 0,
+    }
+
+
 @app.route('/admin/learned-senders/<email>')
 def admin_list_learned_senders(email):
     """List learned sender→school mappings for a user. Useful when a
