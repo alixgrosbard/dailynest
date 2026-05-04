@@ -4695,10 +4695,12 @@ class DigestSender:
             )
             top_block_html = ''
 
-            # Sunday subtle layer — override hero + narrative with
-            # forward-looking framing. Same brand-signature pattern
-            # (coral upright + italic blue), just reads as "the week"
-            # instead of "today." Body sections still render normally.
+            # Sunday subtle layer — override the hero with forward-
+            # looking framing while keeping the warm parser-generated
+            # narrative below. The four canned narrative phrases that
+            # used to render here ("Here's the week ahead.", etc.) were
+            # generic and undercut the brand voice; the warm summary
+            # from claude_parser is the more on-brand body copy.
             if getattr(self, '_is_sunday_send', False):
                 _first = self._v2_first_name() or 'there'
                 greeting_html = (
@@ -4708,22 +4710,6 @@ class DigestSender:
                     f'The week '
                     f'<em style="font-style:italic;font-weight:400;color:#4A7AE5;">'
                     f'ahead, {_esc(_first)}.</em></h1>'
-                )
-                # Sunday narrative reflects shape (any events / any actions)
-                _has_actions = bool(actions)
-                _has_events = bool(this_week) or bool(coming_up)
-                if not _has_actions and not _has_events:
-                    _sun_narr = "Quiet week ahead. Enjoy it."
-                elif _has_events and _has_actions:
-                    _sun_narr = "Here's the week ahead, plus what's still on your plate."
-                elif _has_events:
-                    _sun_narr = "Here's the week ahead."
-                else:
-                    _sun_narr = "Quiet on events, but a few things still need handling."
-                narrative_html = (
-                    f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
-                    f'font-size:17px;line-height:1.6;color:#4A4A52;margin:0 0 28px 0;">'
-                    f'{_esc(_sun_narr)}</p>'
                 )
 
         # In-digest survey card: 'Do you receive a weekly recap email
