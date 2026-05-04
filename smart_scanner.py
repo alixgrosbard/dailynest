@@ -380,22 +380,106 @@ Return ONLY the JSON, no other text."""
 
         return auto_include_ids, needs_classification
 
+    @staticmethod
+    def _normalize_email(addr: str) -> str:
+        """Normalize a possibly-display-formatted address to lowercase
+        'local@domain' with plus-tag stripped. Returns '' if unparseable.
+
+          'Alix <alix+dev@gmail.com>'  ->  'alix@gmail.com'
+          'alixgrosbard+test@gmail.com'  ->  'alixgrosbard@gmail.com'
+        """
+        if not addr:
+            return ''
+        s = addr.strip()
+        # Pull the angle-bracketed address if a display name is present
+        if '<' in s and '>' in s:
+            try:
+                s = s.split('<', 1)[1].rsplit('>', 1)[0]
+            except Exception:
+                pass
+        s = s.strip().lower()
+        if '@' not in s:
+            return ''
+        local, _, domain = s.partition('@')
+        if '+' in local:
+            local = local.split('+', 1)[0]
+        return f"{local}@{domain}"
+
+    def _self_email_normalized(self) -> str:
+        """The signed-in user's own email, normalized for self-send
+        comparison. Resolved lazily from the DB and cached on self for
+        the lifetime of one scan."""
+        if hasattr(self, '_self_email_cache'):
+            return self._self_email_cache
+        out = ''
+        try:
+            if self.user_id and self.db:
+                user = self.db.get_user(self.user_id) or {}
+                out = self._normalize_email(user.get('email') or '')
+        except Exception as e:
+            print(f"[Scanner] Could not resolve self email: {e}")
+        self._self_email_cache = out
+        return out
+
+    # Subject markers that flag dev/preview/admin-test sends. Lowercased
+    # since we compare against a lowercased subject. Matching is
+    # substring so "Re: [PREVIEW] The week ahead" still triggers.
+    _DEV_MARKER_SUBJECTS = (
+        '[preview]', '[mock]', '[test]', '[dev]', '[staging]',
+    )
+
     def _exclude_own_emails(self, emails: List[Dict]) -> List[Dict]:
-        """Filter out DailyNest's own digest emails to prevent feedback loops."""
-        excluded = []
+        """Filter out emails that would create a feedback loop into the
+        discovery / classification pipeline.
+
+        Layered defense (first match wins, only logged once per email):
+          1. Brand markers in subject/sender — DailyNest's own sends
+          2. ParentOS legacy markers — the prior product's digest sends
+          3. Gmail SENT label — strongest signal that the user sent it
+          4. Self-sender match with plus-tag normalization — belt and
+             suspenders for the rare SENT-label miss (e.g. send from
+             a different client to the same address)
+          5. Dev/preview/mock/test/staging subject markers — admin
+             preview routes use these prefixes; without this filter
+             the placeholder names ("Ethan" and friends) used in those
+             sends end up surfacing as discovered_kids suggestions.
+
+        Per-exclusion debug print captures forensics so we can audit
+        the filter's behavior post-deploy:
+          [Scanner] Excluded own email: from=... subject=... reason=...
+        """
+        self_email = self._self_email_normalized()
+        kept = []
         for email in emails:
-            sender = (email.get('sender', '') or '').lower()
-            subject = (email.get('subject', '') or '').lower()
-            # Exclude if sent by DailyNest or if subject contains DailyNest markers
-            if 'dailynest' in subject or 'daily nest' in subject:
+            sender_raw = email.get('sender', '') or ''
+            subject_raw = email.get('subject', '') or ''
+            sender_lower = sender_raw.lower()
+            subject_lower = subject_raw.lower()
+            labels = email.get('labelIds') or []
+
+            reason = None
+            if 'dailynest' in subject_lower or 'daily nest' in subject_lower:
+                reason = 'brand_subject'
+            elif 'dailynest' in sender_lower:
+                reason = 'brand_sender'
+            elif 'parentos' in subject_lower or 'parentos' in sender_lower:
+                reason = 'parentos_legacy'
+            elif 'SENT' in labels:
+                reason = 'sent_label'
+            elif self_email and self._normalize_email(sender_raw) == self_email:
+                reason = 'self_sender'
+            elif any(m in subject_lower for m in self._DEV_MARKER_SUBJECTS):
+                reason = 'dev_marker_subject'
+
+            if reason:
+                print(
+                    f"[Scanner] Excluded own email: "
+                    f"from={sender_raw[:60]!r} "
+                    f"subject={subject_raw[:80]!r} reason={reason}"
+                )
                 continue
-            if 'dailynest' in sender:
-                continue
-            # Also exclude old ParentOS digests
-            if 'parentos' in subject or 'parentos' in sender:
-                continue
-            excluded.append(email)
-        return excluded
+            kept.append(email)
+        return kept
 
     def _fetch_email_metadata(self, hours_back: int) -> List[Dict]:
         """Fetch just metadata (sender, subject, snippet) for classification."""
@@ -442,7 +526,12 @@ Return ONLY the JSON, no other text."""
                     'sender': sender,
                     'subject': subject,
                     'date': date,
-                    'snippet': message.get('snippet', '')[:200]
+                    'snippet': message.get('snippet', '')[:200],
+                    # Gmail returns labelIds at the top level of a
+                    # metadata-format messages.get response. Captured
+                    # here so _exclude_own_emails can check for SENT
+                    # without an extra API call.
+                    'labelIds': message.get('labelIds') or [],
                 })
             except Exception as e:
                 continue
