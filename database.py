@@ -1420,6 +1420,60 @@ class Database:
                 conn.commit()
                 return new_id
 
+    def get_discovery_signal_counts(self, user_id: str, name: str) -> Dict[str, int]:
+        """Compute distinct-email + distinct-sender counts for a discovered
+        kid name from pending_events rows attributed to them.
+
+        Used by the discovery surfacing gate to suppress single-source /
+        single-email mentions (e.g. a memorial newsletter mentioning a
+        non-customer kid 12 times in one email from one organization).
+
+        Returns:
+            {'distinct_email_count': int, 'distinct_sender_count': int}
+
+        Edge cases:
+        - Empty / unknown name -> both counts 0.
+        - Older pending_events rows pre-date the source_sender migration
+          (Apr 2026). Those rows still contribute to distinct_email_count
+          via source_email_id; their missing sender data just doesn't
+          contribute to distinct_sender_count. The surfacing gate's OR
+          clause means multi-email signals still pass through cleanly
+          even when sender data is missing entirely.
+        """
+        name_clean = (name or '').strip()
+        if not name_clean:
+            return {'distinct_email_count': 0, 'distinct_sender_count': 0}
+        name_lower = name_clean.lower()
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = None
+        email_ids = set()
+        sender_domains = set()
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT source_email_id, source_sender
+                       FROM pending_events
+                       WHERE user_id = ? AND LOWER(child_name) = ?""",
+                    (user_id, name_lower),
+                )
+                for row in cursor.fetchall():
+                    eid, sender = row[0], row[1]
+                    if eid:
+                        email_ids.add(eid)
+                    if sender and extract_domain:
+                        d = (extract_domain(sender) or '').strip().lower()
+                        if d:
+                            sender_domains.add(d)
+        except Exception as e:
+            print(f"[DB] get_discovery_signal_counts failed for {name!r}: {e}")
+        return {
+            'distinct_email_count': len(email_ids),
+            'distinct_sender_count': len(sender_domains),
+        }
+
     def list_pending_discovered_kids(self, user_id: str) -> List[Dict]:
         """Return pending suggestions sorted by mention_count descending.
 

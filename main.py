@@ -30,6 +30,34 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
+def _surfacing_gate_pass(distinct_email_count: int,
+                           distinct_sender_count: int) -> bool:
+    """Gate that decides whether a discovered_kids row is strong enough
+    to surface in the digest's "Is this your child?" block.
+
+    Pure function — pass distinct counts in, get a boolean out.
+
+    Rule: surface if the name appears across at least 2 distinct sender
+    domains, OR has been mentioned across at least 3 distinct emails.
+
+    Why this rule (May 2026): tonight's Empire Baseball memorial
+    newsletter mentioned "Ethan Falkowitz" 12+ times in a single email
+    from a single sender, and the previous logic (mention_count >= 1)
+    surfaced "Ethan" as a suggestion. Real third-party data, not the
+    user's kid. The OR-gate suppresses that case cleanly while still
+    surfacing real kids with multi-source or multi-email evidence.
+
+    Edge case: distinct_sender_count == 0 (older pending_events rows
+    pre-date the source_sender column migration). The OR clause still
+    allows multi-email evidence to pass without sender data.
+    """
+    if distinct_email_count >= 3:
+        return True
+    if distinct_sender_count >= 2:
+        return True
+    return False
+
+
 def load_config():
     """Load configuration from config.yaml."""
     config_path = Path(__file__).parent / "config.yaml"
@@ -489,6 +517,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # SQLite TIMESTAMP DEFAULT CURRENT_TIMESTAMP stores UTC-naive
                 # strings — direct lexical comparison works.
                 if first_seen and first_seen < cutoff:
+                    continue
+                # Surfacing gate (May 2026): require multi-sender OR
+                # multi-email evidence before suggesting a name. Catches
+                # the third-party single-email failure mode that surfaced
+                # "Ethan" from a memorial newsletter mentioning him 12
+                # times. See _surfacing_gate_pass for the rule + reasoning.
+                counts = db.get_discovery_signal_counts(user_id, name) or {}
+                de = counts.get('distinct_email_count', 0) or 0
+                ds = counts.get('distinct_sender_count', 0) or 0
+                if not _surfacing_gate_pass(de, ds):
+                    print(
+                        f"[Discovery] Suppressed {name!r} — fails surfacing gate "
+                        f"(distinct_emails={de}, distinct_senders={ds})"
+                    )
                     continue
                 school = (k.get('inferred_school') or '').strip()
                 new_names.append({
