@@ -684,8 +684,8 @@
 {% endif %}
 
 <!-- ===== YOUR FAMILY ===== -->
-{% if kid_cards %}
 <div class="dash3-section-eyebrow"><span>Your Family</span></div>
+{% if kid_cards %}
 <div class="dash3-family-grid">
     {% for k in kid_cards %}
     <a href="{{ url_for('kid_timeline', name=k.slug) }}" class="dash3-kid-card">
@@ -711,6 +711,18 @@
         <span class="kid-cta">View timeline &rarr;</span>
     </a>
     {% endfor %}
+</div>
+{% else %}
+<div style="background:#FFFFFF;border:1px solid #E4DCD0;border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:18px 22px;margin:0 0 24px 0;">
+    <div style="font-family:'Fraunces',Georgia,serif;font-size:18px;line-height:1.4;color:#1A1A1F;margin:0 0 10px 0;letter-spacing:-0.2px;">
+        Your kids will appear here as soon as <em style="font-style:italic;color:#4A7AE5;">your first digest lands.</em>
+    </div>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.55;color:#2A2A33;margin:0 0 12px 0;">
+        We scan the last 30 days of your inbox and surface the names we spot. Confirm or dismiss with a tap and they'll show up here as a timeline.
+    </p>
+    <a href="{{ url_for('settings_children') }}" style="display:inline-block;font-family:Nunito,sans-serif;font-size:12px;font-weight:700;color:#4A7AE5;text-decoration:none;letter-spacing:0.3px;">
+        Or add them now &rarr;
+    </a>
 </div>
 {% endif %}
 
