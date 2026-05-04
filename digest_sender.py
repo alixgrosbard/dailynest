@@ -2673,14 +2673,29 @@ class DigestSender:
 
         gmail_id = event_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
-        # Time span: white-space:nowrap so " &middot; 7 pm" never
-        # orphans "pm" onto its own line. Slightly smaller (13px / 600)
-        # so the title is the loudest element on the row.
-        time_html = (
-            f'<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
-            f'font-size:13px;font-weight:600;white-space:nowrap;margin-left:4px;">'
-            f'&middot; {_esc(time_label)}</span>'
-        ) if time_label else ''
+        # Time string placement depends on title length. With time inline
+        # (`Title · 7 pm`), long titles wrap awkwardly because the time
+        # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
+        # "Welcome · 5:30 pm" orphaned to line 2 in iOS Gmail. For titles
+        # 20+ chars, drop the time onto its own line below the title so
+        # the title gets full available width and wraps where it wants
+        # (or fits on one line for medium titles like 21-30 chars).
+        # Short titles (<20 chars) keep the inline middot rhythm.
+        TITLE_INLINE_TIME_MAX = 20
+        if time_label and len(title) >= TITLE_INLINE_TIME_MAX:
+            time_html = (
+                f'<div style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                f'font-size:13px;font-weight:600;margin-top:4px;">'
+                f'{_esc(time_label)}</div>'
+            )
+        elif time_label:
+            time_html = (
+                f'<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                f'font-size:13px;font-weight:600;white-space:nowrap;margin-left:4px;">'
+                f'&middot; {_esc(time_label)}</span>'
+            )
+        else:
+            time_html = ''
 
         # ============ Affordance row — two visual tiers ============
         # Primary (blue 700, 11px): "+ Add to calendar" + assignee chip
