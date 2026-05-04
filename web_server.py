@@ -8920,6 +8920,9 @@ def admin_discovered_kids_cleanup():
 
     audit_action_type = f'discovered_kids_{action}'
 
+    # English-correct past tense for response keys + log strings
+    past_tense = {'delete': 'deleted', 'dismiss': 'dismissed'}[action]
+
     if not rows:
         db.log_admin_action(
             action_type=audit_action_type,
@@ -8936,7 +8939,7 @@ def admin_discovered_kids_cleanup():
             'target_user_email': email,
             'name': name,
             'status': status,
-            f'rows_{action}d': 0,
+            f'rows_{past_tense}': 0,
             'note': f'no matching rows found at {action} time',
         }
 
@@ -8967,7 +8970,7 @@ def admin_discovered_kids_cleanup():
         target_user_email=email,
         parameters={'name': name, 'status': status,
                     'matched_at_preview_time': len(rows)},
-        result_summary=f'{action}d {affected} row(s)',
+        result_summary=f'{past_tense} {affected} row(s)',
         rows_affected=affected,
         ip_address=ip,
         actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
@@ -8993,7 +8996,7 @@ def admin_discovered_kids_cleanup():
         'target_user_id': user_id,
         'name': name,
         'status': status,
-        f'rows_{action}d': affected,
+        f'rows_{past_tense}': affected,
         f'remaining_after_{action}': remaining,
         'verified_clean': remaining == 0,
     }
