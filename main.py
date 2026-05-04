@@ -321,25 +321,34 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     | {(d.get('name') or '').lower() for d in discoveries if d.get('name')}
                 )
                 historical_names = db.get_distinct_pending_child_names(user_id)
+                # Real per-kid event counts so Path 3 names rank fairly
+                # against Path 1 names. Historical kids with 47 events
+                # used to all rank as mention_count=1 — losing the
+                # surfacing-cap shootout to any 24h-batch kid mentioned
+                # twice. This restores the historical signal weight.
+                event_counts = db.count_pending_events_per_child(user_id) or {}
                 historical_added = []
                 for name in historical_names:
                     if name.lower() in already_known:
                         continue
                     # Pass empty sample_subjects so the settings UI doesn't
                     # render a fake "Past event: X's activities" line as if
-                    # it were a real email subject. Mention_count starts at
-                    # 1 (from the upsert default) which understates the
-                    # historical evidence — the existence of the suggestion
-                    # is signal enough.
+                    # it were a real email subject.
                     db.upsert_discovered_kid(
                         user_id=user_id,
                         name=name,
                         inferred_school=None,  # we don't keep school context on pending_events
                         sample_subjects=[],
                     )
-                    historical_added.append(name)
+                    # Bump mention_count to the actual pending_events
+                    # frequency. MAX semantics — never decreases.
+                    real_count = event_counts.get((name or '').strip().lower(), 0)
+                    if real_count > 1:
+                        db.update_discovered_kid_mention_count(user_id, name, real_count)
+                    historical_added.append((name, real_count))
                 if historical_added:
-                    print(f"[Discovery] Historical pending_events surfaced {len(historical_added)} kid(s) for {user.get('email')}: {historical_added}")
+                    summary = ', '.join(f'{n}({c})' for n, c in historical_added)
+                    print(f"[Discovery] Historical pending_events surfaced {len(historical_added)} kid(s) for {user.get('email')}: {summary}")
             except Exception as e:
                 print(f"[Discovery] Skipped (non-fatal): {e}")
 

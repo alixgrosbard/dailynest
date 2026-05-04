@@ -1420,6 +1420,55 @@ class Database:
                 conn.commit()
                 return new_id
 
+    def count_pending_events_per_child(self, user_id: str) -> Dict[str, int]:
+        """Return {lowercased_name: event_count} for distinct kid names
+        in pending_events for this user. Used by Path 3 of kid discovery
+        to weight historical evidence proportionally instead of treating
+        every historical kid as a single-mention default. Skips generic
+        labels (family / unknown / both)."""
+        out: Dict[str, int] = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT LOWER(TRIM(child_name)) AS name_lower,
+                              COUNT(*) AS cnt
+                       FROM pending_events
+                       WHERE user_id = ?
+                         AND child_name IS NOT NULL
+                         AND TRIM(child_name) != ''
+                         AND LOWER(TRIM(child_name)) NOT IN ('family','unknown','both')
+                       GROUP BY LOWER(TRIM(child_name))""",
+                    (user_id,),
+                )
+                for row in cursor.fetchall():
+                    nl, cnt = row[0], row[1]
+                    if nl and cnt:
+                        out[nl] = int(cnt)
+        except Exception as e:
+            print(f"[DB] count_pending_events_per_child failed: {e}")
+        return out
+
+    def update_discovered_kid_mention_count(self, user_id: str, name: str, count: int) -> None:
+        """Set mention_count to MAX(existing, count) for the discovered_kids
+        row matching (user_id, name) where status='pending'. Used by
+        Path 3 of discovery to reflect actual pending_events frequency
+        instead of the upsert default of 1. Never decreases the count."""
+        if not name or not count or count <= 0:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET mention_count = MAX(mention_count, ?)
+                       WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = 'pending'""",
+                    (int(count), user_id, name.strip()),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] update_discovered_kid_mention_count failed for {name!r}: {e}")
+
     def get_discovery_signal_counts(self, user_id: str, name: str) -> Dict[str, int]:
         """Compute distinct-email + distinct-sender counts for a discovered
         kid name from pending_events rows attributed to them.
