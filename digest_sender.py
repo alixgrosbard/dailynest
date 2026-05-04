@@ -2615,25 +2615,22 @@ class DigestSender:
         affordances_html = ''.join(affordance_parts)
 
         # ============ Row layout ============
-        # Same dn-evt-row / dn-evt-date / dn-evt-content / dn-evt-date-mobile
-        # classes as event rows so a single @media query handles both.
-        date_cell_html = (
-            f'<td class="dn-evt-date" style="padding:18px 16px 18px 0;'
-            f'font-family:Nunito,sans-serif;color:#8a8a94;font-size:11px;'
-            f'font-weight:800;letter-spacing:1.6px;text-transform:uppercase;'
-            f'vertical-align:top;width:108px;white-space:nowrap;">'
-            f'{_esc(date_label)}</td>'
-        )
-
+        # Single-column always. Date renders as an eyebrow div above
+        # the title for every viewport — same layout on iOS Gmail /
+        # Apple Mail / desktop / Outlook. The earlier two-column
+        # desktop pattern with `@media` collapsing TDs to block did
+        # not reliably fire in Gmail iOS (display:none on a <td>
+        # is not consistently honored by table-rendering engines).
+        # Trade-off accepted: minor desktop-aesthetic loss for fully
+        # reliable mobile rendering across all clients.
         return (
-            f'<tr class="dn-evt-row">'
-            f'{date_cell_html}'
-            f'<td class="dn-evt-content" style="padding:18px 0;'
-            f'border-bottom:1px solid #E4DCD0;vertical-align:top;">'
-            f'<div class="dn-evt-date-mobile" style="display:none;'
-            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#8a8a94;letter-spacing:1.6px;text-transform:uppercase;'
-            f'margin:0 0 6px 0;">{_esc(date_label)}</div>'
+            f'<tr>'
+            f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
+            f'vertical-align:top;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:800;color:#8a8a94;letter-spacing:1.6px;'
+            f'text-transform:uppercase;margin:0 0 6px 0;">'
+            f'{_esc(date_label)}</div>'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
@@ -2757,30 +2754,22 @@ class DigestSender:
         affordances_html = ''.join(affordance_parts)
 
         # ============ Row layout ============
-        # Desktop: two-column — date in 108px left col (uppercase
-        # eyebrow style), event content in right col.
-        # Mobile (@media max-width:480px): cells stack — desktop date
-        # cell hides, mobile date eyebrow shows above the title.
-        date_cell_html = (
-            f'<td class="dn-evt-date" style="padding:18px 16px 18px 0;'
-            f'font-family:Nunito,sans-serif;color:#8a8a94;font-size:11px;'
-            f'font-weight:800;letter-spacing:1.6px;text-transform:uppercase;'
-            f'vertical-align:top;width:108px;white-space:nowrap;">'
-            f'{_esc(date_label)}</td>'
-        )
-
+        # Single-column always. Date renders as an eyebrow div above
+        # the title for every viewport — iOS Gmail / Apple Mail /
+        # desktop / Outlook all render identically. The earlier
+        # two-column desktop pattern with @media collapsing TDs to
+        # block did NOT fire reliably in Gmail iOS (display:none on
+        # a <td> is not consistently honored by table-rendering
+        # engines). Trade-off accepted: minor desktop-aesthetic loss
+        # for full mobile-render reliability across clients.
         return (
-            f'<tr class="dn-evt-row">'
-            f'{date_cell_html}'
-            f'<td class="dn-evt-content" style="padding:18px 0;'
-            f'border-bottom:1px solid #E4DCD0;vertical-align:top;">'
-            # Mobile-only date eyebrow — display:none on desktop, the
-            # @media query in the email <style> block flips it to block
-            # on viewports <=480px.
-            f'<div class="dn-evt-date-mobile" style="display:none;'
-            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#8a8a94;letter-spacing:1.6px;text-transform:uppercase;'
-            f'margin:0 0 6px 0;">{_esc(date_label)}</div>'
+            f'<tr>'
+            f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
+            f'vertical-align:top;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:800;color:#8a8a94;letter-spacing:1.6px;'
+            f'text-transform:uppercase;margin:0 0 6px 0;">'
+            f'{_esc(date_label)}</div>'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
@@ -5014,21 +5003,16 @@ class DigestSender:
             '    .dn-pad { padding-left: 24px !important; padding-right: 24px !important; }\n'
             '    .dn-headline { font-size: 24px !important; }\n'
             '  }\n'
-            # Event row mobile collapse — the desktop two-column
-            # (date + content) layout stacks into a single column,
-            # with the date moving to a small uppercase eyebrow above
-            # the title. Forces tr/td to render as block so the cells
-            # can stack; modern email clients (Gmail web/iOS, Apple
-            # Mail, Outlook iOS/Android) honor this. Outlook on
-            # Windows ignores @media + class selectors and falls back
-            # to the inline 108px desktop column, which also reads
-            # fine on its native wide layout.
-            '  @media only screen and (max-width: 480px) {\n'
-            '    .dn-evt-row { display: block !important; }\n'
-            '    .dn-evt-date { display: none !important; }\n'
-            '    .dn-evt-content { display: block !important; width: 100% !important; padding: 18px 0 !important; }\n'
-            '    .dn-evt-date-mobile { display: block !important; }\n'
-            '  }\n'
+            # NOTE: event/action row layout used to rely on a
+            # @media (max-width:480px) rule that flipped <td> display
+            # from inline-table to block to stack a 2-column desktop
+            # layout into 1-column on mobile. Gmail iOS does NOT
+            # reliably honor display:none/block on <td>, so the rule
+            # never fired in production iOS Gmail and rows rendered
+            # squished. Removed in favor of a single-column-always
+            # layout that works identically on all clients (see
+            # _v2_render_event_row + _v2_render_action_row). No event
+            # row classes need responsive flipping anymore.\n
             '</style></head>\n'
             '<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
             f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{_esc(preheader)}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
