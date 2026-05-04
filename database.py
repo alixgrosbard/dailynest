@@ -938,6 +938,19 @@ class Database:
                 except sqlite3.OperationalError as e:
                     print(f"[DB Migration] dismissed_at column warning: {e}")
 
+            # Same soft-delete column on action_items so the user can
+            # dismiss an RSVP / signup / permission slip they don't
+            # need to deal with (semantically distinct from "Mark done"
+            # which means "I did it"). Idempotent.
+            try:
+                cursor.execute("SELECT dismissed_at FROM action_items LIMIT 1")
+            except sqlite3.OperationalError:
+                try:
+                    cursor.execute("ALTER TABLE action_items ADD COLUMN dismissed_at TIMESTAMP")
+                    print("[DB Migration] Added dismissed_at column to action_items")
+                except sqlite3.OperationalError as e:
+                    print(f"[DB Migration] action_items.dismissed_at column warning: {e}")
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS dismiss_signals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2062,6 +2075,59 @@ class Database:
             cursor.execute("SELECT done FROM action_items WHERE item_id = ?", (item_id,))
             row = cursor.fetchone()
             return row is not None and row[0] == 1
+
+    def is_action_dismissed(self, item_id: str) -> bool:
+        """Check if an action item has been dismissed (semantically
+        distinct from done — done = 'I did it', dismissed = 'I don't
+        care.' Either suppresses the row from future digests)."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT dismissed_at FROM action_items WHERE item_id = ?",
+                    (item_id,),
+                )
+                row = cursor.fetchone()
+                return row is not None and row[0] is not None
+        except Exception as e:
+            print(f"[DB] is_action_dismissed failed for {item_id}: {e}")
+            return False
+
+    def dismiss_action_item(self, user_id: str, item_id: str) -> bool:
+        """Soft-delete an action item by setting dismissed_at = now().
+        Idempotent. Returns True on success."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE action_items
+                       SET dismissed_at = ?
+                       WHERE item_id = ? AND user_id = ?
+                         AND dismissed_at IS NULL""",
+                    (datetime.now(), item_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] dismiss_action_item failed: {e}")
+                return False
+
+    def undismiss_action_item(self, user_id: str, item_id: str) -> bool:
+        """Reverse a dismiss. Returns True if a row was un-dismissed."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE action_items
+                       SET dismissed_at = NULL
+                       WHERE item_id = ? AND user_id = ?""",
+                    (item_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] undismiss_action_item failed: {e}")
+                return False
 
     def get_done_actions(self, user_id: str, limit: int = 20) -> List[Dict]:
         """Get recently completed action items for a user."""

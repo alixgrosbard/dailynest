@@ -3686,6 +3686,89 @@ def undismiss_event_route(event_id):
     )
 
 
+@app.route('/action/<action_id>/dismiss', methods=['GET'])
+def dismiss_action_route(action_id):
+    """Smart Dismiss for action items — semantically distinct from
+    Mark done. Done = "I did it"; Dismiss = "I don't care." Same
+    HMAC-signed URL pattern as event Dismiss; same confirmation +
+    Undo flow."""
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not action_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import (
+        verify_action_dismiss_token, signed_action_undismiss_url,
+    )
+    if not verify_action_dismiss_token(user_id, action_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    action = db.get_action_item(action_id)
+    if not action or action.get('user_id') != user_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    item_label = (action.get('task') or '').strip()
+
+    db.dismiss_action_item(user_id, action_id)
+    try:
+        import hashlib
+        title = item_label.lower()
+        title_hash = hashlib.sha1(title.encode('utf-8')).hexdigest()[:16] if title else ''
+        sender = (action.get('source_sender') or '').lower()
+        domain = ''
+        if '@' in sender:
+            domain = sender.rsplit('@', 1)[-1].rstrip('>').strip()
+        elif '<' in sender and '>' in sender:
+            inner = sender.split('<', 1)[-1].rstrip('>').strip()
+            if '@' in inner:
+                domain = inner.rsplit('@', 1)[-1]
+        db.log_dismiss_signal(
+            user_id=user_id, item_kind='action', item_id=action_id,
+            sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
+        )
+    except Exception as e:
+        print(f"[Smart Dismiss] action signal log failed (non-fatal): {e}")
+
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    undo_url = signed_action_undismiss_url(base_url, user_id, action_id)
+
+    return render_template_string(
+        DISMISS_CONFIRM_TEMPLATE,
+        item_text=item_label,
+        undo_url=undo_url,
+    )
+
+
+@app.route('/action/<action_id>/undismiss', methods=['GET'])
+def undismiss_action_route(action_id):
+    """Reverse a Smart Dismiss on an action item."""
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or not action_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_action_undismiss_token
+    if not verify_action_undismiss_token(user_id, action_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    action = db.get_action_item(action_id)
+    if not action or action.get('user_id') != user_id:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    item_label = (action.get('task') or '').strip()
+
+    db.undismiss_action_item(user_id, action_id)
+
+    return render_template_string(
+        ASSIGN_CONFIRM_TEMPLATE,
+        avatar_bg='#4A7AE5',
+        initial='+',
+        headline="Got it. <em>Back on your list.</em>",
+        subhead="This will show up in tomorrow's briefing again.",
+        item_text=item_label,
+    )
+
+
 @app.route('/assign/<item_kind>/<item_id>/<parent_id>')
 def assign_item(item_kind, item_id, parent_id):
     """One-tap assignment from the digest email. Token-verified, idempotent.
@@ -4884,6 +4967,7 @@ def admin_preview_sunday_lookahead():
             cur.execute(
                 """SELECT * FROM action_items
                    WHERE user_id = ? AND done = 0
+                     AND dismissed_at IS NULL
                      AND deadline IS NOT NULL AND deadline != ''
                      AND substr(deadline, 1, 10) >= ?
                      AND substr(deadline, 1, 10) <= ?

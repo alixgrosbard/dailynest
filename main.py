@@ -371,10 +371,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
                 )
-                if not db.is_action_done(action_id):
-                    item['_action_id'] = action_id
-                    item['_done_url'] = f"{base_url}/done/{action_id}"
-                    filtered_actions.append(item)
+                if db.is_action_done(action_id):
+                    continue
+                if db.is_action_dismissed(action_id):
+                    continue  # User said "I don't care" — skip in digest
+                item['_action_id'] = action_id
+                item['_done_url'] = f"{base_url}/done/{action_id}"
+                filtered_actions.append(item)
             parsed_data['action_items'] = filtered_actions
 
             filtered_bring = []

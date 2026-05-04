@@ -208,6 +208,47 @@ def verify_undismiss_token(user_id: str, event_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+# Action-item Dismiss URLs — semantic distinction: Mark done = "I did
+# it" (existing /done/<id> route + UI), Dismiss = "I don't care"
+# (this new /action/<id>/dismiss route). Both suppress the row from
+# future digests, but only the dismiss creates a learning signal that
+# the user finds this kind of action irrelevant.
+def signed_action_dismiss_url(base_url: str, user_id: str, action_id: str) -> str:
+    if not user_id or not action_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"action_dismiss:{user_id}:{action_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/action/{action_id}/dismiss?u={user_id}&t={sig}"
+
+
+def verify_action_dismiss_token(user_id: str, action_id: str, token: str) -> bool:
+    if not all([user_id, action_id, token]):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"action_dismiss:{user_id}:{action_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def signed_action_undismiss_url(base_url: str, user_id: str, action_id: str) -> str:
+    if not user_id or not action_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"action_undismiss:{user_id}:{action_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/action/{action_id}/undismiss?u={user_id}&t={sig}"
+
+
+def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> bool:
+    if not all([user_id, action_id, token]):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"action_undismiss:{user_id}:{action_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def render_sunday_lookahead_email(
     user_first_name: str,
     date_label: str,
@@ -1875,6 +1916,63 @@ class DigestSender:
             schedule_changes, actions, this_week, coming_up,
         )
 
+    @staticmethod
+    def _v2_strip_trailing_date(title: str) -> str:
+        """Strip a redundant trailing date phrase from an action/event
+        title since the date is already shown in the date eyebrow.
+
+        Conservative — three specific patterns only, anchored at end:
+          ' on <weekday>'                   (e.g. 'on Tuesday')
+          ' on <month> <day>'               (e.g. 'on May 5', 'on Sept 3rd')
+          ' <weekday>'                      (e.g. 'After School Practice Tuesday')
+
+        Does NOT strip arbitrary prepositional phrases. The literal
+        'Memorial Day picnic on Monday' becomes 'Memorial Day picnic'
+        — only the trailing 'on Monday' goes, the leading 'Memorial
+        Day' stays.
+
+        Render-layer only; parser output preserved for /k/<name> and
+        the magazine recap which read titles directly.
+        """
+        if not title:
+            return title
+        import re as _re
+        s = title.rstrip()
+        # Pre-compute the weekday alternation once.
+        WEEKDAY = r'(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?'
+        MONTH = (r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)'
+                 r'(?:[a-z]*)')
+        # 1. " on <weekday>" — case-insensitive, end-anchored
+        s2 = _re.sub(
+            r'\s+on\s+' + WEEKDAY + r'\.?\s*$',
+            '', s, count=1, flags=_re.IGNORECASE,
+        )
+        if s2 != s:
+            return s2.rstrip()
+        # 2. " on <month> <day>" with optional ordinal suffix
+        s2 = _re.sub(
+            r'\s+on\s+' + MONTH + r'\.?\s+\d{1,2}(?:st|nd|rd|th)?\.?\s*$',
+            '', s, count=1, flags=_re.IGNORECASE,
+        )
+        if s2 != s:
+            return s2.rstrip()
+        # 3. Bare trailing weekday (no preposition). Tighter — only
+        # match if the weekday is the last whole word AND the preceding
+        # word is NOT a relational preposition like 'by/at/until/etc'
+        # (so 'RSVP by Tuesday' keeps its grammar — stripping 'Tuesday'
+        # alone would leave a dangling 'by'). 'Picture Day' stays
+        # intact too since 'Day' isn't in our weekday list.
+        m = _re.search(
+            r'\s+' + WEEKDAY + r'\.?\s*$',
+            s, flags=_re.IGNORECASE,
+        )
+        if m:
+            prefix = s[:m.start()].rstrip()
+            last_word = (prefix.rsplit(' ', 1)[-1] if prefix else '').lower()
+            if last_word not in ('by', 'at', 'from', 'until', 'after', 'before', 'on'):
+                return prefix
+        return title
+
     def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
         """Strip a redundant leading kid-name prefix from an event title.
 
@@ -1898,13 +1996,35 @@ class DigestSender:
         if not kid or kid.lower() in ('family', 'unknown', 'both'):
             return title
         import re as _re
+        result = title
+
+        # Pass 1 — leading prefix with separator. Catches the parser's
+        # "Lucie -- Pre-K Welcome" / "Jack: practice" / "Lucie's: recital"
+        # / "Jack — game" patterns.
         for candidate in (kid, kid.split()[0]):
             esc = _re.escape(candidate)
             pattern = r'^' + esc + r"['’]?s?\s*[-–—:]+\s*"
-            stripped = _re.sub(pattern, '', title, count=1, flags=_re.IGNORECASE)
-            if stripped != title and stripped.strip():
-                return stripped.strip()
-        return title
+            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
+            if stripped != result and stripped.strip():
+                result = stripped.strip()
+                break
+
+        # Pass 2 — mid-string possessive. Catches action-item phrasings
+        # like "RSVP for Jack's After School Practice" where the kid
+        # name sits inside a verb construction. Strip "Jack's " to get
+        # "RSVP for After School Practice." The kid pill carries the
+        # ownership signal already.
+        for candidate in (kid, kid.split()[0]):
+            esc = _re.escape(candidate)
+            # \b<name>['’]s\s+  — possessive form followed by whitespace.
+            # Only one substitution per pass to avoid over-stripping.
+            pattern = r'\b' + esc + r"['’]s\s+"
+            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
+            if stripped != result and stripped.strip():
+                result = stripped.strip()
+                break
+
+        return result
 
     def _v2_kid_pill_colors(self, kid_name: str) -> dict:
         """Resolve a kid name to {bg, fg} colors. Family / unknown gets
@@ -2400,41 +2520,124 @@ class DigestSender:
         )
 
     def _v2_render_action_row(self, action_dict: Dict) -> str:
+        """Render an action item (RSVP / signup / permission slip / etc).
+
+        Visual hierarchy now matches event rows: mobile collapses the
+        date cell into an eyebrow above the title; affordances split
+        into a primary tier (Mark done + assignee chip, blue 700 11px)
+        and a secondary tier (Source email + Dismiss, mute 600 10px).
+        """
         kid = action_dict.get('child') or 'Family'
-        task = (action_dict.get('task') or '').strip()
+        raw_task = (action_dict.get('task') or '').strip()
+        # Strip the kid-name prefix and the trailing-date redundancy
+        # at render time. The kid pill already attributes ownership;
+        # the date eyebrow already shows the deadline. So "RSVP for
+        # Jack's After School Practice on Tuesday" becomes
+        # "RSVP for After School Practice."
+        task = self._v2_strip_kid_prefix(raw_task, kid)
+        task = self._v2_strip_trailing_date(task)
         deadline = action_dict.get('deadline') or ''
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = action_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
         done_url = action_dict.get('_done_url') or ''
         action_id = action_dict.get('_action_id') or ''
-        affordances = []
-        if done_url:
-            affordances.append(self._v2_coral_link(done_url, 'Mark done'))
-        if source_url:
-            affordances.append(self._v2_blue_link(source_url, 'Source email'))
 
-        # On Deck: small inline link sits alongside the other affordances.
+        # ============ Affordance row — two visual tiers ============
+        # Primary (blue 700, 11px): Mark done + assignee chip.
+        # Secondary (mute 600, 10px): Source email + Dismiss.
+        primary_links = []
+        secondary_links = []
+
+        if done_url:
+            # Mark done in primary blue (was coral, which is the brand
+            # accent — not an action color). Action color is blue.
+            primary_links.append(
+                f'<a href="{done_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                f'letter-spacing:0.3px;">Mark done</a>'
+            )
+
+        # Assignee chip / "Who's got it?" — primary tier.
         if action_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'action', action_id) if self.db and self.user_id else None
-                assign_link = self._v2_render_assignment_block('action', action_id, existing)
+                assign_link = self._v2_render_assignment_block('action', action_id, existing, inline=True)
                 if assign_link:
-                    affordances.append(assign_link)
+                    primary_links.append(assign_link)
             except Exception as e:
                 print(f"[v2 OnDeck] action row assignment render failed: {e}")
 
-        affordances_html = ''.join(affordances)
+        if source_url:
+            secondary_links.append(
+                f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                f'letter-spacing:0.3px;">Source email</a>'
+            )
+
+        # Dismiss = "I don't care" (semantically distinct from Mark done
+        # = "I did it"). For RSVPs / signups the user won't accept,
+        # dismiss is the right action — it suppresses without claiming
+        # the user actually completed anything.
+        if action_id and self._dismiss_enabled() and self._dismiss_eligible(action_dict):
+            try:
+                dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
+                if dismiss_url:
+                    secondary_links.append(
+                        f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Dismiss</a>'
+                    )
+            except Exception as e:
+                print(f"[Smart Dismiss] action row render failed for {action_id}: {e}")
+
+        sep = (
+            '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
+            'font-size:11px;margin:0 6px;">&middot;</span>'
+        )
+        tier_gap = '<span style="display:inline-block;width:18px;"></span>'
+
+        affordance_parts = []
+        if primary_links:
+            affordance_parts.append(
+                '<span style="white-space:nowrap;">'
+                + sep.join(primary_links)
+                + '</span>'
+            )
+        if secondary_links:
+            if affordance_parts:
+                affordance_parts.append(tier_gap)
+            affordance_parts.append(
+                '<span style="white-space:nowrap;">'
+                + sep.join(secondary_links)
+                + '</span>'
+            )
+        affordances_html = ''.join(affordance_parts)
+
+        # ============ Row layout ============
+        # Same dn-evt-row / dn-evt-date / dn-evt-content / dn-evt-date-mobile
+        # classes as event rows so a single @media query handles both.
+        date_cell_html = (
+            f'<td class="dn-evt-date" style="padding:18px 16px 18px 0;'
+            f'font-family:Nunito,sans-serif;color:#8a8a94;font-size:11px;'
+            f'font-weight:800;letter-spacing:1.6px;text-transform:uppercase;'
+            f'vertical-align:top;width:108px;white-space:nowrap;">'
+            f'{_esc(date_label)}</td>'
+        )
 
         return (
-            f'<tr><td style="padding:14px 16px 14px 0;font-family:Nunito,sans-serif;'
-            f'color:#8a8a94;font-size:13px;font-weight:600;vertical-align:top;'
-            f'width:108px;white-space:nowrap;">{_esc(date_label)}</td>'
-            f'<td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
-            f'line-height:1.45;color:#1a1a1f;font-weight:400;">'
-            f'{self._v2_kid_pill(kid)} &nbsp;{_esc(task)}</div>'
-            f'<div style="margin-top:6px;">{affordances_html}</div></td></tr>'
+            f'<tr class="dn-evt-row">'
+            f'{date_cell_html}'
+            f'<td class="dn-evt-content" style="padding:18px 0;'
+            f'border-bottom:1px solid #E4DCD0;vertical-align:top;">'
+            f'<div class="dn-evt-date-mobile" style="display:none;'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#8a8a94;letter-spacing:1.6px;text-transform:uppercase;'
+            f'margin:0 0 6px 0;">{_esc(date_label)}</div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+            f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+            f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
+            f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
     def _v2_render_event_row(self, event_dict: Dict) -> str:
@@ -4051,6 +4254,7 @@ class DigestSender:
                 cur.execute(
                     """SELECT * FROM action_items
                        WHERE user_id = ? AND done = 0
+                         AND dismissed_at IS NULL
                          AND deadline IS NOT NULL AND deadline != ''
                          AND substr(deadline, 1, 10) >= ?
                          AND substr(deadline, 1, 10) <= ?
