@@ -2303,23 +2303,41 @@ class DigestSender:
         # margin and let the row-side spacing system handle it.
         margin_style = '' if inline else 'margin-right:14px;'
 
-        # ASSIGNED — small avatar + name in primary blue. (Was ink
-        # before; brought up to brand primary because the chip sits in
-        # the primary action tier alongside "+ Add to calendar".)
+        # ASSIGNED — soft-tinted pill matching the kid-pill visual
+        # treatment. Was previously a saturated coral circle + name
+        # floating beside it as two disconnected elements; the
+        # saturation pulled more attention than the event title and
+        # broke the row's hierarchy. Now it's a single contained pill
+        # with a soft background — quiet metadata that visually
+        # rhymes with the kid pills (same shape / padding / font /
+        # border-radius) but uses a unified soft-coral or soft-blue
+        # treatment to differentiate "person assigned" from "kid this
+        # event belongs to."
         if existing_assignment:
             assigned_parent = {
                 'parent_id': existing_assignment.get('parent_id'),
                 'display_name': existing_assignment.get('display_name'),
                 'kind': existing_assignment.get('kind'),
             }
-            avatar = self._v2_avatar(assigned_parent, size=14)
-            name = _esc(assigned_parent.get('display_name') or '')
+            kind = (assigned_parent.get('kind') or '').strip().lower()
+            raw_name = (assigned_parent.get('display_name') or '').strip()
+            if kind == 'owner':
+                # Current user — render as "You" in soft blue
+                chip_text = 'You'
+                bg = '#DCE7FB'  # blue-soft
+                fg = '#3565C7'  # blue-deep
+            else:
+                chip_text = raw_name
+                bg = '#FBE6E1'  # coral-soft
+                fg = '#D55A53'  # coral-deep
             return (
                 f'<a href="{picker_url}" '
-                f'style="display:inline-flex;align-items:center;gap:5px;'
-                f'text-decoration:none;font-family:Nunito,sans-serif;'
-                f'font-size:11px;font-weight:700;color:#4A7AE5;letter-spacing:0.2px;'
-                f'{margin_style}">{avatar}<span>{name}</span></a>'
+                f'style="display:inline-block;background:{bg};color:{fg};'
+                f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+                f'font-size:11px;font-weight:600;letter-spacing:0;'
+                f'padding:3px 11px;border-radius:100px;'
+                f'text-decoration:none;vertical-align:1px;'
+                f'{margin_style}">{_esc(chip_text)}</a>'
             )
 
         # UNASSIGNED — single brand-voice prompt link. Arrow removed;
