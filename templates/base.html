@@ -10,8 +10,16 @@
        canonical + og:url so Twitter/iMessage/etc. cache the preview against a fresh key.
        Bare URLs (no utm_source) keep the clean canonical so SEO isn't affected. #}
     <link rel="canonical" href="{% block canonical_url %}https://dailynest.io{% endblock %}{% if request and request.args.get('utm_source') %}?{{ request.query_string.decode('utf-8') }}{% endif %}">
+    {# Favicon stack — modern browsers prefer the SVG (scales cleanly),
+       Google Search + older clients fall back to the .ico, and PNG sizes
+       cover home-screen + tab icons. The OLD static/favicon.png used to
+       be the deprecated plum brand v0; replaced 2026-05-04 with the
+       brand-correct nest mark rasterized from /static/favicon.svg. #}
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-    <link rel="apple-touch-icon" href="/static/favicon.svg">
+    <link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+    <link rel="icon" href="/static/favicon-192.png" type="image/png" sizes="192x192">
+    <link rel="shortcut icon" href="/favicon.ico">
+    <link rel="apple-touch-icon" href="/static/app-icon.png">
 
     <!-- Brand v2 fonts: Fraunces (display serif) + Nunito (rounded sans).
          Served via same-origin proxy at /static/fonts.css to satisfy SRI requirements. -->

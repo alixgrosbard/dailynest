@@ -4619,6 +4619,22 @@ def robots():
     return app.send_static_file('robots.txt'), 200, {'Content-Type': 'text/plain'}
 
 
+@app.route('/favicon.ico')
+def favicon_root():
+    """Serve a real multi-size .ico at the conventional root path.
+
+    Was 404ing — Google's crawler explicitly checks /favicon.ico when
+    it can't find a usable icon declared in HTML, and the missing file
+    likely contributed to the deprecated plum favicon.png (brand v0)
+    being cached as the search-result thumbnail. Now serves a real ICO
+    file with embedded 16/32/48/64 sizes generated from the brand SVG.
+    """
+    return app.send_static_file('favicon.ico'), 200, {
+        'Content-Type': 'image/x-icon',
+        'Cache-Control': 'public, max-age=86400',
+    }
+
+
 @app.route('/health')
 def health():
     """Health check endpoint with database and env var checks."""
