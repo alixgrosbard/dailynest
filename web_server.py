@@ -7658,13 +7658,27 @@ def admin_dashboard():
         digests = db.get_user_digest_history(user_id, limit=1)
         last_digest = digests[0] if digests else None
 
-        # Last digest job (includes failures)
+        # Last digest job (includes failures). The badge logic below
+        # uses this to compute "On Time / Late / Missed" for the user's
+        # DAILY digest, so we filter out trigger_sources that aren't
+        # daily sends — the retired 6 PM week_ahead, manual week_ahead
+        # admin runs, and the 30-day initial_scan backfill (which never
+        # sends a digest at all). Without this filter, a successful
+        # 7 AM digest would still show as "11h Late" because the more
+        # recent 18:00 week_ahead job became the "last_job."
+        DAILY_DIGEST_TRIGGERS = (
+            'scheduled', 'catch_up', 'manual', 'admin', 'direct',
+            'onboarding', 'billing_success',
+        )
         with db._connection() as conn2:
             conn2.row_factory = sqlite3.Row
             c2 = conn2.cursor()
+            placeholders = ','.join('?' * len(DAILY_DIGEST_TRIGGERS))
             c2.execute(
-                "SELECT * FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
-                (user_id,)
+                f"SELECT * FROM digest_jobs WHERE user_id = ? "
+                f"AND trigger_source IN ({placeholders}) "
+                f"ORDER BY created_at DESC LIMIT 1",
+                (user_id, *DAILY_DIGEST_TRIGGERS)
             )
             row = c2.fetchone()
             last_job = dict(row) if row else None
