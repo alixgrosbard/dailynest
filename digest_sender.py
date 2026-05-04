@@ -2747,7 +2747,11 @@ class DigestSender:
         (different visual treatment in the digest) so the renderer can
         give them top placement and red-flag styling.
         """
-        today = datetime.now()
+        # Use the recipient's local TZ — datetime.now() returns server UTC
+        # on Render, which mis-buckets "Today" items for evening sends in
+        # earlier TZs (a 7 PM PT send fires at 02:00 UTC the next day, so
+        # server "today" was already tomorrow in user terms).
+        today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
         end_of_week = (today + timedelta(days=(6 - today.weekday()))).strftime('%Y-%m-%d')
 
@@ -3046,7 +3050,7 @@ class DigestSender:
         deterministically by (user_id, send_date). Same digest re-fired
         always renders the same closer; two adjacent days never repeat.
         """
-        today = datetime.now()
+        today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
         weekday_long = today.strftime('%A')
 
@@ -3124,7 +3128,7 @@ class DigestSender:
         if summary and len(summary) >= 20:
             text = summary
         else:
-            today = datetime.now()
+            today = self._v2_now_local()
             today_str = today.strftime('%Y-%m-%d')
             actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
             events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
@@ -4276,7 +4280,7 @@ class DigestSender:
         """Subject line that leads with the most specific upcoming item,
         not a count. Falls back through schedule changes → today's most
         urgent action → next event → quiet day."""
-        today_str = datetime.now().strftime('%Y-%m-%d')
+        today_str = self._v2_now_local().strftime('%Y-%m-%d')
 
         # 1. Schedule change today wins — highest signal.
         sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
@@ -4323,7 +4327,11 @@ class DigestSender:
         return "DailyNest: Quiet day."
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
-        today = datetime.now()
+        # User-local time. datetime.now() returns server UTC on Render,
+        # which mis-labels the eyebrow date for evening sends in earlier
+        # timezones (e.g., a 7 PM PT send rendered "MONDAY · MAY 4" when
+        # in PT it was still Sunday May 3).
+        today = self._v2_now_local()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
         # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
         # this send is the Sunday digest. Daily v2 layout otherwise
