@@ -254,6 +254,30 @@ class ClaudeParser:
                 ml_by_key[key] = ml
         all_results['media_links'] = list(ml_by_key.values())
 
+        # Tag photo-album URLs with kind='album' so the renderer can
+        # surface them as a prominent callout. Pattern-match common
+        # share-album hosts (case-insensitive substring on the URL):
+        # smugmug, shutterfly, photos.app.goo.gl, photos.google.com/share,
+        # sharefile, flickr/photos, share.icloud, photos.icloud,
+        # dropbox/sh, drive.google.com/folders.
+        _ALBUM_PATTERNS = (
+            'smugmug.com',
+            'shutterfly.com',
+            'photos.app.goo.gl',
+            'photos.google.com/share',
+            'sharefile.com',
+            'flickr.com/photos',
+            'share.icloud.com',
+            'photos.icloud.com',
+            'dropbox.com/sh',
+            'drive.google.com/folders',
+            'drive.google.com/drive/folders',
+        )
+        for ml in all_results['media_links']:
+            url_lower = (ml.get('url') or '').lower()
+            if any(p in url_lower for p in _ALBUM_PATTERNS):
+                ml['kind'] = 'album'
+
         # Notable announcements: dedupe by URL — same calendar/registration
         # link mentioned in two emails this batch is one announcement.
         # Keep the entry with the longer description.

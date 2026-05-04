@@ -3586,6 +3586,30 @@ class DigestSender:
             kid = (ml.get('child') or '').strip() or 'Family'
             ml_by_kid[kid].append(ml)
 
+        # Photo-album callout — render the most recent album (last item
+        # in the media_links list) as a prominent link above the photos
+        # grid. Album URLs are tagged with kind='album' by the parser
+        # post-processor (see claude_parser.py). When multiple albums
+        # are present, the most recent one wins; multiple albums in
+        # one digest is rare and a single callout reads cleaner.
+        album_links = [ml for ml in (media_links or []) if (ml.get('kind') or '').lower() == 'album']
+        album_callout_html = ''
+        if album_links:
+            album = album_links[-1]
+            album_url = (album.get('url') or '').strip()
+            if album_url:
+                album_callout_html = (
+                    f'<div style="margin:0 0 22px 0;padding:14px 18px;background:#FFFFFF;'
+                    f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;border-radius:0 12px 12px 0;">'
+                    f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+                    f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin:0 0 4px 0;">'
+                    f'Photo album</div>'
+                    f'<a href="{album_url}" style="display:inline-block;'
+                    f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
+                    f'color:#4A7AE5;text-decoration:none;letter-spacing:0.3px;">'
+                    f'View the full album &rarr;</a></div>'
+                )
+
         # Magazine headline — brand signature: coral regular + italic blue closer.
         coral_part, closer_part = self._v2_compose_recap_headline(
             class_life, magazine_headline=magazine_headline,
@@ -3668,15 +3692,16 @@ class DigestSender:
             )
 
         kids_html = ''.join(kid_blocks)
-        if not kids_html:
+        if not kids_html and not album_callout_html:
             return ''
 
-        # Eyebrow + headline + per-kid blocks
+        # Eyebrow + headline + album callout (if any) + per-kid blocks
         return (
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
             f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">'
             f'From this week</div>'
             f'{headline_html}'
+            f'{album_callout_html}'
             f'{kids_html}'
         )
 
