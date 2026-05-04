@@ -326,67 +326,83 @@
        _v2_blue_link / _v2_coral_link helpers exactly: Nunito 11px / 700,
        letter-spacing 0.3px, 14px between adjacent affordances. */
     .dash3-ondeck-affordances {
-        margin-top: 6px;
+        margin-top: 8px;
         display: flex;
         flex-wrap: wrap;
-        gap: 14px;
-        align-items: baseline;
+        gap: 12px;
+        align-items: center;
     }
+    /* Two-tier visual hierarchy mirrors the email digest: primary
+       actions are Nest Blue 700 (Add to calendar + assignee chip),
+       secondary are Text Mute 600 in slightly smaller type (Source
+       email + Edit + Dismiss). The 18px tier-gap visually separates
+       the two clusters without an explicit divider. */
     .dash3-ondeck-aff {
         font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-        font-size: 11px;
-        font-weight: 700;
         text-decoration: none;
         letter-spacing: 0.3px;
         white-space: nowrap;
         transition: color 0.15s;
-    }
-    .dash3-ondeck-aff.coral { color: var(--coral, #E8726A); }
-    .dash3-ondeck-aff.coral:hover { color: var(--coral-deep, #D55A53); }
-    .dash3-ondeck-aff.blue { color: var(--blue, #4A7AE5); }
-    .dash3-ondeck-aff.blue:hover { color: var(--coral, #E8726A); }
-    .dash3-ondeck-aff.owner {
-        color: var(--ink, #1a1a1f);
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-    }
-    .dash3-ondeck-aff.owner:hover { color: var(--blue, #4A7AE5); }
-    /* Initial-circle avatar to match digest _v2_avatar(size=14). */
-    .dash3-ondeck-avatar {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 14px;
-        height: 14px;
-        border-radius: 100px;
-        font-family: Nunito, sans-serif;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: -0.3px;
-        vertical-align: middle;
-    }
-    .dash3-ondeck-aff.muted { color: #6e6e78; }
-    .dash3-ondeck-aff.muted:hover { color: var(--blue, #4A7AE5); }
-    .dash3-ondeck-aff.danger {
-        color: var(--coral, #E8726A);
         background: none;
         border: none;
         padding: 0;
         cursor: pointer;
+    }
+    .dash3-ondeck-aff.aff-primary {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--blue, #4A7AE5);
+    }
+    .dash3-ondeck-aff.aff-primary:hover { color: var(--blue-deep, #3565C7); }
+    .dash3-ondeck-aff.aff-secondary {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-mute, #8A8A94);
+    }
+    .dash3-ondeck-aff.aff-secondary:hover { color: var(--blue, #4A7AE5); }
+    .dash3-ondeck-aff-tier-gap {
+        flex-basis: 100%;
+        height: 0;
+    }
+    @media (min-width: 600px) {
+        .dash3-ondeck-aff-tier-gap {
+            flex-basis: 0;
+            width: 18px;
+            height: auto;
+            display: inline-block;
+        }
+    }
+    /* Assignee chip — soft-tint pill, same shape as kid pills.
+       Replaces the prior saturated coral circle + floating name. */
+    .dash3-ondeck-chip {
+        display: inline-block;
         font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
         font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.3px;
+        font-weight: 600;
+        letter-spacing: 0;
+        padding: 3px 11px;
+        border-radius: 100px;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: filter 0.15s;
     }
-    .dash3-ondeck-aff.danger:hover { color: var(--coral-deep, #D55A53); }
+    .dash3-ondeck-chip:hover { filter: brightness(0.96); }
+    .dash3-ondeck-chip.chip-other {
+        background: var(--coral-soft, #FBE6E1);
+        color: var(--coral-deep, #D55A53);
+    }
+    .dash3-ondeck-chip.chip-you {
+        background: var(--blue-soft, #DCE7FB);
+        color: var(--blue-deep, #3565C7);
+    }
 
-    /* Inline edit drawer (mirrors kid timeline pattern — <details>/<summary>) */
+    /* Inline edit drawer (mirrors kid timeline pattern — <details>/<summary>).
+       Styled as a secondary-tier affordance to match the new hierarchy. */
     .dash3-ondeck-edit-summary {
         font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
         font-size: 11px;
-        font-weight: 700;
-        color: #6e6e78;
+        font-weight: 600;
+        color: var(--text-mute, #8A8A94);
         cursor: pointer;
         list-style: none;
         user-select: none;
@@ -726,19 +742,11 @@
 </div>
 {% endif %}
 
-<!-- ===== WHAT WE'RE NOTICING (de-carded) ===== -->
-{% if kid_cards %}
-<div class="dash3-noticing">
-    <div class="dash3-noticing-label">What we're<br>noticing</div>
-    <p class="dash3-noticing-body">
-        {% if stats.events_found == 0 %}
-        Once a few weeks of emails come in, we'll surface highlights and patterns here. The field trips, the friends, the rhythms of your family's year.
-        {% else %}
-        We're still building the weekly highlight feature. For now, drill into a kid above to see their full timeline.
-        {% endif %}
-    </p>
-</div>
-{% endif %}
+{# REMOVED 2026-05-04: "What we're noticing" placeholder block.
+   Advertised the weekly highlight feature that doesn't exist yet —
+   undermines trust to surface an IOU on the dashboard. CSS classes
+   (.dash3-noticing*) remain in the stylesheet for when the feature
+   actually ships. #}
 
 <!-- ===== COMING UP THIS WEEK (every upcoming item, with affordances row) ===== -->
 {% if on_deck_items %}
@@ -757,19 +765,22 @@
                     {{ item.item_text }}
                 </div>
                 <div class="dash3-ondeck-affordances">
+                    {# Primary tier: Add to calendar + assignee chip #}
                     {% if item.cal_url %}
-                    <a href="{{ item.cal_url }}" target="_blank" rel="noopener" class="dash3-ondeck-aff coral">+ Add to calendar</a>
-                    {% endif %}
-                    {% if item.source_url %}
-                    <a href="{{ item.source_url }}" target="_blank" rel="noopener" class="dash3-ondeck-aff blue">Source email</a>
+                    <a href="{{ item.cal_url }}" target="_blank" rel="noopener" class="dash3-ondeck-aff aff-primary">+ Add to calendar</a>
                     {% endif %}
                     {% if item.is_assigned %}
-                    <a href="{{ item.picker_url }}" class="dash3-ondeck-aff owner">
-                        <span class="dash3-ondeck-avatar" style="background:{{ item.avatar_bg }}; color:{{ item.avatar_fg }};">{{ item.avatar_initial }}</span>
-                        <span>{{ item.owner_name }}</span>
-                    </a>
+                    <a href="{{ item.picker_url }}" class="dash3-ondeck-chip {% if item.is_owner_self %}chip-you{% else %}chip-other{% endif %}">{% if item.is_owner_self %}You{% else %}{{ item.owner_name }}{% endif %}</a>
                     {% else %}
-                    <a href="{{ item.picker_url }}" class="dash3-ondeck-aff blue">Who's got it? &rarr;</a>
+                    <a href="{{ item.picker_url }}" class="dash3-ondeck-aff aff-primary">Who's got it? &rarr;</a>
+                    {% endif %}
+                    {# Tier gap — wider visual break before the secondary tier #}
+                    <span class="dash3-ondeck-aff-tier-gap" aria-hidden="true"></span>
+                    {# Secondary tier: Source email, Edit, Dismiss. Source
+                       email opens in the same tab now (target removed) so
+                       the browser back button returns to the dashboard. #}
+                    {% if item.source_url %}
+                    <a href="{{ item.source_url }}" class="dash3-ondeck-aff aff-secondary">Source email</a>
                     {% endif %}
                     <details style="display: inline-block;">
                         <summary class="dash3-ondeck-edit-summary">Edit</summary>
@@ -824,10 +835,12 @@
                             </div>
                         </form>
                     </details>
-                    <form method="POST" action="{{ url_for('coming_up_delete', item_kind=item.item_kind, item_id=item.item_id) }}"
-                          style="display: inline-block; margin: 0;"
-                          onsubmit="return confirm('Remove this item? This can&apos;t be undone.');">
-                        <button type="submit" class="dash3-ondeck-aff danger">Delete</button>
+                    <form method="POST"
+                          action="{{ url_for('coming_up_delete', item_kind=item.item_kind, item_id=item.item_id) }}"
+                          class="dn-dismiss-form"
+                          data-item-text="{{ item.item_text|e }}"
+                          style="display: inline-block; margin: 0;">
+                        <button type="submit" class="dash3-ondeck-aff aff-secondary">Dismiss</button>
                     </form>
                 </div>
             </div>
@@ -887,5 +900,83 @@
     {% endif %}
     <a href="{{ url_for('settings_senders') }}">Manage senders</a>
 </div>
+
+{# ===== Dismiss confirmation modal + toast =====
+   Vanilla JS, no external deps. Intercepts every `.dn-dismiss-form`
+   submit, shows a brand-styled modal with Cancel + Dismiss buttons.
+   On confirm, submits the original form (which dismisses server-side)
+   and sets a sessionStorage flag so the toast renders on the redirect.
+#}
+<div id="dn-dismiss-modal" style="display:none;position:fixed;inset:0;background:rgba(26,26,31,0.45);z-index:1000;align-items:center;justify-content:center;padding:24px;">
+    <div role="dialog" aria-labelledby="dn-modal-title" style="background:#FFFFFF;max-width:420px;width:100%;border:1px solid #E4DCD0;border-radius:14px;padding:24px 26px;box-shadow:0 18px 60px rgba(0,0,0,0.18);">
+        <h3 id="dn-modal-title" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:22px;color:#1A1A1F;margin:0 0 10px 0;letter-spacing:-0.3px;">
+            Dismiss this event?
+        </h3>
+        <p style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.55;color:#2A2A33;margin:0 0 4px 0;">
+            You can restore it from your dismissed items in settings.
+        </p>
+        <p id="dn-modal-itemtext" style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:13px;color:#8A8A94;margin:6px 0 18px 0;line-height:1.5;"></p>
+        <div style="display:flex;gap:14px;align-items:center;justify-content:flex-end;">
+            <button type="button" id="dn-modal-cancel" style="background:none;border:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#8A8A94;cursor:pointer;padding:8px 4px;letter-spacing:0.3px;">Cancel</button>
+            <button type="button" id="dn-modal-confirm" style="background:#4A7AE5;color:#FFFFFF;border:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:10px 22px;border-radius:100px;cursor:pointer;letter-spacing:0.3px;">Dismiss</button>
+        </div>
+    </div>
+</div>
+
+<div id="dn-toast" role="status" aria-live="polite" style="display:none;position:fixed;bottom:32px;left:50%;transform:translateX(-50%);background:#1A1A1F;color:#FFFFFF;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;letter-spacing:0.3px;padding:12px 22px;border-radius:100px;box-shadow:0 8px 24px rgba(0,0,0,0.18);z-index:1001;">
+    Dismissed.
+</div>
+
+<script>
+(function () {
+    var modal   = document.getElementById('dn-dismiss-modal');
+    var cancel  = document.getElementById('dn-modal-cancel');
+    var confirm = document.getElementById('dn-modal-confirm');
+    var itemTxt = document.getElementById('dn-modal-itemtext');
+    var toast   = document.getElementById('dn-toast');
+    var pendingForm = null;
+
+    function showModal(form) {
+        pendingForm = form;
+        var label = form.getAttribute('data-item-text') || '';
+        itemTxt.textContent = label ? '"' + label + '"' : '';
+        modal.style.display = 'flex';
+    }
+    function hideModal() {
+        modal.style.display = 'none';
+        pendingForm = null;
+    }
+
+    document.addEventListener('submit', function (ev) {
+        var form = ev.target;
+        if (form && form.classList && form.classList.contains('dn-dismiss-form')) {
+            ev.preventDefault();
+            showModal(form);
+        }
+    }, true);
+
+    cancel.addEventListener('click', hideModal);
+    modal.addEventListener('click', function (ev) {
+        if (ev.target === modal) hideModal();  // backdrop click
+    });
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && modal.style.display === 'flex') hideModal();
+    });
+    confirm.addEventListener('click', function () {
+        if (!pendingForm) { hideModal(); return; }
+        try { sessionStorage.setItem('dn_dismiss_toast', '1'); } catch (e) {}
+        pendingForm.submit();
+    });
+
+    // Render toast on page load if the prior action set the flag.
+    try {
+        if (sessionStorage.getItem('dn_dismiss_toast') === '1') {
+            sessionStorage.removeItem('dn_dismiss_toast');
+            toast.style.display = 'block';
+            setTimeout(function () { toast.style.display = 'none'; }, 2400);
+        }
+    } catch (e) {}
+})();
+</script>
 
 {% endblock %}

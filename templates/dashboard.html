@@ -713,19 +713,11 @@
 </div>
 {% endif %}
 
-<!-- ===== WHAT WE'RE NOTICING (placeholder for Phase 3 weekly highlight) ===== -->
-{% if kid_cards %}
-<div class="noticing-card">
-    <div class="noticing-eyebrow">What we're noticing</div>
-    <p class="noticing-body">
-        {% if stats.events_found == 0 %}
-        Once a few weeks of emails come in, we'll surface highlights and patterns here — the field trips, the friends, the rhythms of your family's year.
-        {% else %}
-        We're still building the weekly highlight feature. For now, drill into a kid above to see their full timeline.
-        {% endif %}
-    </p>
-</div>
-{% endif %}
+{# REMOVED 2026-05-04: "What we're noticing" placeholder card.
+   Advertised a feature that doesn't exist (weekly highlight) — undermines
+   trust on the dashboard. Will be re-added when the highlight feature
+   actually ships. CSS classes (.noticing-card / .noticing-eyebrow /
+   .noticing-body) remain in the stylesheet for that future use. #}
 
 <!-- ===== WHAT WE'RE REMEMBERING (rebranded stats grid) ===== -->
 {# Removed 2026-05-03: aggregate stats strip ("Moments captured" /

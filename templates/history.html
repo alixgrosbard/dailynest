@@ -261,28 +261,45 @@
     }
 
     function formatDate(dateStr) {
+        // Defensive: empty / falsy / non-string-y inputs return empty
+        // string so the render layer can hide the date eyebrow entirely
+        // (no "Invalid Date" leak). Same for inputs that don't cleanly
+        // parse to a real Date (parser sometimes returns strings that
+        // aren't dates — those should fail closed, not show "Invalid Date").
         if (!dateStr) return '';
         try {
-            // Handle YYYY-MM-DD format
-            var parts = dateStr.split('-');
-            if (parts.length === 3) {
-                var d = new Date(parts[0], parts[1] - 1, parts[2]);
-                return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            var parts = String(dateStr).split('-');
+            if (parts.length >= 3) {
+                // Trim any trailing time-of-day from the day component
+                var year = parseInt(parts[0], 10);
+                var month = parseInt(parts[1], 10);
+                var dayPart = String(parts[2]).split(/[ T]/)[0];
+                var day = parseInt(dayPart, 10);
+                if (!isNaN(year) && !isNaN(month) && !isNaN(day)) {
+                    var d = new Date(year, month - 1, day);
+                    if (!isNaN(d.getTime())) {
+                        var formatted = d.toLocaleDateString('en-US', {
+                            month: 'short', day: 'numeric', year: 'numeric',
+                        });
+                        if (formatted && formatted !== 'Invalid Date') return formatted;
+                    }
+                }
             }
-            return dateStr;
+            return '';
         } catch(e) {
-            return dateStr;
+            return '';
         }
     }
 
     function renderItem(item) {
-        var emoji = TYPE_EMOJI[item.item_type] || '\uD83D\uDCCB';
+        // Calendar/alarm emoji icons dropped — visual noise without
+        // information value. Kid badge + type badge below carry the
+        // category context.
         var typeLabel = TYPE_LABEL[item.item_type] || item.item_type || '';
         var dateStr = formatDate(item.item_date);
         var detail = item.detail ? '<div class="history-detail">' + escapeHtml(item.detail) + '</div>' : '';
 
         return '<div class="history-item">' +
-            '<div class="history-emoji">' + emoji + '</div>' +
             '<div class="history-content">' +
                 '<div class="history-title">' + escapeHtml(item.title) + '</div>' +
                 detail +

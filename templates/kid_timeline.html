@@ -333,19 +333,10 @@
 <!-- Two-column: timeline + entity sidebar -->
 <div class="kt-grid">
     <div>
-        <!-- "What we noticed this week" placeholder. Phase 3 generates the
-             real content; for now we leave the slot reserved with a soft
-             coming-soon note. -->
-        <div class="kt-noticed">
-            <div class="kt-noticed-eyebrow">What we're noticing</div>
-            <p class="kt-noticed-body">
-                {% if stats.total == 0 %}
-                Once a few weeks of emails come in, we'll surface highlights and patterns here — the field trips, the friends, the rhythms of {{ kid.name.split()[0] }}'s year.
-                {% else %}
-                We're still building the weekly highlight feature. For now, the timeline below shows everything {{ kid.name.split()[0] }}'s emails have surfaced.
-                {% endif %}
-            </p>
-        </div>
+        {# REMOVED 2026-05-04: "What we're noticing" placeholder block.
+           Advertised the weekly highlight feature that doesn't exist yet.
+           CSS classes (.kt-noticed*) stay in the stylesheet for when the
+           feature actually ships. #}
 
         <!-- Timeline -->
         <div class="kt-timeline-section">
