@@ -4166,63 +4166,19 @@ class DigestSender:
         return rendered['html_body'], rendered['text_body'], rendered['subject']
 
     def _v2_is_saturday_recap(self, parsed_data: Dict) -> bool:
-        """True when this digest should render as the Saturday recap.
-        Conditions:
-          1. Today is Saturday in the user's local timezone.
-          2. The user has not opted out (saturday_recap_enabled=1).
-          3. There's class_life material — either in this run or in
-             the 7-day lookback window from class_life_history.
+        """LEGACY — Saturday-only recap was retired May 2026. Magazine
+        recap is now content-triggered (any day with class_life material)
+        rather than gated on weekday. Returns False unconditionally so
+        the legacy strip-and-replace branch in _generate_html_v2 stays
+        dormant. Callers reading self._v2_is_sat_recap will see False
+        and fall through to the normal operational-sections render.
 
-        When True, _generate_html_v2 takes the magazine-only path
-        (skips operational sections, adds closing paragraph + banner)
-        and the subject ladder switches to the kid-name version.
-
-        Override hook: when self._v2_force_saturday is True (set by the
-        admin preview endpoint) we skip the weekday check but still
-        require opt-in + class_life material. Lets the admin preview
-        what a user's Saturday email would actually look like on any
-        day of the week without lying about the data.
-
-        Rollout history: the May 2026 allowlist (Alix + Becky) was
-        removed 2026-05-02 after two clean Saturdays. Recap now fires
-        for any user with class_life material who hasn't opted out.
+        The actual content-trigger lives at the recap_html composition
+        site in _generate_html_v2 — class_life from this batch OR a
+        3-day class_life_history lookback drives whether the magazine
+        renders alongside Today / Coming up / Looking ahead.
         """
-        if not self.user_id or not self.db:
-            return False
-        try:
-            user = self.db.get_user(self.user_id)
-            if not user:
-                return False
-            # Opt-out check. Default is ON (column default = 1) so a
-            # missing column or NULL value still triggers the recap.
-            if user.get('saturday_recap_enabled') == 0:
-                return False
-            force = bool(getattr(self, '_v2_force_saturday', False))
-            if not force:
-                tz_name = user.get('timezone') or 'America/New_York'
-                try:
-                    import pytz
-                    tz = pytz.timezone(tz_name)
-                except Exception:
-                    import pytz
-                    tz = pytz.timezone('America/New_York')
-                now_local = datetime.now(tz)
-                if now_local.weekday() != 5:  # 5 = Saturday
-                    return False
-            # Need narratives — either fresh from this run OR persisted
-            # from earlier in the week. The Saturday recap reads back
-            # 7 days so a Monday newsletter still shows up Saturday.
-            class_life_now = parsed_data.get('class_life') or []
-            if class_life_now:
-                return True
-            try:
-                hist = self.db.get_class_life_for_week(self.user_id, days=7)
-                return bool(hist)
-            except Exception:
-                return False
-        except Exception as e:
-            print(f"[saturday recap] is_saturday_recap check failed: {e}")
-            return False
+        return False
 
     def _v2_hydrate_saturday_class_life(self, parsed_data: Dict) -> list:
         """Merge this run's class_life with the 7-day lookback from
@@ -4677,14 +4633,27 @@ class DigestSender:
         # "From this week" recap block — magazine-style hero. When a school
         # weekly/biweekly/monthly newsletter is in this batch, the recap
         # REPLACES the greeting + narrative paragraph (the recap is the
-        # warmth, in the teacher's voice). When no recap is present (e.g.
-        # a regular weekday digest), fall back to greeting + narrative.
-        # On Saturday recap mode, we hydrate from a 7-day lookback so a
-        # newsletter that arrived Monday still shows up in the magazine.
-        if is_sat_recap:
-            class_life = self._v2_sat_class_life or []
-        else:
-            class_life = parsed_data.get('class_life') or []
+        # warmth, in the teacher's voice). When no recap is present, fall
+        # back to greeting + narrative.
+        #
+        # Content-trigger (May 2026): the magazine fires whenever class_life
+        # material exists — fresh in this batch OR persisted from earlier
+        # in the week (3-day lookback). Day-of-week no longer matters; if
+        # a Monday newsletter arrived, the parent sees the magazine in
+        # whatever digest follows. Operational sections (Today / Coming up /
+        # Looking ahead) ALWAYS render below the magazine — the recap and
+        # the calendar are complementary surfaces, not competing ones.
+        class_life = parsed_data.get('class_life') or []
+        if not class_life:
+            try:
+                # Short lookback so a Mon-newsletter recap can surface in
+                # Tue or Wed's digest, but goes stale by Thu so the same
+                # material doesn't keep re-running all week.
+                hist = self.db.get_class_life_for_week(self.user_id, days=3)
+                class_life = hist or []
+            except Exception as e:
+                print(f"[recap] class_life history hydration failed: {e}")
+                class_life = []
         media_links = parsed_data.get('media_links') or []
         magazine_headline = parsed_data.get('recap_magazine_headline') or ''
         recap_html = self._v2_render_recap_block(
@@ -4797,23 +4766,15 @@ class DigestSender:
         # Memory hook footer (per-kid timeline links)
         memory_hook_html = self._v2_render_memory_hook_footer(this_week, coming_up)
 
-        # Saturday recap branch: replace operational sections with the
-        # editorial closing paragraph + first-recap banner. Memory-hook
-        # footer is also suppressed — the magazine IS the memory artifact
-        # on Saturdays. Schedule changes, new_names, notable_announcements
-        # all get the same treatment so the email is purely a recap.
-        if is_sat_recap:
-            sat_first_banner_html = self._v2_render_first_recap_banner()
-            sat_closing_paragraph = self._v2_compose_saturday_closing(class_life)
-            sat_closing_html = self._v2_render_saturday_closing_html(sat_closing_paragraph)
-            sections_html = ''  # strip Today / Coming up / Looking ahead
-            new_names_html = ''
-            notable_announcements_html = ''
-            schedule_changes_html = ''
-            memory_hook_html = ''
-        else:
-            sat_first_banner_html = ''
-            sat_closing_html = ''
+        # The magazine recap (when present) renders inline above the
+        # operational sections, not in place of them. Saturday-only
+        # extras (first-recap banner, closing paragraph, kid-name
+        # subject ladder) were retired with the day-of-week gate —
+        # the magazine is now a content-triggered block, not its own
+        # email mode. Variables kept as empty strings so downstream
+        # template f-strings still resolve cleanly.
+        sat_first_banner_html = ''
+        sat_closing_html = ''
 
         # Preheader: prefer the schedule change or first today-action;
         # fall back to the narrative summary. Saturday recap uses the
