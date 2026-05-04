@@ -2853,6 +2853,31 @@ class DigestSender:
                     it['child'] = chosen
         return items
 
+    @staticmethod
+    def _v2_compute_week_boundary(today, is_sunday_week_ahead):
+        """Return (start_of_week, end_of_week) for the section split.
+
+        Calendar-week framing — matches how parents talk about "this week."
+
+        Mon-Sat digests:
+          "Coming up this week" = today through upcoming Sunday inclusive.
+          "Looking ahead"       = next Monday onward.
+
+        Sunday "Week ahead" digests:
+          The digest is forecasting the upcoming week, but a same-day
+          (Sunday) event still needs to surface for the user reading at
+          8 AM with a 5 PM recital. So today through following Sunday
+          inclusive (today + 7 days). The "Mon-Sun" framing in the hero
+          copy is the section label, not the date filter.
+          "Looking ahead" = the Monday after that onward.
+
+        weekday(): Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6.
+        """
+        if is_sunday_week_ahead:
+            return today, today + timedelta(days=7)
+        days_until_sunday = (6 - today.weekday()) % 7
+        return today, today + timedelta(days=days_until_sunday)
+
     def _v2_bucket_items(self, parsed_data: Dict):
         """Bucket parsed_data into four lists for the combined format:
           schedule_changes — today + future, rendered as a red-flag block
@@ -2870,12 +2895,13 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
-        # "Coming up this week" = within 7 days inclusive of today.
-        # "Looking ahead" = day 8 onward. Previously end_of_week was
-        # "the upcoming Sunday this calendar week," which collapsed to
-        # only today on Sundays and pushed events 5+ days out into
-        # Looking ahead instead of This week.
-        end_of_week = (today + timedelta(days=7)).strftime('%Y-%m-%d')
+        # Calendar-week framing for the section split. Boundary depends
+        # on whether this is the Sunday "Week ahead" digest or a normal
+        # Mon-Sat daily digest. See _v2_compute_week_boundary for the
+        # full rule + reasoning.
+        is_sunday_week_ahead = bool(getattr(self, '_is_sunday_send', False))
+        _, end_of_week_dt = self._v2_compute_week_boundary(today, is_sunday_week_ahead)
+        end_of_week = end_of_week_dt.strftime('%Y-%m-%d')
 
         actions = []
         for a in parsed_data.get('action_items', []) or []:
