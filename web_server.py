@@ -8850,8 +8850,8 @@ def admin_discovered_kids_cleanup():
         return ({'error': msg, **extra}, http_status)
 
     # Validate inputs
-    if action not in ('preview', 'delete'):
-        return _bail(400, "action must be 'preview' or 'delete'")
+    if action not in ('preview', 'delete', 'dismiss'):
+        return _bail(400, "action must be 'preview', 'delete', or 'dismiss'")
     if not email or not name:
         return _bail(400, "missing required params: email, name")
     if status not in ('pending', 'added', 'dismissed'):
@@ -8902,63 +8902,80 @@ def admin_discovered_kids_cleanup():
             'row_count': len(rows),
             'confirm_token': token,
             'next_step': (
-                f"To delete these rows, re-call with "
+                f"To dismiss (preferred — preserves user's 'no' signal "
+                f"so future re-discoveries skip): "
+                f"&action=dismiss&confirm={token}\n"
+                f"To hard-delete (loses the dismiss signal): "
                 f"&action=delete&confirm={token}"
             ),
         }
 
-    # action == 'delete' below
+    # action in ('delete', 'dismiss') below — both require token
     expected_token = _admin_cleanup_token(user_id, name, status)
     if not confirm:
-        return _bail(400, "delete requires &confirm=<token from preview>")
+        return _bail(400, f"{action} requires &confirm=<token from preview>")
     import hmac as _hmac
     if not _hmac.compare_digest(expected_token, confirm):
         return _bail(403, "invalid or expired confirm token (re-run preview to get a fresh one)")
 
+    audit_action_type = f'discovered_kids_{action}'
+
     if not rows:
         db.log_admin_action(
-            action_type='discovered_kids_delete',
+            action_type=audit_action_type,
             target_user_id=user_id,
             target_user_email=email,
             parameters={'name': name, 'status': status},
-            result_summary='no rows to delete',
+            result_summary=f'no rows to {action}',
             rows_affected=0,
             ip_address=ip,
             actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
         )
         return {
-            'mode': 'delete',
+            'mode': action,
             'target_user_email': email,
             'name': name,
             'status': status,
-            'rows_deleted': 0,
-            'note': 'no matching rows found at delete time',
+            f'rows_{action}d': 0,
+            'note': f'no matching rows found at {action} time',
         }
 
-    deleted = 0
+    affected = 0
     with db._connection() as conn:
         cur = conn.cursor()
-        cur.execute(
-            """DELETE FROM discovered_kids
-               WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
-            (user_id, name, status),
-        )
-        deleted = cur.rowcount
+        if action == 'delete':
+            cur.execute(
+                """DELETE FROM discovered_kids
+                   WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
+                (user_id, name, status),
+            )
+        else:  # dismiss — preserves the row + the user's "no" signal so
+               # upsert_discovered_kid will early-return on future
+               # re-discoveries (see database.py:1385).
+            cur.execute(
+                """UPDATE discovered_kids
+                   SET status = 'dismissed'
+                   WHERE user_id = ? AND LOWER(name) = LOWER(?) AND status = ?""",
+                (user_id, name, status),
+            )
+        affected = cur.rowcount
         conn.commit()
 
     db.log_admin_action(
-        action_type='discovered_kids_delete',
+        action_type=audit_action_type,
         target_user_id=user_id,
         target_user_email=email,
         parameters={'name': name, 'status': status,
                     'matched_at_preview_time': len(rows)},
-        result_summary=f'deleted {deleted} row(s)',
-        rows_affected=deleted,
+        result_summary=f'{action}d {affected} row(s)',
+        rows_affected=affected,
         ip_address=ip,
         actor_note='admin_endpoint:/admin/discovered-kids/cleanup',
     )
 
-    # Re-SELECT to confirm zero remaining
+    # Re-SELECT against the original status to confirm zero remaining.
+    # For dismiss this verifies the rows moved out of pending; for
+    # delete this verifies they're gone entirely.
     with db._connection() as conn:
         import sqlite3 as _sql
         conn.row_factory = _sql.Row
@@ -8971,13 +8988,13 @@ def admin_discovered_kids_cleanup():
         remaining = cur.fetchone()['remaining']
 
     return {
-        'mode': 'delete',
+        'mode': action,
         'target_user_email': email,
         'target_user_id': user_id,
         'name': name,
         'status': status,
-        'rows_deleted': deleted,
-        'remaining_after_delete': remaining,
+        f'rows_{action}d': affected,
+        f'remaining_after_{action}': remaining,
         'verified_clean': remaining == 0,
     }
 
