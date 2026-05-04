@@ -2045,7 +2045,7 @@ class DigestSender:
         if not self.user_id or not self.db:
             return False
         try:
-            user = self.db.get_user_by_id(self.user_id)
+            user = self.db.get_user(self.user_id)
             email = (user or {}).get('email', '').lower().strip()
             return email in self.SMART_DISMISS_ALLOWLIST
         except Exception as e:
