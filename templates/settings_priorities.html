@@ -85,7 +85,7 @@
     {% if is_onboarding %}
     <div class="step-indicator">Optional &middot; 2 of 4</div>
     <h1>What should we watch for?</h1>
-    <p style="color: var(--text-secondary); font-size: 15px;">Tap any chip below — or skip and add later from Settings. Your digest works either way.</p>
+    <p style="color: var(--text-secondary); font-size: 15px;">Tap any chip below, or skip and add later from Settings. Your digest works either way.</p>
     {% else %}
     <h1>Your priorities</h1>
     <p style="color: var(--text-secondary); font-size: 15px;">Tell DailyNest what to flag, always include, or skip. Updated every digest.</p>
@@ -117,7 +117,7 @@
 
         <div class="pref-field">
             <label for="watch_keywords">Always include emails mentioning…</label>
-            <p class="pref-hint">Specific names, topics, or keywords we should never miss — even if they'd normally get filtered out.</p>
+            <p class="pref-hint">Specific names, topics, or keywords we should never miss, even if they'd normally get filtered out.</p>
             <textarea id="watch_keywords" name="watch_keywords" placeholder="e.g., Coach Miller, EpiPen, speech therapy, science fair">{{ watch_keywords | join(', ') }}</textarea>
         </div>
 
@@ -128,10 +128,10 @@
         </div>
     </div>
 
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 12px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 12px; flex-wrap: wrap;">
         {% if is_onboarding %}
         <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
-        <div style="display: flex; gap: 10px; align-items: center;">
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
             <a href="{{ url_for('onboard_recipients') }}" class="btn btn-secondary">Skip for now</a>
             <button type="submit" class="btn btn-primary">Save & Continue &rarr;</button>
         </div>
