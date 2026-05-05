@@ -38,6 +38,22 @@
         margin-bottom: 12px;
         margin-top: 8px;
     }
+    /* Recipient pills — match the dashboard assignee chip pattern shipped
+       in dd9f18b (item 3 of the May 4 polish push). Soft contained pills,
+       no avatar circle, two color variants. */
+    .recipient-pill {
+        display: inline-block;
+        padding: 3px 11px;
+        border-radius: 100px;
+        font-family: 'Nunito', sans-serif;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+        margin-left: 8px;
+        vertical-align: middle;
+    }
+    .recipient-pill.you     { background: #DCE7FB; color: #3565C7; }  /* Blue Soft / Blue Deep */
+    .recipient-pill.other   { background: #FBE6E1; color: #D55A53; }  /* Coral Soft / Coral Deep */
 </style>
 
 <a href="{{ url_for('settings') }}" class="back-link">&larr; Back to Settings</a>
@@ -85,7 +101,7 @@
     <div class="recipient-item">
         <div>
             <strong>{{ session.email }}</strong>
-            <span class="badge badge-teal">You</span>
+            <span class="recipient-pill you">You</span>
         </div>
     </div>
     {% if recipients %}
@@ -97,7 +113,7 @@
                     <span class="text-muted"> ({{ recipient.name }})</span>
                 {% endif %}
                 {% if recipient.relationship %}
-                    <span class="badge badge-teal">{{ recipient.relationship }}</span>
+                    <span class="recipient-pill other">{{ recipient.relationship }}</span>
                 {% endif %}
             </div>
             <form action="{{ url_for('delete_recipient', recipient_id=recipient.id) }}" method="POST" style="display: inline;">
