@@ -71,6 +71,24 @@
         letter-spacing: 2.4px; text-transform: uppercase;
         padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
     }
+    .lp-hero-plan-toggle {
+        display: inline-flex; background: var(--cream-deep); border: 1px solid var(--line);
+        border-radius: 100px; padding: 4px; margin: 0 0 16px 0;
+    }
+    .lp-hero-plan-toggle button {
+        background: transparent; border: none; border-radius: 100px;
+        padding: 8px 18px; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+        color: var(--text-mute); cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+    }
+    .lp-hero-plan-toggle button.active {
+        background: var(--paper); color: var(--ink);
+        box-shadow: 0 1px 3px rgba(26,26,31,0.08);
+    }
+    .lp-hero-plan-toggle button .save {
+        font-size: 11px; color: var(--coral-deep); font-weight: 800;
+        margin-left: 4px; letter-spacing: 0.2px;
+    }
     .lp-trust {
         margin-top: 18px; font-size: 13px; color: var(--text-mute);
         display: flex; gap: 6px; align-items: center; max-width: 460px;
@@ -397,6 +415,10 @@
         <div class="lp-mothers-day-eyebrow">MOTHER'S DAY GIFT &middot; 30 DAYS FREE</div>
         <h1>Never forget <em>picture day</em> again.</h1>
         <p class="lede"><strong style="color: var(--blue); font-weight: 700;">Free for 30 days for Mother's Day.</strong> DailyNest reads every school, camp, and activity email and sends her one daily summary. Card on file, $0 charged through June 9.</p>
+        <div class="lp-hero-plan-toggle" role="tablist" aria-label="Pick your plan">
+            <button type="button" id="lp-hero-toggle-annual" class="active" role="tab" aria-selected="true">Annual <span class="save">SAVE $48</span></button>
+            <button type="button" id="lp-hero-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
+        </div>
         {% elif hero_variant == 'picture-day' %}
         <h1>Never forget <em>picture day</em> again.</h1>
         <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.</p>
@@ -805,6 +827,26 @@
     if (btnA && btnM) {
         btnA.addEventListener('click', setAnnual);
         btnM.addEventListener('click', setMonthly);
+    }
+
+    // Hero plan toggle (mothers-day variant only)
+    var heroBtnA = document.getElementById('lp-hero-toggle-annual');
+    var heroBtnM = document.getElementById('lp-hero-toggle-monthly');
+    var heroCta  = document.querySelector('.lp-hero .lp-cta-btn');
+    if (heroBtnA && heroBtnM && heroCta) {
+        var heroCtaBase = heroCta.getAttribute('href').split('?')[0];
+        function setHeroAnnual() {
+            heroBtnA.classList.add('active'); heroBtnA.setAttribute('aria-selected', 'true');
+            heroBtnM.classList.remove('active'); heroBtnM.setAttribute('aria-selected', 'false');
+            heroCta.setAttribute('href', heroCtaBase + '?cohort=mothersday');
+        }
+        function setHeroMonthly() {
+            heroBtnM.classList.add('active'); heroBtnM.setAttribute('aria-selected', 'true');
+            heroBtnA.classList.remove('active'); heroBtnA.setAttribute('aria-selected', 'false');
+            heroCta.setAttribute('href', heroCtaBase + '?cohort=mothersday&plan=monthly');
+        }
+        heroBtnA.addEventListener('click', setHeroAnnual);
+        heroBtnM.addEventListener('click', setHeroMonthly);
     }
 })();
 </script>
