@@ -388,3 +388,154 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
         }
     )
     print(f"[IncompleteOnboarding] Reminder sent to {to_email}")
+
+
+# ===========================================================================
+# Mother's Day referral email (May 2026 campaign)
+# ===========================================================================
+
+def _build_mothers_day_referral_v2_html(first_name: str, referral_url: str) -> str:
+    """V2 brand-styled Mother's Day referral email. Sent to existing customers
+    so they can share a unique link with friends. Recipient who clicks the link
+    lands on /mothers-day with cohort=mothersday_2026 (30-day trial) and
+    ?ref=<sender_user_id> for attribution.
+    """
+    base_url = 'https://dailynest.io'
+    safe_first = first_name or 'there'
+
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          Mother's Day gift
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          A referral link, <em style="font-style:italic;font-weight:400;color:#4A7AE5;">not flowers.</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Hi {safe_first},
+        </p>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Mother's Day gift ideas that don't work: another candle, brunch with a 90-minute wait, a gift card she'll forget to use.
+        </p>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Mother's Day gifts that <em style="font-style:italic;color:#4A7AE5;">do</em> work: not having to read every email from the school.
+        </p>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
+          You probably know the mom who texted you last week asking when the spring concert is because she missed the email. Send her this:
+        </p>
+
+        <div style="margin:8px 0 18px 0;">
+          <a href="{referral_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            See what she'll get &rarr;
+          </a>
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.5;color:#8a8a94;margin:0 0 8px 0;font-weight:400;">
+          Or copy your link directly:
+        </p>
+        <div style="background:white;border:1px solid #E4DCD0;border-radius:10px;padding:14px 18px;margin:0 0 26px 0;">
+          <a href="{referral_url}" style="font-family:Nunito,'SF Mono',Menlo,Consolas,monospace;font-size:13px;color:#4A7AE5;text-decoration:none;word-break:break-all;line-height:1.5;">
+            {referral_url}
+          </a>
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Thirty days of DailyNest, free, for any parent you send this to. No card charged today. Cancel in two clicks from the dashboard.
+        </p>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;">
+          Send it to one person. Send it to your group chat. Send it to her.
+        </p>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.5;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
+          &mdash; DailyNest
+        </p>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+
+def _build_mothers_day_referral_v2_text(first_name: str, referral_url: str) -> str:
+    """Plain-text fallback for clients that don't render HTML."""
+    safe_first = first_name or 'there'
+    return (
+        f"Hi {safe_first},\n\n"
+        "Mother's Day gift ideas that don't work: another candle, brunch with "
+        "a 90-minute wait, a gift card she'll forget to use.\n\n"
+        "Mother's Day gifts that do work: not having to read every email from "
+        "the school.\n\n"
+        "You probably know the mom who texted you last week asking when the "
+        "spring concert is because she missed the email. Send her this:\n\n"
+        f"{referral_url}\n\n"
+        "Thirty days of DailyNest, free, for any parent you send this to. No "
+        "card charged today. Cancel in two clicks from the dashboard.\n\n"
+        "Send it to one person. Send it to your group chat. Send it to her.\n\n"
+        "-- DailyNest\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+
+def send_mothers_day_referral_email(to_email: str, user_name: str, referral_url: str):
+    """Send the Mother's Day referral email to one customer. The referral_url
+    should be that customer's unique referral link (i.e., dailynest.io/mothers-day?ref=<their_user_id>),
+    which they then share with friends. Friends who sign up via that link get
+    the 30-day cohort trial AND the customer gets credit via referrer_id."""
+    first_name = (user_name or '').split()[0] if user_name else ''
+    subject = "mother's day gift idea that doesn't involve brunch"
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=_build_mothers_day_referral_v2_html(first_name, referral_url),
+        text_body=_build_mothers_day_referral_v2_text(first_name, referral_url),
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[MothersDayReferral] Sent to {to_email} with link {referral_url}")

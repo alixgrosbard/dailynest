@@ -4772,6 +4772,58 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/send-mothers-day-referral')
+def admin_send_mothers_day_referral():
+    """Send the Mother's Day referral email to one address.
+
+    Builds a referral URL pointing to /mothers-day?ref=<recipient's_user_id>
+    so the recipient can share it. When a friend clicks the shared link,
+    they land on the Mother's Day landing page (30-day cohort trial) AND
+    the original recipient gets attribution via referrer_id.
+
+    Usage:
+        /admin/send-mothers-day-referral?key=$ADMIN_KEY&email=alixgrosbard@gmail.com
+
+    For test sends, the recipient's own user_id is used. For a campaign-wide
+    blast, call once per customer with their email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    if not user:
+        return {'error': f'no user found for {email_target}'}, 404
+
+    referral_url = f"https://dailynest.io/mothers-day?ref={user['id']}"
+    user_name = user.get('display_name') or ''
+
+    try:
+        from email_service import send_mothers_day_referral_email
+        send_mothers_day_referral_email(
+            to_email=email_target,
+            user_name=user_name,
+            referral_url=referral_url,
+        )
+        return {
+            'status': 'sent',
+            'to': email_target,
+            'name': user_name,
+            'referral_url': referral_url,
+        }
+    except Exception as e:
+        import traceback
+        print(f"[MothersDayReferral] Send failed: {e}")
+        traceback.print_exc()
+        return {'status': 'error', 'error': str(e)}, 500
+
+
 EMAIL_PREVIEW_TEMPLATES = [
     ('drip-1',  'Drip 1 (day 0)', 'After-first-digest welcome'),
     ('drip-8',  'Drip 8 (day 2)', 'Quick tour: digest time, recipients, kids, dashboard, PDF'),
