@@ -4,9 +4,9 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Step 3 of 4</div>
+    <div class="step-indicator">Optional &middot; 3 of 4</div>
     <h1>Who else should be in the loop?</h1>
-    <p>Add anyone who helps run your week — a co-parent, your nanny, a grandparent, a sitter. They'll get the same morning briefing you do, in their own inbox. No account or app needed on their end. Just an email address.</p>
+    <p>Add a co-parent, nanny, or grandparent and they'll get the same digest you do — no account needed. Or skip this and add later from Settings.</p>
 </div>
 
 <div class="card">
@@ -61,8 +61,14 @@
     </form>
 </div>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px; flex-wrap: wrap;">
     <a href="{{ url_for('onboard_priorities') }}" class="btn btn-secondary">Back</a>
-    <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue</a>
+    <div style="display: flex; gap: 10px; align-items: center;">
+        {% if recipients %}
+        <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue &rarr;</a>
+        {% else %}
+        <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Skip for now &rarr;</a>
+        {% endif %}
+    </div>
 </div>
 {% endblock %}

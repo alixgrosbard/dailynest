@@ -83,9 +83,9 @@
 
 <div class="page-header">
     {% if is_onboarding %}
-    <div class="step-indicator">Step 2 of 4</div>
+    <div class="step-indicator">Optional &middot; 2 of 4</div>
     <h1>What should we watch for?</h1>
-    <p style="color: var(--text-secondary); font-size: 15px;">Tell DailyNest what matters most — we'll highlight anything matching in every digest.</p>
+    <p style="color: var(--text-secondary); font-size: 15px;">Tap any chip below — or skip and add later from Settings. Your digest works either way.</p>
     {% else %}
     <h1>Your priorities</h1>
     <p style="color: var(--text-secondary); font-size: 15px;">Tell DailyNest what to flag, always include, or skip. Updated every digest.</p>
@@ -132,8 +132,8 @@
         {% if is_onboarding %}
         <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
         <div style="display: flex; gap: 10px; align-items: center;">
-            <a href="{{ url_for('onboard_recipients') }}" style="color: var(--text-secondary); font-size: 14px; text-decoration: underline;">Skip for now</a>
-            <button type="submit" class="btn btn-primary">Save & Continue</button>
+            <a href="{{ url_for('onboard_recipients') }}" class="btn btn-secondary">Skip for now</a>
+            <button type="submit" class="btn btn-primary">Save & Continue &rarr;</button>
         </div>
         {% else %}
         <a href="{{ url_for('settings') }}" class="btn btn-secondary">Cancel</a>

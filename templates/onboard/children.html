@@ -4,18 +4,9 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Step 1 of 4</div>
+    <div class="step-indicator">Optional &middot; 1 of 4</div>
     <h1>Who are we organizing for?</h1>
-    <p>Add your kids' names so we only show you what's theirs. If someone else's kid is mentioned in a class email, we'll skip it.</p>
-</div>
-
-<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF; margin-bottom: 20px;">
-    <div style="display: flex; gap: 12px; align-items: flex-start;">
-        <div style="font-size: 22px; line-height: 1; flex-shrink: 0;">&#x1F4A1;</div>
-        <div style="font-size: 14px; line-height: 1.5; color: #3A3A3C;">
-            <strong>Why this helps:</strong> Your school's class lists and emails often mention other families' kids. Adding your kids' names keeps their events clean — no "Colin's T-Ball game" cluttering up the digest when Colin isn't yours.
-        </div>
-    </div>
+    <p>Just a first name is enough. We'll route emails to the right kid as we learn more — you can always add details later.</p>
 </div>
 
 {% if children %}
@@ -36,44 +27,63 @@
 {% endif %}
 
 <div class="card">
-    <h3>Add a child</h3>
+    <h3 style="margin-bottom: 4px;">Add a child</h3>
+    <p class="text-muted" style="font-size: 13px; margin-bottom: 16px;">Most parents start with just a name. The optional details help us route activity emails more precisely.</p>
     <form action="{{ url_for('onboard_children') }}" method="POST">
         <div class="form-group">
             <label for="name">First name</label>
-            <input type="text" id="name" name="name" required placeholder="e.g., Emma">
+            <input type="text" id="name" name="name" required placeholder="e.g., Emma" autofocus>
         </div>
-        <div class="form-group">
-            <label for="school">School (optional)</label>
-            <input type="text" id="school" name="school" placeholder="e.g., PS 234">
-        </div>
-        <div class="form-group">
-            <label for="class_identifier">Class or grade (optional)</label>
-            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
-        </div>
-        <div class="form-group">
-            <label for="activities">Activities (optional)</label>
-            <input type="text" id="activities" name="activities" placeholder="e.g., ballet, soccer, piano">
-            <small class="text-muted">Comma-separated. Helps us route activity emails to the right kid.</small>
-        </div>
-        <div class="form-group">
-            <label for="allergies">Allergies (optional)</label>
-            <input type="text" id="allergies" name="allergies" placeholder="e.g., peanuts, dairy">
-            <small class="text-muted">Comma-separated. We'll flag school emails that mention these.</small>
-        </div>
-        <div class="form-group">
-            <label for="keywords">Other keywords (optional)</label>
-            <input type="text" id="keywords" name="keywords" placeholder="e.g., Mrs. Lee, Oak Room, Room 12">
-            <small class="text-muted">Teacher names, room names, anything else that identifies this kid.</small>
-        </div>
+
+        <details style="margin: 8px 0 16px; padding: 0; border: none;">
+            <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: var(--blue); padding: 6px 0; user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 6px;">
+                <span style="display: inline-block; transition: transform 0.15s;">&#9656;</span>
+                Add school, class, allergies (optional)
+            </summary>
+            <div style="margin-top: 12px; padding-top: 4px;">
+                <div class="form-group">
+                    <label for="school">School</label>
+                    <input type="text" id="school" name="school" placeholder="e.g., PS 234">
+                </div>
+                <div class="form-group">
+                    <label for="class_identifier">Class or grade</label>
+                    <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
+                </div>
+                <div class="form-group">
+                    <label for="activities">Activities</label>
+                    <input type="text" id="activities" name="activities" placeholder="e.g., ballet, soccer, piano">
+                    <small class="text-muted">Comma-separated. Helps us route activity emails to the right kid.</small>
+                </div>
+                <div class="form-group">
+                    <label for="allergies">Allergies</label>
+                    <input type="text" id="allergies" name="allergies" placeholder="e.g., peanuts, dairy">
+                    <small class="text-muted">Comma-separated. We'll flag school emails that mention these.</small>
+                </div>
+                <div class="form-group">
+                    <label for="keywords">Other keywords</label>
+                    <input type="text" id="keywords" name="keywords" placeholder="e.g., Mrs. Lee, Oak Room, Room 12">
+                    <small class="text-muted">Teacher names, room names, anything else that identifies this kid.</small>
+                </div>
+            </div>
+        </details>
+
         <button type="submit" class="btn btn-secondary">Add child</button>
     </form>
 </div>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px;">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px; flex-wrap: wrap;">
     <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
     <div style="display: flex; gap: 10px; align-items: center;">
-        <a href="{{ url_for('onboard_priorities') }}" style="color: var(--text-secondary); font-size: 14px; text-decoration: underline;">Skip for now</a>
-        <a href="{{ url_for('onboard_priorities') }}" class="btn btn-primary">Continue</a>
+        {% if children %}
+        <a href="{{ url_for('onboard_priorities') }}" class="btn btn-primary">Continue &rarr;</a>
+        {% else %}
+        <a href="{{ url_for('onboard_priorities') }}" class="btn btn-primary">Skip for now &rarr;</a>
+        {% endif %}
     </div>
 </div>
+
+<style>
+details summary::-webkit-details-marker { display: none; }
+details[open] summary span:first-child { transform: rotate(90deg); }
+</style>
 {% endblock %}
