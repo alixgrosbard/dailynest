@@ -836,21 +836,72 @@ class DigestSender:
         # an apology block for users who got the retired 6 PM Week Ahead.
         # The flag is read by _generate_html_v2 + _generate_subject_v2.
         self._is_sunday_send = self._should_render_sunday_lookahead(parsed_data)
-        html_content = self._generate_html(parsed_data, email_count)
-        text_content = self._generate_text(parsed_data, email_count)
-        subject = self._generate_subject(parsed_data)
+
+        # Base render — uses the account holder's first name. Sent to the
+        # account holder, used as fallback for recipients without a saved
+        # name, and logged to digest_history (the founder dashboard view).
+        self._recipient_first_name_override = None
+        base_html = self._generate_html(parsed_data, email_count)
+        base_text = self._generate_text(parsed_data, email_count)
+        base_subject = self._generate_subject(parsed_data)
+
+        # Map recipient email → first name for per-recipient personalization.
+        # The account holder is NOT in digest_recipients (they're in users),
+        # so they always fall through to the base render with their own name.
+        recipient_name_by_email = {}
+        try:
+            for r in (self.db.get_user_recipients(self.user_id) or []):
+                em = (r.get('email') or '').strip().lower()
+                nm = (r.get('name') or '').strip()
+                if em and nm:
+                    recipient_name_by_email[em] = nm.split()[0]
+        except Exception as e:
+            print(f"[digest] Could not load recipient name map: {e}")
 
         from email_service import send_email as sendgrid_send
 
         send_count = 0
         last_error = None
         for recipient_email in to_emails:
+            override = recipient_name_by_email.get(
+                (recipient_email or '').strip().lower()
+            )
+            if override:
+                # Re-render this recipient's view with their own name.
+                # Caches that are tied to user (TZ, daily-headline closer
+                # rotation) are NOT invalidated — those should stay
+                # consistent across all recipients of the same digest.
+                self._recipient_first_name_override = override
+                try:
+                    html_to_send = self._generate_html(parsed_data, email_count)
+                    text_to_send = self._generate_text(parsed_data, email_count)
+                    subject_to_send = self._generate_subject(parsed_data)
+                except Exception as render_err:
+                    # Per-recipient render failure should not block the
+                    # send. Fall back to the base render so this recipient
+                    # at least gets the digest with the account holder's
+                    # name (current behavior pre-personalization).
+                    print(
+                        f"[digest] Per-recipient render failed for "
+                        f"{recipient_email} (override={override!r}): "
+                        f"{render_err} — falling back to base render"
+                    )
+                    html_to_send = base_html
+                    text_to_send = base_text
+                    subject_to_send = base_subject
+                finally:
+                    self._recipient_first_name_override = None
+            else:
+                html_to_send = base_html
+                text_to_send = base_text
+                subject_to_send = base_subject
+
             try:
                 sendgrid_send(
                     to=recipient_email,
-                    subject=subject,
-                    html_body=html_content,
-                    text_body=text_content,
+                    subject=subject_to_send,
+                    html_body=html_to_send,
+                    text_body=text_to_send,
                     extra_headers={
                         'List-Unsubscribe': '<https://dailynest.io/settings>',
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
@@ -874,7 +925,9 @@ class DigestSender:
             len(parsed_data.get('schedule_changes', [])) +
             len(parsed_data.get('items_to_bring', []))
         )
-        self.db.log_digest(email_count, items_count, html_content, user_id=self.user_id)
+        # Log the base (account-holder) render — that's what the founder
+        # dashboard shows when the user clicks into a past digest.
+        self.db.log_digest(email_count, items_count, base_html, user_id=self.user_id)
         return True
 
 
@@ -3349,7 +3402,17 @@ class DigestSender:
 
     def _v2_first_name(self) -> str:
         """Look up the recipient's first name. Falls back to '' if we
-        don't have one. Used by both greeting and hero composer."""
+        don't have one. Used by both greeting and hero composer.
+
+        Per-recipient override: when the digest is being rendered for a
+        non-account-holder recipient (a co-parent, nanny, grandparent who
+        was added on /settings/recipients with an explicit name), the
+        send loop sets self._recipient_first_name_override so the body
+        addresses them by their own name instead of the account holder's.
+        """
+        override = getattr(self, '_recipient_first_name_override', None)
+        if override:
+            return override
         try:
             user = self.db.get_user(self.user_id) if self.user_id else None
             if user:
