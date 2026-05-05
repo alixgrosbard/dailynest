@@ -148,20 +148,36 @@ def create_oauth_flow(redirect_uri: str = None) -> Flow:
     return flow
 
 
-def get_authorization_url(force_consent: bool = True) -> tuple:
+def get_authorization_url(force_consent: bool = False) -> tuple:
     """Get the Google OAuth authorization URL.
 
-    When force_consent is True (default for safety), uses
-    prompt='consent' which forces the consent screen every time and
-    GUARANTEES Google returns a refresh_token. Use for first-time
-    logins, /fix-account flows, and any explicit re-auth where we
-    need to be certain we end up with a working refresh_token.
+    DEFAULT (force_consent=False) uses prompt='select_account'. This is
+    the smooth path:
 
-    When force_consent is False, uses prompt='select_account' — the
-    user just sees the account picker without re-confirming
-    permissions. Smoother for returning users where we already have
-    a refresh_token stored. Caller is responsible for verifying the
-    cookie/session signal that the user has authed before.
+      - Returning users (Google has them on file as having consented
+        to DailyNest before) skip the consent screen entirely. Google
+        either auto-routes through the callback or shows just the
+        account picker.
+      - First-time users see the account picker, then Google
+        auto-shows the consent screen because they have NOT consented
+        to DailyNest before — so we still get a refresh_token from
+        that flow without us having to force it.
+
+    `token_manager.store_tokens` preserves any existing refresh_token
+    when a new auth doesn't bring one, so returning-user logins
+    don't lose their stored credentials.
+
+    Pass force_consent=True only when we EXPLICITLY need to invalidate
+    cached consent and force a fresh refresh_token. Today the only
+    caller that needs this is /fix-account (user explicitly says
+    'my access is broken'). Routine login paths don't need it.
+
+    HISTORY: until 2026-05-04 the default was True, with a `dn_authed`
+    cookie used to opt returning users into the smooth flow. The cookie
+    was host-only on dailynest.io so users entering from join.dailynest.io
+    or after Safari ITP cookie eviction repeatedly hit the full consent
+    screen even though they were existing users. Memory entry:
+    oauth_reconsent_findings.md.
     """
     flow = create_oauth_flow()
 

@@ -722,19 +722,26 @@ def auth_login():
 def auth_google():
     """Initiate Google OAuth login (actual redirect to Google).
 
-    Smart consent: returning users (those with the dn_authed cookie set
-    from a prior successful auth) skip the consent screen and see only
-    Google's account picker. First-time / post-logout users still get
-    the full consent flow so we're guaranteed a refresh_token. The
-    /fix-account and /auth/logout flows clear the cookie explicitly,
-    forcing the next login to re-consent.
+    Default flow uses prompt='select_account' (set in auth.py
+    get_authorization_url). Returning users — anyone Google already has
+    on file as having consented to DailyNest — skip the consent screen
+    entirely. First-time users see the account picker and Google
+    auto-shows the consent screen because they have NOT consented
+    before, so we still get a refresh_token from that flow.
+
+    Pass ?force_consent=1 to explicitly request the full consent screen
+    even for returning users. Today only /fix-account uses this — when
+    a user's tokens are broken and we need a guaranteed-fresh
+    refresh_token. Don't add it to routine login paths; doing so was
+    the bug that caused returning users to repeatedly see the consent
+    screen (memory: oauth_reconsent_findings.md).
 
     Returns an empty-body 302 (CASA #7 — Big Redirect). Flask's default
     redirect() ships ~1KB of HTML in the body that scanners flag as a
     potential information leak.
     """
-    has_authed_before = request.cookies.get('dn_authed') == '1'
-    authorization_url, state = get_authorization_url(force_consent=not has_authed_before)
+    force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
+    authorization_url, state = get_authorization_url(force_consent=force)
     resp = make_response('', 302)
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'
@@ -763,8 +770,12 @@ def fix_account():
         # Clear session
         session.clear()
 
-    # Redirect straight to Google OAuth (consent will be forced)
-    resp = redirect(url_for('auth_google'))
+    # Redirect to Google OAuth with force_consent=1 — /fix-account is the
+    # one routine path where we explicitly want the full consent screen
+    # (so Google issues a fresh refresh_token even though the user has
+    # consented before). The legacy dn_authed cookie clear is kept for
+    # backward compat but is no longer load-bearing.
+    resp = redirect(url_for('auth_google', force_consent=1))
     resp.delete_cookie('dn_authed')
     return resp
 
