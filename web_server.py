@@ -561,6 +561,33 @@ def landing_picture_day():
     return render_template('landing.html', hero_variant='picture-day')
 
 
+@app.route('/mothers-day')
+def landing_mothers_day():
+    """Mother's Day campaign landing page (May 4-10, 2026).
+
+    30-day trial cohort. Tags signup_cohort='mothersday_2026' in session so
+    downstream signup logic can extend Stripe trial_period_days to 30 and
+    flag the user for follow-up retention analysis.
+    """
+    if 'user_id' in session:
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    # Tag the cohort so signup picks it up later
+    session['signup_cohort'] = 'mothersday_2026'
+    # Capture referral parameter (same as other landing variants)
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    return render_template('landing.html', hero_variant='mothers-day')
+
+
 WAITLIST_CORS_ORIGINS = ['https://join.dailynest.io', 'http://localhost:9999']
 
 def _waitlist_cors_headers():
@@ -1031,6 +1058,7 @@ def onboard_schedule():
             checkout_url = create_checkout_session(
                 user_id, user.get('email', ''), request.host_url,
                 plan=session.get('signup_plan'),
+                cohort=session.get('signup_cohort'),
             )
             return redirect(checkout_url)
         except Exception as e:
@@ -2277,7 +2305,9 @@ def billing_checkout():
     user = db.get_user(user_id)
     plan_choice = (request.form.get('plan') or session.get('signup_plan') or '').strip().lower()
     try:
-        url = create_checkout_session(user_id, user.get('email', ''), request.host_url, plan=plan_choice)
+        url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
+                                      plan=plan_choice,
+                                      cohort=user.get('signup_cohort') or session.get('signup_cohort'))
         return redirect(url)
     except Exception as e:
         # Log full Stripe error to server logs (visible in Render dashboard)

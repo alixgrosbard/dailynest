@@ -286,16 +286,24 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         print(f"[Auth] Updated existing user {user_id}")
     else:
         print("[Auth] Creating new user...")
+        # Cohort tagging (Mother's Day campaign + future): pass through
+        # whatever the landing page stashed in session.
+        cohort = session.get('signup_cohort')
         user_id = db.create_user(
             email=email,
             google_id=google_id,
-            display_name=display_name
+            display_name=display_name,
+            signup_cohort=cohort,
         )
-        print(f"[Auth] Created user {user_id}")
+        print(f"[Auth] Created user {user_id} (cohort={cohort or 'none'})")
         from datetime import timedelta as _td
-        trial_end = datetime.now() + _td(days=14)
+        # Cohort-aware trial length. Mother's Day cohort = 30 days, default 14.
+        # Stripe enforces the actual trial via subscription_data['trial_period_days']
+        # (see billing.create_checkout_session); this column is for UI/dashboards.
+        trial_days = 30 if cohort == 'mothersday_2026' else 14
+        trial_end = datetime.now() + _td(days=trial_days)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
-        print("[Auth] Set trial end date")
+        print(f"[Auth] Set trial end date ({trial_days} days)")
 
         try:
             db.schedule_user_drips(user_id, signup_date=datetime.now())

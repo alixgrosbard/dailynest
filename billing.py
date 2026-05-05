@@ -35,13 +35,17 @@ def _resolve_price_id(plan: str = None) -> str:
 
 
 def create_checkout_session(user_id: str, user_email: str, base_url: str,
-                            plan: str = None) -> str:
+                            plan: str = None, cohort: str = None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
     `plan` accepts 'annual' (default) or 'monthly' to pick the price ID.
+    `cohort` is the marketing cohort flag (e.g. 'mothersday_2026'); if set
+    to a recognized value, the trial period is extended.
     Returns the checkout URL to redirect the user to.
     """
     price_id = _resolve_price_id(plan)
+    # Cohort-aware trial length. Mother's Day cohort gets 30 days; default 14.
+    trial_days = 30 if cohort == 'mothersday_2026' else 14
     session = stripe.checkout.Session.create(
         mode='subscription',
         line_items=[{
@@ -49,7 +53,8 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
             'quantity': 1,
         }],
         subscription_data={
-            'trial_period_days': 14,
+            'trial_period_days': trial_days,
+            'metadata': {'signup_cohort': cohort or ''},
         },
         allow_promotion_codes=True,
         # Card required up front. Stripe still honors the 14-day trial period

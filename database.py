@@ -160,6 +160,16 @@ class Database:
             except Exception as e:
                 print(f"[DB Migration] Warning: {e}")
 
+            # Migration: marketing cohort tag (Mother's Day campaign + future)
+            try:
+                cursor.execute("SELECT signup_cohort FROM users LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN signup_cohort TEXT")
+                    conn.commit()
+                except Exception as e:
+                    print(f"[DB Migration] Warning (signup_cohort): {e}")
+
             # Migration: add billing columns to users table
             try:
                 cursor.execute("SELECT stripe_customer_id FROM users LIMIT 1")
@@ -991,15 +1001,16 @@ class Database:
 
     # ============ USER MANAGEMENT ============
 
-    def create_user(self, email: str, google_id: str, display_name: str = None) -> str:
+    def create_user(self, email: str, google_id: str, display_name: str = None,
+                    signup_cohort: str = None) -> str:
         """Create a new user and return their ID."""
         user_id = str(uuid.uuid4())
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO users (id, email, google_id, display_name)
-                   VALUES (?, ?, ?, ?)""",
-                (user_id, email, google_id, display_name)
+                """INSERT INTO users (id, email, google_id, display_name, signup_cohort)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (user_id, email, google_id, display_name, signup_cohort)
             )
         return user_id
 
