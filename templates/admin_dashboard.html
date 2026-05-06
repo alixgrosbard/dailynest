@@ -495,13 +495,23 @@
                     <div class="card-email" data-email="{{ user.email }}">{{ user.email }}</div>
                 </div>
                 <div class="badges">
-                    {# Subscription badge #}
+                    {# Subscription badge.
+
+                       "Trial" needs two visually distinct states because
+                       get_subscription_status returns status='trialing' for
+                       BOTH a real Stripe trial AND for users in the 14-day
+                       post-signup grace period who never finished checkout.
+                       Conflating them hid the Dani Lever case (looked like a
+                       paying customer; actually had no stripe_customer_id).
+                       Real trial vs grace is decided by user.stripe_customer_id. #}
                     {% if user.grandfathered %}
                         <span class="badge badge-green">Free (Early Supporter)</span>
                     {% elif billing.status == 'active' %}
                         <span class="badge badge-green">Subscribed</span>
-                    {% elif billing.status == 'trialing' %}
+                    {% elif billing.status == 'trialing' and user.stripe_customer_id %}
                         <span class="badge badge-yellow">Trial ({{ billing.days_left }}d left)</span>
+                    {% elif billing.status == 'trialing' %}
+                        <span class="badge badge-red">No payment ({{ billing.days_left }}d left)</span>
                     {% elif billing.status == 'trial_expired' %}
                         <span class="badge badge-red">Trial Expired</span>
                     {% else %}
@@ -558,8 +568,48 @@
                     </div>
                     <div class="detail-box">
                         <h3>Digest Schedule</h3>
-                        <p>{{ user.digest_time or '19:00' }} {{ user.timezone or 'America/New_York' }}<br>
-                           {{ user.digest_frequency or 'daily' }} &middot; {{ user.digest_days or 'everyday' }}</p>
+                        {# Render the actual stored schedule in human-friendly form.
+                           Use the real fields (no `or` fallbacks — those mask data
+                           bugs by inventing schedules that don't exist). Flag known
+                           inconsistent states like frequency=weekly + days=everyday. #}
+                        {% set freq = user.digest_frequency %}
+                        {% set days = user.digest_days %}
+                        {% set t = user.digest_time %}
+                        {% set tz = user.timezone or 'America/New_York' %}
+                        {% set day_labels = {'mon':'Monday','tue':'Tuesday','wed':'Wednesday','thu':'Thursday','fri':'Friday','sat':'Saturday','sun':'Sunday'} %}
+                        {# Format HH:MM as 12-hour with AM/PM. Handles
+                           comma-separated for twice_daily. #}
+                        {% set fmt_times = [] %}
+                        {% if t %}
+                            {% for chunk in t.split(',') %}
+                                {% set hh, mm = chunk.strip().split(':') %}
+                                {% set hi = hh|int %}
+                                {% set ampm = 'AM' if hi < 12 else 'PM' %}
+                                {% set h12 = hi if hi <= 12 else hi - 12 %}
+                                {% if h12 == 0 %}{% set h12 = 12 %}{% endif %}
+                                {% set _ = fmt_times.append(h12 ~ ':' ~ mm ~ ' ' ~ ampm) %}
+                            {% endfor %}
+                        {% endif %}
+                        <p>
+                            {% if freq == 'weekly' and days in day_labels %}
+                                Weekly on {{ day_labels[days] }}{% if fmt_times %} at {{ fmt_times[0] }}{% endif %}
+                            {% elif freq == 'weekly' %}
+                                <span style="color:#C62828;">Weekly (broken: days={{ days or 'unset' }})</span>{% if fmt_times %} at {{ fmt_times[0] }}{% endif %}
+                            {% elif freq == 'twice_daily' %}
+                                Twice daily{% if fmt_times|length == 2 %} ({{ fmt_times[0] }} &amp; {{ fmt_times[1] }}){% endif %}
+                            {% elif days == 'weekdays' %}
+                                Weekdays{% if fmt_times %} at {{ fmt_times[0] }}{% endif %}
+                            {% elif freq == 'daily' or not freq %}
+                                Daily{% if fmt_times %} at {{ fmt_times[0] }}{% endif %}
+                            {% else %}
+                                {{ freq }} &middot; {{ days or 'unset' }}{% if fmt_times %} at {{ fmt_times[0] }}{% endif %}
+                            {% endif %}
+                            <br>
+                            <span style="color:#8E8E93; font-size:11px;">{{ tz }}</span>
+                            {% if not user.onboarding_complete %}
+                                <br><span style="color:#8E8E93; font-size:11px; font-style: italic;">Default values. User has not completed onboarding.</span>
+                            {% endif %}
+                        </p>
                     </div>
                     <div class="detail-box">
                         <h3>Children</h3>
@@ -583,9 +633,13 @@
                             {% elif user.grandfathered %}
                                 <strong>Free (Early Supporter)</strong><br>
                                 <span style="color:#8E8E93; font-size:11px;">Grandfathered, no Stripe sub</span>
-                            {% elif billing.status == 'trialing' %}
+                            {% elif billing.status == 'trialing' and user.stripe_customer_id %}
                                 <strong>Trial</strong><br>
                                 {% if billing.trial_end %}Trial ends: {{ billing.trial_end[:10] }}{% endif %}
+                            {% elif billing.status == 'trialing' %}
+                                <strong style="color:#C62828;">No payment on file</strong><br>
+                                <span style="color:#8E8E93; font-size:11px;">Onboarding complete but never finished Stripe Checkout. Rescue email may have fired (see email history below).</span>
+                                {% if billing.trial_end %}<br>Grace period ends: {{ billing.trial_end[:10] }}{% endif %}
                             {% else %}
                                 {{ billing.plan or 'No plan' }}{% if billing.trial_end %}<br>Trial ends: {{ billing.trial_end[:10] }}{% endif %}
                             {% endif %}
