@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}Resuming…{% endblock %}
+
+{% block content %}
+{#
+  POST-replay page. Renders a hidden form pre-populated with the
+  stashed POST body and auto-submits it via JS. The user briefly
+  sees "Resuming what you were doing…" then lands on the original
+  target route exactly as if the form had been submitted before
+  the auth bounce. See replay_pending_post in web_server.py.
+#}
+<style>
+    .replay-wrap {
+        min-height: 60vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 40px 24px;
+    }
+    .replay-text {
+        font-family: 'Nunito', sans-serif;
+        font-size: 14px;
+        color: var(--text-mute, #7C7C8A);
+        letter-spacing: 0.3px;
+        margin: 16px 0 0 0;
+    }
+    .replay-spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid #E4DCD0;
+        border-top-color: var(--blue, #4A7AE5);
+        border-radius: 50%;
+        animation: replay-spin 0.7s linear infinite;
+    }
+    @keyframes replay-spin {
+        to { transform: rotate(360deg); }
+    }
+    .replay-fallback {
+        margin-top: 20px;
+        display: none;
+    }
+</style>
+
+<div class="replay-wrap">
+    <div class="replay-spinner" aria-hidden="true"></div>
+    <p class="replay-text">Resuming what you were doing…</p>
+
+    <form id="replay-form" action="{{ target_url }}" method="POST" style="display: none;">
+        {% for key, value in form_data.items() %}
+            {% if value is iterable and value is not string %}
+                {% for v in value %}
+                    <input type="hidden" name="{{ key }}" value="{{ v }}">
+                {% endfor %}
+            {% else %}
+                <input type="hidden" name="{{ key }}" value="{{ value }}">
+            {% endif %}
+        {% endfor %}
+        <noscript>
+            <button type="submit" class="btn btn-primary" style="margin-top: 20px;">Continue</button>
+        </noscript>
+    </form>
+
+    <div class="replay-fallback" id="replay-fallback">
+        <button type="button" onclick="document.getElementById('replay-form').submit();" class="btn btn-primary">
+            Continue
+        </button>
+    </div>
+</div>
+
+<script>
+(function() {
+    var form = document.getElementById('replay-form');
+    if (!form) return;
+    // Tiny delay so the spinner is actually visible — otherwise it
+    // flashes for ~10ms and the user wonders what happened.
+    setTimeout(function() { form.submit(); }, 250);
+    // If the auto-submit hasn't navigated within 4 seconds, show the
+    // manual continue button as a fallback.
+    setTimeout(function() {
+        var fallback = document.getElementById('replay-fallback');
+        if (fallback) fallback.style.display = 'block';
+    }, 4000);
+})();
+</script>
+{% endblock %}

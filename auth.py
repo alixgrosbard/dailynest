@@ -60,11 +60,53 @@ def get_google_client_config():
     raise ValueError("No Google OAuth credentials found. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET environment variables.")
 
 
+def _stash_post_for_replay():
+    """If the current request is a POST with form data, stash the form
+    body in pending_form_submissions so it can be replayed after re-auth.
+
+    Used by login_required / onboarding_required when a session is
+    missing — typical cause is Safari ITP evicting the Flask session
+    cookie while the user has a tab open. Without preservation, the
+    user re-auths and lands on an empty form, losing their work.
+
+    Sets session['pending_post_token'] on success. Caller continues
+    with the normal redirect-to-login flow either way.
+    """
+    if request.method != 'POST':
+        return
+    try:
+        # Capture form fields. multi=True preserves duplicate keys
+        # (e.g. checkbox arrays). request.form may be empty for JSON
+        # POSTs or file uploads — both unlikely on protected routes,
+        # but guard anyway.
+        form_data = {}
+        if request.form:
+            for key in request.form.keys():
+                values = request.form.getlist(key)
+                form_data[key] = values[0] if len(values) == 1 else values
+        if not form_data:
+            return  # nothing to preserve
+        import uuid as _uuid
+        token = _uuid.uuid4().hex
+        db = Database()
+        # Opportunistic GC of expired stashes — keeps the table tiny.
+        db.cleanup_expired_pending_forms()
+        ok = db.stash_pending_form(token, request.url, form_data)
+        if ok:
+            session['pending_post_token'] = token
+    except Exception as e:
+        # Never let preservation failure block the auth bounce. If we
+        # can't stash, the user just loses their form data — same as
+        # before this fix shipped.
+        print(f"[Auth] _stash_post_for_replay failed (non-fatal): {e}")
+
+
 def login_required(f):
     """Decorator to require login for a route."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
+            _stash_post_for_replay()
             # Store the requested URL to redirect after login
             session['next'] = request.url
             return redirect(url_for('auth_login'))
@@ -85,6 +127,7 @@ def onboarding_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
+            _stash_post_for_replay()
             session['next'] = request.url
             return redirect(url_for('auth_login'))
 

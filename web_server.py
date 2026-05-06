@@ -988,7 +988,19 @@ def auth_callback():
     try:
         result = handle_oauth_callback(request.args)
 
-        if result['is_new_user']:
+        # POST-data preservation: if the user was bounced through auth
+        # while submitting a form (Safari ITP eviction is the typical
+        # trigger), session['pending_post_token'] points to the stashed
+        # form body. Redirect through /_replay/<token> instead of the
+        # dashboard so the user's submission actually completes — they
+        # don't have to re-fill the form and re-click Submit.
+        # Pop so the token is single-use even if /_replay errors.
+        pending_token = session.pop('pending_post_token', None)
+
+        if pending_token:
+            resp = redirect(url_for('replay_pending_post', token=pending_token))
+            # No flash — replay should feel seamless, not "welcome back."
+        elif result['is_new_user']:
             flash('Welcome! Let\'s see what we find in your inbox.', 'success')
             resp = redirect(url_for('scan_preview'))
         elif not result['onboarding_complete']:
@@ -1019,6 +1031,61 @@ def auth_callback():
         app._last_error = _tb.format_exc()
         flash('Login failed. Please try again.', 'error')
         return redirect(url_for('auth_login'))
+
+
+@app.route('/_replay/<token>')
+def replay_pending_post(token):
+    """Replay a POST that was bounced through re-auth.
+
+    Reached only via redirect from auth_callback when
+    session['pending_post_token'] was set. Looks up the stashed form
+    body, validates the target URL is same-origin, and renders a
+    one-shot auto-submit page that re-fires the original POST. The
+    user briefly sees "Resuming what you were doing…" then lands on
+    their original destination as if the auth bounce never happened.
+
+    Single-use: consume_pending_form deletes the row regardless of
+    expiry. Same-origin only: an attacker who somehow obtained a
+    token can't redirect-POST to a third-party site.
+    """
+    if 'user_id' not in session:
+        # Shouldn't reach here under normal flow (auth_callback only
+        # redirects here AFTER successful auth). Guard anyway.
+        return redirect(url_for('auth_login'))
+
+    db = Database()
+    stash = db.consume_pending_form(token)
+    if not stash:
+        # Expired, missing, or already consumed. Drop a flash and route
+        # the user somewhere sensible — dashboard if onboarded, else /onboard.
+        flash('That action took too long. Please try again.', 'error')
+        try:
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+        except Exception:
+            pass
+        return redirect(url_for('onboard'))
+
+    # Same-origin guard. We never replay a POST to a host other than
+    # the one this app is running on — prevents any conceivable
+    # leaked-token + open-redirect chaining.
+    from urllib.parse import urlparse
+    target_host = (urlparse(stash['target_url']).netloc or '').lower()
+    request_host = (urlparse(request.host_url).netloc or '').lower()
+    if target_host != request_host:
+        print(
+            f"[Replay] Refusing cross-origin replay: target={target_host!r} "
+            f"request={request_host!r}"
+        )
+        flash('That action could not be resumed. Please try again.', 'error')
+        return redirect(url_for('dashboard'))
+
+    return render_template(
+        'replay_form.html',
+        target_url=stash['target_url'],
+        form_data=stash['form_data'],
+    )
 
 
 @app.route('/auth/logout')
