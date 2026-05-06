@@ -271,6 +271,34 @@ def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> b
     return hmac.compare_digest(expected, token)
 
 
+def signed_fix_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
+    """Build a tamper-proof URL to open the Fix It picker for an item.
+
+    URL: {base_url}/fix-item/{item_kind}/{item_id}?u={user_id}&t={hmac}
+
+    Token binds (user_id, item_kind, item_id) so a leaked link only
+    edits THIS one item for THIS user. Same HMAC pattern as the On
+    Deck picker token (signed_assign_url et al)."""
+    if not user_id or not item_id or item_kind not in ('event', 'action'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"fix:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/fix-item/{item_kind}/{item_id}?u={user_id}&t={sig}"
+
+
+def verify_fix_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
+    """Counterpart for /fix-item/<kind>/<id>."""
+    if not all([user_id, item_kind, item_id, token]):
+        return False
+    if item_kind not in ('event', 'action'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"fix:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def render_sunday_lookahead_email(
     user_first_name: str,
     date_label: str,
@@ -390,7 +418,7 @@ def render_sunday_lookahead_email(
         if cal_url:
             affordances.append(_link(cal_url, '+ Add to calendar', CORAL))
         if source_url:
-            affordances.append(_link(source_url, 'Source email', BLUE))
+            affordances.append(_link(source_url, 'See email', BLUE))
         if on_deck:
             affordances.append(on_deck)
 
@@ -831,12 +859,35 @@ CLOSERS_EVENING = [
 ]
 
 
+FIX_IT_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+}
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
         self.base_url = base_url.rstrip('/')
         self.db = database
         self.user_id = user_id
+        # Cache user email + Fix-It allowlist membership once at init so
+        # the per-row affordance render doesn't have to round-trip the DB
+        # for every event/action.
+        self._cached_user_email = None
+        self._fix_it_enabled = self._compute_fix_it_enabled()
+
+    def _compute_fix_it_enabled(self) -> bool:
+        if not self.user_id or not self.db:
+            return False
+        try:
+            user = self.db.get_user(self.user_id) or {}
+            email = (user.get('email') or '').strip().lower()
+            self._cached_user_email = email
+            return email in {e.lower() for e in FIX_IT_ALLOWLIST}
+        except Exception:
+            return False
 
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int) -> bool:
@@ -1493,7 +1544,7 @@ class DigestSender:
             # Gmail's hash-fragment URL which doesn't deep-link reliably
             # on mobile devices.
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
-            source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">View source email</a>'
+            source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
         elif source_subject:
             # Fallback: Gmail search by subject (when no gmail_id was captured)
             from urllib.parse import quote
@@ -2690,7 +2741,7 @@ class DigestSender:
             secondary_links.append(
                 f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                f'letter-spacing:0.3px;">Source email</a>'
+                f'letter-spacing:0.3px;">See email</a>'
             )
 
         # Dismiss = "I don't care" (semantically distinct from Mark done
@@ -2708,6 +2759,19 @@ class DigestSender:
                     )
             except Exception as e:
                 print(f"[Smart Dismiss] action row render failed for {action_id}: {e}")
+
+        # Fix it — kid-attribution corrections (allowlisted, action row).
+        if action_id and self._fix_it_enabled:
+            try:
+                fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
+                if fix_url:
+                    secondary_links.append(
+                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Fix it</a>'
+                    )
+            except Exception as e:
+                print(f"[Fix It] action row render failed for {action_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -2848,7 +2912,7 @@ class DigestSender:
             secondary_links.append(
                 f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                f'letter-spacing:0.3px;">Source email</a>'
+                f'letter-spacing:0.3px;">See email</a>'
             )
 
         if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
@@ -2862,6 +2926,21 @@ class DigestSender:
                     )
             except Exception as e:
                 print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
+
+        # Fix it — kid-attribution corrections. Allowlisted while we
+        # validate the picker UX. Sits in the secondary tier alongside
+        # See email and Dismiss.
+        if event_id and self._fix_it_enabled:
+            try:
+                fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
+                if fix_url:
+                    secondary_links.append(
+                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Fix it</a>'
+                    )
+            except Exception as e:
+                print(f"[Fix It] event row render failed for {event_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -2972,7 +3051,7 @@ class DigestSender:
             source_link = (
                 f' &middot; <a href="{source_url}" '
                 f'style="color:#4A7AE5;text-decoration:none;font-weight:700;">'
-                f'Source email</a>'
+                f'See email</a>'
             ) if source_url else ''
             rows.append(
                 f'<tr><td style="padding:10px 0;border-bottom:1px solid #E4DCD0;">'

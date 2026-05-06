@@ -2090,6 +2090,59 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def update_item_attribution_and_date(self, user_id: str, item_kind: str,
+                                        item_id: str, new_child: str = None,
+                                        new_date: str = None) -> bool:
+        """Apply Fix It edits to an event or action item. Scopes the
+        UPDATE to the user_id so a leaked signed link can't pivot to
+        another user's items.
+
+        Args:
+          new_child: kid name, 'Family', or empty string. Pass None to
+                     skip the child_name update.
+          new_date: ISO-8601 date string ('YYYY-MM-DD' for all-day, or
+                     'YYYY-MM-DD HH:MM[:SS]' for timed). Pass None to
+                     skip the date update. For events the date writes to
+                     start_time; for actions it writes to deadline.
+
+        Returns True if at least one column was updated.
+        """
+        if item_kind not in ('event', 'action'):
+            return False
+
+        updates = {}
+        if new_child is not None:
+            normalized = (new_child or '').strip()
+            updates['child_name'] = normalized or None
+
+        if new_date is not None:
+            normalized_date = (new_date or '').strip()
+            if normalized_date:
+                date_col = 'start_time' if item_kind == 'event' else 'deadline'
+                updates[date_col] = normalized_date
+
+        if not updates:
+            return False
+
+        set_clause = ', '.join(f'{col} = ?' for col in updates.keys())
+        values = list(updates.values())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if item_kind == 'event':
+                cursor.execute(
+                    f"UPDATE pending_events SET {set_clause} "
+                    "WHERE event_id = ? AND user_id = ?",
+                    values + [item_id, user_id],
+                )
+            else:
+                cursor.execute(
+                    f"UPDATE action_items SET {set_clause} "
+                    "WHERE item_id = ? AND user_id = ?",
+                    values + [item_id, user_id],
+                )
+            conn.commit()
+            return cursor.rowcount > 0
+
     def mark_action_done(self, item_id: str):
         """Mark an action item as done."""
         with self._connection() as conn:

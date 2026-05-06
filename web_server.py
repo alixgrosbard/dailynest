@@ -3939,6 +3939,372 @@ def on_deck_add_someone(item_kind, item_id):
     return redirect(confirm_url)
 
 
+# ============ FIX IT (kid + date editing from email) ============
+# Allowlisted while we validate the picker UX. The email-side affordance
+# is rendered only for users in digest_sender.FIX_IT_ALLOWLIST. The
+# routes themselves accept any signed token — the allowlist is purely
+# about who SEES the link in their digest.
+
+EDIT_PAGE_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Edit — DailyNest</title>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { margin:0; padding:0; background:#FDF8F3;
+               font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+               color:#1a1a1f; }
+        .stage { max-width:480px; margin:0 auto; padding:36px 22px 60px; }
+        .brand { margin-bottom:28px; line-height:0; }
+        .brand img { display:block; height:36px; width:auto; }
+        h1 { font-family:'Fraunces',Georgia,serif; font-weight:400;
+             font-size:40px; line-height:1.1; color:#1a1a1f;
+             margin:0 0 6px 0; letter-spacing:-0.7px; }
+        h1 em { font-style:italic; color:#4A7AE5; font-weight:400; }
+        .subhead { font-family:'Fraunces',Georgia,serif; font-style:italic;
+                   font-size:15px; color:#8a8a94; margin:0 0 24px 0; }
+        .item-context { background:#FFFFFF; border:1px solid #E4DCD0;
+                        border-left:3px solid #E8726A;
+                        border-radius:0 8px 8px 0;
+                        padding:14px 18px; margin:0 0 28px 0; }
+        .item-context .kid { font-family:Nunito,sans-serif; font-size:9px;
+                             font-weight:800; color:#E8726A;
+                             letter-spacing:1.6px; text-transform:uppercase;
+                             margin-bottom:4px; }
+        .item-context .title { font-family:'Fraunces',Georgia,serif;
+                               font-size:17px; line-height:1.35; color:#1a1a1f; }
+        fieldset { border:none; padding:0; margin:0 0 24px 0; }
+        legend { font-family:Nunito,sans-serif; font-size:11px;
+                 font-weight:800; color:#4a4a52;
+                 letter-spacing:1.4px; text-transform:uppercase;
+                 margin-bottom:10px; padding:0; }
+        .pills { display:flex; flex-wrap:wrap; gap:8px; }
+        .pill { position:relative; }
+        .pill input[type="radio"] { position:absolute; opacity:0;
+                                    pointer-events:none; }
+        .pill span { display:inline-block; padding:10px 16px;
+                     background:white; border:1.5px solid #E4DCD0;
+                     border-radius:100px; font-family:Nunito,sans-serif;
+                     font-size:14px; font-weight:700; color:#1a1a1f;
+                     cursor:pointer; user-select:none;
+                     transition:border-color 120ms,background 120ms; }
+        .pill input[type="radio"]:checked + span {
+            background:#4A7AE5; color:white; border-color:#4A7AE5; }
+        .pill:hover span { border-color:#4A7AE5; }
+        input[type="date"] { display:block; width:100%;
+                             box-sizing:border-box;
+                             padding:12px 14px;
+                             font-family:Nunito,sans-serif; font-size:16px;
+                             border:1.5px solid #E4DCD0; border-radius:10px;
+                             background:white; color:#1a1a1f; }
+        input[type="date"]:focus { outline:none; border-color:#4A7AE5; }
+        .footer-actions { display:flex; align-items:center;
+                          justify-content:space-between; margin-top:36px; }
+        button[type="submit"] { background:#4A7AE5; color:white;
+                                font-family:Nunito,sans-serif;
+                                font-size:15px; font-weight:700;
+                                padding:14px 28px; border-radius:100px;
+                                border:none; cursor:pointer;
+                                letter-spacing:0.2px; }
+        button[type="submit"]:hover { background:#3D66C8; }
+        .cancel { font-family:Nunito,sans-serif; font-size:14px;
+                  font-weight:600; color:#8a8a94; text-decoration:none; }
+        .cancel:hover { color:#4a4a52; }
+        .help { font-family:'Fraunces',Georgia,serif; font-style:italic;
+                font-size:13px; color:#8a8a94; margin-top:8px; }
+    </style>
+</head>
+<body>
+    <div class="stage">
+        <a class="brand" href="https://dailynest.io">
+            <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest">
+        </a>
+        <h1>Edit</h1>
+        <p class="subhead">Fix anything DailyNest got wrong. We'll learn from it.</p>
+
+        <div class="item-context">
+            <div class="kid">CURRENTLY: {{ current_kid_label }}</div>
+            <div class="title">{{ item_title }}</div>
+        </div>
+
+        <form method="post" action="{{ apply_url }}">
+            <fieldset>
+                <legend>Who's it for?</legend>
+                <div class="pills">
+                    {% for opt in kid_options %}
+                    <label class="pill">
+                        <input type="radio" name="new_child" value="{{ opt.value }}"
+                               {% if opt.is_current %}checked{% endif %}>
+                        <span>{{ opt.label }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Date</legend>
+                <input type="date" name="new_date" value="{{ current_date_iso }}">
+                {% if has_time %}
+                <p class="help">Time of day stays the same. We're only editing the date.</p>
+                {% endif %}
+            </fieldset>
+
+            <div class="footer-actions">
+                <a class="cancel" href="https://dailynest.io/dashboard">Cancel</a>
+                <button type="submit">Save changes</button>
+            </div>
+        </form>
+    </div>
+</body>
+</html>
+"""
+
+
+EDIT_SUCCESS_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Updated — DailyNest</title>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { margin:0; padding:0; background:#FDF8F3;
+               font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+               color:#1a1a1f; }
+        .stage { max-width:480px; margin:0 auto;
+                 padding:60px 22px; text-align:center; }
+        .brand { margin-bottom:36px; line-height:0; }
+        .brand img { display:block; height:36px; width:auto; margin:0 auto; }
+        h1 { font-family:'Fraunces',Georgia,serif; font-weight:400;
+             font-size:44px; line-height:1.1; color:#1a1a1f;
+             margin:0 0 16px 0; letter-spacing:-0.7px; }
+        h1 em { font-style:italic; color:#4A7AE5; font-weight:400; }
+        .subhead { font-family:'Fraunces',Georgia,serif; font-style:italic;
+                   font-size:16px; color:#4a4a52; line-height:1.5;
+                   margin:0 0 36px 0; }
+        .summary { background:#FFFFFF; border:1px solid #E4DCD0;
+                   border-radius:12px; padding:18px 20px;
+                   margin:0 0 36px 0; text-align:left; }
+        .summary .row { display:flex; justify-content:space-between;
+                        align-items:baseline; padding:6px 0;
+                        font-family:Nunito,sans-serif; font-size:14px; }
+        .summary .label { color:#8a8a94; font-weight:600; }
+        .summary .value { color:#1a1a1f; font-weight:700; }
+        a.cta { display:inline-block; background:#4A7AE5; color:white;
+                font-family:Nunito,sans-serif; font-size:15px;
+                font-weight:700; padding:14px 28px; border-radius:100px;
+                text-decoration:none; letter-spacing:0.2px; }
+    </style>
+</head>
+<body>
+    <div class="stage">
+        <a class="brand" href="https://dailynest.io">
+            <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest">
+        </a>
+        <h1>Got it. <em>Updated.</em></h1>
+        <p class="subhead">{{ subhead }}</p>
+        <div class="summary">
+            <div class="row">
+                <span class="label">Item</span>
+                <span class="value">{{ item_title }}</span>
+            </div>
+            {% if kid_changed %}
+            <div class="row">
+                <span class="label">Kid</span>
+                <span class="value">{{ new_kid_label }}</span>
+            </div>
+            {% endif %}
+            {% if date_changed %}
+            <div class="row">
+                <span class="label">Date</span>
+                <span class="value">{{ new_date_label }}</span>
+            </div>
+            {% endif %}
+        </div>
+        <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+    </div>
+</body>
+</html>
+"""
+
+
+def _resolve_fix_item(db, user_id: str, item_kind: str, item_id: str):
+    """Look up an item for the Fix It picker. Returns (item_dict, title, current_child, current_date_iso, has_time) or None."""
+    if item_kind == 'event':
+        row = db.get_pending_event(item_id)
+        if not row or row.get('user_id') != user_id:
+            return None
+        title = (row.get('title') or '').strip() or 'Event'
+        current_child = (row.get('child_name') or '').strip()
+        date_raw = (row.get('start_time') or '').strip()
+    elif item_kind == 'action':
+        row = db.get_action_item(item_id)
+        if not row or row.get('user_id') != user_id:
+            return None
+        title = (row.get('task') or '').strip() or 'Task'
+        current_child = (row.get('child_name') or '').strip()
+        date_raw = (row.get('deadline') or '').strip()
+    else:
+        return None
+
+    current_date_iso = date_raw[:10] if len(date_raw) >= 10 else ''
+    has_time = len(date_raw) > 10 and ':' in date_raw
+    return row, title, current_child, current_date_iso, has_time
+
+
+@app.route('/fix-item/<item_kind>/<item_id>', methods=['GET'])
+def fix_item_picker(item_kind, item_id):
+    """Edit page reached from the inline 'Fix it' link in a digest item.
+    Lets the user reassign the kid and/or change the date."""
+    if item_kind not in ('event', 'action'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_fix_token
+    if not verify_fix_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    resolved = _resolve_fix_item(db, user_id, item_kind, item_id)
+    if not resolved:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    _row, title, current_child, current_date_iso, has_time = resolved
+
+    # Build kid options: registered kids + Family + Not for any kid.
+    children = db.get_user_children(user_id)
+    kid_names = [c.get('name', '').strip() for c in children if c.get('name')]
+    options = []
+    for name in kid_names:
+        options.append({
+            'value': name,
+            'label': name,
+            'is_current': name.lower() == current_child.lower(),
+        })
+    options.append({
+        'value': 'Family',
+        'label': 'Family',
+        'is_current': current_child.lower() == 'family',
+    })
+    options.append({
+        'value': '',
+        'label': 'Not for any kid',
+        'is_current': not current_child or current_child.lower() in ('', 'unknown'),
+    })
+
+    current_kid_label = current_child if current_child else 'Not assigned'
+
+    base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
+    apply_url = f"{base_url}/fix-item/{item_kind}/{item_id}/apply?u={user_id}&t={token}"
+
+    return render_template_string(
+        EDIT_PAGE_TEMPLATE,
+        item_title=title,
+        current_kid_label=current_kid_label.upper(),
+        kid_options=options,
+        current_date_iso=current_date_iso,
+        has_time=has_time,
+        apply_url=apply_url,
+    )
+
+
+@app.route('/fix-item/<item_kind>/<item_id>/apply', methods=['POST'])
+def fix_item_apply(item_kind, item_id):
+    """Apply a Fix It edit. Same signed-token contract as the picker."""
+    if item_kind not in ('event', 'action'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_fix_token
+    if not verify_fix_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    resolved = _resolve_fix_item(db, user_id, item_kind, item_id)
+    if not resolved:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    row, title, current_child, current_date_iso, has_time = resolved
+
+    submitted_child = request.form.get('new_child', None)
+    submitted_date = (request.form.get('new_date') or '').strip()
+
+    # Decide what actually changed.
+    new_child_to_apply = None
+    kid_changed = False
+    if submitted_child is not None:
+        normalized = submitted_child.strip()
+        if normalized.lower() != current_child.lower():
+            new_child_to_apply = normalized
+            kid_changed = True
+
+    # Date — preserve the original time of day if the item was timed.
+    new_date_to_apply = None
+    date_changed = False
+    if submitted_date and submitted_date != current_date_iso:
+        if has_time and item_kind == 'event':
+            existing = (row.get('start_time') or '').strip()
+            time_suffix = existing[10:] if len(existing) > 10 else ''
+            new_date_to_apply = f"{submitted_date}{time_suffix}"
+        elif has_time and item_kind == 'action':
+            existing = (row.get('deadline') or '').strip()
+            time_suffix = existing[10:] if len(existing) > 10 else ''
+            new_date_to_apply = f"{submitted_date}{time_suffix}"
+        else:
+            new_date_to_apply = submitted_date
+        date_changed = True
+
+    if not kid_changed and not date_changed:
+        # Nothing to do — bounce to dashboard.
+        return redirect('https://dailynest.io/dashboard')
+
+    db.update_item_attribution_and_date(
+        user_id=user_id,
+        item_kind=item_kind,
+        item_id=item_id,
+        new_child=new_child_to_apply,
+        new_date=new_date_to_apply,
+    )
+
+    new_kid_label = (new_child_to_apply or '').strip() or 'Not assigned'
+    if new_kid_label.lower() == 'family':
+        new_kid_label = 'Family'
+
+    new_date_label = ''
+    if date_changed:
+        try:
+            from datetime import datetime as _dt
+            dt = _dt.strptime(submitted_date, '%Y-%m-%d')
+            new_date_label = dt.strftime('%b %-d, %Y')
+        except Exception:
+            new_date_label = submitted_date
+
+    if kid_changed and date_changed:
+        subhead = "Kid and date updated. DailyNest will route this kind of email better next time."
+    elif kid_changed:
+        subhead = "DailyNest will route this kind of email to the right kid next time."
+    else:
+        subhead = "Date updated."
+
+    return render_template_string(
+        EDIT_SUCCESS_TEMPLATE,
+        item_title=title,
+        kid_changed=kid_changed,
+        new_kid_label=new_kid_label,
+        date_changed=date_changed,
+        new_date_label=new_date_label,
+        subhead=subhead,
+    )
+
+
 @app.route('/event/<event_id>/dismiss', methods=['GET'])
 def dismiss_event_route(event_id):
     """Smart Dismiss — soft-deletes a pending_event from the user's digest
