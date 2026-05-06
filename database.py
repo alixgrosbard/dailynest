@@ -2918,32 +2918,54 @@ class Database:
             return dict(row) if row else None
 
     def expire_stale_digest_jobs(self, max_age_minutes: int = 10):
-        """Mark digest jobs stuck in 'running' for too long as failed."""
+        """Mark digest jobs stuck in 'running' for too long as failed.
+
+        Per-trigger threshold: the 30-day Gmail backfill on first signup
+        (initial_scan) plus its outer billing_success / onboarding wrapper
+        legitimately runs longer than the daily-digest 10-min budget on
+        school-heavy inboxes. Use a 30-min ceiling for those three sources
+        so the watchdog stops false-firing on every new paid signup.
+        """
+        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
+        slow_age_minutes = 30
+
         with self._connection() as conn:
             cursor = conn.cursor()
-            # Find stale jobs before updating so we can alert
+            slow_placeholders = ','.join('?' * len(SLOW_TRIGGERS))
+
+            # Find stale jobs first so we can alert per row, applying the
+            # right threshold to each trigger_source.
             cursor.execute(
-                """SELECT dj.id, dj.user_id, u.email FROM digest_jobs dj
+                f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source FROM digest_jobs dj
                    LEFT JOIN users u ON u.id = dj.user_id
                    WHERE dj.status = 'running'
-                   AND dj.created_at < datetime('now', '-{} minutes')""".format(max_age_minutes)
+                   AND (
+                       (dj.trigger_source IN ({slow_placeholders})
+                            AND dj.created_at < datetime('now', '-{slow_age_minutes} minutes'))
+                       OR (dj.trigger_source NOT IN ({slow_placeholders})
+                            AND dj.created_at < datetime('now', '-{max_age_minutes} minutes'))
+                   )""",
+                (*SLOW_TRIGGERS, *SLOW_TRIGGERS),
             )
             stale_jobs = cursor.fetchall()
 
             if stale_jobs:
-                cursor.execute(
-                    """UPDATE digest_jobs SET status = 'failed', error = 'Timed out (exceeded {} minutes)', completed_at = ?
-                       WHERE status = 'running'
-                       AND created_at < datetime('now', '-{} minutes')""".format(max_age_minutes, max_age_minutes),
-                    (datetime.now(),)
-                )
+                # Update each row by id so the threshold-aware filter we
+                # just ran is the source of truth (avoids re-deriving it).
+                for job in stale_jobs:
+                    threshold = slow_age_minutes if job[3] in SLOW_TRIGGERS else max_age_minutes
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                        (f'Timed out (exceeded {threshold} minutes)', datetime.now(), job[0]),
+                    )
                 # Alert admin about timed-out jobs
                 try:
                     from web_server import _send_admin_alert
                     for job in stale_jobs:
+                        threshold = slow_age_minutes if job[3] in SLOW_TRIGGERS else max_age_minutes
                         _send_admin_alert(
                             f"Digest timed out for {job[2] or job[1]}",
-                            f"Job {job[0]} was stuck in 'running' for over {max_age_minutes} minutes and has been marked as failed."
+                            f"Job {job[0]} ({job[3]}) was stuck in 'running' for over {threshold} minutes and has been marked as failed."
                         )
                 except Exception:
                     pass  # Don't crash if alert fails
