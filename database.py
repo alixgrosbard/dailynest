@@ -997,6 +997,21 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_created ON admin_actions(created_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_target ON admin_actions(target_user_id, created_at DESC)")
 
+            # digest_state column on digest_history — records WHICH of
+            # the 7 framing states a digest was rendered in, so open
+            # rates can later be sliced by state ("did Tomorrow-focused
+            # PM digests get higher engagement than Today-focused?").
+            # Older rows pre-dating the two-state framing have NULL.
+            try:
+                cursor.execute("ALTER TABLE digest_history ADD COLUMN digest_state TEXT")
+                print("[DB Migration] Added digest_state column to digest_history")
+            except sqlite3.OperationalError:
+                pass  # already exists
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_digest_history_state "
+                "ON digest_history(digest_state, sent_at DESC)"
+            )
+
             # pending_form_submissions — POST-data preservation across
             # auth re-bounce. When @login_required catches a POST without
             # a valid session, the form data is stashed here keyed by a
@@ -2169,15 +2184,23 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
-    def log_digest(self, email_count: int, items_extracted: int, content: str, user_id: str = None):
-        """Log a sent digest for history."""
+    def log_digest(self, email_count: int, items_extracted: int, content: str,
+                   user_id: str = None, digest_state: str = None):
+        """Log a sent digest for history.
+
+        digest_state is one of the 7 two-state-framing labels (today_populated,
+        today_empty_with_tomorrow, today_empty_no_tomorrow, tomorrow_populated,
+        tomorrow_populated_with_later_tonight, tomorrow_empty) or 'legacy'/NULL
+        for digests rendered before the two-state framing landed. Used to
+        slice open rates by state once the Resend webhook is wired up.
+        """
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO digest_history
-                   (user_id, email_count, items_extracted, digest_content)
-                   VALUES (?, ?, ?, ?)""",
-                (user_id, email_count, items_extracted, content)
+                   (user_id, email_count, items_extracted, digest_content, digest_state)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (user_id, email_count, items_extracted, content, digest_state)
             )
             conn.commit()
 

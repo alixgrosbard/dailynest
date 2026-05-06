@@ -105,6 +105,28 @@ DAILY_HEAVY_CLOSERS = (
     "Full plate, organized.",
     "Busy, but covered.",
 )
+
+# ============================================================================
+# Two-state digest framing (Grace fix, May 2026).
+#
+# Allowlist controls who gets the new state-aware rendering. All other users
+# stay on the existing single-state path so a bug here can't break every
+# customer's digest. Widen the allowlist to roll out; remove the if-check
+# entirely once stable.
+DIGEST_V3_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+}
+
+# 7 state values that get persisted to digest_history.digest_state for
+# later open-rate slicing. NULL means rendered before the feature flag
+# landed (legacy single-state path).
+DIGEST_STATE_TODAY_POPULATED = 'today_populated'
+DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW = 'today_empty_with_tomorrow'
+DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW = 'today_empty_no_tomorrow'
+DIGEST_STATE_TOMORROW_POPULATED = 'tomorrow_populated'
+DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT = 'tomorrow_populated_with_later_tonight'
+DIGEST_STATE_TOMORROW_EMPTY = 'tomorrow_empty'
+DIGEST_STATE_LEGACY = 'legacy'
 # ============================================================================
 
 
@@ -927,7 +949,13 @@ class DigestSender:
         )
         # Log the base (account-holder) render — that's what the founder
         # dashboard shows when the user clicks into a past digest.
-        self.db.log_digest(email_count, items_count, base_html, user_id=self.user_id)
+        # digest_state is captured for open-rate slicing (v3+ users
+        # carry a label; legacy users get NULL).
+        self.db.log_digest(
+            email_count, items_count, base_html,
+            user_id=self.user_id,
+            digest_state=getattr(self, '_v2_digest_state', None),
+        )
         return True
 
 
@@ -1946,6 +1974,25 @@ class DigestSender:
         if getattr(self, '_v2_is_sat_recap', False):
             sat_class_life = getattr(self, '_v2_sat_class_life', None) or []
             return self._v2_subject_for_saturday_recap(sat_class_life)
+
+        # v3 two-state framing — state-driven subject. Fires only for
+        # users in DIGEST_V3_ALLOWLIST (gated by _v2_is_v3_user).
+        if self._v2_is_v3_user():
+            v3_state = getattr(self, '_v2_digest_state', None)
+            if v3_state == DIGEST_STATE_TODAY_POPULATED:
+                return "Today at DailyNest"
+            if v3_state in (
+                DIGEST_STATE_TOMORROW_POPULATED,
+                DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT,
+            ):
+                return "Tomorrow at DailyNest"
+            if v3_state in (
+                DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
+                DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
+                DIGEST_STATE_TOMORROW_EMPTY,
+            ):
+                return "DailyNest"
+            # else: state is None or 'legacy' — fall through to legacy logic
 
         # Sunday subtle layer — forward-looking subject. Set by the
         # generate_and_send wrapper before subject/body render.
@@ -3340,6 +3387,99 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 render-time one-off dedup] failed: {e}")
 
+        # ============================================================
+        # Two-state framing (Grace fix). Compute strict sub-buckets +
+        # state name and stash on self for the renderer + subject builder
+        # to consume. The legacy 4-tuple return shape is preserved so
+        # non-allowlist users render through the unchanged path.
+        # ============================================================
+        try:
+            from datetime import timedelta as _td
+            tomorrow_str = (today + _td(days=1)).strftime('%Y-%m-%d')
+
+            # today_strict: today's events whose start time is still in
+            # the future (past-time filter already ran above; this is
+            # the same set, just labeled clearly).
+            today_strict_events = [
+                e for e in this_week_events
+                if (e.get('date') or '')[:10] == today_str
+            ]
+            today_strict_actions = [
+                a for a in actions
+                if (a.get('deadline') or '')[:10] == today_str
+            ]
+            tomorrow_events_v3 = [
+                e for e in this_week_events
+                if (e.get('date') or '')[:10] == tomorrow_str
+            ]
+            tomorrow_actions_v3 = [
+                a for a in actions
+                if (a.get('deadline') or '')[:10] == tomorrow_str
+            ]
+            after_tomorrow_events = [
+                e for e in this_week_events
+                if (e.get('date') or '')[:10] > tomorrow_str
+            ]
+            after_tomorrow_actions = [
+                a for a in actions
+                if (a.get('deadline') or '')[:10] > tomorrow_str
+            ]
+            # later_tonight = today_strict events (already past-filtered),
+            # only used in tomorrow_focused state. In today_focused state
+            # these stay in the Today section.
+            later_tonight_events = today_strict_events
+
+            # today_populated definition — events OR actions OR items_to_bring
+            # with timestamp/deadline > now+15min. Schedule changes don't
+            # gate framing (they're informational). Items_to_bring with
+            # date_needed=today are already merged into actions above.
+            today_populated = bool(today_strict_events or today_strict_actions)
+            tomorrow_populated = bool(tomorrow_events_v3 or tomorrow_actions_v3)
+
+            # Determine state band by user's local digest_time hour.
+            # Spec: 5-17 = today_focused (incl. catch-up intent 14-17),
+            # 18-23 = tomorrow_focused. 0-4 default to today_focused.
+            user_obj = self.db.get_user(self.user_id) if self.user_id else None
+            digest_time_str = (user_obj or {}).get('digest_time') or '07:00'
+            digest_hour = int(digest_time_str.split(':')[0].split(',')[0])
+            if 18 <= digest_hour <= 23:
+                state_band = 'tomorrow_focused'
+            else:
+                state_band = 'today_focused'
+
+            # Resolve the 7-value state label.
+            if state_band == 'today_focused':
+                if today_populated:
+                    state = DIGEST_STATE_TODAY_POPULATED
+                elif tomorrow_populated:
+                    state = DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW
+                else:
+                    state = DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW
+            else:
+                if tomorrow_populated:
+                    if later_tonight_events:
+                        state = DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT
+                    else:
+                        state = DIGEST_STATE_TOMORROW_POPULATED
+                else:
+                    state = DIGEST_STATE_TOMORROW_EMPTY
+
+            self._v2_digest_state = state
+            self._v2_state_band = state_band
+            self._v2_today_strict_events = today_strict_events
+            self._v2_today_strict_actions = today_strict_actions
+            self._v2_tomorrow_events = tomorrow_events_v3
+            self._v2_tomorrow_actions = tomorrow_actions_v3
+            self._v2_after_tomorrow_events = after_tomorrow_events
+            self._v2_after_tomorrow_actions = after_tomorrow_actions
+            self._v2_later_tonight_events = later_tonight_events
+            self._v2_digest_hour = digest_hour
+        except Exception as e:
+            # State detection failure is non-fatal — falls back to legacy
+            # rendering for this user on this digest only.
+            print(f"[v3 state detection] failed: {e}")
+            self._v2_digest_state = DIGEST_STATE_LEGACY
+
         return schedule_changes, actions, this_week_events, coming_up_events
 
     @staticmethod
@@ -3514,8 +3654,21 @@ class DigestSender:
             return f"Good {tod}, {_esc(first_name)}"
         return f"Good {tod}"
 
+    def _v2_is_v3_user(self) -> bool:
+        """True when this digest should render through the two-state
+        v3 path. Gated by DIGEST_V3_ALLOWLIST so a bug in the new
+        rendering can only affect allowlisted users. Widen the allowlist
+        to roll out; remove the gate entirely once stable."""
+        try:
+            user = self.db.get_user(self.user_id) if self.user_id else None
+            email = (user or {}).get('email', '').strip().lower()
+            return email in DIGEST_V3_ALLOWLIST
+        except Exception:
+            return False
+
     def _v2_compose_daily_headline(self, schedule_changes: list,
-                                    actions: list, this_week: list) -> tuple:
+                                    actions: list, this_week: list,
+                                    state: str = None) -> tuple:
         """Compose the daily-digest hero headline as a (coral_part,
         italic_blue_part) tuple — same brand-signature pattern as the
         Saturday recap.
@@ -3533,7 +3686,34 @@ class DigestSender:
         (or quiet/heavy sub-libraries based on content tone), keyed
         deterministically by (user_id, send_date). Same digest re-fired
         always renders the same closer; two adjacent days never repeat.
+
+        v3 state override: when `state` is one of the empty-state
+        labels, returns a state-specific (coral, closer) pair instead
+        of running the priority ladder. Centralizes empty-state copy
+        in one function so future copy changes happen in one place.
+        Populated states fall through to the existing logic.
         """
+        # v3 empty-state branch — return state-specific copy.
+        if state in (
+            DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
+            DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
+            DIGEST_STATE_TOMORROW_EMPTY,
+        ):
+            first_name = self._v2_first_name() or 'there'
+            local_hour = self._v2_now_local().hour
+            if state == DIGEST_STATE_TOMORROW_EMPTY:
+                greeting = "Good evening"
+                acknowledgment = "Tomorrow's clear"
+            elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+                greeting = "Good morning" if local_hour < 12 else "Hi"
+                acknowledgment = "Today and tomorrow are clear"
+            else:  # today_empty_with_tomorrow
+                greeting = "Good morning" if local_hour < 12 else "Hi"
+                acknowledgment = "Today's clear"
+            coral = f"{greeting}, {first_name}. {acknowledgment}"
+            closer = "Here's what's coming"
+            return (coral, closer)
+
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
         weekday_long = today.strftime('%A')
@@ -4930,26 +5110,125 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 OnDeck] top strip render failed: {e}")
 
-        if today_combined:
-            sections.append(self._v2_eyebrow('Today'))
-            sections.append(
-                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
+        # v3 two-state framing — gate on allowlist + non-legacy state.
+        # Splits the legacy "Today / Coming up this week / Looking ahead"
+        # into "Today / [Later tonight] / Tomorrow / Coming up this week
+        # / Looking ahead" with state-driven section visibility.
+        v3_state = getattr(self, '_v2_digest_state', None)
+        v3_active = (
+            self._v2_is_v3_user()
+            and v3_state not in (None, DIGEST_STATE_LEGACY)
+        )
+
+        if v3_active:
+            from datetime import timedelta as _td_v3
+            tomorrow_v3 = (today + _td_v3(days=1)).strftime('%Y-%m-%d')
+
+            # Re-derive sub-buckets from post-partition data so
+            # low-confidence items already moved to flagged are
+            # excluded from the v3 sections.
+            v3_today_a = [a for a in today_actions]
+            v3_today_e = [e for e in today_events]
+            v3_tomorrow_a = [a for a in rest_actions
+                              if (a.get('deadline') or '')[:10] == tomorrow_v3]
+            v3_tomorrow_e = [e for e in rest_this_week
+                              if (e.get('date') or '')[:10] == tomorrow_v3]
+            v3_after_a = [a for a in rest_actions
+                           if (a.get('deadline') or '')[:10] > tomorrow_v3]
+            v3_after_e = [e for e in rest_this_week
+                           if (e.get('date') or '')[:10] > tomorrow_v3]
+            # Later tonight = today's events whose start time is still
+            # in the future. Past-time filter already ran upstream.
+            v3_later_tonight = [e for e in v3_today_e]
+
+            # Today section — only fires in today_focused state with
+            # today populated. In tomorrow_focused state, today's events
+            # go to "Later tonight" instead.
+            if v3_state == DIGEST_STATE_TODAY_POPULATED:
+                v3_today_rows = ''.join(
+                    self._v2_render_action_row(a) for a in v3_today_a
+                ) + ''.join(
+                    self._v2_render_event_row(e) for e in v3_today_e
+                )
+                if v3_today_rows:
+                    sections.append(self._v2_eyebrow('Today'))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{v3_today_rows}</table>'
+                    )
+
+            # Later tonight — only fires in tomorrow_focused with future
+            # tonight events. Renders chronologically before Tomorrow.
+            if v3_state == DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT and v3_later_tonight:
+                v3_lt_rows = ''.join(
+                    self._v2_render_event_row(e) for e in v3_later_tonight
+                )
+                if v3_lt_rows:
+                    sections.append(self._v2_eyebrow('Later tonight'))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{v3_lt_rows}</table>'
+                    )
+
+            # Tomorrow — fires whenever populated, in either state band.
+            v3_tomorrow_rows = ''.join(
+                self._v2_render_action_row(a) for a in v3_tomorrow_a
+            ) + ''.join(
+                self._v2_render_event_row(e) for e in v3_tomorrow_e
             )
-        if rest_html:
-            sections.append(self._v2_eyebrow('Coming up this week'))
-            sections.append(
-                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
+            if v3_tomorrow_rows:
+                sections.append(self._v2_eyebrow('Tomorrow'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{v3_tomorrow_rows}</table>'
+                )
+
+            # Coming up this week — ALWAYS means day-after-tomorrow
+            # through end of week. No more triple meaning.
+            v3_after_rows = ''.join(
+                self._v2_render_action_row(a) for a in v3_after_a
+            ) + ''.join(
+                self._v2_render_event_row(e) for e in v3_after_e
             )
-            sections.append(_overflow_link(rest_overflow_count))
-        if coming_up_html:
-            sections.append(self._v2_eyebrow('Looking ahead'))
-            sections.append(
-                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
-            )
-            sections.append(_overflow_link(coming_up_overflow))
+            if v3_after_rows:
+                sections.append(self._v2_eyebrow('Coming up this week'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{v3_after_rows}</table>'
+                )
+
+            # Looking ahead — same semantics as legacy (events beyond
+            # this calendar week). Uses the existing coming_up_html.
+            if coming_up_html:
+                sections.append(self._v2_eyebrow('Looking ahead'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
+                )
+                sections.append(_overflow_link(coming_up_overflow))
+        else:
+            # Legacy single-state rendering — unchanged path for
+            # non-allowlist users.
+            if today_combined:
+                sections.append(self._v2_eyebrow('Today'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
+                )
+            if rest_html:
+                sections.append(self._v2_eyebrow('Coming up this week'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
+                )
+                sections.append(_overflow_link(rest_overflow_count))
+            if coming_up_html:
+                sections.append(self._v2_eyebrow('Looking ahead'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
+                )
+                sections.append(_overflow_link(coming_up_overflow))
 
         # Flagged-for-review bucket — items where validators second-
         # guessed the parser. Renders at the very bottom of the body so
@@ -5005,8 +5284,18 @@ class DigestSender:
             # blue closer. Replaces the previous static "Good morning, X"
             # greeting with a content-led hero that adapts to today's
             # workload (single specific item / count / quiet day).
+            #
+            # v3: pass state name so empty states render their own
+            # state-specific copy ("Today's clear. Here's what's coming.")
+            # instead of falling through the priority ladder. Populated
+            # states pass through to existing logic unchanged.
+            v3_state_for_hero = (
+                getattr(self, '_v2_digest_state', None)
+                if v3_active else None
+            )
             coral_part, closer_part = self._v2_compose_daily_headline(
                 schedule_changes, actions, this_week,
+                state=v3_state_for_hero,
             )
             if coral_part:
                 coral_with_period = _esc(coral_part) + '.'
