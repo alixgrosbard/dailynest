@@ -3994,13 +3994,21 @@ EDIT_PAGE_TEMPLATE = """
         .pill input[type="radio"]:checked + span {
             background:#4A7AE5; color:white; border-color:#4A7AE5; }
         .pill:hover span { border-color:#4A7AE5; }
-        input[type="date"] { display:block; width:100%;
-                             box-sizing:border-box;
-                             padding:12px 14px;
-                             font-family:Nunito,sans-serif; font-size:16px;
-                             border:1.5px solid #E4DCD0; border-radius:10px;
-                             background:white; color:#1a1a1f; }
-        input[type="date"]:focus { outline:none; border-color:#4A7AE5; }
+        .date-time-row { display:flex; gap:10px; }
+        .date-time-row > div { flex:1; }
+        .field-label { font-family:Nunito,sans-serif; font-size:11px;
+                       font-weight:700; color:#8a8a94;
+                       letter-spacing:0.5px; text-transform:uppercase;
+                       margin-bottom:6px; }
+        input[type="date"], input[type="time"] {
+            display:block; width:100%; box-sizing:border-box;
+            padding:12px 14px; font-family:Nunito,sans-serif;
+            font-size:16px; border:1.5px solid #E4DCD0;
+            border-radius:10px; background:white; color:#1a1a1f;
+        }
+        input[type="date"]:focus, input[type="time"]:focus {
+            outline:none; border-color:#4A7AE5;
+        }
         .footer-actions { display:flex; align-items:center;
                           justify-content:space-between; margin-top:36px; }
         button[type="submit"] { background:#4A7AE5; color:white;
@@ -4013,8 +4021,18 @@ EDIT_PAGE_TEMPLATE = """
         .cancel { font-family:Nunito,sans-serif; font-size:14px;
                   font-weight:600; color:#8a8a94; text-decoration:none; }
         .cancel:hover { color:#4a4a52; }
-        .help { font-family:'Fraunces',Georgia,serif; font-style:italic;
-                font-size:13px; color:#8a8a94; margin-top:8px; }
+        .danger-zone { margin-top:48px; padding-top:22px;
+                       border-top:1px solid #E4DCD0; text-align:center; }
+        .danger-zone a { display:inline-block;
+                         font-family:Nunito,sans-serif;
+                         font-size:13px; font-weight:600;
+                         color:#C04545; text-decoration:none;
+                         padding:10px 16px; border-radius:8px;
+                         letter-spacing:0.2px; }
+        .danger-zone a:hover { background:#FBEDED; }
+        .danger-zone .helper { font-family:'Fraunces',Georgia,serif;
+                               font-style:italic; font-size:12px;
+                               color:#8a8a94; margin-top:4px; }
     </style>
 </head>
 <body>
@@ -4041,15 +4059,52 @@ EDIT_PAGE_TEMPLATE = """
                         <span>{{ opt.label }}</span>
                     </label>
                     {% endfor %}
+                    <label class="pill">
+                        <input type="radio" name="new_child" value="__other__" id="other-kid-radio">
+                        <span>+ Other kid</span>
+                    </label>
                 </div>
+                <div id="other-kid-wrap" style="display:none;margin-top:14px;">
+                    <input type="text" name="other_kid_name"
+                           placeholder="Type the kid's name"
+                           maxlength="40" autocomplete="off"
+                           style="display:block;width:100%;box-sizing:border-box;
+                                  padding:12px 14px;font-family:Nunito,sans-serif;
+                                  font-size:16px;border:1.5px solid #E4DCD0;
+                                  border-radius:10px;background:white;color:#1a1a1f;">
+                    <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;
+                                font-size:12px;color:#8a8a94;margin-top:6px;">
+                        We'll add this kid to your account so future emails route correctly.
+                    </div>
+                </div>
+                <script>
+                    (function() {
+                        var radios = document.querySelectorAll('input[name="new_child"]');
+                        var wrap = document.getElementById('other-kid-wrap');
+                        var input = wrap.querySelector('input[name="other_kid_name"]');
+                        function update() {
+                            var isOther = document.getElementById('other-kid-radio').checked;
+                            wrap.style.display = isOther ? 'block' : 'none';
+                            if (isOther) { setTimeout(function(){ input.focus(); }, 50); }
+                        }
+                        radios.forEach(function(r){ r.addEventListener('change', update); });
+                        update();
+                    })();
+                </script>
             </fieldset>
 
             <fieldset>
-                <legend>Date</legend>
-                <input type="date" name="new_date" value="{{ current_date_iso }}">
-                {% if has_time %}
-                <p class="help">Time of day stays the same. We're only editing the date.</p>
-                {% endif %}
+                <legend>When</legend>
+                <div class="date-time-row">
+                    <div>
+                        <div class="field-label">Date</div>
+                        <input type="date" name="new_date" value="{{ current_date_iso }}">
+                    </div>
+                    <div>
+                        <div class="field-label">Time (optional)</div>
+                        <input type="time" name="new_time" value="{{ current_time }}">
+                    </div>
+                </div>
             </fieldset>
 
             <div class="footer-actions">
@@ -4057,6 +4112,13 @@ EDIT_PAGE_TEMPLATE = """
                 <button type="submit">Save changes</button>
             </div>
         </form>
+
+        {% if remove_url %}
+        <div class="danger-zone">
+            <a href="{{ remove_url }}">Remove from digest</a>
+            <div class="helper">Hides this from your digest. You can undo on the next page.</div>
+        </div>
+        {% endif %}
     </div>
 </body>
 </html>
@@ -4133,7 +4195,8 @@ EDIT_SUCCESS_TEMPLATE = """
 
 
 def _resolve_fix_item(db, user_id: str, item_kind: str, item_id: str):
-    """Look up an item for the Fix It picker. Returns (item_dict, title, current_child, current_date_iso, has_time) or None."""
+    """Look up an item for the Fix It picker. Returns (item_dict, title,
+    current_child, current_date_iso, current_time, full_date_raw) or None."""
     if item_kind == 'event':
         row = db.get_pending_event(item_id)
         if not row or row.get('user_id') != user_id:
@@ -4152,8 +4215,14 @@ def _resolve_fix_item(db, user_id: str, item_kind: str, item_id: str):
         return None
 
     current_date_iso = date_raw[:10] if len(date_raw) >= 10 else ''
-    has_time = len(date_raw) > 10 and ':' in date_raw
-    return row, title, current_child, current_date_iso, has_time
+    # Parse out the HH:MM portion if there's a timestamp. Storage uses
+    # 'YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DDTHH:MM' — handle both.
+    current_time = ''
+    if len(date_raw) > 10 and ':' in date_raw:
+        time_part = date_raw[10:].strip().lstrip('T').strip()
+        if len(time_part) >= 5 and time_part[2] == ':':
+            current_time = time_part[:5]
+    return row, title, current_child, current_date_iso, current_time, date_raw
 
 
 @app.route('/fix-item/<item_kind>/<item_id>', methods=['GET'])
@@ -4175,9 +4244,12 @@ def fix_item_picker(item_kind, item_id):
     resolved = _resolve_fix_item(db, user_id, item_kind, item_id)
     if not resolved:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
-    _row, title, current_child, current_date_iso, has_time = resolved
+    _row, title, current_child, current_date_iso, current_time, _date_raw = resolved
 
-    # Build kid options: registered kids + Family + Not for any kid.
+    # Build kid options: registered kids + Family. The "Not for any kid"
+    # option was removed 2026-05-06 (redundant with Family). The
+    # "+ Other kid" pill is rendered separately in the template — it
+    # reveals a text input for kids DailyNest hasn't learned yet.
     children = db.get_user_children(user_id)
     kid_names = [c.get('name', '').strip() for c in children if c.get('name')]
     options = []
@@ -4192,16 +4264,19 @@ def fix_item_picker(item_kind, item_id):
         'label': 'Family',
         'is_current': current_child.lower() == 'family',
     })
-    options.append({
-        'value': '',
-        'label': 'Not for any kid',
-        'is_current': not current_child or current_child.lower() in ('', 'unknown'),
-    })
 
     current_kid_label = current_child if current_child else 'Not assigned'
 
     base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
     apply_url = f"{base_url}/fix-item/{item_kind}/{item_id}/apply?u={user_id}&t={token}"
+
+    # Remove URL — reuses the existing dismiss endpoint so the user
+    # gets the standard dismiss confirmation page with the Undo link.
+    from digest_sender import signed_dismiss_url, signed_action_dismiss_url
+    if item_kind == 'event':
+        remove_url = signed_dismiss_url(base_url, user_id, item_id)
+    else:
+        remove_url = signed_action_dismiss_url(base_url, user_id, item_id)
 
     return render_template_string(
         EDIT_PAGE_TEMPLATE,
@@ -4209,8 +4284,9 @@ def fix_item_picker(item_kind, item_id):
         current_kid_label=current_kid_label.upper(),
         kid_options=options,
         current_date_iso=current_date_iso,
-        has_time=has_time,
+        current_time=current_time,
         apply_url=apply_url,
+        remove_url=remove_url,
     )
 
 
@@ -4232,38 +4308,59 @@ def fix_item_apply(item_kind, item_id):
     resolved = _resolve_fix_item(db, user_id, item_kind, item_id)
     if not resolved:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
-    row, title, current_child, current_date_iso, has_time = resolved
+    row, title, current_child, current_date_iso, current_time, current_full_date = resolved
 
     submitted_child = request.form.get('new_child', None)
+    submitted_other = (request.form.get('other_kid_name') or '').strip()
     submitted_date = (request.form.get('new_date') or '').strip()
+    submitted_time = (request.form.get('new_time') or '').strip()
 
-    # Decide what actually changed.
+    # Resolve the kid value. "__other__" with a typed name means the
+    # user is teaching DailyNest about a kid we haven't seen yet —
+    # auto-register the kid in the children table so future emails
+    # route correctly. If the typed name is empty, treat it as no-op.
     new_child_to_apply = None
     kid_changed = False
-    if submitted_child is not None:
+    if submitted_child == '__other__':
+        if submitted_other:
+            existing_kids = db.get_user_children(user_id)
+            already = any(
+                (c.get('name') or '').strip().lower() == submitted_other.lower()
+                for c in existing_kids
+            )
+            if not already:
+                try:
+                    db.add_child(user_id, submitted_other)
+                except Exception as e:
+                    print(f"[Fix It] add_child for {submitted_other!r} failed: {e}")
+            if submitted_other.lower() != current_child.lower():
+                new_child_to_apply = submitted_other
+                kid_changed = True
+    elif submitted_child is not None:
         normalized = submitted_child.strip()
         if normalized.lower() != current_child.lower():
             new_child_to_apply = normalized
             kid_changed = True
 
-    # Date — preserve the original time of day if the item was timed.
+    # Combine date + time. Empty time = all-day. Time present = timed
+    # (normalize to HH:MM:SS for storage consistency).
+    new_combined = ''
+    if submitted_date:
+        if submitted_time:
+            t = submitted_time
+            if len(t) == 5:  # HH:MM
+                t = t + ':00'
+            new_combined = f"{submitted_date} {t}"
+        else:
+            new_combined = submitted_date
+
     new_date_to_apply = None
     date_changed = False
-    if submitted_date and submitted_date != current_date_iso:
-        if has_time and item_kind == 'event':
-            existing = (row.get('start_time') or '').strip()
-            time_suffix = existing[10:] if len(existing) > 10 else ''
-            new_date_to_apply = f"{submitted_date}{time_suffix}"
-        elif has_time and item_kind == 'action':
-            existing = (row.get('deadline') or '').strip()
-            time_suffix = existing[10:] if len(existing) > 10 else ''
-            new_date_to_apply = f"{submitted_date}{time_suffix}"
-        else:
-            new_date_to_apply = submitted_date
+    if new_combined and new_combined != current_full_date:
+        new_date_to_apply = new_combined
         date_changed = True
 
     if not kid_changed and not date_changed:
-        # Nothing to do — bounce to dashboard.
         return redirect('https://dailynest.io/dashboard')
 
     db.update_item_attribution_and_date(
@@ -4283,7 +4380,16 @@ def fix_item_apply(item_kind, item_id):
         try:
             from datetime import datetime as _dt
             dt = _dt.strptime(submitted_date, '%Y-%m-%d')
-            new_date_label = dt.strftime('%b %-d, %Y')
+            date_str = dt.strftime('%b %-d, %Y')
+            if submitted_time:
+                try:
+                    tt = _dt.strptime(submitted_time[:5], '%H:%M')
+                    time_str = tt.strftime('%-I:%M %p').lower().replace(':00', '')
+                    new_date_label = f"{date_str} at {time_str}"
+                except Exception:
+                    new_date_label = date_str
+            else:
+                new_date_label = date_str
         except Exception:
             new_date_label = submitted_date
 
