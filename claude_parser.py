@@ -23,6 +23,57 @@ import anthropic
 # code still imports it. It's no longer consulted at runtime.
 EXPERIMENTAL_VERIFIER_EMAILS = set()
 VERIFIER_MODEL = 'claude-haiku-4-5-20251001'
+
+# === Activity synonym map ===================================================
+# Used by _enforce_activity_routing to expand the per-kid token set so
+# emails using related-but-not-identical vocabulary still route correctly.
+# Customer-reported failure mode (Alix, 2026-05-06): Lucie has "ballet"
+# listed; "Dance with Miss Rachel" emails contain "dance" not "ballet" so
+# the substring match failed and the items routed to "Family." Symmetric
+# expansion: each canonical key includes the others as synonyms so the
+# match works in both directions.
+#
+# Conservative list — only well-established synonym clusters in the
+# US-suburban-mom activity universe. Avoid overly-broad clusters
+# (e.g. "music" alone) that could match unrelated emails.
+ACTIVITY_SYNONYMS = {
+    # Dance disciplines
+    'ballet': {'dance', 'tap', 'jazz', 'modern dance', 'lyrical', 'contemporary dance'},
+    'dance': {'ballet', 'tap', 'jazz', 'modern dance', 'lyrical', 'tumbling', 'dance class', 'dance recital', 'dance studio'},
+    'tap': {'dance', 'ballet'},
+    'jazz': {'dance', 'ballet'},
+    # Soccer / football
+    'soccer': {'football', 'futbol'},
+    'football': {'soccer'},
+    # Swim
+    'swim': {'swimming', 'swim lessons', 'swim team', 'swim meet'},
+    'swimming': {'swim', 'swim lessons', 'swim team', 'swim meet'},
+    'swim lessons': {'swim', 'swimming'},
+    # Baseball
+    'baseball': {'t-ball', 'tball', 'softball', 'little league'},
+    't-ball': {'baseball', 'tball'},
+    'tball': {'baseball', 't-ball'},
+    'softball': {'baseball'},
+    # Gymnastics
+    'gymnastics': {'tumble', 'tumbling', 'gym class'},
+    'tumbling': {'gymnastics', 'tumble'},
+    # Basketball
+    'basketball': {'hoops'},
+    # Martial arts
+    'karate': {'martial arts', 'taekwondo', 'tae kwon do', 'tkd'},
+    'taekwondo': {'martial arts', 'karate', 'tkd', 'tae kwon do'},
+    'martial arts': {'karate', 'taekwondo', 'jiu jitsu', 'judo'},
+    # Music lessons
+    'piano': {'piano lessons'},
+    'guitar': {'guitar lessons'},
+    'violin': {'violin lessons', 'strings'},
+    # Other common pairs
+    'lacrosse': {'lax'},
+    'hockey': {'ice hockey', 'roller hockey'},
+    'tennis': {'tennis lessons'},
+    'cheerleading': {'cheer'},
+    'cheer': {'cheerleading'},
+}
 # ============================================================================
 
 
@@ -2287,6 +2338,14 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
                         v = v.strip().lower()
                         if len(v) >= 3:
                             tokens.add(v)
+            # Expand with synonyms — so "ballet" registered against Lucie
+            # also matches emails containing "dance", "tap", etc. without
+            # the parent having to enumerate every variant. See module-level
+            # ACTIVITY_SYNONYMS for the canonical clusters.
+            expanded = set(tokens)
+            for t in tokens:
+                expanded.update(ACTIVITY_SYNONYMS.get(t, set()))
+            tokens = expanded
             if tokens:
                 kid_activity_tokens[name] = tokens
 
