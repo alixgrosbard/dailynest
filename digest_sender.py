@@ -3173,6 +3173,41 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
+
+        def _has_passed_today(date_field: str) -> bool:
+            """True if the item is dated today AND has a specific time
+            component that has already elapsed in the user's local TZ.
+
+            Used to drop "stuff that already happened today" from evening
+            digests. A 9 AM soccer game shouldn't show up in the 7 PM
+            briefing — Grace's feedback 2026-05-05.
+
+            All-day events on today (date string with no time component)
+            return False — they're still relevant for the rest of the
+            day. Items dated tomorrow+ also return False; only today's
+            timed items get this treatment.
+            """
+            s = (date_field or '').strip()
+            if not s or len(s) < 10:
+                return False
+            if s[:10] != today_str:
+                return False  # not today; bucket logic handles it
+            time_part = s[10:].strip().lstrip('T').strip()
+            if not time_part or len(time_part) < 4:
+                return False  # no time → all-day → keep
+            try:
+                # Tolerate 'YYYY-MM-DD HH:MM[:SS]' and 'YYYY-MM-DDTHH:MM'.
+                hh_mm = time_part.split(':')
+                hh = int(hh_mm[0])
+                mm = int(hh_mm[1][:2]) if len(hh_mm) > 1 else 0
+                ev_local = today.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                # Subtract a 15-min grace window so an event "starting now"
+                # or "5 minutes ago" still shows up — it's still relevant
+                # to the recipient even if technically past.
+                from datetime import timedelta as _td
+                return ev_local + _td(minutes=15) < today
+            except Exception:
+                return False
         # Calendar-week framing for the section split. Boundary depends
         # on whether this is the Sunday "Week ahead" digest or a normal
         # Mon-Sat daily digest. See _v2_compute_week_boundary for the
@@ -3185,9 +3220,16 @@ class DigestSender:
         for a in parsed_data.get('action_items', []) or []:
             if not (a.get('task') or '').strip():
                 continue
+            # Drop today's actions whose deadline TIME has already passed.
+            # The date filter alone keeps "submit form by 3 PM today"
+            # in the 7 PM digest — useless to the parent at that point.
+            if _has_passed_today(a.get('deadline')):
+                continue
             actions.append(dict(a))
         for b in parsed_data.get('items_to_bring', []) or []:
             if not (b.get('item') or '').strip():
+                continue
+            if _has_passed_today(b.get('date_needed')):
                 continue
             ba = dict(b)
             ba['task'] = f"Bring: {b.get('item').strip()}"
@@ -3247,6 +3289,12 @@ class DigestSender:
         for ev in all_events:
             ev_date = (ev.get('date') or '')[:10]
             if not ev_date or ev_date < today_str:
+                continue
+            # Drop today's events whose start TIME has already passed.
+            # All-day events on today (no time component) survive; timed
+            # events that have already elapsed do not. Grace's "stuff
+            # that already happened today is not great" feedback 2026-05-05.
+            if _has_passed_today(ev.get('date')):
                 continue
             if ev_date <= end_of_week:
                 this_week_events.append(ev)
