@@ -15,6 +15,18 @@
 
 {% block container_class %}landing-container{% endblock %}
 
+{# Preload the hero image (LCP element). Mobile gets the 720-wide WebP;
+   wider viewports get the 1080-wide WebP. Without this the browser only
+   discovers the image after parsing the body, which pushes LCP past 4s
+   on mobile. fetchpriority='high' upgrades the request priority too. #}
+{% block extra_head %}
+<link rel="preload" as="image" type="image/webp"
+      href="/static/brand/phone-mockup-720.webp"
+      imagesrcset="/static/brand/phone-mockup-720.webp 720w, /static/brand/phone-mockup-1080.webp 1080w"
+      imagesizes="(max-width: 720px) 360px, 360px"
+      fetchpriority="high">
+{% endblock %}
+
 {% block full_width %}
 <style>
     body { background: var(--cream); color: var(--ink); width: 100%; overflow-x: hidden; }
@@ -71,13 +83,19 @@
         letter-spacing: 2.4px; text-transform: uppercase;
         padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
     }
-    /* Live countdown pill — replaces static eyebrow on v2 */
+    /* Live countdown pill — replaces static eyebrow on v2.
+       min-width pins the pill to the widest possible content
+       ("OFFER ENDS IN 99D 23H 59M") so the JS swap from the
+       placeholder ("--D --H --M") to the live timer doesn't change
+       width and shift everything below it. tabular-nums also
+       guarantees same-width digits as minutes/hours tick. */
     .lp-countdown-pill {
         display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
         font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
         letter-spacing: 2.4px; text-transform: uppercase;
         padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
         font-variant-numeric: tabular-nums;
+        min-width: 220px; text-align: center;
     }
     .lp-countdown-pill.ended { background: var(--cream-deep); color: var(--text-mute); }
 
@@ -587,11 +605,28 @@
        hero_phone_template.html → build_hero_graphics.py → phone-mockup-transparent.png.
        To update: re-run that workflow, copy the PNG into static/brand/. #}
     <div class="lp-phone-wrap">
-        <img src="/static/brand/phone-mockup-transparent.png"
-             alt="DailyNest daily briefing on iPhone"
-             class="lp-phone-img"
-             loading="eager"
-             decoding="async">
+        {# WebP @ 720/1080 with explicit width/height so layout reserves
+           space (kills CLS from late-loading hero) and fetchpriority='high'
+           so the browser bumps it ahead of the rest of the page. The PNG
+           fallback covers older browsers but every modern mobile reader
+           gets WebP — 27KB vs 234KB at 720, ~88% reduction. #}
+        <picture>
+            <source type="image/webp"
+                    srcset="/static/brand/phone-mockup-720.webp 720w,
+                            /static/brand/phone-mockup-1080.webp 1080w"
+                    sizes="(max-width: 720px) 360px, 360px">
+            <source type="image/png"
+                    srcset="/static/brand/phone-mockup-720.png 720w,
+                            /static/brand/phone-mockup-1080.png 1080w"
+                    sizes="(max-width: 720px) 360px, 360px">
+            <img src="/static/brand/phone-mockup-720.png"
+                 alt="DailyNest daily briefing on iPhone"
+                 class="lp-phone-img"
+                 width="1080" height="1320"
+                 loading="eager"
+                 decoding="async"
+                 fetchpriority="high">
+        </picture>
     </div>
 </section>
 

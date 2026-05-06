@@ -26,6 +26,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="/static/fonts.css" rel="stylesheet">
 
+    {% block extra_head %}{% endblock %}
+
     <!-- Open Graph -->
     <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
     <meta property="og:description" content="{% block og_description %}DailyNest scans your Gmail for school and kid-related emails and sends one organized daily briefing with events, to-dos, and calendar sync.{% endblock %}">
