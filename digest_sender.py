@@ -5514,13 +5514,20 @@ class DigestSender:
             f'    <a href="{self.base_url}/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>\n'
             '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
             f'    <a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;">Digest Settings</a></td></tr>\n'
+            # Correction-invite line: tells customers wrong-kid attributions
+            # are fixable on the dashboard, and frames the fix as feedback
+            # the system actively learns from. Sits between primary footer
+            # links and the unsubscribe row so it has visibility without
+            # competing with the action affordances higher in the email.
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:14px;line-height:1.5;">\n'
+            f'    Wrong kid on an event or task? Click Edit on your <a href="{self.base_url}/dashboard" style="color:#8a8a94;text-decoration:underline;">dashboard</a> and pick the right one. We\'ll learn from it.</td></tr>\n'
             # Unsubscribe sits on its own quieter line below the primary
             # footer links — smaller, mute color — so it never wraps
             # awkwardly off the end of "Open Dashboard · Settings ·" on
             # mobile. (List-Unsubscribe header still works for Gmail's
             # native unsubscribe button; this link is the in-body
             # backup for clients that don't surface the header button.)
-            '  <tr><td style="font-family:Nunito,sans-serif;font-size:11px;font-weight:600;color:#8a8a94;padding-top:8px;letter-spacing:0.3px;">\n'
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:11px;font-weight:600;color:#8a8a94;padding-top:14px;letter-spacing:0.3px;">\n'
             f'    <a href="{self.base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>\n'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">\n'
             '    <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>\n'
