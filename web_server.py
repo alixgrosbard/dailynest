@@ -82,6 +82,113 @@ def _reject_trace_methods():
         return Response('Method Not Allowed', status=405, mimetype='text/plain')
 
 
+# ============ REMEMBER-ME COOKIE (Safari ITP mitigation) ============
+
+# Why: Flask's session cookie is signed but lives in the same browser
+# storage that Safari ITP evicts ~weekly for cross-site-OAuth-derived
+# cookies. When eviction happens mid-flow, the user gets bounced through
+# /auth/login with no warning. The remember-me cookie is a separate,
+# longer-lived first-party cookie that lets us silently restore the
+# session when only the Flask cookie was evicted. See memory note
+# `safari_itp_session_eviction.md` for the full backstory.
+
+REMEMBER_COOKIE_NAME = 'dn_remember'
+REMEMBER_COOKIE_MAX_AGE = 365 * 24 * 60 * 60  # 1 year in seconds
+REMEMBER_COOKIE_SALT = 'dn-remember-v1'  # bump to invalidate all tokens
+
+
+def _remember_serializer():
+    """itsdangerous serializer keyed by SECRET_KEY. Lazy because tests
+    may import this module before SECRET_KEY is set."""
+    from itsdangerous import URLSafeSerializer
+    return URLSafeSerializer(app.secret_key, salt=REMEMBER_COOKIE_SALT)
+
+
+def _make_remember_token(user_id: str) -> str:
+    """Sign user_id into a URL-safe token. Tampering invalidates."""
+    return _remember_serializer().dumps(str(user_id))
+
+
+def _verify_remember_token(token: str):
+    """Return user_id on valid token, None on invalid/missing."""
+    if not token:
+        return None
+    try:
+        from itsdangerous import BadSignature
+        return _remember_serializer().loads(token)
+    except Exception:
+        return None
+
+
+def _set_remember_cookie(resp, user_id: str):
+    """Attach the long-lived remember cookie to a response."""
+    resp.set_cookie(
+        REMEMBER_COOKIE_NAME,
+        _make_remember_token(user_id),
+        max_age=REMEMBER_COOKIE_MAX_AGE,
+        httponly=True,
+        secure=True,
+        samesite='Lax',
+    )
+
+
+def _clear_remember_cookie(resp):
+    """Delete the remember cookie. Called on explicit logout / fix-account."""
+    resp.delete_cookie(REMEMBER_COOKIE_NAME)
+
+
+@app.before_request
+def _restore_session_from_remember_cookie():
+    """If the Flask session is missing user_id but a valid dn_remember
+    cookie is present, silently restore the session.
+
+    Runs on every request. No-op when:
+      - User already has a valid Flask session
+      - No remember cookie present
+      - Cookie is tampered/invalid (signature check fails)
+      - User no longer exists or is deactivated
+      - Request is for a static/auth endpoint that shouldn't trigger restore
+    """
+    # Skip restore for paths where it would be wrong or wasteful.
+    # /auth/* paths handle their own session lifecycle.
+    path = request.path or ''
+    if path.startswith('/static/') or path.startswith('/auth/'):
+        return None
+
+    if 'user_id' in session:
+        return None  # Already authenticated; nothing to do.
+
+    token = request.cookies.get(REMEMBER_COOKIE_NAME)
+    if not token:
+        return None
+
+    user_id = _verify_remember_token(token)
+    if not user_id:
+        return None
+
+    # Verify the user still exists and is active. Cookie alone isn't enough —
+    # if the user was deleted or deactivated, we don't want to resurrect them.
+    try:
+        db = Database()
+        user = db.get_user(user_id)
+    except Exception:
+        return None
+
+    if not user or not user.get('is_active'):
+        return None
+
+    # Restore session keys to match what handle_oauth_callback sets.
+    session.permanent = True
+    session['user_id'] = user_id
+    session['email'] = user.get('email', '')
+    session['display_name'] = user.get('display_name', '')
+    print(
+        f"[Auth] Restored session via dn_remember cookie for "
+        f"user_id={user_id} email={user.get('email', '')!r}"
+    )
+    return None
+
+
 # join.dailynest.io was the pre-launch waitlist host. Now that we're
 # live, every request to that host 301-redirects to the same path on
 # dailynest.io so the waitlist concept goes away cleanly. Exception:
@@ -869,6 +976,9 @@ def fix_account():
     # backward compat but is no longer load-bearing.
     resp = redirect(url_for('auth_google', force_consent=1))
     resp.delete_cookie('dn_authed')
+    # /fix-account is a hard reset of all auth state — clear remember-me too
+    # so the user can't auto-restore back into the broken session.
+    _clear_remember_cookie(resp)
     return resp
 
 
@@ -890,6 +1000,15 @@ def auth_callback():
 
         # Set cookie so next login skips consent screen (lasts 1 year)
         resp.set_cookie('dn_authed', '1', max_age=365*24*60*60, httponly=True, samesite='Lax', secure=True)
+        # Remember-me cookie: lets us silently restore the Flask session
+        # if Safari ITP evicts the session cookie. See _restore_session_
+        # from_remember_cookie hook above.
+        try:
+            user_id = result.get('user_id') or session.get('user_id')
+            if user_id:
+                _set_remember_cookie(resp, user_id)
+        except Exception as e:
+            print(f"[Auth] Could not set dn_remember cookie: {e}")
         return resp
 
     except Exception as e:
@@ -914,6 +1033,8 @@ def auth_logout():
     resp = redirect(url_for('index'))
     # Clear the dn_authed cookie so next login prompts consent and gets a refresh token
     resp.delete_cookie('dn_authed')
+    # Also clear remember-me. Logout means logout — don't auto-restore.
+    _clear_remember_cookie(resp)
     return resp
 
 
