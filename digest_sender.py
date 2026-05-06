@@ -2899,6 +2899,20 @@ class DigestSender:
         # Only renders when the event has a stable id (so the picker
         # token can verify the link).
         event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
+        # Fallback: when main.py:439 didn't attach an event_id (silent
+        # exception during persist, or v2 dedup pass dropped the field),
+        # reverse-look-up the pending_events row by (user_id, title,
+        # date). Mirrors add_pending_event's dedup so we land on the
+        # canonical row. Without this, Family / freshly-parsed events
+        # render WITHOUT Who's got it? / Dismiss / Fix it — the
+        # inconsistency the founder flagged 2026-05-06.
+        if not event_id and self.db and self.user_id:
+            try:
+                event_id = self.db.find_pending_event_id(
+                    self.user_id, title, date_iso
+                ) or ''
+            except Exception as e:
+                print(f"[v2] event_id fallback lookup failed: {e}")
         if event_id:
             try:
                 existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None

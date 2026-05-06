@@ -1938,6 +1938,32 @@ class Database:
                     results.append(name)
             return results
 
+    def find_pending_event_id(self, user_id: str, title: str, date_iso: str) -> Optional[str]:
+        """Reverse lookup an event_id by (user_id, fuzzy title, date).
+
+        Mirrors the dedup query inside add_pending_event so the renderer
+        can recover an event_id when one didn't propagate via the dict.
+        Returns None if no match.
+        """
+        if not user_id or not title or not date_iso:
+            return None
+        date_part = (date_iso or '')[:10]
+        normalized_new = _normalize_event_title(title)
+        if not normalized_new or not date_part:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT event_id, title FROM pending_events
+                   WHERE user_id = ? AND substr(start_time, 1, 10) = ?""",
+                (user_id, date_part),
+            )
+            for row in cursor.fetchall():
+                if _events_are_similar(_normalize_event_title(row['title']), normalized_new):
+                    return row['event_id']
+        return None
+
     def get_pending_event(self, event_id: str) -> dict:
         """Get a pending event by ID."""
         with self._connection() as conn:
