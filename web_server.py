@@ -675,6 +675,13 @@ def landing_mothers_day():
     30-day trial cohort. Tags signup_cohort='mothersday_2026' in session so
     downstream signup logic can extend Stripe trial_period_days to 30 and
     flag the user for follow-up retention analysis.
+
+    Renders the v2 template (May 5, 2026 deploy): hero with countdown pill,
+    "Moms do nothing. Picture day still gets remembered." headline, UTM-aware
+    mom-vs-partner copy, FAQ accordion, risk-reversal closer with annual/
+    monthly pricing toggle. CTAs route through /mothers-day-v2/connect for
+    the OAuth pre-disclosure step before /auth/login. Rollback: tag
+    `pre-mothers-day-v2-deploy` (commit 4cdd898) marks the prior state.
     """
     if 'user_id' in session:
         try:
@@ -688,11 +695,15 @@ def landing_mothers_day():
             session.clear()
     # Tag the cohort so signup picks it up later
     session['signup_cohort'] = 'mothersday_2026'
-    # Capture referral parameter (same as other landing variants)
+    # Capture UTM params so mom/partner personalization survives OAuth hop.
+    _capture_mothers_day_v2_utm()
     ref = request.args.get('ref')
     if ref:
         session['referrer_id'] = ref
-    return render_template('landing.html', hero_variant='mothers-day')
+    return render_template(
+        'mothers_day_v2.html',
+        mothers_day_deadline_iso=MOTHERS_DAY_OFFER_END_ISO,
+    )
 
 
 # ============ MOTHER'S DAY V2 (mock, not deployed yet) ============

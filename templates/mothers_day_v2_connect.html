@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block title %}Next: Google will ask for permission. DailyNest.{% endblock %}
+{% block meta_description %}Read-only Gmail access. School senders only. Disconnect anytime.{% endblock %}
+
+{% block container_class %}landing-container{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: var(--cream); color: var(--ink); width: 100%; }
+
+    .mdc-stage {
+        max-width: 560px; margin: 0 auto; padding: 80px 24px 64px;
+        text-align: left;
+    }
+    .mdc-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        color: var(--text-mute); letter-spacing: 2.4px; text-transform: uppercase;
+        margin: 0 0 14px 0;
+    }
+    .mdc-h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 36px; line-height: 1.15; letter-spacing: -0.8px;
+        color: var(--ink); margin: 0 0 18px 0;
+    }
+    .mdc-h1 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .mdc-body {
+        font-family: 'Fraunces', Georgia, serif; font-size: 17px;
+        line-height: 1.6; color: var(--text-dim); margin: 0 0 28px 0;
+    }
+    .mdc-bullets {
+        font-family: Nunito, sans-serif; font-size: 14px; line-height: 1.65;
+        color: var(--text); font-weight: 500;
+        list-style: none; padding: 0; margin: 0 0 32px 0;
+    }
+    .mdc-bullets li {
+        padding: 6px 0 6px 26px; position: relative;
+    }
+    .mdc-bullets li::before {
+        content: '\2713'; color: var(--coral); font-weight: 800;
+        position: absolute; left: 0; top: 6px;
+    }
+    .mdc-cta {
+        display: inline-block; background: var(--blue); color: white !important;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 28px; border-radius: 12px; min-height: 48px;
+        box-shadow: 0 6px 20px rgba(74,122,229,0.28); text-decoration: none;
+        transition: background 0.15s, transform 0.15s;
+    }
+    .mdc-cta:hover { background: var(--blue-deep); transform: translateY(-1px); }
+    .mdc-back {
+        display: inline-block; margin-left: 16px;
+        font-family: Nunito, sans-serif; font-size: 14px; font-weight: 600;
+        color: var(--text-mute); text-decoration: none;
+    }
+    .mdc-back:hover { color: var(--text-dim); }
+
+    .mdc-lockup { display: inline-flex; align-items: center; line-height: 1;
+                  text-decoration: none; margin-bottom: 56px; }
+    .mdc-lockup svg { height: 32px; width: auto; display: block; }
+
+    @media (max-width: 768px) {
+        .mdc-stage { padding: 56px 24px; }
+        .mdc-h1 { font-size: 30px; letter-spacing: -0.5px; }
+        .mdc-body { font-size: 16px; }
+        .mdc-cta { display: block; width: 100%; max-width: 480px; text-align: center; }
+        .mdc-back { display: block; margin: 16px 0 0; text-align: center; }
+    }
+</style>
+
+<div class="mdc-stage">
+    <a class="mdc-lockup" href="/mothers-day-v2" aria-label="DailyNest">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 86" aria-hidden="true">
+            <g transform="translate(8, 10) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
+            </g>
+            <text x="78" y="60" font-family="'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
+                <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
+            </text>
+        </svg>
+    </a>
+
+    <div class="mdc-eyebrow">Step 1 of 2</div>
+    <h1 class="mdc-h1">Next: Google will ask for <em>permission.</em></h1>
+    <p class="mdc-body">We use read-only Gmail access to find school, camp, and activity senders. We don&rsquo;t read personal emails. We don&rsquo;t store your inbox. You can disconnect anytime.</p>
+
+    <ul class="mdc-bullets">
+        <li>Read-only access. We can&rsquo;t send mail or change anything.</li>
+        <li>School and activity senders only. Personal threads are skipped.</li>
+        <li>One click to disconnect from your settings.</li>
+    </ul>
+
+    {# Pass utm_content through to /auth/login so attribution survives the OAuth hop. #}
+    <a href="{{ url_for('auth_login') }}?cohort=mothersday{% if utm_content %}&utm_content={{ utm_content }}{% endif %}" class="mdc-cta">Continue to Google</a>
+    <a href="/mothers-day-v2" class="mdc-back">Back</a>
+</div>
+{% endblock %}

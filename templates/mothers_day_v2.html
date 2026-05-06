@@ -1,0 +1,915 @@
+{% extends "base.html" %}
+
+{% block title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
+
+{% block meta_description %}DailyNest reads every school, camp, and activity email and sends you one short briefing each morning. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/mothers-day-v2{% endblock %}
+
+{% block og_title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
+{% block og_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 30 days free, $0 charged until June 9.{% endblock %}
+{% block og_url %}https://dailynest.io/mothers-day-v2{% endblock %}
+
+{% block twitter_title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
+{% block twitter_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 30 days free.{% endblock %}
+
+{% block container_class %}landing-container{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: var(--cream); color: var(--ink); width: 100%; overflow-x: hidden; }
+    .landing-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+    .landing-container .alert { margin-top: 16px; }
+
+    /* TOP NAV */
+    .lp-nav { display: flex; align-items: center; justify-content: space-between;
+               padding: 20px 56px; max-width: 1180px; margin: 0 auto; position: relative; }
+    .lp-lockup { display: inline-flex; align-items: center; line-height: 1; text-decoration: none; }
+    .lp-lockup svg { height: 36px; width: auto; display: block; }
+    .lp-nav-links { display: flex; gap: 28px; font-size: 14px; font-weight: 600; color: var(--text); align-items: center; }
+    .lp-nav-links a { color: var(--text); text-decoration: none; }
+    .lp-nav-links a:hover { color: var(--ink); }
+    .lp-nav-cta {
+        background: var(--blue); color: white !important; padding: 11px 22px; border-radius: 100px;
+        font-size: 14px; font-weight: 700; letter-spacing: 0.2px; text-decoration: none;
+        transition: background 0.15s;
+    }
+    .lp-nav-cta:hover { background: var(--blue-deep); }
+
+    .lp-hamburger { display: none; background: none; border: none; cursor: pointer; padding: 4px; flex-direction: column; gap: 5px; }
+    .lp-hamburger span { display: block; width: 22px; height: 2px; background: var(--ink); border-radius: 2px; transition: transform 0.2s, opacity 0.2s; }
+    .lp-hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+    .lp-hamburger.open span:nth-child(2) { opacity: 0; }
+    .lp-hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
+    /* HERO */
+    .lp-hero {
+        max-width: 1100px; margin: 0 auto; padding: 56px 48px 72px;
+        display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: center;
+    }
+    .lp-hero h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400; font-size: 64px; line-height: 1.05; letter-spacing: -1.8px;
+        color: var(--coral); margin: 0 0 22px 0; max-width: 580px;
+    }
+    .lp-hero h1 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .lp-hero p.lede {
+        font-family: 'Nunito', sans-serif; font-size: 17px; line-height: 1.55;
+        color: var(--text-dim); margin: 0 0 28px 0; max-width: 460px; font-weight: 500;
+    }
+    .lp-cta-btn {
+        display: inline-block; background: var(--blue); color: white !important;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 26px; border-radius: 12px; letter-spacing: 0.2px;
+        box-shadow: 0 6px 20px rgba(74,122,229,0.28); text-decoration: none;
+        transition: background 0.15s, transform 0.15s;
+    }
+    .lp-cta-btn:hover { background: var(--blue-deep); transform: translateY(-1px); }
+    .lp-mothers-day-eyebrow {
+        display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
+    }
+    /* Live countdown pill — replaces static eyebrow on v2 */
+    .lp-countdown-pill {
+        display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
+        font-variant-numeric: tabular-nums;
+    }
+    .lp-countdown-pill.ended { background: var(--cream-deep); color: var(--text-mute); }
+
+    /* Hero testimonial under CTA — Laura, anchored in hero column on desktop */
+    .lp-hero-testimonial {
+        margin-top: 28px; padding: 14px 0 4px 18px; border-left: 3px solid var(--coral);
+        max-width: 460px;
+    }
+    .lp-hero-testimonial p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 15px; line-height: 1.5; color: var(--text); margin: 0 0 8px 0;
+        letter-spacing: -0.1px;
+    }
+    .lp-hero-testimonial footer {
+        font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute); font-weight: 600;
+    }
+
+    /* Time-to-value statement above FAQ */
+    .lp-ttv {
+        max-width: 760px; margin: 0 auto; padding: 12px 48px 8px;
+        font-family: 'Fraunces', Georgia, serif; font-weight: 700; font-size: 22px;
+        line-height: 1.35; color: var(--ink); letter-spacing: -0.3px; text-align: center;
+    }
+
+    /* FAQ accordion — replaces single-question + see-all-link block on v2 */
+    .lp-faq-acc { display: block; }
+    .lp-faq-item {
+        border-top: 1px solid var(--line);
+    }
+    .lp-faq-item:last-child { border-bottom: 1px solid var(--line); }
+    .lp-faq-trigger {
+        width: 100%; background: none; border: none; cursor: pointer;
+        display: flex; justify-content: space-between; align-items: center; gap: 24px;
+        padding: 22px 4px; text-align: left;
+        font-family: 'Fraunces', Georgia, serif; font-size: 19px; font-weight: 700;
+        color: var(--ink); letter-spacing: -0.2px;
+        min-height: 48px;
+    }
+    .lp-faq-trigger:hover { color: var(--coral-deep); }
+    .lp-faq-icon {
+        font-family: 'Fraunces', Georgia, serif; font-size: 22px; color: var(--coral);
+        line-height: 1; user-select: none; flex-shrink: 0;
+        transition: transform 0.2s ease;
+    }
+    .lp-faq-item[open] .lp-faq-icon { transform: rotate(45deg); }
+    .lp-faq-panel {
+        font-family: Nunito, sans-serif; font-size: 15px; line-height: 1.65;
+        color: var(--text-mute); font-weight: 500;
+        padding: 0 4px 22px 4px;
+    }
+    .lp-faq-panel p { margin: 0; }
+
+    /* Risk-reversal closer — overrides .lp-closer for v2 */
+    .lp-closer-v2 {
+        background: linear-gradient(160deg, var(--blue) 0%, var(--blue-deep) 100%);
+        color: white; padding: 80px 48px; text-align: center;
+    }
+    .lp-closer-v2 h2 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        margin: 0 0 14px; color: white;
+    }
+    .lp-closer-v2 .closer-sub {
+        font-family: Nunito, sans-serif; font-size: 16px; line-height: 1.5;
+        color: rgba(255,255,255,0.92); margin: 0 auto 18px; max-width: 540px; font-weight: 500;
+    }
+    .lp-closer-v2 .closer-pricing {
+        font-family: Nunito, sans-serif; font-size: 13px; color: rgba(255,255,255,0.78);
+        margin: 0 0 28px; font-weight: 500;
+    }
+    /* Annual / Monthly pricing toggle on the blue closer.
+       Mirrors the homepage `.lp-toggle` shape (pill, two buttons, active state)
+       with colors adapted for the blue gradient surface. Behavior matches
+       homepage exactly: annual default, monthly appends ?plan=monthly to CTA. */
+    .lp-closer-pricing-block {
+        margin: 0 auto 24px; display: flex; flex-direction: column;
+        align-items: center; gap: 14px;
+    }
+    .lp-closer-toggle {
+        display: inline-flex; background: rgba(255,255,255,0.18);
+        border-radius: 100px; padding: 4px; gap: 4px;
+    }
+    .lp-closer-toggle button {
+        background: transparent; color: rgba(255,255,255,0.85); border: none;
+        padding: 8px 18px; border-radius: 100px; min-height: 36px;
+        font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+        cursor: pointer; transition: background 0.15s, color 0.15s;
+    }
+    .lp-closer-toggle button.active {
+        background: white; color: var(--blue);
+        box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+    }
+    .lp-closer-toggle .save {
+        font-size: 11px; color: var(--coral-deep); font-weight: 800;
+        margin-left: 6px; letter-spacing: 0.2px;
+    }
+    .lp-closer-toggle button:not(.active) .save { color: rgba(255,255,255,0.75); }
+    .lp-closer-price {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 700;
+        font-size: 26px; color: white; letter-spacing: -0.5px;
+    }
+    .lp-closer-cadence {
+        font-family: Nunito, sans-serif; font-weight: 500; font-size: 14px;
+        color: rgba(255,255,255,0.78); letter-spacing: 0; margin-left: 4px;
+    }
+    .lp-closer-v2 .cta {
+        display: inline-block; background: white; color: var(--blue) !important;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 28px; border-radius: 12px; min-height: 48px;
+        box-shadow: 0 6px 20px rgba(0,0,0,0.15); text-decoration: none;
+        transition: transform 0.15s;
+    }
+    .lp-closer-v2 .cta:hover { transform: translateY(-1px); }
+    .lp-closer-v2 .cta.disabled { opacity: 0.5; pointer-events: none; }
+
+    /* CTA button — full-width on mobile, max 480px on desktop */
+    .lp-cta-btn {
+        max-width: 480px; min-height: 48px;
+    }
+    @media (max-width: 768px) {
+        .lp-cta-btn { display: block; width: 100%; max-width: none; text-align: center; }
+        .lp-closer-v2 .cta { display: block; width: 100%; max-width: 480px; margin: 0 auto; text-align: center; }
+        .lp-ttv { font-size: 19px; padding: 12px 24px 8px; }
+        .lp-closer-v2 { padding: 64px 24px; }
+        .lp-closer-v2 h2 { font-size: 28px; letter-spacing: -0.5px; }
+    }
+    .lp-hero-plan-toggle {
+        display: inline-flex; background: var(--cream-deep); border: 1px solid var(--line);
+        border-radius: 100px; padding: 4px; margin: 0 0 16px 0;
+    }
+    .lp-hero-plan-toggle button {
+        background: transparent; border: none; border-radius: 100px;
+        padding: 8px 18px; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
+        color: var(--text-mute); cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+    }
+    .lp-hero-plan-toggle button.active {
+        background: var(--paper); color: var(--ink);
+        box-shadow: 0 1px 3px rgba(26,26,31,0.08);
+    }
+    .lp-hero-plan-toggle button .save {
+        font-size: 11px; color: var(--coral-deep); font-weight: 800;
+        margin-left: 4px; letter-spacing: 0.2px;
+    }
+    .lp-trust {
+        margin-top: 14px; font-size: 13px; color: var(--text-mute);
+        display: flex; gap: 6px; align-items: center; max-width: 460px;
+    }
+    /* Price disclosure under the CTA — moved out of the lede on mobile so the
+       above-the-fold stack stays inside iPhone 14's 393x852 viewport. */
+    .lp-price-disclosure {
+        margin-top: 10px; font-size: 12px; color: var(--text-mute);
+        font-weight: 500; max-width: 460px;
+    }
+
+    /* HERO PHONE — live structure with brand alignments */
+    .lp-phone-wrap { display: flex; justify-content: center; }
+    /* Canonical phone PNG (output of the MOCKUP_README workflow). */
+    .lp-phone-img { display: block; width: 100%; max-width: 360px; height: auto; }
+    .lp-phone { width: 280px; background: #111; border-radius: 36px; padding: 7px;
+                box-shadow: 0 30px 60px -20px rgba(42,32,20,0.35), 0 8px 24px rgba(42,32,20,0.12); }
+    .lp-screen { border-radius: 30px; overflow: hidden; background: #F2F2F7; height: 560px;
+                 display: flex; flex-direction: column; position: relative; }
+    .lp-statusbar { display: flex; justify-content: space-between; align-items: center;
+                    padding: 10px 20px 4px; font-size: 11px; font-weight: 700; color: var(--ink); }
+    .lp-notch { width: 60px; height: 16px; background: #111; border-radius: 10px; margin-top: -3px; }
+    .lp-mailhead { background: var(--paper); border-bottom: 1px solid var(--line); padding: 7px 12px; }
+    .lp-mailhead-row { display: flex; justify-content: space-between; align-items: center;
+                       font-size: 12px; color: var(--blue); }
+    .lp-mailhead-date { font-size: 10px; color: var(--text-dim); font-weight: 600; }
+    .lp-mailbody { flex: 1; overflow: hidden; background: var(--paper); }
+    .lp-mailbody .lp-bluebar { height: 3px; background: var(--blue); }
+    .lp-mail-logo { padding: 10px 12px 6px; display: flex; align-items: center; gap: 6px; }
+    .lp-mail-logo img { height: 16px; width: auto; display: block; }
+    .lp-mail-logo .wordmark { font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 800; letter-spacing: -0.4px; }
+    .lp-mail-logo .wordmark .blue { color: var(--blue); } .lp-mail-logo .wordmark .coral { color: var(--coral); }
+    .lp-card-intro { margin: 0 10px 8px; border-top: 3px solid var(--coral); border-radius: 8px;
+                     padding: 10px 12px; background: var(--paper); border: 1px solid var(--line); }
+    .lp-card-intro .date { font-size: 11px; font-weight: 700; color: var(--coral); margin-bottom: 4px; }
+    .lp-card-intro .body { font-size: 9.5px; line-height: 1.45; color: var(--text); }
+    .lp-section-label { padding: 2px 14px 4px; font-size: 10px; font-weight: 800; color: var(--ink); }
+    .lp-card-list { margin: 0 10px 6px; background: var(--paper); border: 1px solid var(--line);
+                    border-radius: 8px; overflow: hidden; }
+    .lp-card-list.todos { margin-bottom: 0; }
+    .lp-card-row { padding: 7px 10px; display: flex; justify-content: space-between; align-items: center;
+                   border-top: 1px solid var(--line); }
+    .lp-card-row:first-child { border-top: none; }
+    .lp-card-row .meta { flex: 1; min-width: 0; }
+    .lp-pill { font-size: 7px; font-weight: 700; letter-spacing: 0.4px; padding: 1px 5px;
+               border-radius: 3px; display: inline-block; margin-bottom: 2px; }
+    .lp-pill.medical { color: #C0392B; background: #FBE6E1; }
+    .lp-pill.school  { color: #3565C7; background: #DCE7FB; }
+    .lp-pill.social  { color: #8B4A6B; background: #F4E6EE; }
+    .lp-row-title { font-size: 10px; font-weight: 600; color: var(--ink); line-height: 1.2; }
+    .lp-row-sub   { font-size: 9px; color: var(--text-mute); }
+    .lp-addcal { font-size: 8px; font-weight: 700; color: var(--coral); background: var(--coral-soft);
+                 padding: 3px 6px; border-radius: 4px; white-space: nowrap; margin-left: 6px; }
+    .lp-todo-row { padding: 7px 10px; display: flex; gap: 8px; align-items: flex-start;
+                   border-top: 1px solid var(--line); }
+    .lp-todo-row:first-child { border-top: none; }
+    .lp-checkbox { width: 11px; height: 11px; border-radius: 3px; border: 1.5px solid var(--line);
+                   margin-top: 1px; flex-shrink: 0; }
+    .lp-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 60px;
+               background: linear-gradient(to bottom, rgba(255,255,255,0), var(--paper)); pointer-events: none; }
+
+    /* TESTIMONIALS BAND — under hero. Desktop = Becky only (Laura is in hero).
+       Mobile = Becky + Laura (Laura is suppressed in hero via display:none). */
+    .lp-testimonial-band { background: var(--paper); padding: 36px 48px;
+                            border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .lp-quotes-grid-v2 { max-width: 720px; margin: 0 auto;
+                         display: grid; grid-template-columns: 1fr; gap: 32px; }
+    .lp-pullquote-mobile-only { display: none; }
+    @media (max-width: 768px) {
+      .lp-pullquote-mobile-only { display: block; }
+    }
+    .lp-quotes-grid { max-width: 1100px; margin: 0 auto; display: grid;
+                      grid-template-columns: 1fr 1fr; gap: 56px; }
+    .lp-pullquote { margin: 0; padding: 4px 0 4px 20px; border-left: 3px solid var(--coral); }
+    .lp-pullquote p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 17px; line-height: 1.5; color: var(--text); margin: 0 0 10px; letter-spacing: -0.1px;
+    }
+    .lp-pullquote footer {
+        font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute); font-weight: 600;
+    }
+
+    /* SECTION BLOCKS */
+    .lp-block { max-width: 1100px; margin: 0 auto; padding: 72px 48px; }
+    .lp-block.center { text-align: center; }
+    .lp-section-eyebrow {
+        font-size: 12px; font-weight: 800; color: var(--coral);
+        letter-spacing: 2.4px; text-transform: uppercase; margin-bottom: 12px;
+        font-family: Nunito, sans-serif;
+    }
+    .lp-section-h2 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400; font-size: 48px; line-height: 1.05; letter-spacing: -1.2px;
+        color: var(--ink); margin: 0 0 20px 0; max-width: 720px;
+    }
+    .lp-section-h2 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .lp-block.center .lp-section-h2 { margin-left: auto; margin-right: auto; }
+    .lp-section-body {
+        font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.65;
+        color: var(--text-dim); margin: 0 0 16px; max-width: 540px; font-weight: 500;
+    }
+    .lp-subbeat-h3 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 36px;
+                     line-height: 1.1; letter-spacing: -0.8px; color: var(--ink); margin: 0 0 16px;
+                     max-width: 480px; }
+    .lp-subbeat-h3 em { font-style: italic; color: var(--blue); }
+
+    /* HOW IT WORKS */
+    .lp-how-grid {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin-top: 36px;
+        text-align: left;
+    }
+    .lp-how-step { padding: 24px 24px; }
+    .lp-how-step + .lp-how-step { border-left: 1px solid var(--line); }
+    .lp-how-step .num { font-family: 'Fraunces', Georgia, serif; font-style: italic;
+                        font-size: 36px; color: var(--coral); margin-bottom: 12px; line-height: 1; }
+    .lp-how-step h3 { font-family: 'Fraunces', Georgia, serif; font-weight: 700; font-size: 19px;
+                      line-height: 1.2; margin: 0 0 8px; color: var(--ink); letter-spacing: -0.3px; }
+    .lp-how-step p { font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.55;
+                     color: var(--text-dim); margin: 0; font-weight: 500; }
+
+    /* FEATURE SPLIT (sub-beats) */
+    .lp-feature-split {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: center;
+    }
+    .lp-feature-split.reversed .lp-feature-content { order: 2; }
+
+    /* On Deck flat visual */
+    .lp-ondeck-vis { display: flex; flex-direction: column; gap: 14px; max-width: 380px; margin: 0 auto; }
+    .lp-ov-card { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+    .lp-ov-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .lp-ov-time { font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
+                  color: var(--text-mute); letter-spacing: 1.2px; text-transform: uppercase; }
+    .lp-ov-pill { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 4px;
+                  background: #F6E0DD; color: #6E2C28; letter-spacing: 0.3px; }
+    .lp-ov-title { font-family: 'Fraunces', Georgia, serif; font-size: 16px; line-height: 1.35;
+                   color: var(--ink); font-weight: 500; }
+    .lp-ov-picker { background: var(--cream); border: 1px solid var(--line); border-radius: 12px;
+                    padding: 14px 18px; }
+    .lp-ov-pq { font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 14px;
+                color: var(--text-dim); margin-bottom: 10px; }
+    .lp-ov-opts { display: flex; gap: 8px; flex-wrap: wrap; }
+    .lp-ov-opt { display: inline-flex; align-items: center; gap: 6px;
+                 padding: 7px 14px; border: 1px solid var(--line);
+                 border-radius: 100px; font-size: 13px; font-weight: 700;
+                 color: var(--text); background: var(--paper); }
+    .lp-ov-opt.selected { border-color: var(--blue); border-width: 2px; padding: 6px 13px; color: var(--blue); }
+    .lp-ov-opt.dashed { border-style: dashed; color: var(--text-mute); border-color: #C4BCB0; }
+    .lp-ov-dot { display: inline-block; width: 9px; height: 9px; border-radius: 100px; }
+    .lp-ov-dot.jordan { background: var(--coral); }
+    .lp-ov-dot.alex { background: var(--blue); }
+    .lp-ov-arrow { text-align: center; margin: -4px 0 -2px; height: 26px;
+                   display: flex; align-items: center; justify-content: center; }
+    .lp-ov-arrow svg { width: 14px; height: 14px; }
+    .lp-ov-result { background: var(--paper); border: 1px solid var(--line); border-left: 3px solid var(--blue);
+                    border-radius: 0 12px 12px 0; padding: 14px 18px; }
+    .lp-ov-result-eyebrow { font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
+                            color: var(--blue); letter-spacing: 1.6px; text-transform: uppercase; margin-bottom: 4px; }
+    .lp-ov-result-text { font-family: 'Fraunces', Georgia, serif; font-size: 16px; line-height: 1.4;
+                         color: var(--ink); margin: 0; font-weight: 500; }
+    .lp-ov-result-text em { font-style: italic; color: var(--coral); font-weight: 400; }
+
+    /* Timeline flat visual */
+    .lp-tl-vis { max-width: 380px; margin: 0 auto; }
+    .lp-tl-head { margin-bottom: 24px; }
+    .lp-tl-eyebrow { font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800;
+                     color: var(--coral); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 6px; }
+    .lp-tl-title { font-family: 'Fraunces', Georgia, serif; font-weight: 700; font-size: 22px;
+                   line-height: 1.2; color: var(--ink); margin: 0; letter-spacing: -0.4px; }
+    .lp-tl-title em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .lp-tl-track { position: relative; padding-left: 18px; border-left: 2px solid var(--line); }
+    .lp-tl-month { font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800;
+                   color: var(--text-mute); letter-spacing: 1.6px; text-transform: uppercase;
+                   margin: 4px 0 10px -18px; padding-left: 18px; }
+    .lp-tl-moment { position: relative; margin-bottom: 18px; }
+    .lp-tl-dot { position: absolute; left: -25px; top: 6px; width: 11px; height: 11px;
+                 border-radius: 100px; background: var(--blue); border: 2.5px solid var(--cream);
+                 box-shadow: 0 0 0 1.5px var(--line); }
+    .lp-tl-dot.coral { background: var(--coral); }
+    .lp-tl-date { font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
+                  color: var(--text-mute); letter-spacing: 1.2px; text-transform: uppercase; margin-bottom: 3px; }
+    .lp-tl-event { font-family: 'Fraunces', Georgia, serif; font-size: 15px;
+                   line-height: 1.35; color: var(--ink); margin-bottom: 3px; font-weight: 500; }
+    .lp-tl-attr { font-family: 'Fraunces', Georgia, serif; font-style: italic;
+                  font-size: 13px; color: var(--text-dim); margin: 0; }
+
+    /* FAQ */
+    .lp-faq-inner { max-width: 760px; margin: 0 auto; }
+    .lp-faq-head { text-align: center; margin-bottom: 48px; }
+    .lp-faq-row { display: grid; grid-template-columns: 1fr auto; gap: 24px;
+                  padding: 28px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .lp-faq-q { font-family: 'Fraunces', Georgia, serif; font-size: 20px; font-weight: 700;
+                color: var(--ink); letter-spacing: -0.2px; margin-bottom: 12px; }
+    .lp-faq-a { font-size: 15px; line-height: 1.65; color: var(--text-mute); font-weight: 500; }
+    .lp-faq-a p { margin: 0 0 10px; }
+    .lp-faq-a p:last-child { margin-bottom: 0; }
+    .lp-faq-a strong { color: var(--ink); font-weight: 700; }
+    .lp-faq-x { font-family: 'Fraunces', Georgia, serif; font-size: 22px; color: var(--coral);
+                line-height: 1; user-select: none; }
+
+    /* PRICING */
+    .lp-pricing-card {
+        background: var(--paper); border: 1px solid var(--line);
+        border-radius: 18px; padding: 32px 36px; max-width: 440px; margin: 28px auto;
+        text-align: left; box-shadow: 0 24px 60px rgba(42,32,20,0.06);
+    }
+    .lp-toggle {
+        display: inline-flex; background: #F4EFE7; border-radius: 100px; padding: 4px; gap: 4px; margin-bottom: 6px;
+    }
+    .lp-toggle button {
+        background: transparent; color: var(--text-mute); border: none;
+        padding: 7px 16px; border-radius: 100px;
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700; cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+    }
+    .lp-toggle button.active {
+        background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .lp-price-row { display: flex; align-items: baseline; gap: 6px; margin: 14px 0 4px; }
+    .lp-price { font-family: 'Fraunces', Georgia, serif; font-size: 44px;
+                color: var(--ink); line-height: 1; font-weight: 700; letter-spacing: -1.2px; }
+    .lp-per { font-size: 14px; color: var(--text-dim); font-weight: 600; }
+    .lp-cadence { font-size: 13px; color: var(--text-dim); margin-bottom: 14px; font-weight: 500; }
+    .lp-rule { height: 1px; background: var(--line); margin: 6px 0 18px; }
+    .lp-pricing-card ul { list-style: none; padding: 0; margin: 18px 0; }
+    .lp-pricing-card li { font-family: Nunito, sans-serif; font-size: 14px;
+                          line-height: 1.5; padding: 0 0 0 22px; color: var(--text); position: relative;
+                          margin-bottom: 8px; font-weight: 500; }
+    .lp-pricing-card li::before { content: '\2713'; color: var(--coral); font-weight: 800;
+                                  position: absolute; left: 0; top: 0; }
+    .lp-pricing-card .cta {
+        display: block; width: 100%; text-align: center;
+        background: var(--blue); color: white !important;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 13px 26px; border-radius: 12px; margin-top: 14px;
+        box-shadow: 0 6px 20px rgba(74,122,229,0.28); text-decoration: none;
+        transition: background 0.15s;
+    }
+    .lp-pricing-card .cta:hover { background: var(--blue-deep); }
+    .lp-pricing-card .micro { font-size: 12px; color: var(--text-mute); text-align: center;
+                              margin-top: 12px; font-weight: 500; }
+
+    /* CLOSER */
+    .lp-closer { background: linear-gradient(160deg, var(--blue) 0%, var(--blue-deep) 100%);
+                 color: white; padding: 80px 48px; text-align: center; }
+    .lp-closer h2 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        margin: 0 0 24px; color: white;
+    }
+    .lp-closer h2 em { color: rgba(255,255,255,0.85); font-style: italic; font-weight: 400; }
+    .lp-closer .cta {
+        display: inline-block; background: white; color: var(--blue) !important;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 28px; border-radius: 12px;
+        box-shadow: 0 6px 20px rgba(0,0,0,0.15); text-decoration: none;
+        transition: transform 0.15s;
+    }
+    .lp-closer .cta:hover { transform: translateY(-1px); }
+    .lp-closer .note { font-size: 13px; color: rgba(255,255,255,0.78); margin-top: 18px; font-weight: 500; }
+
+    /* DIVIDERS */
+    hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
+                    max-width: 1200px; margin-left: auto; margin-right: auto; }
+
+    /* FOOTER */
+    .lp-footer { padding: 28px 56px 32px; display: flex; justify-content: space-between; align-items: center;
+                 background: var(--cream); border-top: 1px solid var(--line); color: var(--text-mute);
+                 flex-wrap: wrap; gap: 16px; }
+    .lp-footer-links { font-size: 13px; font-weight: 500; }
+    .lp-footer-links a { color: var(--text-mute); text-decoration: none; }
+    .lp-footer-links a:hover { color: var(--text-dim); }
+
+    @media (max-width: 960px) {
+        .lp-hero { grid-template-columns: 1fr; padding: 32px 24px 32px; gap: 16px; }
+        .lp-hero h1 { font-size: 32px; letter-spacing: -0.8px; margin-bottom: 12px; line-height: 1.08; }
+        .lp-hero p.lede { margin-bottom: 16px; font-size: 16px; line-height: 1.5; }
+        .lp-countdown-pill { margin-bottom: 14px; padding: 6px 14px; font-size: 11px; }
+        /* On mobile the hero testimonial is suppressed so the digest content
+           on the phone clears the fold. Laura still appears in the testimonials
+           band below via .lp-pullquote-mobile-only. */
+        .lp-hero-testimonial { display: none; }
+        .lp-phone-wrap { margin-top: 0; }
+        .lp-nav { padding: 16px 24px; }
+        .lp-block { padding: 56px 24px; }
+        .lp-section-h2 { font-size: 36px; letter-spacing: -0.8px; }
+        .lp-subbeat-h3 { font-size: 28px; }
+        .lp-how-grid { grid-template-columns: 1fr; }
+        .lp-how-step + .lp-how-step { border-left: none; border-top: 1px solid var(--line); }
+        .lp-feature-split { grid-template-columns: 1fr; gap: 40px; }
+        .lp-feature-split.reversed .lp-feature-content { order: 1; }
+        .lp-quotes-grid { grid-template-columns: 1fr; gap: 32px; }
+        .lp-testimonial-band { padding: 32px 24px; }
+        .lp-closer { padding: 64px 24px; }
+        .lp-closer h2 { font-size: 28px; letter-spacing: -0.5px; }
+        .lp-footer { padding: 24px; }
+    }
+
+    @media (max-width: 768px) {
+        .lp-hamburger { display: flex; }
+        .lp-nav-links {
+            display: none; position: absolute; top: 100%; left: 0; right: 0;
+            background: var(--paper); flex-direction: column; align-items: stretch;
+            padding: 16px 24px; gap: 14px; border-bottom: 1px solid var(--line);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.06); z-index: 100;
+        }
+        .lp-nav-links.open { display: flex; }
+        .lp-nav-links a { font-size: 15px; }
+        .lp-nav-cta { text-align: center; }
+        .lp-cta-btn { display: block; text-align: center; width: 100%; }
+    }
+</style>
+
+<!-- NAV -->
+<div class="lp-nav">
+    <a class="lp-lockup" href="/" aria-label="DailyNest">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 86" aria-hidden="true">
+            <g transform="translate(8, 10) scale(0.9)">
+                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
+                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
+                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
+                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
+                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
+            </g>
+            <text x="78" y="60" font-family="'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
+                <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
+            </text>
+        </svg>
+    </a>
+    <button class="lp-hamburger" id="lp-hamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+    </button>
+    <div class="lp-nav-links" id="lp-nav-menu">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('auth_login') }}">Sign in</a>
+        <a href="{{ url_for('auth_login') }}" class="lp-nav-cta">Get Started</a>
+    </div>
+</div>
+
+<!-- HERO -->
+<section class="lp-hero">
+    <div>
+        <div class="lp-countdown-pill" id="lp-countdown" data-deadline="{{ mothers_day_deadline_iso }}">OFFER ENDS IN <span id="lp-cd-timer">--D --H --M</span></div>
+        <h1>Moms do nothing. <em>Picture day still gets remembered.</em></h1>
+        <p class="lede" id="lp-lede"><strong style="color: var(--blue); font-weight: 700;">Free for 30 days.</strong> DailyNest reads every school, camp, and activity email and sends <span data-utm-pronoun="you">you</span> one short briefing each morning.</p>
+        <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-hero-cta" class="lp-cta-btn">Connect Gmail and start your 30 days</a>
+        <div class="lp-trust">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#8a8a94" stroke-width="1.4" fill="none"/>
+                <path d="M7 10l2 2 4-4" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Read-only Gmail access. Emails are processed, not stored.</span>
+        </div>
+        <blockquote class="lp-hero-testimonial">
+            <p>&ldquo;I didn&rsquo;t realize it was picture day until I read DailyNest with my coffee. By the time the bus came, my daughter was dressed and ready.&rdquo;</p>
+            <footer>Laura, mom of 3 &middot; Philadelphia, PA</footer>
+        </blockquote>
+    </div>
+
+    {# Phone mockup is the canonical PNG produced by the MOCKUP_README workflow:
+       hero_phone_template.html → build_hero_graphics.py → phone-mockup-transparent.png.
+       To update: re-run that workflow, copy the PNG into static/brand/. #}
+    <div class="lp-phone-wrap">
+        <img src="/static/brand/phone-mockup-transparent.png"
+             alt="DailyNest daily briefing on iPhone"
+             class="lp-phone-img"
+             loading="eager"
+             decoding="async">
+    </div>
+</section>
+
+<!-- TESTIMONIALS BAND — desktop shows Becky only (Laura is in hero on desktop).
+     Mobile shows BOTH (Laura is hidden in hero on mobile via lp-hero-testimonial display:none). -->
+<div class="lp-testimonial-band">
+    <div class="lp-quotes-grid lp-quotes-grid-v2">
+        <blockquote class="lp-pullquote">
+            <p>&ldquo;I used to attempt to keep track of everything in my head for my three kids, but inevitably would always forget something. Now, I have coffee and read one email.&rdquo;</p>
+            <footer>Becky, mom of 3 &middot; Greenwich, CT</footer>
+        </blockquote>
+        <blockquote class="lp-pullquote lp-pullquote-mobile-only">
+            <p>&ldquo;I didn&rsquo;t realize it was picture day until I read DailyNest with my coffee. By the time the bus came, my daughter was dressed and ready.&rdquo;</p>
+            <footer>Laura, mom of 3 &middot; Philadelphia, PA</footer>
+        </blockquote>
+    </div>
+</div>
+
+<!-- HOW IT WORKS -->
+<section class="lp-block center">
+    <div class="lp-section-eyebrow">How it works</div>
+    <h2 class="lp-section-h2">Three steps. <em>Ninety seconds a day.</em></h2>
+
+    <div class="lp-how-grid">
+        <div class="lp-how-step">
+            <div class="num">01</div>
+            <h3>Connect Gmail</h3>
+            <p>One click. Read-only. We only scan school and activity senders.</p>
+        </div>
+        <div class="lp-how-step">
+            <div class="num">02</div>
+            <h3>We read &amp; sort</h3>
+            <p>Camp deadlines, school forms, schedule changes. Sorted by kid, sorted by what's urgent.</p>
+        </div>
+        <div class="lp-how-step">
+            <div class="num">03</div>
+            <h3>Read with coffee</h3>
+            <p>One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.</p>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<!-- WHAT MAKES DAILYNEST DIFFERENT -->
+<section class="lp-block">
+    <div style="text-align:center; max-width: 720px; margin: 0 auto 56px;">
+        <div class="lp-section-eyebrow">What makes DailyNest different</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share the load. <em>Remember the moments.</em></h2>
+    </div>
+
+    <!-- Sub-beat 1: Share the load (On Deck) -->
+    <div class="lp-feature-split">
+        <div class="lp-feature-content">
+            <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
+            <h3 class="lp-subbeat-h3">Who's <em>got it?</em></h3>
+            <p class="lp-section-body">Two parents read the same briefing. But the remembering still defaults to one of you. Tap "Who's got it?" next to any event and put a name on it. Tomorrow's briefing shows the same plan to both of you, with names attached.</p>
+            <p class="lp-section-body">Co-parent. Sitter. Grandparent. Anyone who helps run your week. They get the same briefing in their own inbox. No account, no app.</p>
+            <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
+        </div>
+        <div class="lp-ondeck-vis">
+            <div class="lp-ov-card">
+                <div class="lp-ov-row">
+                    <span class="lp-ov-time">SAT · 2 PM</span>
+                    <span class="lp-ov-pill">Lily</span>
+                </div>
+                <div class="lp-ov-title">Sophia's birthday party @ Bouncerland</div>
+            </div>
+            <div class="lp-ov-picker">
+                <div class="lp-ov-pq">Who's got it?</div>
+                <div class="lp-ov-opts">
+                    <span class="lp-ov-opt selected">
+                        <span class="lp-ov-dot jordan"></span>Jordan
+                    </span>
+                    <span class="lp-ov-opt">
+                        <span class="lp-ov-dot alex"></span>Alex
+                    </span>
+                    <span class="lp-ov-opt dashed">+ Add someone</span>
+                </div>
+            </div>
+            <div class="lp-ov-arrow">
+                <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path d="M7 1v12M2 8l5 5 5-5" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <div class="lp-ov-result">
+                <div class="lp-ov-result-eyebrow">Tomorrow's briefing</div>
+                <p class="lp-ov-result-text"><em>Today, Jordan is taking Lily to Sophia's party at 2.</em></p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sub-beat 2: Remember the moments (Timeline) -->
+    <div class="lp-feature-split reversed" style="margin-top: 88px;">
+        <div class="lp-feature-content">
+            <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
+            <h3 class="lp-subbeat-h3">A timeline of <em>their year.</em></h3>
+            <p class="lp-section-body">Tap your kid's name in any briefing. You'll land on a timeline of their year. Field trips. Lost teeth. Camp drop-offs. Spirit days.</p>
+            <p class="lp-section-body">By the end of the year, every "what week was that thing" is sorted by month, waiting for you.</p>
+        </div>
+        <div class="lp-tl-vis">
+            <div class="lp-tl-head">
+                <div class="lp-tl-eyebrow">Lily · 4th grade</div>
+                <h3 class="lp-tl-title">Lily's <em>year so far.</em></h3>
+            </div>
+            <div class="lp-tl-track">
+                <div class="lp-tl-month">May 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot"></div>
+                    <div>
+                        <div class="lp-tl-date">May 2</div>
+                        <div class="lp-tl-event">Sophia's birthday party</div>
+                    </div>
+                </div>
+                <div class="lp-tl-month">April 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot coral"></div>
+                    <div>
+                        <div class="lp-tl-date">Apr 28</div>
+                        <div class="lp-tl-event">Lost her first tooth</div>
+                        <p class="lp-tl-attr">One for the timeline.</p>
+                    </div>
+                </div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot coral"></div>
+                    <div>
+                        <div class="lp-tl-date">Apr 22</div>
+                        <div class="lp-tl-event">Cast as Charlie in the spring play</div>
+                        <p class="lp-tl-attr">Alex picked her up from auditions.</p>
+                    </div>
+                </div>
+                <div class="lp-tl-month">March 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot"></div>
+                    <div>
+                        <div class="lp-tl-date">Mar 14</div>
+                        <div class="lp-tl-event">100th day of school. Dressed as a 100-year-old.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<!-- TIME-TO-VALUE -->
+<div class="lp-ttv">Your first briefing arrives tomorrow morning.</div>
+
+<!-- FAQ — 6 questions, accordion -->
+<section class="lp-block">
+    <div class="lp-faq-inner">
+        <div class="lp-faq-head">
+            <div class="lp-section-eyebrow">Parents usually ask</div>
+            <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A few <em>questions.</em></h2>
+        </div>
+
+        <div class="lp-faq-acc">
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">Will DailyNest miss something important?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>We monitor every school, sports, camp, and activity sender. Anything time-sensitive surfaces in your daily briefing.</p></div>
+            </details>
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">What if I want to cancel?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>Cancel anytime in one click. Cancel before June 9 and you're never charged.</p></div>
+            </details>
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">How is this different from putting things on my calendar?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>Calendars only work if you remember to add the event. DailyNest reads the email so you don't have to.</p></div>
+            </details>
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">What about my partner or sitter?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>Add a co-parent or sitter at any time. Same briefing, both inboxes.</p></div>
+            </details>
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">How fast does it actually work?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>Your first briefing arrives tomorrow morning.</p></div>
+            </details>
+            <details class="lp-faq-item">
+                <summary class="lp-faq-trigger">Is my email safe?<span class="lp-faq-icon">+</span></summary>
+                <div class="lp-faq-panel"><p>Read-only access. School senders only. Emails are processed, not stored.</p></div>
+            </details>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<!-- RISK-REVERSAL CLOSER (replaces both old pricing card + old closer) -->
+<div class="lp-closer-v2">
+    <h2 id="lp-closer-heading">30 days. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.</em></h2>
+    <p class="closer-sub" id="lp-closer-sub">If DailyNest doesn&rsquo;t change your mornings, cancel before June 9. No charge, no questions.</p>
+    <div class="lp-closer-pricing-block">
+        <div class="lp-closer-toggle" role="tablist" aria-label="Pick your plan">
+            <button type="button" id="lp-closer-toggle-annual" class="active" role="tab" aria-selected="true">Annual <span class="save">SAVE $48</span></button>
+            <button type="button" id="lp-closer-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
+        </div>
+        <div class="lp-closer-price" id="lp-closer-price">$20/month <span class="lp-closer-cadence">billed annually</span></div>
+    </div>
+    <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-closer-cta" class="cta">Connect Gmail and start your 30 days</a>
+</div>
+
+<!-- FOOTER -->
+<div class="lp-footer">
+    <a class="lp-lockup" href="/" aria-label="DailyNest">
+        <img src="/static/logo-new.svg" alt="" style="height: 22px; vertical-align: middle;">
+        <span style="font-family: Nunito, sans-serif; font-weight: 800; font-size: 16px; letter-spacing: -0.4px; margin-left: 6px;">
+            <span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span>
+        </span>
+    </a>
+    <div class="lp-footer-links">
+        <a href="{{ url_for('about') }}">About</a> ·
+        <a href="{{ url_for('faq') }}">FAQ</a> ·
+        <a href="{{ url_for('blog_index') }}">Blog</a> ·
+        <a href="{{ url_for('privacy') }}">Privacy</a> ·
+        <a href="{{ url_for('terms') }}">Terms</a> ·
+        <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
+    </div>
+</div>
+
+<script>
+(function() {
+    var hamburger = document.getElementById('lp-hamburger');
+    var menu = document.getElementById('lp-nav-menu');
+    if (hamburger && menu) {
+        hamburger.addEventListener('click', function() {
+            hamburger.classList.toggle('open');
+            menu.classList.toggle('open');
+        });
+    }
+
+    // ============ COUNTDOWN TIMER ============
+    // Single source of truth: data-deadline attribute on the pill.
+    // Server passes mothers_day_deadline_iso so future campaigns can swap it.
+    var pill = document.getElementById('lp-countdown');
+    var timerEl = document.getElementById('lp-cd-timer');
+    var heroCta = document.getElementById('lp-hero-cta');
+    var closerCta = document.getElementById('lp-closer-cta');
+    var deadlineISO = pill ? pill.getAttribute('data-deadline') : null;
+    if (pill && timerEl && deadlineISO) {
+        var deadline = new Date(deadlineISO).getTime();
+        function tick() {
+            var now = Date.now();
+            var diff = deadline - now;
+            if (diff <= 0) {
+                pill.classList.add('ended');
+                pill.firstChild.nodeValue = 'OFFER ENDED';
+                if (timerEl) timerEl.textContent = '';
+                if (heroCta) heroCta.classList.add('disabled');
+                if (closerCta) closerCta.classList.add('disabled');
+                return;  // stop ticking
+            }
+            // No leading zeros — keeps the pill on a single line on iPhone 14.
+            var days  = Math.floor(diff / (1000*60*60*24));
+            var hours = Math.floor((diff / (1000*60*60)) % 24);
+            var mins  = Math.floor((diff / (1000*60)) % 60);
+            timerEl.textContent = days + 'D ' + hours + 'H ' + mins + 'M';
+            window.setTimeout(tick, 30000);  // 30s — minute-precision is fine
+        }
+        tick();
+    }
+
+    // ============ UTM PERSONALIZATION ============
+    // Reads ?utm_content from the URL on page load. Mutates subheading
+    // pronoun + closer copy. Forwards utm_content via session-saved param
+    // when the user clicks the CTA (server-side capture happens in the
+    // /mothers-day-v2 route — this is just for in-page copy).
+    var params = new URLSearchParams(location.search);
+    var utm = (params.get('utm_content') || '').toLowerCase();
+    var pronounEl = document.querySelector('[data-utm-pronoun]');
+    var closerHeading = document.getElementById('lp-closer-heading');
+    var closerSub = document.getElementById('lp-closer-sub');
+
+    if (utm === 'partner_picture_day') {
+        if (pronounEl) pronounEl.textContent = 'her';
+        if (closerHeading) {
+            closerHeading.innerHTML = 'Give her 30 days. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.</em>';
+        }
+        if (closerSub) {
+            closerSub.innerHTML = 'If DailyNest doesn’t change her mornings, cancel before June 9. No charge, no questions.';
+        }
+        if (heroCta) heroCta.textContent = 'Connect Gmail and give her 30 days';
+        if (closerCta) closerCta.textContent = 'Connect Gmail and give her 30 days';
+    }
+    // mom_picture_day / no UTM → leaves the server-rendered defaults
+    // (lede with "you" pronoun, closer with "your mornings" + "30 days. Not a penny.")
+    // untouched. The default IS the mom version.
+
+    // ============ CLOSER PRICING TOGGLE ============
+    // Annual default (SAVE $48 indicator). Monthly appends plan=monthly to the
+    // closer CTA href so downstream Stripe picks up the cadence. Mirrors the
+    // homepage .lp-toggle behavior (landing.html annual/monthly pricing card).
+    var ctA = document.getElementById('lp-closer-toggle-annual');
+    var ctM = document.getElementById('lp-closer-toggle-monthly');
+    var ctPrice = document.getElementById('lp-closer-price');
+    if (ctA && ctM && ctPrice && closerCta) {
+        var ctBaseHref = closerCta.getAttribute('href').split('?')[0];
+        var ctQueryRest = (function() {
+            var parts = closerCta.getAttribute('href').split('?');
+            return parts.length > 1 ? parts[1] : '';
+        })();
+        function ctSetAnnual() {
+            ctA.classList.add('active'); ctA.setAttribute('aria-selected', 'true');
+            ctM.classList.remove('active'); ctM.setAttribute('aria-selected', 'false');
+            ctPrice.innerHTML = '$20/month <span class="lp-closer-cadence">billed annually</span>';
+            var href = ctBaseHref + (ctQueryRest ? '?' + ctQueryRest : '');
+            closerCta.setAttribute('href', href);
+        }
+        function ctSetMonthly() {
+            ctM.classList.add('active'); ctM.setAttribute('aria-selected', 'true');
+            ctA.classList.remove('active'); ctA.setAttribute('aria-selected', 'false');
+            ctPrice.innerHTML = '$24/month <span class="lp-closer-cadence">billed monthly</span>';
+            var href = ctBaseHref + '?' + (ctQueryRest ? ctQueryRest + '&' : '') + 'plan=monthly';
+            closerCta.setAttribute('href', href);
+        }
+        ctA.addEventListener('click', ctSetAnnual);
+        ctM.addEventListener('click', ctSetMonthly);
+    }
+})();
+</script>
+{% endblock %}
