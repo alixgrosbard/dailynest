@@ -10463,6 +10463,71 @@ def admin_send_week_ahead(email):
     return {'status': 'sending', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
 
 
+@app.route('/admin/survey-stats')
+def admin_survey_stats():
+    """Survey-card response counts. Returns answered (with breakdown by
+    answer), dismissed, and unengaged totals so we can decide whether to
+    pause / replace the in-digest survey card.
+
+    Usage: /admin/survey-stats?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT
+                COUNT(*) AS total_users,
+                SUM(CASE WHEN survey_answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
+                SUM(CASE WHEN survey_dismissed_at IS NOT NULL THEN 1 ELSE 0 END) AS dismissed,
+                SUM(CASE WHEN survey_answered_at IS NULL AND survey_dismissed_at IS NULL THEN 1 ELSE 0 END) AS no_action
+               FROM users
+               WHERE is_active = 1"""
+        )
+        totals = dict(cursor.fetchone())
+
+        cursor.execute(
+            """SELECT receives_school_weekly_recap AS answer, COUNT(*) AS n
+               FROM users
+               WHERE is_active = 1 AND survey_answered_at IS NOT NULL
+               GROUP BY receives_school_weekly_recap
+               ORDER BY n DESC"""
+        )
+        breakdown = {row['answer']: row['n'] for row in cursor.fetchall()}
+
+        cursor.execute(
+            """SELECT email, survey_answered_at, receives_school_weekly_recap AS answer,
+                      school_recap_days_per_kid AS days
+               FROM users
+               WHERE is_active = 1 AND survey_answered_at IS NOT NULL
+               ORDER BY survey_answered_at DESC LIMIT 25"""
+        )
+        recent_answers = [dict(r) for r in cursor.fetchall()]
+
+    answered = totals.get('answered') or 0
+    dismissed = totals.get('dismissed') or 0
+    no_action = totals.get('no_action') or 0
+    total = totals.get('total_users') or 0
+    rate = round((answered / total) * 100, 1) if total else 0
+
+    return {
+        'totals': {
+            'active_users': total,
+            'answered': answered,
+            'dismissed': dismissed,
+            'no_action': no_action,
+            'response_rate_pct': rate,
+        },
+        'answer_breakdown': breakdown,
+        'recent_answers': recent_answers,
+    }
+
+
 @app.route('/admin/health')
 def admin_health():
     """One-page health check: scheduler, tokens, API keys, and per-user status.
