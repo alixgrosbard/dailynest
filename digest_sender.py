@@ -904,6 +904,14 @@ class DigestSender:
         # for every event/action.
         self._cached_user_email = None
         self._fix_it_enabled = self._compute_fix_it_enabled()
+        # Survey card paused 2026-05-06. The 'recap cadence' question
+        # was sizing demand for a Saturday-only recap that has since
+        # been renamed to a content-triggered magazine block — the
+        # original premise no longer maps to a live product decision.
+        # Mock/preview endpoints in web_server.py still set this to
+        # True explicitly; that's redundant now but harmless. Flip
+        # back to False (or remove) when there's a new question to ask.
+        self._v2_skip_survey_card = True
 
     def _compute_fix_it_enabled(self) -> bool:
         if not self.user_id or not self.db:
