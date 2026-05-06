@@ -2084,10 +2084,27 @@ def settings():
     from billing import get_subscription_status
     billing = get_subscription_status(user_id)
 
+    # Senders & detection card meta-row counts. "Watching" combines
+    # manual watched_senders + active senders pulled from the last
+    # 30 days of processed_emails (same source as /settings/senders).
+    # "Blocked" combines blocked_senders + blocked_domains. Cheap query.
+    try:
+        active_senders = db.get_active_senders_for_user(user_id, days_back=30, limit=200)
+        blocked_s = db.get_blocked_senders(user_id)
+        blocked_d = db.get_blocked_domains(user_id)
+        senders_meta = {
+            'watching': len(senders) + len(active_senders),
+            'blocked': len(blocked_s) + len(blocked_d),
+        }
+    except Exception as e:
+        print(f"[Settings] senders_meta failed: {e}")
+        senders_meta = None
+
     return render_template('settings.html',
                           user=user,
                           children=children,
                           senders=senders,
+                          senders_meta=senders_meta,
                           recipients=recipients,
                           user_priorities=user_priorities,
                           billing=billing)
@@ -2350,22 +2367,144 @@ def settings_priorities():
 @app.route('/settings/senders', methods=['GET', 'POST'])
 @onboarding_required
 def settings_senders():
-    """Manage watched senders."""
+    """Manage senders DailyNest is watching for kid-related email.
+
+    Surfaces three slices in one page:
+      - "Senders in your digest" — combines watched_senders (manually
+        added by the user or set during onboarding) with active
+        senders pulled from the last 30 days of processed_emails.
+        This is what fixes Jenny's blind spot: smart_scanner-classified
+        senders now show up here even though the user never added them.
+      - "Blocked senders" — the user-driven prune list. Each row has
+        Unblock; smart_scanner consults this before classifying.
+      - "Add a sender" — existing form, with a recovery prompt if
+        the user tries to add a sender from a blocked domain.
+    """
     db = Database()
     user_id = session['user_id']
 
     if request.method == 'POST':
         sender_pattern = request.form.get('sender_pattern', '').strip()
         label = request.form.get('label', '').strip()
+        force_allow = request.form.get('force_allow', '') == '1'
 
         if sender_pattern:
+            # Recovery path: the user is trying to add a sender from a
+            # domain they previously blocked. Intercept unless they've
+            # explicitly chosen "Allow this one through" (force_allow=1).
+            normalized = sender_pattern.lower().lstrip('@')
+            blocked_doms = {b['domain'] for b in db.get_blocked_domains(user_id)}
+            check_domain = ''
+            if '@' in sender_pattern:
+                check_domain = sender_pattern.lower().split('@', 1)[-1]
+            elif sender_pattern.startswith('@'):
+                check_domain = normalized
+
+            if (not force_allow) and check_domain and check_domain in blocked_doms:
+                # Re-render the page with the recovery prompt
+                pending_add = {
+                    'sender_pattern': sender_pattern,
+                    'label': label,
+                    'blocked_domain': check_domain,
+                }
+                watched = db.get_user_watched_senders(user_id)
+                active = db.get_active_senders_for_user(user_id, days_back=30, limit=80)
+                blocked_s = db.get_blocked_senders(user_id)
+                blocked_d = db.get_blocked_domains(user_id)
+                return render_template(
+                    'settings_senders.html',
+                    watched=watched, active=active,
+                    blocked_senders=blocked_s, blocked_domains=blocked_d,
+                    pending_add=pending_add,
+                )
+
             db.add_watched_sender(user_id, sender_pattern, label or None)
-            flash(f'Added {sender_pattern}!', 'success')
+            flash(f'Added {sender_pattern}.', 'success')
 
         return redirect(url_for('settings_senders'))
 
-    senders = db.get_user_watched_senders(user_id)
-    return render_template('settings_senders.html', senders=senders)
+    watched = db.get_user_watched_senders(user_id)
+    active = db.get_active_senders_for_user(user_id, days_back=30, limit=80)
+    blocked_s = db.get_blocked_senders(user_id)
+    blocked_d = db.get_blocked_domains(user_id)
+    return render_template(
+        'settings_senders.html',
+        watched=watched,
+        active=active,
+        blocked_senders=blocked_s,
+        blocked_domains=blocked_d,
+    )
+
+
+@app.route('/settings/senders/block', methods=['POST'])
+@login_required
+def block_sender_route():
+    """Block a sender from feeding the user's digest. Two callsites:
+      - Remove on a watched_senders row (form has watched_id)
+      - Remove on an active sender from processed_emails (form has email)
+    Optional flag also_block_domain=1 → insert blocked_domains too.
+    All inserts are idempotent (unique key)."""
+    db = Database()
+    user_id = session['user_id']
+
+    sender_email = (request.form.get('sender_email') or '').strip().lower()
+    domain_to_block = (request.form.get('domain') or '').strip().lower().lstrip('@')
+    watched_id = request.form.get('watched_id')
+    also_block_domain = request.form.get('also_block_domain') == '1'
+
+    # If a watched_senders row was the trigger, soft-remove it AND
+    # add the corresponding sender to the blocklist so smart_scanner
+    # doesn't re-detect it.
+    if watched_id:
+        try:
+            wid = int(watched_id)
+        except ValueError:
+            wid = None
+        if wid and db.verify_ownership('watched_senders', wid, user_id):
+            # Pull the pattern so we know what to add to the blocklist.
+            try:
+                rows = [r for r in db.get_user_watched_senders(user_id) if r.get('id') == wid]
+                if rows:
+                    pattern = (rows[0].get('sender_pattern') or '').strip().lower()
+                    if pattern.startswith('@'):
+                        # Domain pattern → block the whole domain
+                        db.block_domain(user_id, pattern.lstrip('@'))
+                    elif '@' in pattern:
+                        db.block_sender(user_id, pattern)
+            except Exception as e:
+                print(f"[BlockSender] Could not introspect watched row: {e}")
+            db.delete_watched_sender(wid)
+
+    if sender_email:
+        db.block_sender(user_id, sender_email)
+        if also_block_domain and '@' in sender_email:
+            db.block_domain(user_id, sender_email.split('@', 1)[-1])
+    elif domain_to_block:
+        db.block_domain(user_id, domain_to_block)
+
+    flash('Sender removed.', 'success')
+    return redirect(url_for('settings_senders'))
+
+
+@app.route('/settings/senders/unblock', methods=['POST'])
+@login_required
+def unblock_sender_route():
+    """Unblock a previously-blocked sender or domain. kind=sender|domain.
+    Ownership enforced by user_id check inside the DB methods."""
+    db = Database()
+    user_id = session['user_id']
+    kind = (request.form.get('kind') or '').strip()
+    try:
+        block_id = int(request.form.get('id') or '0')
+    except ValueError:
+        block_id = 0
+    if block_id and kind == 'sender':
+        db.unblock_sender(user_id, block_id)
+        flash('Unblocked.', 'success')
+    elif block_id and kind == 'domain':
+        db.unblock_domain(user_id, block_id)
+        flash('Unblocked.', 'success')
+    return redirect(url_for('settings_senders'))
 
 
 @app.route('/delete/child/<child_id>', methods=['POST'])

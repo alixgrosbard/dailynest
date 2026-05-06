@@ -314,9 +314,22 @@ function toggleWeeklyDay() {
         <a href="{{ url_for('settings_senders') }}" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;">Manage</a>
     </div>
     <p class="text-muted" style="padding: 4px 0; font-size: 14px; line-height: 1.5;">
-        DailyNest spots kid-related email automatically. Add senders or topics we're missing, or
+        DailyNest finds kid-related email automatically. Add senders we missed, remove ones you don't want, or
         <a href="{{ url_for('scan_preview') }}" style="color: var(--blue, #4A7AE5); font-weight: 600; text-decoration: none;">review what we detected last scan</a>.
     </p>
+    {% if senders_meta %}
+    <div style="display:flex; gap:14px; align-items:center; margin-top:14px; padding-top:14px; border-top:1px solid #F2EAE0;">
+        <span style="display:inline-flex; align-items:center; gap:6px; font-family:'Nunito',sans-serif; font-size:12px; font-weight:700; color:#4a4a52;">
+            <span style="font-family:'Fraunces',Georgia,serif; font-weight:400; font-size:18px; color:#4A7AE5; line-height:1; letter-spacing:-0.4px;">{{ senders_meta.watching }}</span>
+            Watching
+        </span>
+        <span style="width:1px; height:22px; background:#E4DCD0;"></span>
+        <span style="display:inline-flex; align-items:center; gap:6px; font-family:'Nunito',sans-serif; font-size:12px; font-weight:700; color:#4a4a52;">
+            <span style="font-family:'Fraunces',Georgia,serif; font-weight:400; font-size:18px; color:#8a8a94; line-height:1; letter-spacing:-0.4px;">{{ senders_meta.blocked }}</span>
+            Blocked
+        </span>
+    </div>
+    {% endif %}
 </div>
 
 <!-- Billing -->

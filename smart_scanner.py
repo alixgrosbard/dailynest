@@ -342,14 +342,40 @@ Return ONLY the JSON, no other text."""
             except Exception as e:
                 print(f"[Scanner] Could not load learned_senders: {e}")
 
+        # Per-user blocklist: explicit user-driven prune list. Hard
+        # drop in tier 0 — beats every other classification path,
+        # including learned 'school:' bindings. If the user said
+        # "I never want this sender", we honor that.
+        blocked_emails: set = set()
+        blocked_domains: set = set()
+        if self.user_id and self.db:
+            try:
+                blocked_emails = {b['sender_email'] for b in self.db.get_blocked_senders(self.user_id)}
+                blocked_domains = {b['domain'] for b in self.db.get_blocked_domains(self.user_id)}
+            except Exception as e:
+                print(f"[Scanner] Could not load blocked_senders/domains: {e}")
+
         try:
             from sender_utils import extract_domain
         except Exception:
             extract_domain = lambda s: ''
 
+        import re as _re
         for email in emails:
             sender = (email.get('sender', '') or '').lower()
             text = f"{sender} {email.get('subject', '')} {email.get('snippet', '')}".lower()
+
+            # Tier 0: user-driven blocklist (sender or whole domain).
+            # Match against the bare email address embedded in the
+            # sender string, plus the extracted domain.
+            if blocked_emails or blocked_domains:
+                m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', sender)
+                bare_addr = m.group(1).strip().lower() if m else ''
+                bare_domain = extract_domain(sender) or ''
+                if bare_addr and bare_addr in blocked_emails:
+                    continue
+                if bare_domain and bare_domain in blocked_domains:
+                    continue
 
             # Tier 1: per-user learned binding takes precedence
             domain = extract_domain(sender)

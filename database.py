@@ -209,6 +209,31 @@ class Database:
                 )
             """)
 
+            # blocked_senders / blocked_domains — user-driven prune list.
+            # Smart_scanner consults both BEFORE classifying so a removed
+            # sender never comes back via auto-detection. Two tables so
+            # the same user can block one sender on a domain ("alumni@")
+            # without blocking the rest of the domain (teachers, admin).
+            # Domain block beats sender row — see is_sender_blocked.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS blocked_senders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    sender_email TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, sender_email)
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS blocked_domains (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    domain TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, domain)
+                )
+            """)
+
             # ============ EXISTING TABLES (with user_id added) ============
 
             # Table for tracking processed emails
@@ -517,6 +542,8 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_history_user ON digest_history(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_children_user ON children(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_watched_senders_user ON watched_senders(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_blocked_senders_user ON blocked_senders(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_blocked_domains_user ON blocked_domains(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_recipients_user ON digest_recipients(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_categories_user ON content_categories(user_id)")
 
@@ -1820,6 +1847,203 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM watched_senders WHERE id = ?", (sender_id,))
             conn.commit()
+
+    # ============ BLOCKED SENDERS / DOMAINS ============
+    # User-driven prune list. Smart_scanner consults both BEFORE
+    # classifying so a removed sender stays gone.
+
+    def block_sender(self, user_id: str, sender_email: str) -> int:
+        """Block a single sender email for a user. Idempotent — INSERT
+        OR IGNORE on the (user_id, sender_email) unique key. Returns
+        the row id (existing if already blocked)."""
+        normalized = (sender_email or '').strip().lower()
+        if not normalized:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO blocked_senders (user_id, sender_email) VALUES (?, ?)",
+                (user_id, normalized),
+            )
+            conn.commit()
+            cursor.execute(
+                "SELECT id FROM blocked_senders WHERE user_id = ? AND sender_email = ?",
+                (user_id, normalized),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def block_domain(self, user_id: str, domain: str) -> int:
+        """Block a whole email domain for a user (e.g., '@fieldston.org'
+        or 'fieldston.org' — both forms accepted, stored without @)."""
+        normalized = (domain or '').strip().lower().lstrip('@')
+        if not normalized:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO blocked_domains (user_id, domain) VALUES (?, ?)",
+                (user_id, normalized),
+            )
+            conn.commit()
+            cursor.execute(
+                "SELECT id FROM blocked_domains WHERE user_id = ? AND domain = ?",
+                (user_id, normalized),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def unblock_sender(self, user_id: str, block_id: int):
+        """Remove a blocked_senders row. user_id check enforces ownership."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM blocked_senders WHERE id = ? AND user_id = ?",
+                (block_id, user_id),
+            )
+            conn.commit()
+
+    def unblock_domain(self, user_id: str, block_id: int):
+        """Remove a blocked_domains row. user_id check enforces ownership."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM blocked_domains WHERE id = ? AND user_id = ?",
+                (block_id, user_id),
+            )
+            conn.commit()
+
+    def get_blocked_senders(self, user_id: str) -> List[Dict]:
+        """List all blocked single senders for a user (for the Blocked
+        panel on /settings/senders)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM blocked_senders WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_blocked_domains(self, user_id: str) -> List[Dict]:
+        """List all blocked whole-domain entries for a user."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM blocked_domains WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def is_sender_blocked(self, user_id: str, sender: str) -> bool:
+        """Is this sender (raw Gmail-style 'Name <email@domain>' OR
+        bare email) blocked for this user? Returns True if either:
+          - the exact email address is in blocked_senders, OR
+          - the email's domain is in blocked_domains.
+        Domain block beats sender — overrides any add to watched_senders.
+        Tolerant of malformed sender strings (returns False)."""
+        if not sender:
+            return False
+        # Extract bare email from sender string
+        import re as _re
+        m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', sender)
+        if not m:
+            return False
+        email_addr = m.group(1).strip().lower()
+        # Pull domain via existing helper for consistent normalization
+        try:
+            from sender_utils import extract_domain
+            domain = (extract_domain(sender) or '').strip().lower()
+        except Exception:
+            domain = email_addr.rsplit('@', 1)[-1] if '@' in email_addr else ''
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM blocked_senders WHERE user_id = ? AND sender_email = ? LIMIT 1",
+                    (user_id, email_addr),
+                )
+                if cursor.fetchone():
+                    return True
+                if domain:
+                    cursor.execute(
+                        "SELECT 1 FROM blocked_domains WHERE user_id = ? AND domain = ? LIMIT 1",
+                        (user_id, domain),
+                    )
+                    if cursor.fetchone():
+                        return True
+        except Exception as e:
+            print(f"[DB] is_sender_blocked failed for {sender!r}: {e}")
+            return False
+        return False
+
+    def get_active_senders_for_user(self, user_id: str, days_back: int = 30, limit: int = 100) -> List[Dict]:
+        """Pull the deduped list of senders that have ACTUALLY been
+        feeding this user's digest from processed_emails over the
+        recent window. Used by the redesigned /settings/senders page
+        to show the user what DailyNest is currently watching, not
+        just the manually-added watched_senders subset.
+
+        Filters out blocked senders/domains so the page reflects
+        current state. Returns a list of {sender_email, domain,
+        display_name, count, last_seen} dicts sorted by recency."""
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = lambda s: ''
+        import re as _re
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT sender, MAX(processed_at) AS last_seen, COUNT(*) AS n
+                        FROM processed_emails
+                        WHERE user_id = ?
+                          AND processed_at >= datetime('now', '-{int(days_back)} days')
+                        GROUP BY sender
+                        ORDER BY last_seen DESC
+                        LIMIT ?""",
+                    (user_id, limit),
+                )
+                for row in cursor.fetchall():
+                    raw_sender, last_seen, n = row[0], row[1], row[2]
+                    if not raw_sender:
+                        continue
+                    m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', raw_sender)
+                    if not m:
+                        continue
+                    email_addr = m.group(1).strip().lower()
+                    if email_addr in out:
+                        out[email_addr]['count'] += n
+                        if last_seen and (not out[email_addr]['last_seen']
+                                          or last_seen > out[email_addr]['last_seen']):
+                            out[email_addr]['last_seen'] = last_seen
+                        continue
+                    name_match = _re.match(r'^\s*"?([^<"]+?)"?\s*<', raw_sender)
+                    display = name_match.group(1).strip() if name_match else email_addr
+                    domain = (extract_domain(raw_sender) or '').strip().lower()
+                    out[email_addr] = {
+                        'sender_email': email_addr,
+                        'display_name': display,
+                        'domain': domain,
+                        'count': n,
+                        'last_seen': last_seen,
+                    }
+        except Exception as e:
+            print(f"[DB] get_active_senders_for_user failed: {e}")
+            return []
+        # Filter out blocked senders/domains
+        blocked_emails = {b['sender_email'] for b in self.get_blocked_senders(user_id)}
+        blocked_doms = {b['domain'] for b in self.get_blocked_domains(user_id)}
+        filtered = [
+            v for v in out.values()
+            if v['sender_email'] not in blocked_emails
+            and v['domain'] not in blocked_doms
+        ]
+        filtered.sort(key=lambda x: (x['last_seen'] or ''), reverse=True)
+        return filtered
 
     # ============ EMAIL PROCESSING (now user-aware) ============
 

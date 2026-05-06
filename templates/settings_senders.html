@@ -1,78 +1,418 @@
 {% extends "base.html" %}
 
-{% block title %}Manage Watched Senders - DailyNest{% endblock %}
+{% block title %}Watched senders — DailyNest{% endblock %}
 {% block container_class %}container-wide{% endblock %}
 
 {% block content %}
-<div class="page-header" style="padding-top: 8px;">
-    <h1>Manage watched senders</h1>
-    <p>Add email addresses or domains to watch for school-related emails.</p>
+<style>
+    /* Sender prune feature — scoped styles. Brand-consistent (cream
+       bg, coral accents, Fraunces page title with italic blue) so we
+       can drop the legacy btn-danger red on the Remove pill. */
+    .sp-page-header { padding-top: 8px; margin-bottom: 22px; }
+    .sp-page-header h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 34px; line-height: 1.15;
+        color: var(--ink, #1A1A1F); margin: 0 0 6px 0;
+        letter-spacing: -0.5px;
+    }
+    .sp-page-header h1 em {
+        font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400;
+    }
+    .sp-page-header p {
+        font-family: 'Nunito', sans-serif; font-size: 14.5px;
+        color: var(--text-dim, #4a4a52); margin: 0;
+        line-height: 1.5; max-width: 560px;
+    }
+
+    .sp-card {
+        background: white;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px;
+        padding: 18px 20px 6px;
+        margin-bottom: 16px;
+    }
+    .sp-card.sp-card-tight { padding-bottom: 18px; }
+    .sp-card-head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding-bottom: 12px; margin-bottom: 6px;
+        border-bottom: 1px solid #F2EAE0;
+    }
+    .sp-card-head h3 {
+        font-family: 'Nunito', sans-serif;
+        font-size: 11px; font-weight: 800;
+        letter-spacing: 1.4px; text-transform: uppercase;
+        margin: 0; color: var(--text-dim, #4a4a52);
+    }
+    .sp-card-head .sp-count {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 18px; color: var(--blue, #4A7AE5);
+        line-height: 1; letter-spacing: -0.4px;
+    }
+    .sp-card-head .sp-count.sp-count-muted { color: #8a8a94; }
+
+    .sp-row {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 13px 4px; border-bottom: 1px solid #F2EAE0; gap: 12px;
+    }
+    .sp-row:last-child { border-bottom: none; }
+    .sp-row-meta {
+        display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
+        flex-wrap: wrap;
+    }
+    .sp-row-pattern {
+        font-family: 'Nunito', sans-serif; font-size: 14px; font-weight: 700;
+        color: var(--ink, #1A1A1F);
+    }
+    .sp-row-source {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 12px; color: #8a8a94; flex-shrink: 0;
+    }
+    .sp-row-label {
+        display: inline-block; padding: 2px 9px; border-radius: 100px;
+        font-family: 'Nunito', sans-serif;
+        font-size: 10px; font-weight: 700;
+        letter-spacing: 0.4px; flex-shrink: 0;
+        background: #E6EBFA; color: #3858B5;
+    }
+    .sp-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .sp-pill-action {
+        font-family: 'Nunito', sans-serif;
+        font-size: 12px; font-weight: 700;
+        padding: 6px 12px; border-radius: 100px; cursor: pointer;
+        border: 1.5px solid transparent; background: transparent;
+        color: var(--text-dim, #4a4a52); transition: 120ms;
+        text-decoration: none; display: inline-block;
+    }
+    .sp-pill-action:hover { background: #F4EDE4; color: var(--ink, #1A1A1F); }
+    .sp-pill-action.sp-danger { color: #C04545; }
+    .sp-pill-action.sp-danger:hover { background: #FBEDED; color: #A03535; }
+
+    /* Inline form to keep Remove POSTs without breaking the row layout */
+    .sp-inline-form { display: inline; margin: 0; padding: 0; }
+
+    .sp-empty-line {
+        padding: 14px 4px; font-family: 'Fraunces', Georgia, serif;
+        font-style: italic; font-size: 13.5px; color: #8a8a94;
+    }
+
+    /* Blocked panel */
+    .sp-blocked-row {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 11px 4px; border-bottom: 1px dashed var(--line, #E4DCD0);
+        opacity: 0.85;
+    }
+    .sp-blocked-row:last-child { border-bottom: none; }
+    .sp-blocked-pattern {
+        font-family: 'Nunito', sans-serif;
+        font-size: 13px; font-weight: 600; color: var(--text-dim, #4a4a52);
+    }
+    .sp-blocked-pattern .sp-strike {
+        text-decoration: line-through; text-decoration-color: #8a8a94;
+    }
+    .sp-blocked-meta {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 12px; color: #8a8a94; margin-left: 8px;
+    }
+
+    /* Add sender form */
+    .sp-add-card {
+        background: white; border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px; padding: 20px 22px; margin-bottom: 16px;
+    }
+    .sp-add-card h3 {
+        font-family: 'Nunito', sans-serif;
+        font-size: 11px; font-weight: 800;
+        letter-spacing: 1.4px; text-transform: uppercase;
+        margin: 0 0 14px 0; color: var(--text-dim, #4a4a52);
+    }
+    .sp-quick-add { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .sp-quick-pill {
+        display: inline-block; padding: 7px 13px;
+        background: #FBE6E4; border: 1px solid #F5C7C2;
+        color: #A8423A; font-family: 'Nunito', sans-serif;
+        font-size: 12.5px; font-weight: 700;
+        border-radius: 100px; cursor: pointer;
+        transition: 120ms;
+    }
+    .sp-quick-pill:hover { background: #F5C7C2; }
+    .sp-quick-pill button {
+        background: transparent; border: none; padding: 0; margin: 0;
+        font: inherit; color: inherit; cursor: pointer;
+    }
+    .sp-field-label {
+        font-family: 'Nunito', sans-serif; font-size: 13px; font-weight: 700;
+        color: var(--ink, #1A1A1F); margin-bottom: 6px; display: block;
+    }
+    .sp-field-input {
+        display: block; width: 100%; box-sizing: border-box;
+        padding: 11px 14px; font-family: 'Nunito', sans-serif;
+        font-size: 14px; border: 1.5px solid var(--line, #E4DCD0);
+        border-radius: 10px; background: white; color: var(--ink, #1A1A1F);
+        margin-bottom: 14px;
+    }
+    .sp-field-input:focus { outline: none; border-color: var(--blue, #4A7AE5); }
+    .sp-add-btn {
+        background: var(--blue, #4A7AE5); color: white;
+        font-family: 'Nunito', sans-serif;
+        font-size: 14px; font-weight: 700;
+        padding: 11px 22px; border-radius: 100px;
+        border: none; cursor: pointer;
+    }
+    .sp-add-btn:hover { background: #3D66C8; }
+    .sp-add-help {
+        font-family: 'Nunito', sans-serif;
+        font-size: 12.5px; color: var(--text-dim, #4a4a52);
+        margin-top: 8px; line-height: 1.5;
+    }
+
+    /* Recovery prompt — shown when user tries to add a sender from a
+       blocked domain. Phrasing uses "previously chose" to put agency
+       on the user's past self, never on DailyNest's policy. */
+    .sp-recovery {
+        background: #FFF8EE; border: 1px solid #F2DEAE;
+        border-radius: 12px; padding: 16px 18px; margin-bottom: 14px;
+    }
+    .sp-recovery .sp-rec-line {
+        font-family: 'Fraunces', Georgia, serif; font-size: 15.5px;
+        color: var(--ink, #1A1A1F); line-height: 1.4;
+        margin: 0 0 12px 0;
+    }
+    .sp-recovery .sp-rec-line strong { font-weight: 500; }
+    .sp-rec-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .sp-rec-btn-primary {
+        background: var(--blue, #4A7AE5); color: white;
+        font-family: 'Nunito', sans-serif;
+        font-size: 13px; font-weight: 700;
+        padding: 9px 16px; border-radius: 100px;
+        border: none; cursor: pointer;
+    }
+    .sp-rec-btn-primary:hover { background: #3D66C8; }
+    .sp-rec-btn-ghost {
+        background: transparent;
+        border: 1.5px solid var(--line, #E4DCD0);
+        color: var(--text-dim, #4a4a52);
+        font-family: 'Nunito', sans-serif;
+        font-size: 13px; font-weight: 700;
+        padding: 9px 16px; border-radius: 100px;
+        cursor: pointer; text-decoration: none; display: inline-block;
+    }
+    .sp-rec-btn-ghost:hover { border-color: var(--blue, #4A7AE5); color: var(--blue, #4A7AE5); }
+
+    .sp-legend {
+        margin-top: 6px; padding: 12px 14px;
+        background: #E6EBFA; border-left: 3px solid var(--blue, #4A7AE5);
+        border-radius: 0 8px 8px 0;
+        font-family: 'Nunito', sans-serif;
+        font-size: 12.5px; color: var(--ink, #1A1A1F);
+        line-height: 1.55;
+    }
+    .sp-legend strong { font-weight: 800; color: #3858B5; }
+
+    /* Confirmation toast for "Also block whole domain" affordance.
+       Shown via a tiny inline JS controller on the page. Renders
+       INLINE under the row that was just removed. The 'Also block
+       @domain' button submits a separate form to upgrade the block. */
+    .sp-toast {
+        background: #1A1A1F; color: white; border-radius: 12px;
+        padding: 13px 16px; margin: 12px 0;
+        display: flex; flex-direction: column; gap: 10px;
+        font-family: 'Nunito', sans-serif;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+    .sp-toast-line {
+        font-size: 13px; font-weight: 600; line-height: 1.45;
+    }
+    .sp-toast-line em { font-style: normal; color: #FFD9D6; }
+    .sp-toast-actions {
+        display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    }
+    .sp-toast-btn {
+        font-family: 'Nunito', sans-serif;
+        font-size: 12px; font-weight: 700;
+        padding: 7px 12px; border-radius: 100px; border: none;
+        cursor: pointer;
+        background: var(--blue, #4A7AE5); color: white;
+    }
+    .sp-toast-btn:hover { background: #3D66C8; }
+    .sp-toast-dismiss {
+        margin-left: auto; font-size: 11px;
+        color: #a8acba; text-decoration: none;
+        font-weight: 600; letter-spacing: 0.3px;
+        background: transparent; border: none; cursor: pointer;
+    }
+    .sp-toast-dismiss:hover { color: white; }
+
+    .sp-back-link {
+        display: inline-block; margin-top: 18px;
+        font-family: 'Nunito', sans-serif;
+        font-size: 13px; font-weight: 600;
+        color: var(--text-dim, #4a4a52); text-decoration: none;
+        padding: 10px 18px; background: white;
+        border: 1.5px solid var(--line, #E4DCD0); border-radius: 100px;
+    }
+    .sp-back-link:hover { border-color: var(--blue, #4A7AE5); color: var(--blue, #4A7AE5); }
+</style>
+
+<div class="sp-page-header">
+    <h1>Watched <em>senders</em></h1>
+    <p>DailyNest finds kid-related email automatically. Add senders we missed, remove ones you don't want, or review what we detected last scan.</p>
 </div>
 
-{% if senders %}
-<div class="card">
-    {% for sender in senders %}
-    <div class="list-item">
-        <div>
-            <strong>{{ sender.sender_pattern }}</strong>
-            {% if sender.label %}
-                <span class="badge badge-teal">{{ sender.label }}</span>
-            {% endif %}
+{# Recovery prompt — only renders when the user POSTed an Add for a
+   sender from a blocked domain. Past-tense agency phrasing per
+   discussion (it's about the user's past choice, not DN's policy). #}
+{% if pending_add %}
+<div class="sp-card sp-card-tight">
+    <div class="sp-recovery">
+        <p class="sp-rec-line">
+            You previously chose to block <strong>@{{ pending_add.blocked_domain }}</strong>.
+            Want to allow this one through?
+        </p>
+        <div class="sp-rec-actions">
+            <form method="POST" action="{{ url_for('settings_senders') }}" class="sp-inline-form">
+                <input type="hidden" name="sender_pattern" value="{{ pending_add.sender_pattern }}">
+                <input type="hidden" name="label" value="{{ pending_add.label }}">
+                <input type="hidden" name="force_allow" value="1">
+                <button type="submit" class="sp-rec-btn-primary">Allow {{ pending_add.sender_pattern }}</button>
+            </form>
+            <a href="{{ url_for('settings_senders') }}" class="sp-rec-btn-ghost">Keep blocking</a>
         </div>
-        <form action="{{ url_for('delete_sender', sender_id=sender.id) }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-danger">Remove</button>
+    </div>
+</div>
+{% endif %}
+
+{# ============ SENDERS IN YOUR DIGEST ============ #}
+{# Combines watched_senders (manually added or from scan preview)
+   with active senders pulled from processed_emails. Both sources
+   render with the same Remove pill so the user has a single
+   mental model: "this is what's in my digest." #}
+{% set active_count = (watched|length) + (active|length) %}
+<div class="sp-card">
+    <div class="sp-card-head">
+        <h3>Senders in your digest</h3>
+        <span class="sp-count">{{ active_count }}</span>
+    </div>
+
+    {% if not watched and not active %}
+        <div class="sp-empty-line">
+            DailyNest hasn't routed any senders into your digest yet. Add one below to get started.
+        </div>
+    {% endif %}
+
+    {# Manually-added senders first (most curated) #}
+    {% for s in watched %}
+    <div class="sp-row">
+        <div class="sp-row-meta">
+            <span class="sp-row-pattern">{{ s.sender_pattern }}</span>
+            {% if s.label %}<span class="sp-row-label">{{ s.label }}</span>{% endif %}
+            <span class="sp-row-source">added by you</span>
+        </div>
+        <div class="sp-row-actions">
+            <form method="POST" action="{{ url_for('block_sender_route') }}" class="sp-inline-form">
+                <input type="hidden" name="watched_id" value="{{ s.id }}">
+                {% if s.sender_pattern.startswith('@') %}
+                    <input type="hidden" name="domain" value="{{ s.sender_pattern[1:] }}">
+                {% else %}
+                    <input type="hidden" name="sender_email" value="{{ s.sender_pattern }}">
+                {% endif %}
+                <button type="submit" class="sp-pill-action sp-danger">Remove</button>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+
+    {# Auto-detected senders from processed_emails — what Jenny needed #}
+    {% for s in active %}
+    <div class="sp-row">
+        <div class="sp-row-meta">
+            <span class="sp-row-pattern">{{ s.display_name if s.display_name and s.display_name != s.sender_email else s.sender_email }}</span>
+            <span class="sp-row-source">auto-detected · {{ s.count }} email{{ 's' if s.count != 1 else '' }}</span>
+        </div>
+        <div class="sp-row-actions">
+            <form method="POST" action="{{ url_for('block_sender_route') }}" class="sp-inline-form">
+                <input type="hidden" name="sender_email" value="{{ s.sender_email }}">
+                <input type="hidden" name="domain" value="{{ s.domain }}">
+                <button type="submit" class="sp-pill-action sp-danger">Remove</button>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{# ============ BLOCKED SENDERS ============ #}
+{% if blocked_senders or blocked_domains %}
+<div class="sp-card sp-card-tight">
+    <div class="sp-card-head">
+        <h3>Blocked senders</h3>
+        <span class="sp-count sp-count-muted">{{ (blocked_senders|length) + (blocked_domains|length) }}</span>
+    </div>
+
+    {% for b in blocked_senders %}
+    <div class="sp-blocked-row">
+        <div>
+            <span class="sp-blocked-pattern"><span class="sp-strike">{{ b.sender_email }}</span></span>
+            <span class="sp-blocked-meta">blocked {{ b.created_at[:10] }}</span>
+        </div>
+        <form method="POST" action="{{ url_for('unblock_sender_route') }}" class="sp-inline-form">
+            <input type="hidden" name="kind" value="sender">
+            <input type="hidden" name="id" value="{{ b.id }}">
+            <button type="submit" class="sp-pill-action">Unblock</button>
+        </form>
+    </div>
+    {% endfor %}
+
+    {% for b in blocked_domains %}
+    <div class="sp-blocked-row">
+        <div>
+            <span class="sp-blocked-pattern"><span class="sp-strike">@{{ b.domain }}</span></span>
+            <span class="sp-blocked-meta">whole domain · blocked {{ b.created_at[:10] }}</span>
+        </div>
+        <form method="POST" action="{{ url_for('unblock_sender_route') }}" class="sp-inline-form">
+            <input type="hidden" name="kind" value="domain">
+            <input type="hidden" name="id" value="{{ b.id }}">
+            <button type="submit" class="sp-pill-action">Unblock</button>
         </form>
     </div>
     {% endfor %}
 </div>
 {% endif %}
 
-<div class="card">
-    <h3>Quick add common senders</h3>
-    <div class="quick-add">
-        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
-            <input type="hidden" name="sender_pattern" value="@parentsquare.com">
-            <input type="hidden" name="label" value="ParentSquare">
-            <button type="submit" class="btn-quick">@parentsquare.com</button>
-        </form>
-        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
-            <input type="hidden" name="sender_pattern" value="@remind.com">
-            <input type="hidden" name="label" value="Remind">
-            <button type="submit" class="btn-quick">@remind.com</button>
-        </form>
-        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
-            <input type="hidden" name="sender_pattern" value="@classdojo.com">
-            <input type="hidden" name="label" value="ClassDojo">
-            <button type="submit" class="btn-quick">@classdojo.com</button>
-        </form>
-        <form action="{{ url_for('settings_senders') }}" method="POST" style="display: inline;">
-            <input type="hidden" name="sender_pattern" value="@seesaw.me">
-            <input type="hidden" name="label" value="Seesaw">
-            <button type="submit" class="btn-quick">@seesaw.me</button>
-        </form>
-    </div>
-</div>
-
-<div class="card">
+{# ============ ADD A SENDER ============ #}
+<div class="sp-add-card">
     <h3>Add a sender</h3>
-    <form action="{{ url_for('settings_senders') }}" method="POST">
-        <div class="form-group">
-            <label for="sender_pattern">Email address or domain</label>
-            <input type="text" id="sender_pattern" name="sender_pattern" required
-                   placeholder="e.g., teacher@school.edu or @schooldistrict.org">
-            <small class="text-muted" style="font-size: 13px;">
-                Enter a full email address or use @domain.com to match all emails from that domain.
-            </small>
-        </div>
+    <div class="sp-quick-add">
+        {% for pattern, label in [('@parentsquare.com', 'ParentSquare'),
+                                  ('@remind.com', 'Remind'),
+                                  ('@classdojo.com', 'ClassDojo'),
+                                  ('@seesaw.me', 'Seesaw')] %}
+        <form method="POST" action="{{ url_for('settings_senders') }}" class="sp-inline-form">
+            <input type="hidden" name="sender_pattern" value="{{ pattern }}">
+            <input type="hidden" name="label" value="{{ label }}">
+            <span class="sp-quick-pill"><button type="submit">{{ pattern }}</button></span>
+        </form>
+        {% endfor %}
+    </div>
 
-        <div class="form-group">
-            <label for="label">Label (optional)</label>
-            <input type="text" id="label" name="label" placeholder="e.g., School, Soccer, Piano">
+    <form method="POST" action="{{ url_for('settings_senders') }}">
+        <label class="sp-field-label" for="sender">Email address or domain</label>
+        <input class="sp-field-input" id="sender" name="sender_pattern" type="text"
+               placeholder="e.g., teacher@school.edu or @schooldistrict.org" required>
+        <label class="sp-field-label" for="label">Label (optional)</label>
+        <input class="sp-field-input" id="label" name="label" type="text"
+               placeholder="e.g., School, Soccer, Piano">
+        <button type="submit" class="sp-add-btn">Add sender</button>
+        <div class="sp-add-help">
+            Enter a full email address or use <code>@domain.com</code> to match all emails from that domain.
         </div>
-
-        <button type="submit" class="btn btn-secondary">Add sender</button>
     </form>
 </div>
 
-<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
+<div class="sp-legend">
+    <strong>How blocking works.</strong> Removing a sender stops DailyNest from
+    watching it. Blocking a whole domain also stops anyone else from that
+    domain coming through, even if a teacher shows up later. You can unblock
+    anytime in the Blocked senders section.
+</div>
+
+<a href="{{ url_for('settings') }}" class="sp-back-link">Back to Settings</a>
 {% endblock %}
