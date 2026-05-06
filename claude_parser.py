@@ -1228,6 +1228,7 @@ Return ONLY the JSON object, no other text."""
         lines = ['CHILDREN IN THIS FAMILY (use these details to route events to the right kid):']
         any_allergies = False
         any_activities = False
+        any_historical = False
         for c in self.known_children:
             name = c.get('name', '').strip()
             if not name:
@@ -1250,6 +1251,22 @@ Return ONLY the JSON object, no other text."""
                 any_allergies = True
             lines.append('  ' + ' | '.join(parts))
 
+            # Layer 2: historical entities pulled from past digests for
+            # this kid. Lets the parser route emails to the right kid
+            # based on previously-seen instructors, places, and activities,
+            # not just the manually-typed activities/keywords. Read-only.
+            try:
+                if self.user_id and self.db:
+                    hist_lines = self._format_historical_entities(name)
+                    if hist_lines:
+                        for hl in hist_lines:
+                            lines.append('    ' + hl)
+                        any_historical = True
+            except Exception as _e:
+                # Historical entity fetch failure is non-fatal — parser
+                # falls through to manually-typed-only routing.
+                print(f"[parser] historical entity fetch failed for {name}: {_e}")
+
         # Extra prompt guidance triggered only when the parent actually entered
         # allergies or activities. Don't waste tokens otherwise.
         if any_allergies:
@@ -1268,6 +1285,17 @@ Return ONLY the JSON object, no other text."""
                 'activities listed above (e.g. a child has "ballet" listed and the email is from '
                 'a dance studio), assign to that child. Do not reassign to "Family" just because '
                 'the email does not name the child explicitly.'
+            )
+        if any_historical:
+            lines.append(
+                'HISTORICAL CONTEXT ROUTING: under each child you may see lines starting with '
+                '"known instructors:", "known places:", or "known activities:". These are '
+                'people, locations, and activities the system has learned from past digests as '
+                'belonging to that child. If a current email mentions one of these (e.g. an '
+                'email from "Dance with Miss Rachel" when "Miss Rachel" is listed as a known '
+                'instructor for Lucie), route the event to that child. Treat these as strong '
+                'signals — stronger than text guesses, but weaker than an explicit kid name '
+                'in the email body.'
             )
 
         profiles_block = '\n'.join(lines) + '\n\n'
@@ -1301,6 +1329,67 @@ Return ONLY the JSON object, no other text."""
             rule = rule + '\n' + '\n'.join(school_lines)
 
         return rule, profiles_block
+
+    def _format_historical_entities(self, child_name: str) -> List[str]:
+        """Query extracted_entities for this kid and return prompt-ready
+        lines describing known instructors, places, and activities.
+
+        Layer 2 of the routing fix (Alix's "Dance with Miss Rachel"
+        miscategorization, 2026-05-06): the parser previously only saw
+        manually-typed activities/keywords from the user. Now it ALSO
+        sees what the system has learned about each kid from prior
+        digests, so routing improves over time without the user having
+        to enumerate every variant.
+
+        Returns a list of formatted strings. Empty list when no entities
+        exist (e.g. brand-new user) OR when db/user_id are unavailable.
+        Capped per type so the prompt doesn't bloat — top 6 by
+        mention_count is enough routing signal without dominating
+        token budget.
+
+        Categorization:
+          - person → "known instructors / teachers / coaches"
+          - place  → "known places"
+          - activity → "known activities (from history)"
+        """
+        if not self.user_id or not self.db:
+            return []
+        try:
+            persons = self.db.list_entities_for_child(
+                self.user_id, child_name, entity_type='person', limit=6
+            ) or []
+            places = self.db.list_entities_for_child(
+                self.user_id, child_name, entity_type='place', limit=6
+            ) or []
+            activities_h = self.db.list_entities_for_child(
+                self.user_id, child_name, entity_type='activity', limit=6
+            ) or []
+        except Exception as e:
+            print(f"[parser] list_entities_for_child failed: {e}")
+            return []
+
+        out = []
+        if persons:
+            names_with_role = []
+            for p in persons:
+                nm = (p.get('name') or '').strip()
+                if not nm:
+                    continue
+                role = (p.get('role_hint') or '').strip()
+                names_with_role.append(f"{nm} ({role})" if role else nm)
+            if names_with_role:
+                out.append(f"known instructors/teachers/coaches: {', '.join(names_with_role[:6])}")
+        if places:
+            place_names = [(p.get('name') or '').strip() for p in places]
+            place_names = [n for n in place_names if n]
+            if place_names:
+                out.append(f"known places: {', '.join(place_names[:6])}")
+        if activities_h:
+            act_names = [(a.get('name') or '').strip() for a in activities_h]
+            act_names = [n for n in act_names if n]
+            if act_names:
+                out.append(f"known activities (from history): {', '.join(act_names[:6])}")
+        return out
 
     def _format_personalization(self) -> str:
         """
@@ -2346,6 +2435,26 @@ Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention 
             for t in tokens:
                 expanded.update(ACTIVITY_SYNONYMS.get(t, set()))
             tokens = expanded
+
+            # Layer 2: append historical entity tokens (people, places,
+            # activities) from past digests for this kid. Lets the
+            # routing enforcer learn over time. Same source-of-truth
+            # as the prompt's HISTORICAL CONTEXT block — keeps the
+            # prompt and the deterministic enforcer in sync.
+            try:
+                if self.user_id and self.db:
+                    for et in ('person', 'place', 'activity'):
+                        rows = self.db.list_entities_for_child(
+                            self.user_id, name, entity_type=et, limit=10
+                        ) or []
+                        for r in rows:
+                            ent_name = (r.get('name') or '').strip().lower()
+                            if ent_name and len(ent_name) >= 3:
+                                tokens.add(ent_name)
+            except Exception as _e:
+                # Non-fatal — falls back to manually-typed-only tokens.
+                print(f"[parser] historical entity tokens fetch failed for {name}: {_e}")
+
             if tokens:
                 kid_activity_tokens[name] = tokens
 
