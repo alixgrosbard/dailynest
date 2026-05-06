@@ -412,17 +412,62 @@ def _start_scheduler():
         )
         print("[Scheduler] Incomplete-onboarding follow-up processor started (every 1 hour)")
 
-        # Stale digest sweep: when Render rolls a restart mid-digest, the
-        # APScheduler in-flight job dies and digest_jobs.status stays
-        # 'running' forever. Customer never gets their digest, no error
-        # surfaces. Existing expire_stale_digest_jobs() is only called
-        # lazily by other digest_jobs ops; running it on a 5-min timer
-        # ensures Alix sees abandoned jobs even on quiet days. The
-        # method itself sends an admin email alert per stale job.
+        # Stale digest sweep with auto-retry: when Render rolls a
+        # restart mid-digest, the in-flight job dies and digest_jobs.
+        # status stays 'running' forever. The watchdog now distinguishes
+        # three recovery cases:
+        #   1. Success-check via digest_history → mark success (cleanup)
+        #   2. First-time orphan → mark failed, spawn auto-retry, no alert
+        #   3. Second-time orphan (retry also stuck) → mark failed, alert
+        #
+        # expire_stale_digest_jobs returns a list of jobs needing retry
+        # spawn. We thread each retry off so the sweep itself stays fast
+        # and a slow retry doesn't block other watchdog checks.
         def _sweep_stale_digests():
             try:
                 from database import Database
-                Database().expire_stale_digest_jobs(max_age_minutes=10)
+                db = Database()
+                retries = db.expire_stale_digest_jobs(max_age_minutes=10) or []
+                for retry in retries:
+                    try:
+                        new_job_id = db.create_digest_job(
+                            user_id=retry['user_id'],
+                            trigger_source=retry['trigger_source'],
+                            retry_count=retry['retry_count'],
+                            parent_job_id=retry['original_job_id'],
+                        )
+                    except Exception as e:
+                        print(f"[StaleSweep] Could not create retry job for "
+                              f"user_id={retry['user_id']}: {e}")
+                        continue
+
+                    # Spawn the retry in its own thread so the sweep
+                    # doesn't block. _threaded wrapper isn't quite right
+                    # here because we need the run_digest_for_user import
+                    # in main scope.
+                    def _run_retry(uid, jid, trig):
+                        try:
+                            from main import run_digest_for_user, run_initial_scan_for_user
+                            # Mirror the trigger-specific entry point
+                            # the original job would've taken.
+                            if trig == 'initial_scan':
+                                run_initial_scan_for_user(uid, hours_back=720, job_id=jid)
+                            else:
+                                run_digest_for_user(uid, job_id=jid)
+                        except Exception as e:
+                            print(f"[StaleSweep retry {jid}] failed: {e}")
+
+                    import threading as _threading
+                    _threading.Thread(
+                        target=_run_retry,
+                        args=(retry['user_id'], new_job_id, retry['trigger_source']),
+                        daemon=True,
+                    ).start()
+                    print(
+                        f"[StaleSweep] Spawned retry job {new_job_id} for orphan "
+                        f"{retry['original_job_id']} (user_id={retry['user_id']}, "
+                        f"trigger={retry['trigger_source']})"
+                    )
             except Exception as e:
                 print(f"[StaleSweep] Error: {e}")
 

@@ -547,6 +547,22 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_jobs_user ON digest_jobs(user_id, created_at)")
 
+            # Watchdog auto-retry — distinguishes deploy-killed orphans
+            # from real failures. retry_count caps loops so a chronically
+            # failing job doesn't retry forever. parent_job_id links a
+            # retry back to the orphan it's recovering for so the audit
+            # trail is preserved. Both default-NULL/0 for legacy rows.
+            try:
+                cursor.execute("ALTER TABLE digest_jobs ADD COLUMN retry_count INTEGER DEFAULT 0")
+                print("[DB Migration] Added retry_count column to digest_jobs")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE digest_jobs ADD COLUMN parent_job_id TEXT")
+                print("[DB Migration] Added parent_job_id column to digest_jobs")
+            except sqlite3.OperationalError:
+                pass
+
             # Referrals table
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS referrals (
@@ -2966,14 +2982,23 @@ class Database:
 
     # ============ DIGEST JOBS (error tracking) ============
 
-    def create_digest_job(self, user_id: str, trigger_source: str = 'manual') -> str:
-        """Create a digest job to track a digest attempt. Returns the job ID."""
+    def create_digest_job(self, user_id: str, trigger_source: str = 'manual',
+                          retry_count: int = 0, parent_job_id: str = None) -> str:
+        """Create a digest job to track a digest attempt. Returns the job ID.
+
+        retry_count + parent_job_id are set by the watchdog auto-retry
+        path (expire_stale_digest_jobs) when re-spawning an orphaned
+        job that was killed mid-flight by a deploy. retry_count caps
+        retry loops so a chronically failing job doesn't retry forever
+        (current cap: retry once, then mark failed + alert).
+        """
         job_id = str(uuid.uuid4())
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO digest_jobs (id, user_id, status, trigger_source) VALUES (?, ?, 'running', ?)",
-                (job_id, user_id, trigger_source)
+                "INSERT INTO digest_jobs (id, user_id, status, trigger_source, retry_count, parent_job_id) "
+                "VALUES (?, ?, 'running', ?, ?, ?)",
+                (job_id, user_id, trigger_source, retry_count, parent_job_id)
             )
         return job_id
 
@@ -2996,26 +3021,50 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def expire_stale_digest_jobs(self, max_age_minutes: int = 10):
-        """Mark digest jobs stuck in 'running' for too long as failed.
+    def expire_stale_digest_jobs(self, max_age_minutes: int = 10) -> List[Dict]:
+        """Mark digest jobs stuck in 'running' for too long, with a
+        three-step recovery sequence:
 
-        Per-trigger threshold: the 30-day Gmail backfill on first signup
-        (initial_scan) plus its outer billing_success / onboarding wrapper
-        legitimately runs longer than the daily-digest 10-min budget on
-        school-heavy inboxes. Use a 30-min ceiling for those three sources
-        so the watchdog stops false-firing on every new paid signup.
+        1. SUCCESS-CHECK GUARD: if a digest_history row exists for this
+           user with sent_at >= job.created_at AND <= job.created_at+15min,
+           the job actually completed (the row update just didn't land
+           — common with mid-deploy worker death). Mark 'success', no
+           retry, no alert.
+
+        2. AUTO-RETRY ONCE: if no success row exists AND retry_count == 0,
+           mark this job 'failed' with a deploy-orphan error message
+           (no admin alert), and return it in the retry list. The
+           caller (web_server._sweep_stale_digests) is responsible for
+           spawning the retry job + thread.
+
+        3. GIVE UP + ALERT: if retry_count >= 1, this is the second-time
+           orphan. Mark 'failed' with a "retried-once-and-stuck" error,
+           alert admin. No further retries.
+
+        Per-trigger threshold preserved: initial_scan / billing_success /
+        onboarding get 30 min before considered stuck (those legitimately
+        run longer than daily digests on school-heavy inboxes). Other
+        triggers use max_age_minutes (default 10).
+
+        Returns: list of dicts representing jobs that need a retry spawn.
+        Each dict: {user_id, trigger_source, original_job_id, retry_count}.
+        Empty list when no retries needed.
         """
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
         slow_age_minutes = 30
+        success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
+
+        retries_to_spawn = []
 
         with self._connection() as conn:
             cursor = conn.cursor()
             slow_placeholders = ','.join('?' * len(SLOW_TRIGGERS))
 
-            # Find stale jobs first so we can alert per row, applying the
-            # right threshold to each trigger_source.
+            # Find stale jobs (existing logic, includes retry_count + parent_job_id now).
             cursor.execute(
-                f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source FROM digest_jobs dj
+                f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
+                          dj.created_at, dj.retry_count, dj.parent_job_id
+                   FROM digest_jobs dj
                    LEFT JOIN users u ON u.id = dj.user_id
                    WHERE dj.status = 'running'
                    AND (
@@ -3028,26 +3077,96 @@ class Database:
             )
             stale_jobs = cursor.fetchall()
 
-            if stale_jobs:
-                # Update each row by id so the threshold-aware filter we
-                # just ran is the source of truth (avoids re-deriving it).
-                for job in stale_jobs:
-                    threshold = slow_age_minutes if job[3] in SLOW_TRIGGERS else max_age_minutes
+            if not stale_jobs:
+                return []
+
+            # Lazy-import the alert sender so a circular import in tests
+            # doesn't crash the watchdog. Best-effort.
+            try:
+                from web_server import _send_admin_alert
+            except Exception:
+                _send_admin_alert = None
+
+            for job in stale_jobs:
+                job_id, user_id, email, trigger_source, created_at, retry_count, parent_job_id = job
+                retry_count = retry_count or 0
+                threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
+
+                # Step 1: Success-check. The digest may have actually
+                # completed and called Resend, but the row update was
+                # killed by the deploy. If digest_history shows a send
+                # within ~15min of the job's start, mark success.
+                cursor.execute(
+                    """SELECT id, sent_at FROM digest_history
+                       WHERE user_id = ?
+                         AND sent_at >= ?
+                         AND sent_at <= datetime(?, '+{} minutes')
+                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
+                    (user_id, created_at, created_at),
+                )
+                history_row = cursor.fetchone()
+                if history_row:
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'success', error = ?, completed_at = ? WHERE id = ?",
+                        (
+                            f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
+                            datetime.now(),
+                            job_id,
+                        ),
+                    )
+                    print(
+                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                    )
+                    continue
+
+                # Step 2: Auto-retry once. retry_count == 0 means this is
+                # the original orphan. Mark failed (with a non-alerting
+                # message), schedule retry.
+                if retry_count == 0:
                     cursor.execute(
                         "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
-                        (f'Timed out (exceeded {threshold} minutes)', datetime.now(), job[0]),
+                        (
+                            f'Killed during deploy after {threshold} minutes; auto-retry spawned',
+                            datetime.now(),
+                            job_id,
+                        ),
                     )
-                # Alert admin about timed-out jobs
-                try:
-                    from web_server import _send_admin_alert
-                    for job in stale_jobs:
-                        threshold = slow_age_minutes if job[3] in SLOW_TRIGGERS else max_age_minutes
+                    retries_to_spawn.append({
+                        'user_id': user_id,
+                        'trigger_source': trigger_source,
+                        'original_job_id': job_id,
+                        'retry_count': retry_count + 1,
+                    })
+                    print(
+                        f"[Watchdog] Job {job_id} marked orphan, scheduling retry "
+                        f"(user={email or user_id}, trigger={trigger_source})"
+                    )
+                    continue
+
+                # Step 3: Give up + alert. retry_count >= 1 means this
+                # is a second-time stuck job — the retry itself didn't
+                # finish. Probably a real bug, not a deploy interruption.
+                cursor.execute(
+                    "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                    (
+                        f'Timed out after retry (exceeded {threshold} minutes twice)',
+                        datetime.now(),
+                        job_id,
+                    ),
+                )
+                if _send_admin_alert is not None:
+                    try:
                         _send_admin_alert(
-                            f"Digest timed out for {job[2] or job[1]}",
-                            f"Job {job[0]} ({job[3]}) was stuck in 'running' for over {threshold} minutes and has been marked as failed."
+                            f"Digest timed out for {email or user_id} (retry also stuck)",
+                            (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
+                             f"and ALSO got stuck in 'running' for over {threshold} minutes. "
+                             f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
+                             f"Investigate Anthropic API hangs, Gmail auth issues, or DB locks."),
                         )
-                except Exception:
-                    pass  # Don't crash if alert fails
+                    except Exception as e:
+                        print(f"[Watchdog] Alert send failed: {e}")
+
+        return retries_to_spawn
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""

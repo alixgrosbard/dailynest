@@ -11,7 +11,18 @@ services:
     # (5,000+ unread school emails) where the parser walks many batches.
     # Steady-state digests finish in <60s; this is headroom for cold
     # starts and power users.
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600
+    #
+    # graceful-timeout 600s — when Render redeploys, gunicorn sends
+    # SIGTERM to the old worker. Default graceful-timeout is 30s, which
+    # kills any in-flight digest pipeline (typically 60-180s, up to 600s
+    # on first-time scans). Bumping to 600s lets the old worker finish
+    # in-flight digests before it gets killed. Render's deploy mechanic
+    # spins up the new instance in parallel, so customer-facing requests
+    # already route to the new worker — the only thing the old worker
+    # is finishing is its in-flight background digest. Without this,
+    # mid-day deploys orphan billing_success / scheduled digest jobs
+    # (Heather Carraway hit this 2026-05-06).
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600 --graceful-timeout 600
     disk:
       name: dailynest-data
       mountPath: /var/data
