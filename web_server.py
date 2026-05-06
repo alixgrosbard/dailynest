@@ -3964,8 +3964,22 @@ EDIT_PAGE_TEMPLATE = """
              font-size:40px; line-height:1.1; color:#1a1a1f;
              margin:0 0 6px 0; letter-spacing:-0.7px; }
         h1 em { font-style:italic; color:#4A7AE5; font-weight:400; }
-        .subhead { font-family:'Fraunces',Georgia,serif; font-style:italic;
-                   font-size:15px; color:#8a8a94; margin:0 0 24px 0; }
+        /* Two-weight subtitle: instructional first line in ink + brand-
+           signature promise line in italic blue. Same pattern as the
+           digest email footer. Reframed 2026-05-06 from "Fix anything
+           DailyNest got wrong" to drop apologetic framing — most
+           routing imperfections are about ambiguous emails, not bugs.
+        */
+        .subhead-instruction { font-family:'Fraunces',Georgia,serif;
+                               font-size:17px; font-weight:400;
+                               color:#1a1a1f; line-height:1.45;
+                               letter-spacing:-0.1px;
+                               margin:0 0 8px 0; }
+        .subhead-promise { font-family:'Fraunces',Georgia,serif;
+                           font-style:italic; font-weight:400;
+                           font-size:22px; color:#4A7AE5;
+                           line-height:1.3; letter-spacing:-0.2px;
+                           margin:0 0 24px 0; }
         .item-context { background:#FFFFFF; border:1px solid #E4DCD0;
                         border-left:3px solid #E8726A;
                         border-radius:0 8px 8px 0;
@@ -4041,7 +4055,8 @@ EDIT_PAGE_TEMPLATE = """
             <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest">
         </a>
         <h1>Edit</h1>
-        <p class="subhead">Fix anything DailyNest got wrong. We'll learn from it.</p>
+        <p class="subhead-instruction">Change the kid or date below.</p>
+        <p class="subhead-promise">We&rsquo;ll learn from it.</p>
 
         <div class="item-context">
             <div class="kid">CURRENTLY: {{ current_kid_label }}</div>

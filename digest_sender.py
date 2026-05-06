@@ -2772,6 +2772,22 @@ class DigestSender:
             except Exception as e:
                 print(f"[v2 OnDeck] action row assignment render failed: {e}")
 
+        # Edit (was "Fix it") — kid-attribution corrections. Renamed
+        # 2026-05-06 to drop the apologetic framing and pattern-match
+        # the Edit page header. Reordered to lead the secondary tier
+        # so it gets first scan position.
+        if action_id and self._fix_it_enabled:
+            try:
+                fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
+                if fix_url:
+                    secondary_links.append(
+                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Edit</a>'
+                    )
+            except Exception as e:
+                print(f"[Edit] action row render failed for {action_id}: {e}")
+
         if source_url:
             secondary_links.append(
                 f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
@@ -2782,7 +2798,8 @@ class DigestSender:
         # Dismiss = "I don't care" (semantically distinct from Mark done
         # = "I did it"). For RSVPs / signups the user won't accept,
         # dismiss is the right action — it suppresses without claiming
-        # the user actually completed anything.
+        # the user actually completed anything. Anchored at the
+        # destructive-last position in the secondary tier.
         if action_id and self._dismiss_enabled() and self._dismiss_eligible(action_dict):
             try:
                 dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
@@ -2794,19 +2811,6 @@ class DigestSender:
                     )
             except Exception as e:
                 print(f"[Smart Dismiss] action row render failed for {action_id}: {e}")
-
-        # Fix it — kid-attribution corrections (allowlisted, action row).
-        if action_id and self._fix_it_enabled:
-            try:
-                fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
-                if fix_url:
-                    secondary_links.append(
-                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                        f'letter-spacing:0.3px;">Fix it</a>'
-                    )
-            except Exception as e:
-                print(f"[Fix It] action row render failed for {action_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -2927,7 +2931,7 @@ class DigestSender:
             primary_links.append(
                 f'<a href="{cal_url}" style="font-family:Nunito,sans-serif;'
                 f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
-                f'letter-spacing:0.3px;">+ Add to calendar</a>'
+                f'letter-spacing:0.3px;">+ Calendar</a>'
             )
 
         # On Deck assignee chip / "Who's got it?" — primary tier.
@@ -2957,6 +2961,22 @@ class DigestSender:
             except Exception as e:
                 print(f"[v2 OnDeck] event row assignment render failed: {e}")
 
+        # Edit (was "Fix it") — kid-attribution corrections. Renamed
+        # 2026-05-06 + reordered to lead the secondary tier so it
+        # gets first scan position. Sits alongside See email and
+        # Dismiss as a peer recovery action.
+        if event_id and self._fix_it_enabled:
+            try:
+                fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
+                if fix_url:
+                    secondary_links.append(
+                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Edit</a>'
+                    )
+            except Exception as e:
+                print(f"[Edit] event row render failed for {event_id}: {e}")
+
         if source_url:
             secondary_links.append(
                 f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
@@ -2964,6 +2984,8 @@ class DigestSender:
                 f'letter-spacing:0.3px;">See email</a>'
             )
 
+        # Dismiss anchors the destructive-last position in the
+        # secondary tier.
         if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
             try:
                 dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
@@ -2975,21 +2997,6 @@ class DigestSender:
                     )
             except Exception as e:
                 print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
-
-        # Fix it — kid-attribution corrections. Allowlisted while we
-        # validate the picker UX. Sits in the secondary tier alongside
-        # See email and Dismiss.
-        if event_id and self._fix_it_enabled:
-            try:
-                fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
-                if fix_url:
-                    secondary_links.append(
-                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                        f'letter-spacing:0.3px;">Fix it</a>'
-                    )
-            except Exception as e:
-                print(f"[Fix It] event row render failed for {event_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -5663,13 +5670,21 @@ class DigestSender:
             f'    <a href="{self.base_url}/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>\n'
             '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'
             f'    <a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;">Digest Settings</a></td></tr>\n'
-            # Correction-invite line: tells customers wrong-kid attributions
-            # are fixable on the dashboard, and frames the fix as feedback
-            # the system actively learns from. Sits between primary footer
-            # links and the unsubscribe row so it has visibility without
-            # competing with the action affordances higher in the email.
-            '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:14px;line-height:1.5;">\n'
-            f'    Wrong kid on an event or task? Click Edit on your <a href="{self.base_url}/dashboard" style="color:#8a8a94;text-decoration:underline;">dashboard</a> and pick the right one. We\'ll learn from it.</td></tr>\n'
+            # Brand-promise footer: instructional first line + brand-
+            # signature second line. The first line tells first-time
+            # users where to find Edit and what it does (matches the
+            # row affordance label exactly so there's no vocabulary
+            # mismatch). The second line is the moat copy in the same
+            # ink + italic blue treatment as the marketing pages and
+            # the Edit page subtitle. One brand voice across surfaces.
+            #
+            # Reframed 2026-05-06 from "Fix anything DailyNest got wrong"
+            # to drop the apologetic framing — most routing imperfections
+            # are about ambiguous emails, not parser errors.
+            '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
+            '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
+            '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
+            '    We&rsquo;ll learn from it.</td></tr>\n'
             # Unsubscribe sits on its own quieter line below the primary
             # footer links — smaller, mute color — so it never wraps
             # awkwardly off the end of "Open Dashboard · Settings ·" on
