@@ -42,18 +42,27 @@ ACTIVITY_SYNONYMS = {
     'dance': {'ballet', 'tap', 'jazz', 'modern dance', 'lyrical', 'tumbling', 'dance class', 'dance recital', 'dance studio'},
     'tap': {'dance', 'ballet'},
     'jazz': {'dance', 'ballet'},
-    # Soccer / football
-    'soccer': {'football', 'futbol'},
-    'football': {'soccer'},
+    # Football (US) — distinct from soccer. Common kid variant is flag football.
+    'football': {'flag football'},
+    'flag football': {'football'},
+    # Soccer is its own thing in the US. NOT a synonym for football. Left
+    # without synonyms intentionally: 'fútbol' / 'futbol' is the Spanish
+    # word but in NYC-area inboxes it's not a default routing synonym
+    # — would create false positives on Spanish-language emails about
+    # unrelated content. Add back if a customer reports a miss.
     # Swim
     'swim': {'swimming', 'swim lessons', 'swim team', 'swim meet'},
     'swimming': {'swim', 'swim lessons', 'swim team', 'swim meet'},
     'swim lessons': {'swim', 'swimming'},
-    # Baseball
-    'baseball': {'t-ball', 'tball', 'softball', 'little league'},
+    # Baseball — distinct from softball. T-ball / little league are the
+    # kid-formatted versions of baseball, so they cluster together.
+    # Softball is intentionally NOT in this cluster — it's a separate
+    # sport with its own leagues and rules even though it looks similar.
+    'baseball': {'t-ball', 'tball', 'little league'},
     't-ball': {'baseball', 'tball'},
     'tball': {'baseball', 't-ball'},
-    'softball': {'baseball'},
+    # Softball stands alone. No common synonyms in the kids-5-12 vocab
+    # — "fast pitch" / "slow pitch" are league specs, not synonyms.
     # Gymnastics
     'gymnastics': {'tumble', 'tumbling', 'gym class'},
     'tumbling': {'gymnastics', 'tumble'},
