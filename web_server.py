@@ -588,6 +588,78 @@ def landing_mothers_day():
     return render_template('landing.html', hero_variant='mothers-day')
 
 
+# ============ MOTHER'S DAY V2 (mock, not deployed yet) ============
+# Single source of truth for the offer end. Override via env for future
+# campaigns. ISO-8601 with explicit -04:00 (EDT) so JS Date parses correctly
+# regardless of the viewer's local timezone.
+MOTHERS_DAY_OFFER_END_ISO = os.environ.get(
+    'MOTHERS_DAY_OFFER_END_ISO',
+    '2026-05-10T23:59:59-04:00',
+)
+
+# UTM contents we recognize for personalization. Anything else (or absent)
+# falls back to the "mom / no UTM" copy.
+_MOTHERS_DAY_V2_UTM_CONTENTS = {'mom_picture_day', 'partner_picture_day'}
+
+
+def _capture_mothers_day_v2_utm():
+    """Persist utm_content to session so it survives the hop through
+    /mothers-day-v2/connect → /auth/login → Google → callback. Without
+    this, mom-vs-partner attribution dies at the OAuth redirect."""
+    utm = (request.args.get('utm_content') or '').lower()
+    if utm in _MOTHERS_DAY_V2_UTM_CONTENTS:
+        session['utm_content'] = utm
+    # Other utm_* params (utm_source/medium/campaign) — capture as-is for
+    # downstream attribution. Truthiness only; no whitelisting.
+    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_term'):
+        v = request.args.get(key)
+        if v:
+            session[key] = v
+
+
+@app.route('/mothers-day-v2')
+def landing_mothers_day_v2():
+    """Mother's Day campaign landing — v2 mock. Not linked from any active
+    Meta ads. Build target for the optimization brief; promote to /mothers-day
+    only after Alix-approved deploy.
+
+    Same cohort tagging as /mothers-day so Stripe + Pixel paths are
+    indistinguishable downstream."""
+    if 'user_id' in session:
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    session['signup_cohort'] = 'mothersday_2026'
+    _capture_mothers_day_v2_utm()
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    return render_template(
+        'mothers_day_v2.html',
+        mothers_day_deadline_iso=MOTHERS_DAY_OFFER_END_ISO,
+    )
+
+
+@app.route('/mothers-day-v2/connect')
+def mothers_day_v2_connect():
+    """OAuth pre-disclosure page. Brief transition step between the v2
+    landing CTA and Google's consent screen. Pixel does NOT fire here —
+    CompleteRegistration only fires after billing/onboarding completes
+    (web_server.py:1061, :2484)."""
+    # Belt-and-suspenders: if the user lands here directly with a UTM, pick it up.
+    _capture_mothers_day_v2_utm()
+    return render_template(
+        'mothers_day_v2_connect.html',
+        utm_content=session.get('utm_content', ''),
+    )
+
+
 WAITLIST_CORS_ORIGINS = ['https://join.dailynest.io', 'http://localhost:9999']
 
 def _waitlist_cors_headers():
@@ -707,6 +779,21 @@ def auth_login():
     the eventual Stripe Checkout uses the monthly price ID instead of
     the default annual one. Anything else (annual, missing, garbage) is
     ignored — the checkout helper falls back to the annual default.
+
+    Returning-user detection: when this page is reached via
+    @login_required or @onboarding_required redirecting from a protected
+    route, OR when the dn_authed cookie is present (set on every
+    successful auth callback with a 1-year max-age), render the
+    streamlined "Welcome back" copy instead of the full first-time-user
+    pitch about Gmail access and the 14-day trial.
+
+    Why: Safari ITP can evict the Flask session cookie after ~7 days,
+    silently logging the user out. When that happens mid-flow (e.g. a
+    customer of several weeks clicks "Add to your briefing" on the
+    recipients page), the first-time-user copy ("Connect your Gmail to
+    get started") reads as "DailyNest is asking authorization for the
+    person I'm trying to add as a recipient." Customer-reported bug
+    from Jordan Kafenbaum, 2026-05-05.
     """
     plan_choice = (request.args.get('plan') or '').strip().lower()
     if plan_choice == 'monthly':
@@ -715,7 +802,12 @@ def auth_login():
         # Explicit annual choice — clear any prior monthly stash so a
         # user who toggled monthly then back to annual ends up on annual.
         session.pop('signup_plan', None)
-    return render_template('login.html')
+
+    is_returning = (
+        bool(session.get('next'))
+        or request.cookies.get('dn_authed') == '1'
+    )
+    return render_template('login.html', is_returning=is_returning)
 
 
 @app.route('/auth/google')
