@@ -3656,15 +3656,16 @@ class DigestSender:
 
     def _v2_is_v3_user(self) -> bool:
         """True when this digest should render through the two-state
-        v3 path. Gated by DIGEST_V3_ALLOWLIST so a bug in the new
-        rendering can only affect allowlisted users. Widen the allowlist
-        to roll out; remove the gate entirely once stable."""
-        try:
-            user = self.db.get_user(self.user_id) if self.user_id else None
-            email = (user or {}).get('email', '').strip().lower()
-            return email in DIGEST_V3_ALLOWLIST
-        except Exception:
-            return False
+        v3 path. Wide rollout 2026-05-06: returns True for all users
+        after Alix confirmed her empty-state digest rendered correctly
+        ("Good morning, Alix. Today's clear. Here's what's coming.").
+
+        DIGEST_V3_ALLOWLIST kept as a code-level constant in case we
+        need to narrow back to a subset for diagnostic isolation.
+        Section rendering is wrapped in try/except below so a v3 bug
+        on any single state falls back to legacy for that send.
+        """
+        return True
 
     def _v2_compose_daily_headline(self, schedule_changes: list,
                                     actions: list, this_week: list,
@@ -5114,13 +5115,26 @@ class DigestSender:
         # Splits the legacy "Today / Coming up this week / Looking ahead"
         # into "Today / [Later tonight] / Tomorrow / Coming up this week
         # / Looking ahead" with state-driven section visibility.
+        #
+        # Wide rollout safety net: the entire v3 branch is wrapped in
+        # try/except. If any state-specific render raises, we set
+        # v3_active=False and fall through to the legacy branch for
+        # this send. Logged so we can mine the failure later. Means a
+        # bug in one of the seven state paths can only break ONE
+        # digest's section render, not crash the worker.
         v3_state = getattr(self, '_v2_digest_state', None)
         v3_active = (
             self._v2_is_v3_user()
             and v3_state not in (None, DIGEST_STATE_LEGACY)
         )
 
+        # Snapshot the section list so we can restore it cleanly if the
+        # v3 branch raises mid-render (avoids double-rendering when the
+        # legacy fallback runs after a partial v3 attempt).
+        sections_before_v3 = list(sections)
+
         if v3_active:
+          try:
             from datetime import timedelta as _td_v3
             tomorrow_v3 = (today + _td_v3(days=1)).strftime('%Y-%m-%d')
 
@@ -5206,9 +5220,23 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
                 )
                 sections.append(_overflow_link(coming_up_overflow))
-        else:
-            # Legacy single-state rendering — unchanged path for
-            # non-allowlist users.
+          except Exception as _v3_err:
+            # v3 render raised — fall back to legacy for this send.
+            # Restore section list to its pre-v3 state so the legacy
+            # branch starts clean and doesn't double-render.
+            print(
+                f"[v3 section render] failed for user_id={self.user_id} "
+                f"state={v3_state!r}: {_v3_err}. Falling back to legacy."
+            )
+            import traceback as _v3_tb
+            _v3_tb.print_exc()
+            v3_active = False
+            sections = list(sections_before_v3)
+
+        if not v3_active:
+            # Legacy single-state rendering — unchanged path for users
+            # not in the v3 rollout AND for v3 users when the v3
+            # render raised an exception.
             if today_combined:
                 sections.append(self._v2_eyebrow('Today'))
                 sections.append(
