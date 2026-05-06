@@ -27,6 +27,11 @@ class MultiUserScheduler:
         self.token_manager = TokenManager(self.db)
         self.scheduler = BackgroundScheduler()
         self._running = False
+        # Health tracking — surface "scheduler last reloaded" + count of
+        # registered jobs on /admin so wedges show up automatically
+        # instead of being discovered manually via /admin/scheduler/reload.
+        self._last_reload_at = None
+        self._last_reload_count = 0
 
     def start(self):
         """Start the scheduler and load all user jobs."""
@@ -86,6 +91,14 @@ class MultiUserScheduler:
                 traceback.print_exc()
 
         print(f"[Scheduler] Scheduled digests for {scheduled_count} users")
+
+        # Stamp the successful-reload timestamp BEFORE catch-up so the
+        # admin health badge can distinguish "scheduler is alive" from
+        # "catch-up loop hung." Catch-up failures don't invalidate the
+        # registration step that just succeeded.
+        from datetime import datetime as _dt, timezone as _tz
+        self._last_reload_at = _dt.now(_tz.utc)
+        self._last_reload_count = scheduled_count
 
         # Catch up on any missed digests (e.g. after restart or downtime)
         self._catch_up_missed_digests(users)

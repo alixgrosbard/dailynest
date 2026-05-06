@@ -8284,6 +8284,10 @@ def admin_dashboard():
         # cache later if /admin gets slow.
         billing_detail = _stripe_billing_detail(user.get('stripe_subscription_id'))
 
+        # 7-day dismiss count — surfaces signal-quality issues and
+        # imminent churn risk for that customer.
+        dismiss_count_7d = _user_dismiss_count_7d(db, user_id)
+
         customers.append({
             'user': user,
             'billing': billing,
@@ -8298,6 +8302,7 @@ def admin_dashboard():
             'total_digests': total_digests,
             'days_since_signup': days_since_signup,
             'stripe_url': stripe_url,
+            'dismiss_count_7d': dismiss_count_7d,
         })
 
     # Waitlist entries with conversion flag
@@ -8315,6 +8320,11 @@ def admin_dashboard():
     last_blog = _last_blog_post(db)
     last_social = _last_social_posts(db)
 
+    # Aggregate health metrics — scheduler wedge detection, time-to-
+    # first-value cohort, discovered_kids accept/dismiss breakdown.
+    # Read-only; isolated failures don't blank the dashboard.
+    health = _admin_health_metrics(db)
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -8327,6 +8337,7 @@ def admin_dashboard():
         email_templates=EMAIL_PREVIEW_TEMPLATES,
         last_blog=last_blog,
         last_social=last_social,
+        health=health,
     )
 
 
@@ -8342,6 +8353,128 @@ def _safe_pipeline_summary():
         return result
     except Exception as e:
         return {'available': False, 'error': str(e)}
+
+
+def _admin_health_metrics(db) -> dict:
+    """Aggregate "is the business healthy" metrics for the founder
+    dashboard. Three sub-blocks today; designed to grow without
+    forcing the template to know the schema:
+
+      - scheduler: when did the in-memory scheduler last successfully
+        reload from the DB? Stale = the scheduler is wedged.
+      - time_to_first_value: for users who signed up in the last 7
+        days, median hours from signup to first successful digest send.
+        Tells whether the activation pipeline is fast enough.
+      - discovered_kids: accept/dismiss/pending breakdown across all
+        suggestions. Tells whether the auto-discovery system is
+        well-tuned.
+
+    Each sub-block is computed independently and any failure is
+    isolated — a SQL error on one shouldn't blank the rest.
+    """
+    out = {'scheduler': {}, 'time_to_first_value': {}, 'discovered_kids': {}}
+
+    # -------- Scheduler health --------
+    try:
+        sched = getattr(app, '_scheduler', None)
+        if sched and sched._last_reload_at:
+            from datetime import datetime as _dt, timezone as _tz
+            now_utc = _dt.now(_tz.utc)
+            mins = int((now_utc - sched._last_reload_at).total_seconds() / 60)
+            out['scheduler'] = {
+                'last_reload_iso': sched._last_reload_at.isoformat(),
+                'last_reload_count': sched._last_reload_count,
+                'minutes_since': mins,
+                'is_stale': mins > 45,  # auto-reload is every 30 min, so >45 = wedge
+            }
+        else:
+            out['scheduler'] = {
+                'last_reload_iso': None,
+                'last_reload_count': 0,
+                'minutes_since': None,
+                'is_stale': True,
+            }
+    except Exception as e:
+        out['scheduler'] = {'error': str(e)}
+
+    # -------- Time-to-first-value --------
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT u.created_at, MIN(d.sent_at) as first_sent
+                FROM users u
+                LEFT JOIN digest_history d ON d.user_id = u.id
+                WHERE u.created_at >= datetime('now', '-7 days')
+                  AND u.is_active = 1
+                GROUP BY u.id
+            """)
+            rows = cur.fetchall()
+            cohort_size = len(rows)
+            hours_list = []
+            for created_at, first_sent in rows:
+                if not first_sent or not created_at:
+                    continue
+                try:
+                    c_dt = datetime.fromisoformat(created_at.replace('Z', '').split('.')[0])
+                    s_dt = datetime.fromisoformat(first_sent.replace('Z', '').split('.')[0])
+                    delta_h = (s_dt - c_dt).total_seconds() / 3600.0
+                    if delta_h >= 0:
+                        hours_list.append(delta_h)
+                except Exception:
+                    continue
+            hours_list.sort()
+            median_h = None
+            if hours_list:
+                n = len(hours_list)
+                median_h = hours_list[n // 2] if n % 2 else (hours_list[n // 2 - 1] + hours_list[n // 2]) / 2
+            out['time_to_first_value'] = {
+                'cohort_size': cohort_size,
+                'activated_count': len(hours_list),
+                'median_hours': round(median_h, 1) if median_h is not None else None,
+            }
+    except Exception as e:
+        out['time_to_first_value'] = {'error': str(e)}
+
+    # -------- Discovered_kids accept/dismiss/pending --------
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT status, COUNT(*) FROM discovered_kids GROUP BY status")
+            counts = {row[0]: row[1] for row in cur.fetchall()}
+            added = counts.get('added', 0)
+            dismissed = counts.get('dismissed', 0)
+            pending = counts.get('pending', 0)
+            decided = added + dismissed
+            out['discovered_kids'] = {
+                'added': added,
+                'dismissed': dismissed,
+                'pending': pending,
+                'total': added + dismissed + pending,
+                'accept_rate_pct': round(100 * added / decided) if decided else None,
+            }
+    except Exception as e:
+        out['discovered_kids'] = {'error': str(e)}
+
+    return out
+
+
+def _user_dismiss_count_7d(db, user_id: str) -> int:
+    """Count of items the user has dismissed in the last 7 days. High
+    counts mean either signal-quality issues or imminent churn risk.
+    Pure read, never raises — returns 0 on any error."""
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*) FROM dismiss_signals "
+                "WHERE user_id = ? AND dismissed_at >= datetime('now', '-7 days')",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            return row[0] if row else 0
+    except Exception:
+        return 0
 
 
 def _prepare_briefing_for_template(row):

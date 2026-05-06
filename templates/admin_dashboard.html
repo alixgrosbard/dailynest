@@ -341,6 +341,76 @@
             {% endif %}
         </div>
 
+        {# ============ SYSTEM HEALTH ============ #}
+        {# Three signals that surface aggregate "is the business healthy"
+           in one block: scheduler wedge detection, time-to-first-value
+           for the recent cohort, and discovered_kids accept rate. Each
+           sub-block degrades independently — a SQL error on one keeps
+           the others rendering. #}
+        <div class="briefing-card" style="margin-top: 16px;">
+            <div class="briefing-label">System Health</div>
+            <div class="briefing-metrics">
+                {# Scheduler health #}
+                <div class="briefing-metric">
+                    <div class="m-label">Scheduler</div>
+                    {% if health.scheduler.error %}
+                        <div class="m-value" style="color:#C62828; font-size: 14px;">Error</div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">{{ health.scheduler.error[:60] }}</div>
+                    {% elif health.scheduler.minutes_since is none %}
+                        <div class="m-value" style="color:#C62828; font-size: 14px;">Never reloaded</div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">scheduler not initialized yet</div>
+                    {% else %}
+                        <div class="m-value" style="font-size: 14px; {% if health.scheduler.is_stale %}color:#C62828;{% else %}color:#2E7D32;{% endif %}">
+                            {% if health.scheduler.minutes_since < 1 %}
+                                Just now
+                            {% elif health.scheduler.minutes_since < 60 %}
+                                {{ health.scheduler.minutes_since }} min ago
+                            {% else %}
+                                {{ (health.scheduler.minutes_since // 60) }}h {{ health.scheduler.minutes_since % 60 }}m ago
+                            {% endif %}
+                        </div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">{{ health.scheduler.last_reload_count }} jobs registered</div>
+                    {% endif %}
+                </div>
+
+                {# Time to first value #}
+                <div class="briefing-metric">
+                    <div class="m-label">Time to First Digest (7d cohort)</div>
+                    {% if health.time_to_first_value.error %}
+                        <div class="m-value" style="color:#C62828; font-size: 14px;">Error</div>
+                    {% elif health.time_to_first_value.median_hours is none %}
+                        <div class="m-value" style="font-size: 14px;">—</div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">{{ health.time_to_first_value.cohort_size or 0 }} signups, {{ health.time_to_first_value.activated_count or 0 }} activated</div>
+                    {% else %}
+                        <div class="m-value" style="font-size: 18px;">
+                            {% if health.time_to_first_value.median_hours < 1 %}
+                                {{ (health.time_to_first_value.median_hours * 60) | int }}m
+                            {% elif health.time_to_first_value.median_hours < 24 %}
+                                {{ '%.1f' | format(health.time_to_first_value.median_hours) }}h
+                            {% else %}
+                                {{ '%.1f' | format(health.time_to_first_value.median_hours / 24) }}d
+                            {% endif %}
+                        </div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">{{ health.time_to_first_value.activated_count }}/{{ health.time_to_first_value.cohort_size }} activated</div>
+                    {% endif %}
+                </div>
+
+                {# Discovered kids accept rate #}
+                <div class="briefing-metric">
+                    <div class="m-label">Discovered Kids Accept Rate</div>
+                    {% if health.discovered_kids.error %}
+                        <div class="m-value" style="color:#C62828; font-size: 14px;">Error</div>
+                    {% elif health.discovered_kids.accept_rate_pct is none %}
+                        <div class="m-value" style="font-size: 14px;">—</div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">no decisions yet</div>
+                    {% else %}
+                        <div class="m-value" style="font-size: 18px;">{{ health.discovered_kids.accept_rate_pct }}%</div>
+                        <div class="m-sub" style="font-size:11px; color:#8E8E93;">{{ health.discovered_kids.added }} added &middot; {{ health.discovered_kids.dismissed }} dismissed &middot; {{ health.discovered_kids.pending }} pending</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
         {# ============ CONTENT PIPELINE ============ #}
         <div class="pipeline-card">
             <div class="pipeline-label">Content Pipeline</div>
@@ -614,6 +684,22 @@
                     <div class="detail-box">
                         <h3>Children</h3>
                         <p>{{ c.children|join(', ') if c.children else 'None added' }}</p>
+                    </div>
+                    <div class="detail-box">
+                        <h3>Dismiss Activity (7d)</h3>
+                        <p>
+                            {% if c.dismiss_count_7d == 0 %}
+                                <span style="color:#8E8E93;">None</span>
+                            {% elif c.dismiss_count_7d <= 3 %}
+                                {{ c.dismiss_count_7d }} dismissed
+                            {% elif c.dismiss_count_7d <= 8 %}
+                                <span style="color:#E8726A; font-weight:700;">{{ c.dismiss_count_7d }} dismissed</span><br>
+                                <span style="color:#8E8E93; font-size:11px;">High &mdash; signal-quality issue?</span>
+                            {% else %}
+                                <span style="color:#C62828; font-weight:700;">{{ c.dismiss_count_7d }} dismissed</span><br>
+                                <span style="color:#8E8E93; font-size:11px;">Very high &mdash; churn risk</span>
+                            {% endif %}
+                        </p>
                     </div>
                     <div class="detail-box">
                         <h3>Onboarding</h3>
