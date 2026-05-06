@@ -4471,11 +4471,13 @@ def fix_item_picker(item_kind, item_id):
 
     # Remove URL — reuses the existing dismiss endpoint so the user
     # gets the standard dismiss confirmation page with the Undo link.
+    # Append source=edit_page so the dismiss handler can tag the
+    # dismiss_signals row + emit a 'removed' attribution_corrections row.
     from digest_sender import signed_dismiss_url, signed_action_dismiss_url
     if item_kind == 'event':
-        remove_url = signed_dismiss_url(base_url, user_id, item_id)
+        remove_url = signed_dismiss_url(base_url, user_id, item_id) + '&source=edit_page'
     else:
-        remove_url = signed_action_dismiss_url(base_url, user_id, item_id)
+        remove_url = signed_action_dismiss_url(base_url, user_id, item_id) + '&source=edit_page'
 
     return render_template_string(
         EDIT_PAGE_TEMPLATE,
@@ -4570,6 +4572,69 @@ def fix_item_apply(item_kind, item_id):
         new_date=new_date_to_apply,
     )
 
+    # ============ Learning foundation hooks (gate-1 approved) ============
+    # C2: log one attribution_corrections row per field changed.
+    # A3: propagate kid corrections to extracted_entities + learned_senders.
+    # Both are best-effort, fail-soft — the user-facing fix already committed.
+    try:
+        sender_for_log = (row.get('source_sender') or '').strip().lower()
+        domain_for_log = ''
+        if '@' in sender_for_log:
+            domain_for_log = sender_for_log.rsplit('@', 1)[-1].rstrip('>').strip()
+        elif '<' in sender_for_log and '>' in sender_for_log:
+            inner = sender_for_log.split('<', 1)[-1].rstrip('>').strip()
+            if '@' in inner:
+                domain_for_log = inner.rsplit('@', 1)[-1]
+        source_email_id_for_log = (row.get('source_email_id') or '').strip()
+
+        if kid_changed:
+            db.log_attribution_correction(
+                user_id=user_id, item_id=item_id, item_kind=item_kind,
+                source_email_id=source_email_id_for_log,
+                sender_domain=domain_for_log,
+                field_changed='kid',
+                from_value=current_child or '',
+                to_value=(new_child_to_apply or ''),
+            )
+            # A3 entity write-back. Pass the raw row so the propagation
+            # function has source_email_id + source_sender for entity +
+            # learned_senders writes.
+            try:
+                db.propagate_kid_correction(
+                    user_id=user_id, item=row,
+                    from_kid=(current_child or ''),
+                    to_kid=(new_child_to_apply or ''),
+                )
+            except Exception as e:
+                print(f"[A3] propagate_kid_correction failed: {e}")
+
+        if date_changed:
+            # Detect whether the date or the time portion (or both) changed.
+            old_date_iso = current_date_iso or ''
+            old_time = current_time or ''
+            new_date_iso = submitted_date or ''
+            new_time = submitted_time or ''
+            if old_date_iso != new_date_iso:
+                db.log_attribution_correction(
+                    user_id=user_id, item_id=item_id, item_kind=item_kind,
+                    source_email_id=source_email_id_for_log,
+                    sender_domain=domain_for_log,
+                    field_changed='date',
+                    from_value=old_date_iso,
+                    to_value=new_date_iso,
+                )
+            if old_time != new_time:
+                db.log_attribution_correction(
+                    user_id=user_id, item_id=item_id, item_kind=item_kind,
+                    source_email_id=source_email_id_for_log,
+                    sender_domain=domain_for_log,
+                    field_changed='time',
+                    from_value=old_time,
+                    to_value=new_time,
+                )
+    except Exception as e:
+        print(f"[Learning] attribution_correction logging failed: {e}")
+
     new_kid_label = (new_child_to_apply or '').strip() or 'Not assigned'
     if new_kid_label.lower() == 'family':
         new_kid_label = 'Family'
@@ -4629,6 +4694,13 @@ def dismiss_event_route(event_id):
     if not item:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
+    # Source tagging — 'edit_page' if reached via Remove from the Fix It
+    # picker, 'row' otherwise. Default to 'row' so the column has
+    # meaningful values for legacy callers.
+    dismiss_source = (request.args.get('source') or 'row').strip().lower()
+    if dismiss_source not in ('row', 'edit_page'):
+        dismiss_source = 'row'
+
     # Soft-delete + log learning signal. Both are idempotent / non-fatal.
     db.dismiss_event(user_id, event_id)
     try:
@@ -4646,7 +4718,20 @@ def dismiss_event_route(event_id):
         db.log_dismiss_signal(
             user_id=user_id, item_kind='event', item_id=event_id,
             sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
+            source=dismiss_source,
         )
+        # When the dismiss came from the Edit page, also log a
+        # 'removed' attribution_correction row so it shows up in the
+        # corrections-driven learning loop alongside kid/date edits.
+        if dismiss_source == 'edit_page':
+            db.log_attribution_correction(
+                user_id=user_id, item_id=event_id, item_kind='event',
+                source_email_id=(item.get('source_email_id') or ''),
+                sender_domain=domain,
+                field_changed='removed',
+                from_value=(item.get('child_name') or ''),
+                to_value=None,
+            )
     except Exception as e:
         print(f"[Smart Dismiss] signal log failed (non-fatal): {e}")
 
@@ -4712,6 +4797,10 @@ def dismiss_action_route(action_id):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
     item_label = (action.get('task') or '').strip()
 
+    dismiss_source = (request.args.get('source') or 'row').strip().lower()
+    if dismiss_source not in ('row', 'edit_page'):
+        dismiss_source = 'row'
+
     db.dismiss_action_item(user_id, action_id)
     try:
         import hashlib
@@ -4728,7 +4817,17 @@ def dismiss_action_route(action_id):
         db.log_dismiss_signal(
             user_id=user_id, item_kind='action', item_id=action_id,
             sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
+            source=dismiss_source,
         )
+        if dismiss_source == 'edit_page':
+            db.log_attribution_correction(
+                user_id=user_id, item_id=action_id, item_kind='action',
+                source_email_id=(action.get('source_email_id') or ''),
+                sender_domain=domain,
+                field_changed='removed',
+                from_value=(action.get('child_name') or ''),
+                to_value=None,
+            )
     except Exception as e:
         print(f"[Smart Dismiss] action signal log failed (non-fatal): {e}")
 
@@ -10724,6 +10823,37 @@ def admin_survey_stats():
         },
         'answer_breakdown': breakdown,
         'recent_answers': recent_answers,
+    }
+
+
+@app.route('/admin/resolve-classification')
+def admin_resolve_classification():
+    """C1 nightly resolver. Closes observation windows on
+    classification_outcomes rows older than 7 days by computing user_action
+    against pending_events / action_items / attribution_corrections.
+
+    Hit by cron_resolve_classification.py. Idempotent — only resolves
+    rows where observation_window_closed_at IS NULL.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    days_arg = request.args.get('days', '')
+    try:
+        observation_days = int(days_arg) if days_arg else 7
+    except ValueError:
+        observation_days = 7
+    if observation_days < 1 or observation_days > 90:
+        observation_days = 7
+
+    db = Database()
+    summary = db.resolve_classification_outcomes(observation_days=observation_days)
+    return {
+        'status': 'ok',
+        'observation_days': observation_days,
+        'summary': summary,
     }
 
 

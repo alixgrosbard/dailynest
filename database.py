@@ -1019,6 +1019,67 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_user ON dismiss_signals(user_id, dismissed_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_dismiss_signals_sender ON dismiss_signals(user_id, sender_domain)")
 
+            # Tag dismiss source — 'row' (default, in-digest Dismiss link)
+            # vs 'edit_page' (Remove from digest link inside the Fix It
+            # picker). Same destination, different deliberation level —
+            # later analysis can weight them differently.
+            try:
+                cursor.execute("SELECT source FROM dismiss_signals LIMIT 1")
+            except sqlite3.OperationalError:
+                try:
+                    cursor.execute("ALTER TABLE dismiss_signals ADD COLUMN source TEXT DEFAULT 'row'")
+                    print("[DB Migration] Added source column to dismiss_signals")
+                except sqlite3.OperationalError as e:
+                    print(f"[DB Migration] dismiss_signals.source column warning: {e}")
+
+            # ============ LEARNING FOUNDATION (gate-1 approved) ============
+            # C2 — attribution_corrections: one row per field changed via
+            # the Fix It picker. The dataset that tells us which routing
+            # layer is failing and how often.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS attribution_corrections (
+                    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id                     TEXT NOT NULL,
+                    item_id                     TEXT NOT NULL,
+                    item_kind                   TEXT NOT NULL,
+                    source_email_id             TEXT,
+                    sender_domain               TEXT,
+                    field_changed               TEXT NOT NULL,
+                    from_value                  TEXT,
+                    to_value                    TEXT,
+                    parser_confidence_at_time   REAL,
+                    sender_lock_applied         INTEGER DEFAULT 0,
+                    created_at                  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_attr_corr_user ON attribution_corrections(user_id, created_at DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_attr_corr_sender ON attribution_corrections(user_id, sender_domain)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_attr_corr_field ON attribution_corrections(user_id, field_changed)")
+
+            # C1 — classification_outcomes: every email the Smart Scanner
+            # sees gets one row. A nightly resolver fills in user_action 7
+            # days after observation by joining against pending_events,
+            # action_items, dismiss_signals, attribution_corrections.
+            # Writer is dormant until A1 ships (gate 2).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS classification_outcomes (
+                    id                              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id                         TEXT NOT NULL,
+                    source_email_id                 TEXT NOT NULL,
+                    sender_domain                   TEXT,
+                    classifier_decision             TEXT NOT NULL,
+                    classifier_confidence           REAL,
+                    items_extracted_count           INTEGER DEFAULT 0,
+                    user_action                     TEXT,
+                    user_action_at                  TIMESTAMP,
+                    observation_window_closed_at    TIMESTAMP,
+                    created_at                      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_class_out_dedup ON classification_outcomes(user_id, source_email_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_class_out_resolver ON classification_outcomes(observation_window_closed_at, created_at)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_class_out_sender ON classification_outcomes(user_id, sender_domain)")
+
             # admin_actions audit trail. Every call to a tightly-scoped
             # admin endpoint logs here so we have forensic visibility
             # into who-touched-what when scope expands beyond the
@@ -2840,24 +2901,364 @@ class Database:
 
     def log_dismiss_signal(self, user_id: str, item_kind: str, item_id: str,
                             sender_domain: str = '', sender_normalized: str = '',
-                            title_hash: str = '') -> None:
+                            title_hash: str = '', source: str = 'row') -> None:
         """Append a row to dismiss_signals for the learning loop. Failure
         is non-fatal — the dismiss itself already succeeded on the
-        pending_events row."""
+        pending_events row.
+
+        source: 'row' (in-digest Dismiss link) or 'edit_page' (Remove
+        from digest, reached from the Fix It picker). The two carry
+        different signal weight — edit_page implies more deliberation.
+        """
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO dismiss_signals
                        (user_id, item_kind, item_id, sender_domain,
-                        sender_normalized, title_hash)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                        sender_normalized, title_hash, source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (user_id, item_kind, item_id, sender_domain,
-                     sender_normalized, title_hash),
+                     sender_normalized, title_hash, source or 'row'),
                 )
                 conn.commit()
         except Exception as e:
             print(f"[DB] log_dismiss_signal failed: {e}")
+
+    # ============ LEARNING FOUNDATION writers / resolver ============
+
+    def log_attribution_correction(self, user_id: str, item_id: str,
+                                   item_kind: str, source_email_id: str,
+                                   sender_domain: str, field_changed: str,
+                                   from_value: str = None, to_value: str = None,
+                                   parser_confidence_at_time: float = None,
+                                   sender_lock_applied: bool = False) -> None:
+        """One row per field changed via the Fix It picker (or the Remove
+        link from the picker — that's a 'removed' field). Failure is
+        non-fatal — the correction itself already committed."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO attribution_corrections
+                       (user_id, item_id, item_kind, source_email_id,
+                        sender_domain, field_changed, from_value, to_value,
+                        parser_confidence_at_time, sender_lock_applied)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (user_id, item_id, item_kind, source_email_id or '',
+                     (sender_domain or '').lower(), field_changed,
+                     from_value, to_value,
+                     parser_confidence_at_time,
+                     1 if sender_lock_applied else 0),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] log_attribution_correction failed: {e}")
+
+    def log_classification_outcome(self, user_id: str, source_email_id: str,
+                                   sender_domain: str, classifier_decision: str,
+                                   classifier_confidence: float = None,
+                                   items_extracted_count: int = 0) -> None:
+        """Insert a classification_outcomes row. INSERT OR IGNORE on the
+        unique (user_id, source_email_id) index so re-scans don't dupe.
+
+        Dormant until A1 ships — call sites are added in gate 2.
+        """
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT OR IGNORE INTO classification_outcomes
+                       (user_id, source_email_id, sender_domain,
+                        classifier_decision, classifier_confidence,
+                        items_extracted_count)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (user_id, source_email_id,
+                     (sender_domain or '').lower(),
+                     classifier_decision,
+                     classifier_confidence,
+                     items_extracted_count or 0),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] log_classification_outcome failed: {e}")
+
+    def propagate_kid_correction(self, user_id: str, item: Dict,
+                                 from_kid: str, to_kid: str) -> Dict[str, int]:
+        """A3 entity write-back. When the user reassigns an item from
+        from_kid to to_kid via the Fix It picker, propagate the change to:
+
+          - extracted_entities: for entities tied to this item's
+            source_email_id under from_kid, decrement mention_count by 1
+            (floor at 1) and INSERT/UPDATE under to_kid with a +3 boost.
+            The +3 is intentional: it has to outweigh routine drift from
+            background mentions of from_kid in adjacent emails.
+          - learned_senders: bind sender domain → 'kid_relevant' so future
+            emails from this sender don't get re-classified by the LLM.
+            This is the load-bearing write — it's what closes the loop.
+          - kid_profiles.activities: SKIPPED for now. The simpler version
+            you approved was 'add to to_kid, don't remove from from_kid,'
+            but kid_profiles.current_activities lacks per-activity
+            provenance — we can't tell which activity came from this
+            email without re-parsing. Logged as TODO. Revisit at 90 days
+            if data shows kid_profiles staleness is causing routing
+            errors.
+
+        All writes are best-effort; failures are logged and the function
+        returns a summary dict {'entities_decremented', 'entities_boosted',
+        'sender_bound', 'activities_updated'} for caller / test assertion.
+        """
+        summary = {
+            'entities_decremented': 0,
+            'entities_boosted': 0,
+            'sender_bound': 0,
+            'activities_updated': 0,  # always 0 in MVP
+        }
+        if not user_id or not from_kid or not to_kid:
+            return summary
+        if from_kid.strip().lower() == to_kid.strip().lower():
+            return summary
+
+        source_email_id = (item.get('source_email_id') or '').strip()
+        sender = (item.get('source_sender') or item.get('sender') or '').strip().lower()
+
+        # Domain extraction — mirror the existing pattern in
+        # web_server.py::dismiss_event_route.
+        domain = ''
+        if '@' in sender:
+            tail = sender.rsplit('@', 1)[-1]
+            domain = tail.rstrip('>').strip()
+        elif '<' in sender and '>' in sender:
+            inner = sender.split('<', 1)[-1].rstrip('>').strip()
+            if '@' in inner:
+                domain = inner.rsplit('@', 1)[-1]
+
+        # 1. extracted_entities: precise update keyed on source_email_id.
+        if source_email_id:
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        """SELECT id, entity_type, name, name_normalized,
+                                  role_hint, mention_count
+                           FROM extracted_entities
+                           WHERE user_id = ? AND child_name = ?
+                             AND source_email_id = ?""",
+                        (user_id, from_kid, source_email_id),
+                    )
+                    rows = [dict(r) for r in cursor.fetchall()]
+
+                for row in rows:
+                    # Decrement from_kid count, floor at 1 (deletion would
+                    # break analytics; we want to keep the row visible
+                    # with weight near zero).
+                    new_count = max(1, (row['mention_count'] or 1) - 1)
+                    with self._connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "UPDATE extracted_entities SET mention_count = ?, "
+                            "last_seen = CURRENT_TIMESTAMP WHERE id = ?",
+                            (new_count, row['id']),
+                        )
+                        conn.commit()
+                    summary['entities_decremented'] += 1
+
+                    # INSERT or UPDATE the same entity under to_kid with +3 boost.
+                    new_id = str(uuid.uuid4())
+                    with self._connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            """INSERT INTO extracted_entities
+                               (id, user_id, child_name, entity_type, name,
+                                name_normalized, role_hint, source_email_id,
+                                mention_count)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               ON CONFLICT(user_id, child_name, entity_type, name_normalized)
+                               DO UPDATE SET
+                                 mention_count = mention_count + 3,
+                                 last_seen = CURRENT_TIMESTAMP,
+                                 source_email_id = COALESCE(excluded.source_email_id, source_email_id)""",
+                            (new_id, user_id, to_kid, row['entity_type'],
+                             row['name'], row['name_normalized'],
+                             row['role_hint'], source_email_id, 3),
+                        )
+                        conn.commit()
+                    summary['entities_boosted'] += 1
+            except Exception as e:
+                print(f"[A3] extracted_entities propagation failed: {e}")
+
+        # 2. learned_senders: bind sender domain → kid_relevant so the
+        # next scan auto-includes without LLM. Doesn't bind the *kid* —
+        # that happens at parse time via extracted_entities (which we
+        # just boosted). This is the load-bearing write.
+        if domain:
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT id, classification, confidence FROM learned_senders "
+                        "WHERE user_id = ? AND domain = ?",
+                        (user_id, domain),
+                    )
+                    existing = cursor.fetchone()
+                    if existing:
+                        if existing['classification'] == 'skip':
+                            # User explicitly corrected an item from this
+                            # sender — flip it from 'skip' back to
+                            # kid_relevant.
+                            cursor.execute(
+                                "UPDATE learned_senders "
+                                "SET classification = 'kid_relevant', "
+                                "    confidence = 1, last_seen = CURRENT_TIMESTAMP "
+                                "WHERE id = ?",
+                                (existing['id'],),
+                            )
+                        else:
+                            cursor.execute(
+                                "UPDATE learned_senders "
+                                "SET confidence = confidence + 1, "
+                                "    last_seen = CURRENT_TIMESTAMP "
+                                "WHERE id = ?",
+                                (existing['id'],),
+                            )
+                    else:
+                        cursor.execute(
+                            "INSERT INTO learned_senders "
+                            "(user_id, domain, classification, confidence) "
+                            "VALUES (?, ?, 'kid_relevant', 1)",
+                            (user_id, domain),
+                        )
+                    conn.commit()
+                summary['sender_bound'] = 1
+            except Exception as e:
+                print(f"[A3] learned_senders bind failed: {e}")
+
+        # 3. kid_profiles.activities — TODO (deferred per gate-1 review).
+        # Re-evaluate at 90 days if observed staleness causes routing errors.
+
+        return summary
+
+    def resolve_classification_outcomes(self, observation_days: int = 7) -> Dict[str, int]:
+        """Nightly resolver. For unresolved rows older than observation_days,
+        compute user_action by joining against pending_events,
+        action_items, and attribution_corrections.
+
+        Buckets (per gate-1 approval):
+          - 'no_action'  : nothing extracted, OR extracted but no user signal
+          - 'confirmed'  : items were Mark done / Add to calendar / kept
+          - 'rejected'   : items were dismissed
+          - 'corrected'  : user opened Fix It and edited (kid/date/etc.)
+          - 'mixed'      : multiple action types fired on the same email
+
+        Returns a summary dict for the caller / cron output.
+        """
+        from datetime import datetime as _dt, timedelta as _td
+        cutoff = _dt.now() - _td(days=observation_days)
+
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT id, user_id, source_email_id, items_extracted_count
+                   FROM classification_outcomes
+                   WHERE observation_window_closed_at IS NULL
+                     AND created_at < ?""",
+                (cutoff,),
+            )
+            rows = [dict(r) for r in cursor.fetchall()]
+
+        summary = {
+            'rows_resolved': 0,
+            'no_action': 0, 'confirmed': 0, 'rejected': 0,
+            'corrected': 0, 'mixed': 0,
+        }
+
+        for row in rows:
+            user_id = row['user_id']
+            sei = row['source_email_id']
+            items_count = row['items_extracted_count'] or 0
+
+            confirmed = rejected = edit_count = 0
+            last_at = None
+
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                c = conn.cursor()
+
+                # action_items: confirmed = done & not dismissed; rejected = dismissed.
+                c.execute(
+                    """SELECT
+                         COALESCE(SUM(CASE WHEN done = 1 AND dismissed_at IS NULL THEN 1 ELSE 0 END), 0) AS c,
+                         COALESCE(SUM(CASE WHEN dismissed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS r,
+                         MAX(COALESCE(done_at, dismissed_at)) AS last_at
+                       FROM action_items
+                       WHERE user_id = ? AND source_email_id = ?""",
+                    (user_id, sei),
+                )
+                a = c.fetchone()
+                confirmed += a['c'] or 0
+                rejected += a['r'] or 0
+                if a['last_at']:
+                    last_at = a['last_at']
+
+                # pending_events: confirmed = confirmed flag & not dismissed; rejected = dismissed.
+                c.execute(
+                    """SELECT
+                         COALESCE(SUM(CASE WHEN confirmed = 1 AND dismissed_at IS NULL THEN 1 ELSE 0 END), 0) AS c,
+                         COALESCE(SUM(CASE WHEN dismissed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS r,
+                         MAX(dismissed_at) AS last_at
+                       FROM pending_events
+                       WHERE user_id = ? AND source_email_id = ?""",
+                    (user_id, sei),
+                )
+                e = c.fetchone()
+                confirmed += e['c'] or 0
+                rejected += e['r'] or 0
+                if e['last_at'] and (not last_at or e['last_at'] > last_at):
+                    last_at = e['last_at']
+
+                # attribution_corrections (Edit corrections — the 'corrected' bucket).
+                c.execute(
+                    """SELECT COALESCE(COUNT(*), 0) AS n,
+                              MAX(created_at) AS last_at
+                       FROM attribution_corrections
+                       WHERE user_id = ? AND source_email_id = ?""",
+                    (user_id, sei),
+                )
+                cc = c.fetchone()
+                edit_count = cc['n'] or 0
+                if cc['last_at'] and (not last_at or cc['last_at'] > last_at):
+                    last_at = cc['last_at']
+
+            # Bucketing logic. Edit signal kept distinct per gate-1 ruling.
+            action_kinds = []
+            if confirmed > 0: action_kinds.append('confirmed')
+            if rejected > 0: action_kinds.append('rejected')
+            if edit_count > 0: action_kinds.append('corrected')
+
+            if items_count == 0 or len(action_kinds) == 0:
+                user_action = 'no_action'
+            elif len(action_kinds) == 1:
+                user_action = action_kinds[0]
+            else:
+                user_action = 'mixed'
+
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE classification_outcomes
+                       SET user_action = ?, user_action_at = ?,
+                           observation_window_closed_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (user_action, last_at, row['id']),
+                )
+                conn.commit()
+            summary['rows_resolved'] += 1
+            summary[user_action] = summary.get(user_action, 0) + 1
+
+        return summary
 
     def stash_pending_form(self, token: str, target_url: str,
                             form_data: Dict) -> bool:
