@@ -8962,6 +8962,7 @@ def admin_customer(email):
             'sent_at': d.get('sent_at'),
             'emails_scanned': d.get('email_count'),
             'items_found': d.get('items_extracted'),
+            'digest_state': d.get('digest_state'),  # v3 framing label
         })
 
     # Recent digest jobs (success and failures)
