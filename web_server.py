@@ -9885,7 +9885,13 @@ def admin_initial_scan(email):
         days = int(request.args.get('days', '30'))
     except ValueError:
         days = 30
-    hours_back = max(24, min(days * 24, 90 * 24))  # clamp to 1-90 days
+    # Clamp to 1-180 days. 180 chosen so deep entity-feedback backfills
+    # (Layer 2 from commit 44f2316) can pull 6 months of historical
+    # extracted_entities for users who reported missed routing on
+    # older emails. Costs more API credits at the deep end (~$3-8 in
+    # Anthropic + Gmail bandwidth for 180 days vs ~$1 for 30) but
+    # only fired by admin so the cost is bounded.
+    hours_back = max(24, min(days * 24, 180 * 24))
 
     user_id = user['id']
 
@@ -9893,7 +9899,30 @@ def admin_initial_scan(email):
         try:
             from main import run_initial_scan_for_user
             counts = run_initial_scan_for_user(user_id, hours_back=hours_back)
-            return {'status': 'done', 'email': email, **counts}
+            # Post-scan: report how many extracted_entities now exist
+            # per kid. Lets us verify the Layer 2 (entity feedback loop)
+            # data is present after a backfill before relying on it
+            # for routing.
+            try:
+                kids = db.get_user_children(user_id) or []
+                entity_counts = {}
+                for k in kids:
+                    name = (k.get('name') or '').strip()
+                    if not name:
+                        continue
+                    rows = db.list_entities_for_child(user_id, name, limit=200) or []
+                    by_type = {}
+                    for r in rows:
+                        et = r.get('entity_type') or 'unknown'
+                        by_type[et] = by_type.get(et, 0) + 1
+                    entity_counts[name] = {
+                        'total': len(rows),
+                        'by_type': by_type,
+                    }
+                counts = {**counts, 'extracted_entities_per_kid': entity_counts}
+            except Exception as _ee:
+                counts = {**counts, 'entity_count_error': str(_ee)}
+            return {'status': 'done', 'email': email, 'days_back': hours_back // 24, **counts}
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
