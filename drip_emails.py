@@ -469,12 +469,14 @@ def _drip_7(greeting: str) -> dict:
 
 def _drip_8(greeting: str, time_label: str = '') -> dict:
     """Day 2 — quick tour of DailyNest. Five numbered asks: digest time
-    change, recipients, kid info, dashboard, PDF upload. The first
-    bullet is dynamic — pulls the user's current digest time when
-    available, falls back to a generic line otherwise.
+    change, recipients, kid info, dashboard timeline, edit/fix
+    corrections. The first bullet is dynamic — pulls the user's current
+    digest time when available, falls back to a generic line otherwise.
 
     Drip 2 was retired May 2026; its time-change nudge and "fill in
-    details about your kids" bullet both moved here."""
+    details about your kids" bullet both moved here. The PDF upload
+    bullet (formerly #5) was retired May 6, 2026 in favor of an
+    edit/correct bullet that closes the trust loop on routing misses."""
 
     if time_label:
         time_text = (
@@ -521,9 +523,12 @@ def _drip_8(greeting: str, time_label: str = '') -> dict:
         "of moments. Field trips, teachers, friends mentioned. The "
         "longer DailyNest runs, the richer their record gets.\n"
         "    https://dailynest.io/dashboard\n\n"
-        "5. Got a school calendar PDF? Drop it in. We pull every dated "
-        "event into your timeline so they show up in upcoming digests.\n"
-        "    https://dailynest.io/upload\n\n"
+        "5. Edit and fix anything that's wrong. Wrong kid on an event? "
+        "Click Edit and pick the right one. Wrong date? Same. DailyNest "
+        "noticed a kid name it doesn't know? Accept or reject the "
+        "suggestion. Sender we missed? Add it. The dashboard is where "
+        "you teach DailyNest.\n"
+        "    https://dailynest.io/dashboard\n\n"
         "Alix\n\n"
         "--\n"
         "DailyNest\n"
@@ -562,12 +567,14 @@ def _drip_8(greeting: str, time_label: str = '') -> dict:
             "Open dashboard &rarr;</a>"
         )
         + _para(
-            "<strong>5. Got a school calendar PDF?</strong> Drop it in. "
-            "We pull every dated event into your timeline so they show "
-            "up in upcoming digests. "
-            "<a href=\"https://dailynest.io/upload\" "
+            "<strong>5. Edit and fix anything that's wrong.</strong> "
+            "Wrong kid on an event? Click Edit and pick the right one. "
+            "Wrong date? Same. DailyNest noticed a kid name it doesn't "
+            "know? Accept or reject the suggestion. Sender we missed? "
+            "Add it. The dashboard is where you teach DailyNest. "
+            "<a href=\"https://dailynest.io/dashboard\" "
             "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Upload a PDF &rarr;</a>"
+            "Open dashboard &rarr;</a>"
         )
         + _signoff_alix()
     )
