@@ -1585,22 +1585,49 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
             except ValueError:
                 return s
 
+        def fmt_kid(raw_child: str) -> str:
+            """Render the kid attribution as the prompt-side label.
+
+            Each item carries a `child` field set by the routing logic.
+            Keep it verbatim so the summary can never invent a different
+            kid. "Family" / "" / "Unknown" all collapse to "Family"
+            (the system's no-specific-kid bucket); summary instructions
+            below tell Claude to skip the kid reference for those cases.
+            """
+            v = (raw_child or '').strip()
+            if not v or v.lower() in ('family', 'unknown', 'both'):
+                return 'Family'
+            return v
+
         if total == 0:
             items_summary = "No kid-related items found in today's emails."
         else:
             parts = []
             for e in events:
                 date_str = fmt_date(e.get('date', ''))
-                parts.append(f"Event: {e.get('title', '')} on {date_str}")
+                parts.append(
+                    f"Event (for {fmt_kid(e.get('child'))}): "
+                    f"{e.get('title', '')} on {date_str}"
+                )
             for a in actions:
                 deadline = fmt_date(a.get('deadline', ''))
                 deadline_str = f" (due {deadline})" if deadline else ''
-                parts.append(f"Action ({a.get('urgency', 'low')}): {a.get('task', '')}{deadline_str}")
+                parts.append(
+                    f"Action ({a.get('urgency', 'low')}, for "
+                    f"{fmt_kid(a.get('child'))}): "
+                    f"{a.get('task', '')}{deadline_str}"
+                )
             for c in changes:
                 date_str = fmt_date(c.get('date', ''))
-                parts.append(f"Schedule change: {c.get('change', '')} on {date_str}")
+                parts.append(
+                    f"Schedule change (for {fmt_kid(c.get('child'))}): "
+                    f"{c.get('change', '')} on {date_str}"
+                )
             for it in items:
-                parts.append(f"Bring: {it.get('item', '')}")
+                parts.append(
+                    f"Bring (for {fmt_kid(it.get('child'))}): "
+                    f"{it.get('item', '')}"
+                )
             items_summary = "\n".join(parts)
 
         name_greeting = self.user_name if self.user_name else "there"
@@ -1608,12 +1635,17 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
 
         prompt = f"""Write a 2-3 sentence conversational summary for a parent's daily email digest. Address them as "{name_greeting}". Today is {today}.
 
-Here's what was found in their kid-related emails today (each date is pre-formatted with the correct day of week):
+Here's what was found in their kid-related emails today (each date is pre-formatted with the correct day of week, each item is tagged with the kid it belongs to):
 {items_summary}
 
 CRITICAL: Use the day-of-week and date EXACTLY as written above. Do not compute or change them.
 If the data says "Event: Family Friday on Friday, May 1", you must say "Family Friday on Friday, May 1"
 (or "this Friday" / "next Friday") — NEVER "Thursday". Do not infer days from dates yourself.
+
+CRITICAL ON KID ATTRIBUTION: Each item above is tagged "(for <kid>)". The kid name is the structured routing decision and is the source of truth.
+- If an item is "(for Family)", do NOT invent a specific kid name. Either say "Family" / "the family" / "the kids" or omit the kid reference entirely. Never write "Jack" or "Lucie" for a Family item.
+- If an item is "(for Lucie)", attribute it to Lucie in the narrative. Never reassign to a different kid.
+- Do NOT mention kid names that don't appear in the items list above. The list above is the complete set of kid attributions for this digest.
 
 Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention the most important items coming up. If it's a quiet day, acknowledge that. Do NOT use bullet points. Do NOT use em-dashes. Keep it natural and brief. No more than 3 sentences."""
 
