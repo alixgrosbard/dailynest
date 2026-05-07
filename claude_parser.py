@@ -856,6 +856,41 @@ STRICT RULES:
    two or three. Produce a SINGLE entry using the most formal/descriptive title, with the alias
    in the description (e.g. title: "Annual Benefit and Auction (Midsummer Night's Gala)").
    Same date + same email + different headline phrases referring to the same gathering = one event.
+
+7b. GROUP-SPLIT EVENTS: when a single sentence assigns the SAME activity to TWO+ groups on
+   DIFFERENT DAYS, extract EACH GROUP AS ITS OWN EVENT — never drop the line as ambiguous, and
+   never collapse to one event. The parent doesn't know which group their kid is in until they
+   see both options surfaced; dropping it silently means they miss a useful weekly reminder.
+
+   PATTERN TO DETECT (any of these shapes):
+   - "[Color] Group will [verb] on [day], and [other Color] Group will [same verb] on [other day]"
+     Example: "Orange Group will go to Library on Thursday, and Blue Group will go to Library on Monday 5/4"
+   - "Group [A/B/1/2] [verb] [day], Group [other] [verb] [other day]"
+   - "Section [A/B] [verb] [day], Section [other] [verb] [other day]"
+   - "Reading Group [1/2] meets [day], Reading Group [other] meets [other day]"
+   - Schedule rotations: "Mondays = Group 1, Wednesdays = Group 2"
+
+   FOR EACH GROUP, EMIT A SEPARATE EVENT:
+   - Title MUST include the group label so the parent can disambiguate. Format: "[Activity] — [Group label]"
+     - "Library day — Orange Group"
+     - "Library day — Blue Group"
+     - "Reading group 1 meeting"
+     - "Reading group 2 meeting"
+   - Use the day stated for that specific group. Keep dates exact (no inference).
+   - Attribute to the matching kid based on classroom context (or "Family" if uncertain).
+   - If the same email also lists the recurring weekly nature, mark the event for the next upcoming
+     occurrence per rule 4.
+
+   WORKED EXAMPLE — sentence: "Orange Group will go to Library on Thursday, and Blue Group will
+   go to Library on Monday 5/4 (due to the Boat Sail field trip)."
+   Two events:
+     * Title "Library day — Orange Group", date = Thursday (this week's Thursday)
+     * Title "Library day — Blue Group", date = Monday May 4
+   Description on each = the parenthetical context if any (e.g. "due to the Boat Sail field trip").
+   Both attributed to the relevant kid (whichever kid is in the classroom this email addresses).
+
+   DO NOT apply this rule when the email mentions only ONE group, or mentions multiple groups
+   doing UNRELATED activities. The trigger is: same activity, different groups, different days.
    - WORKED EXAMPLE — if a school newsletter includes a "Reminders:" section like:
        Reminders:
          * Wednesday, May 6 - Parent Association Meeting 7:00 PM
