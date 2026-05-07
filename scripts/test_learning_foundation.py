@@ -329,10 +329,175 @@ def main():
     assert_eq(get_action(sei_no_action), 'no_action', "row 5 -> no_action")
     assert_eq(get_action(sei_suppressed), 'no_action', "row 6 (auto_suppressed) -> no_action")
 
-    section("ALL CHECKS PASSED")
+    conn.close()
+
+    # =================================================================
+    # GATE-2 ASSERTIONS — A1 + C5 lite
+    # =================================================================
+
+    section("(a) A1: 3rd dismiss within 30 days triggers suppression")
+    a1_user = db.create_user(email='a1_target@test.com', google_id='gid_a1', display_name='A1 Test')
+    spammy_domain = 'spammy-school.edu'
+
+    direct = sqlite3.connect(TEST_DB)
+    for i in range(3):
+        direct.execute(
+            "INSERT INTO dismiss_signals (user_id, item_kind, item_id, "
+            "sender_domain, sender_normalized, dismissed_at) "
+            "VALUES (?, 'event', ?, ?, ?, datetime('now', '-7 days'))",
+            (a1_user, f'item-{i}', spammy_domain, f'noreply{i}@{spammy_domain}'),
+        )
+    direct.commit()
+    direct.close()
+
+    count = db.count_recent_dismisses_for_sender_domain(a1_user, spammy_domain, days=30)
+    assert_eq(count, 3, "count_recent_dismisses returns 3")
+
+    from smart_scanner import (
+        SmartScanner, DISMISS_RULE_THRESHOLD, DISMISS_RULE_WINDOW_DAYS,
+        PERSONAL_DOMAINS as A1_PERSONAL,
+    )
+    assert_eq(DISMISS_RULE_THRESHOLD, 3, "module constant: threshold")
+    assert_eq(DISMISS_RULE_WINDOW_DAYS, 30, "module constant: window days")
+    assert A1_PERSONAL == {'gmail.com', 'yahoo.com', 'hotmail.com', 'icloud.com'}, \
+        "module constant: PERSONAL_DOMAINS matches gate-2 spec"
+    print(f"  ✓ PERSONAL_DOMAINS = {sorted(A1_PERSONAL)}")
+
+    def _make_scanner(user_id):
+        # Bypass __init__ — needs Gmail client + Anthropic key. The
+        # pre-filter doesn't touch those.
+        s = SmartScanner.__new__(SmartScanner)
+        s.user_id = user_id
+        s.db = db
+        s.gmail = None
+        s.service = None
+        s.client = None
+        s.model = 'test'
+        s.batch_size = 50
+        return s
+
+    # Force this test user into A1-on by patching is_enabled. The
+    # deterministic hash might roll either way; we want this assertion
+    # to fail-stop on the dismiss-rule, not on cohort assignment.
+    import experiments as _exp
+    _orig_is_enabled = _exp.is_enabled
+    _exp.is_enabled = lambda exp, uid: True if exp == 'dismiss_filter' else _orig_is_enabled(exp, uid)
+
+    spam_email = {
+        'id': 'gmail-msg-spammy-1',
+        'sender': f'Newsletter <hello@{spammy_domain}>',
+        'subject': 'New parent updates this week',
+        'snippet': 'lots of news from school',
+    }
+    auto_ids, needs_class = _make_scanner(a1_user)._keyword_pre_filter([spam_email])
+    assert_eq(len(auto_ids), 0, "spam email NOT in auto_include")
+    assert_eq(len(needs_class), 0, "spam email NOT in needs_classification (suppressed)")
+
+    direct = sqlite3.connect(TEST_DB)
+    direct.row_factory = sqlite3.Row
+    co_row = direct.execute(
+        "SELECT * FROM classification_outcomes WHERE user_id = ? AND source_email_id = ?",
+        (a1_user, 'gmail-msg-spammy-1'),
+    ).fetchone()
+    direct.close()
+    if co_row is None:
+        raise AssertionError("classification_outcomes row NOT written for suppressed email")
+    print(f"  ✓ classification_outcomes row written")
+    assert_eq(co_row['classifier_decision'], 'auto_suppressed_by_dismiss_rule',
+              "classifier_decision = auto_suppressed_by_dismiss_rule")
+    assert_eq(co_row['items_extracted_count'], 0, "items_extracted_count = 0")
+    assert_eq(co_row['sender_domain'], spammy_domain, "sender_domain logged")
+
+    # Edge: 2 dismisses < threshold → no suppression.
+    a1_user_2 = db.create_user(email='a1_threshold@test.com', google_id='gid_a1_2', display_name='Below threshold')
+    direct = sqlite3.connect(TEST_DB)
+    for i in range(2):
+        direct.execute(
+            "INSERT INTO dismiss_signals (user_id, item_kind, item_id, "
+            "sender_domain, sender_normalized, dismissed_at) "
+            "VALUES (?, 'event', ?, ?, ?, datetime('now', '-5 days'))",
+            (a1_user_2, f'item-below-{i}', spammy_domain, f'noreply{i}@{spammy_domain}'),
+        )
+    direct.commit()
+    direct.close()
+    spam_email_2 = {**spam_email, 'id': 'gmail-msg-spammy-below-2'}
+    auto_ids2, needs_class2 = _make_scanner(a1_user_2)._keyword_pre_filter([spam_email_2])
+    assert_eq(len(needs_class2), 1, "below-threshold email passes through to classifier")
+    print(f"  ✓ 2 dismisses (below threshold) → not suppressed")
+
+    section("(b) Personal domains bypass the dismiss rule")
+    personal_email = {
+        'id': 'gmail-msg-personal-1',
+        'sender': 'Coach Mike <coach.mike@gmail.com>',
+        'subject': 'Soccer practice this week',
+        'snippet': 'See you Tuesday',
+    }
+    direct = sqlite3.connect(TEST_DB)
+    for i in range(3):
+        direct.execute(
+            "INSERT INTO dismiss_signals (user_id, item_kind, item_id, "
+            "sender_domain, sender_normalized, dismissed_at) "
+            "VALUES (?, 'event', ?, 'gmail.com', ?, datetime('now', '-3 days'))",
+            (a1_user, f'item-personal-{i}', f'someone{i}@gmail.com'),
+        )
+    direct.commit()
+    direct.close()
+    auto_p, needs_p = _make_scanner(a1_user)._keyword_pre_filter([personal_email])
+    assert_eq(len(needs_p), 1, "gmail.com email passes through (not suppressed)")
+    print(f"  ✓ gmail.com bypassed even with 3 dismisses present")
+
+    section("(c) Tier 1 (A1) fires BEFORE Tier 2 (learned_senders)")
+    direct = sqlite3.connect(TEST_DB)
+    direct.execute(
+        "INSERT INTO learned_senders (user_id, domain, classification, confidence) "
+        "VALUES (?, ?, 'school:elementary', 5)",
+        (a1_user, spammy_domain),
+    )
+    direct.commit()
+    direct.close()
+    spam_with_learned = {**spam_email, 'id': 'gmail-msg-spammy-with-learned'}
+    auto_l, needs_l = _make_scanner(a1_user)._keyword_pre_filter([spam_with_learned])
+    assert_eq(len(auto_l), 0, "did NOT auto-include via Tier 2 learned_senders")
+    assert_eq(len(needs_l), 0, "did NOT pass to classifier (suppressed by Tier 1)")
+    direct = sqlite3.connect(TEST_DB)
+    direct.row_factory = sqlite3.Row
+    co_l = direct.execute(
+        "SELECT classifier_decision FROM classification_outcomes "
+        "WHERE source_email_id = ?",
+        ('gmail-msg-spammy-with-learned',),
+    ).fetchone()
+    direct.close()
+    assert_eq(co_l['classifier_decision'], 'auto_suppressed_by_dismiss_rule',
+              "Tier 1 suppression won over Tier 2 auto-include")
+
+    _exp.is_enabled = _orig_is_enabled
+
+    section("(d) C5 hash-split: ~70/30 across 100 synthetic users")
+    on_count = 0
+    off_count = 0
+    for i in range(100):
+        uid = f"synthetic-user-{i:03d}"
+        if _exp.is_enabled('dismiss_filter', uid):
+            on_count += 1
+        else:
+            off_count += 1
+    print(f"  on={on_count}, off={off_count} (expected ~70/30)")
+    if not (60 <= on_count <= 80):
+        raise AssertionError(f"hash split out of expected range: on={on_count}")
+    print(f"  ✓ on cohort within [60, 80]")
+    if not (20 <= off_count <= 40):
+        raise AssertionError(f"hash split out of expected range: off={off_count}")
+    print(f"  ✓ off cohort within [20, 40]")
+
+    for i in range(0, 100, 17):
+        uid = f"synthetic-user-{i:03d}"
+        if _exp.is_enabled('dismiss_filter', uid) != _exp.is_enabled('dismiss_filter', uid):
+            raise AssertionError(f"is_enabled non-deterministic for {uid}")
+    print(f"  ✓ deterministic across calls")
+
+    section("ALL CHECKS PASSED (gate-1 + gate-2)")
     print(f"  test DB: {TEST_DB}")
     print(f"  Cleaning up...")
-    conn.close()
     os.remove(TEST_DB)
     print(f"  Done.")
 

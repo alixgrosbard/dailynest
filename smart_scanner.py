@@ -14,6 +14,32 @@ from googleapiclient.discovery import build
 from gmail_client import GmailClient
 
 
+# ============ A1 DISMISS-RULE CONSTANTS (gate-2 approved) ============
+# When a user has dismissed DISMISS_RULE_THRESHOLD items from the same
+# sender_domain in the last DISMISS_RULE_WINDOW_DAYS, the next email from
+# that domain skips the LLM classifier entirely and is auto-suppressed.
+# User behavior overrides AI prior — see Tier 0 in _keyword_pre_filter.
+#
+# Tuning notes: threshold and window are intentionally constants, not config.
+# Kill criterion evaluated ~June 5 2026: if A1-on cohort shows <15% dismiss-rate
+# reduction vs A1-off, revisit these values before pivoting away from A1.
+DISMISS_RULE_THRESHOLD = 3
+DISMISS_RULE_WINDOW_DAYS = 30
+
+# Personal email domains the dismiss-rule does NOT apply to. Reasoning:
+# multiple unrelated senders share these domains (a coach@gmail.com, a
+# friend@gmail.com, a school principal who happens to use a personal
+# account). 3 dismissals from gmail.com don't generalize to the next
+# gmail.com sender. Institutional domains are sender-scoped — those work.
+#
+# Note: kid_discovery.PERSONAL_DOMAINS is a broader set for a different
+# purpose (kid-name detection on threaded mail). Keeping these separate
+# so each rule's scope is independently tunable.
+PERSONAL_DOMAINS = {
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'icloud.com',
+}
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -320,12 +346,33 @@ Return ONLY the JSON, no other text."""
 
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
-        Three-tier filter:
-        - LEARNED bindings (per user): fastest path, zero AI cost
-            * skip:  drop the email
-            * school: auto-include
-        - AUTO_INCLUDE keywords: high-confidence kid keywords, bypass AI
-        - Everything else: BOOST or send to AI for classification
+        Tier dispatch. First match wins, ordered from strongest user
+        signal to weakest:
+
+          Tier 0 — User-driven blocklist (blocked_senders / blocked_domains).
+                   Explicit user opt-out — beats everything below.
+
+          Tier 1 — A1 DISMISS-RULE (gated by C5 lite cohort split).
+                   If the user has dismissed >=DISMISS_RULE_THRESHOLD items
+                   from this sender_domain in the last
+                   DISMISS_RULE_WINDOW_DAYS AND the domain is not personal
+                   (gmail/yahoo/hotmail/icloud), suppress without LLM.
+                   Intentionally placed BEFORE Tier 2's learned_senders
+                   cache so user behavior overrides AI prior — a sender
+                   the LLM previously classified as school but the user
+                   is silently rejecting gets suppressed.
+
+          Tier 2 — learned_senders cache (per-user, populated by prior LLM
+                   classifications): zero AI cost.
+                     * skip:  drop the email
+                     * school: auto-include
+
+          Tier 3 — Hardcoded EXCLUDE_SENDER_DOMAINS denylist.
+
+          Tier 4 — AUTO_INCLUDE keywords: bypass AI on high-confidence
+                   kid keywords (when no negative keywords present).
+
+          Else  — needs_classification: send to AI classifier.
         """
         auto_include_ids = []
         needs_classification = []
@@ -341,6 +388,16 @@ Return ONLY the JSON, no other text."""
                                       row.get('confidence') or 0)
             except Exception as e:
                 print(f"[Scanner] Could not load learned_senders: {e}")
+
+        # A1 cohort assignment — read once at top of the loop. is_enabled is
+        # deterministic per (experiment, user_id), so safe to compute once.
+        a1_on = False
+        if self.user_id:
+            try:
+                from experiments import is_enabled
+                a1_on = is_enabled('dismiss_filter', self.user_id)
+            except Exception as e:
+                print(f"[A1] cohort lookup failed (defaulting to off): {e}")
 
         # Per-user blocklist: explicit user-driven prune list. Hard
         # drop in tier 0 — beats every other classification path,
@@ -377,8 +434,46 @@ Return ONLY the JSON, no other text."""
                 if bare_domain and bare_domain in blocked_domains:
                     continue
 
-            # Tier 1: per-user learned binding takes precedence
             domain = extract_domain(sender)
+
+            # A1 dismiss-rule: runs BEFORE learned_senders cache lookup.
+            # User behavior overrides AI prior. Approved gate 2, May 6 2026.
+            #
+            # (Labeled Tier 1 here because the pre-existing user-driven
+            # blocklist already occupies Tier 0. Explicit opt-out > implicit
+            # dismiss behavior > AI prior. The invariant the gate-2 review
+            # cared about — A1 fires before learned_senders — holds.)
+            if (a1_on and self.db and domain
+                    and domain not in PERSONAL_DOMAINS):
+                try:
+                    recent_dismisses = self.db.count_recent_dismisses_for_sender_domain(
+                        self.user_id, domain, days=DISMISS_RULE_WINDOW_DAYS,
+                    )
+                    if recent_dismisses >= DISMISS_RULE_THRESHOLD:
+                        # Audit log so we can see the rule firing in
+                        # production logs without grepping the DB.
+                        print(
+                            f"[A1] suppressed email {email.get('id')!r} "
+                            f"from {domain!r} for user {self.user_id} "
+                            f"({recent_dismisses} recent dismisses)"
+                        )
+                        # Write the audit row to classification_outcomes
+                        # so the kill-criteria measurement can find it.
+                        try:
+                            self.db.log_classification_outcome(
+                                user_id=self.user_id,
+                                source_email_id=email.get('id', ''),
+                                sender_domain=domain,
+                                classifier_decision='auto_suppressed_by_dismiss_rule',
+                                items_extracted_count=0,
+                            )
+                        except Exception as e:
+                            print(f"[A1] log_classification_outcome failed: {e}")
+                        continue
+                except Exception as e:
+                    print(f"[A1] dismiss-rule lookup failed (non-fatal): {e}")
+
+            # Tier 2: per-user learned binding from prior LLM classifications.
             if domain and domain in learned:
                 cls, conf = learned[domain]
                 if cls == 'skip' and conf >= 2:
@@ -389,14 +484,12 @@ Return ONLY the JSON, no other text."""
                     auto_include_ids.append(email['id'])
                     continue
 
-            # Skip known non-kid sender domains entirely (hardcoded denylist)
+            # Tier 3: hardcoded non-kid sender domains denylist.
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
 
-            # Check for negative keywords
+            # Tier 4: keyword pre-filter.
             has_negative = any(kw in text for kw in self.NEGATIVE_KEYWORDS)
-
-            # Check for high-confidence auto-include
             has_auto = any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)
 
             if has_auto and not has_negative:

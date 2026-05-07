@@ -2925,6 +2925,38 @@ class Database:
         except Exception as e:
             print(f"[DB] log_dismiss_signal failed: {e}")
 
+    def count_recent_dismisses_for_sender_domain(
+        self, user_id: str, sender_domain: str, days: int = 30
+    ) -> int:
+        """A1 dismiss-rule lookup. Counts DISTINCT items dismissed by this
+        user from this sender_domain in the last `days` days.
+
+        DISTINCT item_id (not COUNT(*)) so a user who undismissed and
+        re-dismissed the same item doesn't double-count toward the
+        threshold — that pattern reflects ambivalence, not 2 dismissals.
+
+        Returns 0 on error (fail-soft — we'd rather LLM-classify than
+        silently suppress on a query failure).
+        """
+        if not user_id or not sender_domain:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT COUNT(DISTINCT item_id)
+                       FROM dismiss_signals
+                       WHERE user_id = ?
+                         AND LOWER(sender_domain) = LOWER(?)
+                         AND dismissed_at > datetime('now', ?)""",
+                    (user_id, sender_domain, f'-{int(days)} days'),
+                )
+                row = cursor.fetchone()
+                return int(row[0] or 0)
+        except Exception as e:
+            print(f"[A1] count_recent_dismisses query failed: {e}")
+            return 0
+
     # ============ LEARNING FOUNDATION writers / resolver ============
 
     def log_attribution_correction(self, user_id: str, item_id: str,
