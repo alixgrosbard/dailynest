@@ -10826,6 +10826,38 @@ def admin_survey_stats():
     }
 
 
+@app.route('/admin/learned-senders-classifications')
+def admin_learned_senders_classifications():
+    """Pre-Ship-1 read: count learned_senders rows by classification
+    string. Specifically tells us how many 'kid_relevant' rows exist
+    that will start auto-including the moment Tier 2 expands. 0 means
+    clean forward shift on deploy; N>0 means N pre-existing dormant
+    bindings activate.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    out = {}
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT classification, COUNT(*) AS n FROM learned_senders "
+            "GROUP BY classification ORDER BY n DESC"
+        )
+        for row in cursor.fetchall():
+            out[row[0] or '(null)'] = int(row[1] or 0)
+        cursor.execute("SELECT COUNT(*) FROM learned_senders")
+        total = int(cursor.fetchone()[0] or 0)
+    return {
+        'by_classification': out,
+        'total': total,
+        'kid_relevant_count': out.get('kid_relevant', 0),
+    }
+
+
 @app.route('/admin/dismiss-signals-diagnostic')
 def admin_dismiss_signals_diagnostic():
     """One-off diagnostic for the May 7 2026 deploy: confirms the
