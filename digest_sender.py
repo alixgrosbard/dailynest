@@ -1010,7 +1010,7 @@ class DigestSender:
                 subject_to_send = base_subject
 
             try:
-                sendgrid_send(
+                resend_response = sendgrid_send(
                     to=recipient_email,
                     subject=subject_to_send,
                     html_body=html_to_send,
@@ -1020,6 +1020,18 @@ class DigestSender:
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     }
                 )
+                # Capture the Resend message_id for the FIRST recipient
+                # (account holder) — that's the one we link to the
+                # digest_history row for open-rate webhook reconciliation.
+                # Co-recipients (co-parents, sitters) can get their own
+                # opens tracked via recipient_email matching when the
+                # webhook fires; precise message_id linking only matters
+                # for the primary digest.
+                if send_count == 0 and isinstance(resend_response, dict):
+                    primary_resend_id = resend_response.get('id') or None
+                    if primary_resend_id:
+                        # Stash for log_digest below.
+                        primary_resend_id_to_log = primary_resend_id
                 send_count += 1
             except Exception as e:
                 last_error = e
@@ -1042,10 +1054,14 @@ class DigestSender:
         # dashboard shows when the user clicks into a past digest.
         # digest_state is captured for open-rate slicing (v3+ users
         # carry a label; legacy users get NULL).
+        # resend_message_id threads webhook events (opens/bounces/
+        # complaints) back to this row — best-effort, NULL when the
+        # send response didn't include an id.
         self.db.log_digest(
             email_count, items_count, base_html,
             user_id=self.user_id,
             digest_state=getattr(self, '_v2_digest_state', None),
+            resend_message_id=locals().get('primary_resend_id_to_log'),
         )
         return True
 

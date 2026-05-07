@@ -786,6 +786,39 @@ class Database:
                 "ON extracted_entities(user_id, entity_type)"
             )
 
+            # email_events — Resend webhook stream. Every email.delivered /
+            # email.opened / email.bounced / email.complained event lands
+            # here (idempotent on resend_event_id). Match back to digest_history
+            # via resend_message_id (preferred) or recipient_email + send window.
+            # Source of truth for open rate, deliverability, complaint signals.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS email_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    resend_event_id TEXT UNIQUE,
+                    resend_message_id TEXT,
+                    event_type TEXT NOT NULL,
+                    recipient_email TEXT,
+                    digest_history_id TEXT,
+                    user_id TEXT,
+                    user_agent TEXT,
+                    occurred_at TIMESTAMP,
+                    received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    raw_payload TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_email_events_message "
+                "ON email_events(resend_message_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_email_events_recipient "
+                "ON email_events(recipient_email, event_type, occurred_at)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_email_events_user "
+                "ON email_events(user_id, event_type, occurred_at)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -1190,6 +1223,37 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_digest_history_state "
                 "ON digest_history(digest_state, sent_at DESC)"
             )
+
+            # resend_message_id on digest_history — captured at send time
+            # from the Resend API response. Lets the /webhooks/resend
+            # handler match an opened/bounced/complained event to the
+            # exact digest it was for. Prior rows are NULL; webhook
+            # handler falls back to recipient_email matching for those.
+            try:
+                cursor.execute("ALTER TABLE digest_history ADD COLUMN resend_message_id TEXT")
+                print("[DB Migration] Added resend_message_id column to digest_history")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_digest_history_resend "
+                "ON digest_history(resend_message_id)"
+            )
+
+            # opened_at + opens_count on digest_history — denormalized
+            # for fast per-customer last-opened lookup on /admin without
+            # joining email_events every render. Webhook handler updates
+            # both; first email.opened sets opened_at, subsequent ones
+            # bump opens_count.
+            try:
+                cursor.execute("ALTER TABLE digest_history ADD COLUMN opened_at TIMESTAMP")
+                print("[DB Migration] Added opened_at column to digest_history")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE digest_history ADD COLUMN opens_count INTEGER DEFAULT 0")
+                print("[DB Migration] Added opens_count column to digest_history")
+            except sqlite3.OperationalError:
+                pass
 
             # pending_form_submissions — POST-data preservation across
             # auth re-bounce. When @login_required catches a POST without
@@ -2937,24 +3001,213 @@ class Database:
             return [dict(row) for row in cursor.fetchall()]
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,
-                   user_id: str = None, digest_state: str = None):
+                   user_id: str = None, digest_state: str = None,
+                   resend_message_id: str = None):
         """Log a sent digest for history.
 
         digest_state is one of the 7 two-state-framing labels (today_populated,
         today_empty_with_tomorrow, today_empty_no_tomorrow, tomorrow_populated,
         tomorrow_populated_with_later_tonight, tomorrow_empty) or 'legacy'/NULL
         for digests rendered before the two-state framing landed. Used to
-        slice open rates by state once the Resend webhook is wired up.
+        slice open rates by digest_state.
+
+        resend_message_id is the Resend API id returned by send_email — lets
+        the /webhooks/resend handler thread an opened/bounced/complained
+        event back to the exact digest. Older rows are NULL; the webhook
+        falls back to recipient-email matching for those.
         """
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO digest_history
-                   (user_id, email_count, items_extracted, digest_content, digest_state)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (user_id, email_count, items_extracted, content, digest_state)
+                   (user_id, email_count, items_extracted, digest_content,
+                    digest_state, resend_message_id)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (user_id, email_count, items_extracted, content,
+                 digest_state, resend_message_id)
             )
             conn.commit()
+
+    # ============ EMAIL EVENTS (Resend webhook) ============
+
+    def record_email_event(self, resend_event_id: str, event_type: str,
+                            recipient_email: str = None,
+                            resend_message_id: str = None,
+                            occurred_at: str = None,
+                            user_agent: str = None,
+                            raw_payload: str = None) -> Dict:
+        """Record an inbound Resend webhook event (delivered/opened/
+        bounced/complained). Idempotent on resend_event_id — duplicate
+        webhook deliveries from Resend (which retries on non-2xx) won't
+        double-count.
+
+        Side effect: when event_type == 'email.opened', the matching
+        digest_history row's opened_at gets stamped (first open) and
+        opens_count incremented. Lookup is by resend_message_id when
+        present, else by recipient_email + sent_at within 7 days.
+
+        Returns {'inserted': bool, 'matched_digest_history_id': str|None}.
+        """
+        out = {'inserted': False, 'matched_digest_history_id': None}
+        if not resend_event_id or not event_type:
+            return out
+
+        # Match to digest_history row, prefer message_id then email window.
+        digest_history_id = None
+        user_id = None
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                if resend_message_id:
+                    cur.execute(
+                        "SELECT id, user_id FROM digest_history "
+                        "WHERE resend_message_id = ? ORDER BY sent_at DESC LIMIT 1",
+                        (resend_message_id,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        digest_history_id = row['id']
+                        user_id = row['user_id']
+                if not digest_history_id and recipient_email:
+                    # Recipient-email fallback for digests sent BEFORE
+                    # we captured resend_message_id, OR for co-recipient
+                    # opens (where the message_id maps to the primary).
+                    cur.execute(
+                        """SELECT dh.id, dh.user_id FROM digest_history dh
+                           LEFT JOIN users u ON u.id = dh.user_id
+                           WHERE LOWER(u.email) = LOWER(?)
+                             AND dh.sent_at >= datetime('now', '-7 days')
+                           ORDER BY dh.sent_at DESC LIMIT 1""",
+                        (recipient_email,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        digest_history_id = row['id']
+                        user_id = row['user_id']
+        except Exception as e:
+            print(f"[email_event] match failed: {e}")
+
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """INSERT OR IGNORE INTO email_events
+                       (resend_event_id, resend_message_id, event_type,
+                        recipient_email, digest_history_id, user_id,
+                        user_agent, occurred_at, raw_payload)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (resend_event_id, resend_message_id, event_type,
+                     (recipient_email or '').lower() or None,
+                     digest_history_id, user_id,
+                     (user_agent or '')[:500] or None,
+                     occurred_at, (raw_payload or '')[:4000] or None),
+                )
+                if cur.rowcount > 0:
+                    out['inserted'] = True
+                conn.commit()
+
+                # Denormalize first-open onto digest_history for fast
+                # per-customer reads on /admin without join.
+                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                    cur.execute(
+                        """UPDATE digest_history
+                           SET opens_count = COALESCE(opens_count, 0) + 1,
+                               opened_at = COALESCE(opened_at, ?)
+                           WHERE id = ?""",
+                        (occurred_at, digest_history_id),
+                    )
+                    conn.commit()
+        except Exception as e:
+            print(f"[email_event] insert failed: {e}")
+
+        out['matched_digest_history_id'] = digest_history_id
+        return out
+
+    def get_open_rate_metrics(self, days_back: int = 7) -> Dict:
+        """Aggregate digest open metrics over the last N days. Returns:
+          {
+            'total_sent': int,
+            'total_opened': int,
+            'open_rate_pct': float,
+            'by_state': [{state, sent, opened, open_rate}, ...],
+            'by_time_bucket': [{bucket, sent, opened, open_rate}, ...]
+          }
+        Buckets:
+          morning  = 5-11 ET hour
+          midday   = 11-15
+          evening  = 15-21
+          night    = 21-5
+        Computed off the user's digest_time at send. Uses a CASE
+        expression so the bucketing happens in SQL — fast even with
+        thousands of rows."""
+        out = {
+            'total_sent': 0, 'total_opened': 0, 'open_rate_pct': 0.0,
+            'by_state': [], 'by_time_bucket': [],
+        }
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    f"""SELECT COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days_back)} days')""",
+                )
+                row = cur.fetchone()
+                if row:
+                    out['total_sent'] = row['sent'] or 0
+                    out['total_opened'] = row['opened'] or 0
+                    if out['total_sent']:
+                        out['open_rate_pct'] = round(100.0 * out['total_opened'] / out['total_sent'], 1)
+
+                cur.execute(
+                    f"""SELECT digest_state AS state,
+                              COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days_back)} days')
+                         AND digest_state IS NOT NULL
+                       GROUP BY digest_state
+                       ORDER BY sent DESC""",
+                )
+                for r in cur.fetchall():
+                    s = r['sent'] or 0
+                    o = r['opened'] or 0
+                    out['by_state'].append({
+                        'state': r['state'],
+                        'sent': s, 'opened': o,
+                        'open_rate_pct': round(100.0 * o / s, 1) if s else 0.0,
+                    })
+
+                cur.execute(
+                    f"""SELECT
+                          CASE
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 5 AND 10 THEN 'morning'
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 11 AND 14 THEN 'midday'
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 15 AND 20 THEN 'evening'
+                            ELSE 'night'
+                          END AS bucket,
+                          COUNT(*) AS sent,
+                          SUM(CASE WHEN dh.opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history dh
+                       LEFT JOIN users u ON u.id = dh.user_id
+                       WHERE dh.sent_at >= datetime('now', '-{int(days_back)} days')
+                       GROUP BY bucket
+                       ORDER BY bucket""",
+                )
+                for r in cur.fetchall():
+                    s = r['sent'] or 0
+                    o = r['opened'] or 0
+                    out['by_time_bucket'].append({
+                        'bucket': r['bucket'],
+                        'sent': s, 'opened': o,
+                        'open_rate_pct': round(100.0 * o / s, 1) if s else 0.0,
+                    })
+        except Exception as e:
+            print(f"[open_rate] aggregate failed: {e}")
+        return out
 
     def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Get recent digest history for a user."""

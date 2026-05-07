@@ -3295,6 +3295,107 @@ def billing_webhook():
     return result, status
 
 
+@app.route('/webhooks/resend', methods=['POST'])
+def resend_webhook():
+    """Resend webhook receiver — captures email.delivered, email.opened,
+    email.bounced, email.complained events. Verifies the svix-style HMAC
+    signature against RESEND_WEBHOOK_SECRET (set in Render env vars after
+    creating the webhook in the Resend dashboard).
+
+    For email.opened: stamps opened_at + bumps opens_count on the matching
+    digest_history row, so per-customer last-opened is one column read
+    away on /admin. For all events: writes a row to email_events with
+    raw payload preserved (best-effort, capped at 4KB).
+    """
+    secret_str = (os.environ.get('RESEND_WEBHOOK_SECRET') or '').strip()
+    raw_body = request.get_data() or b''
+
+    # Svix signature verification — Resend signs webhooks with svix.
+    # Headers: svix-id, svix-timestamp, svix-signature.
+    # signature format: "v1,<base64-hmac>" (multiple space-separated entries).
+    # secret format: "whsec_<base64-encoded-key>"; strip prefix + decode.
+    svix_id = request.headers.get('svix-id', '') or request.headers.get('webhook-id', '')
+    svix_ts = request.headers.get('svix-timestamp', '') or request.headers.get('webhook-timestamp', '')
+    svix_sig_header = request.headers.get('svix-signature', '') or request.headers.get('webhook-signature', '')
+
+    if secret_str:
+        # If a secret is configured, ENFORCE verification. (We allow no-secret
+        # mode in dev for easier testing, with a loud log warning.)
+        try:
+            import hmac as _hmac
+            import hashlib as _hashlib
+            import base64 as _b64
+            if not (svix_id and svix_ts and svix_sig_header):
+                return {'error': 'missing svix headers'}, 400
+            key = secret_str
+            if key.startswith('whsec_'):
+                key = key[len('whsec_'):]
+            try:
+                key_bytes = _b64.b64decode(key)
+            except Exception:
+                key_bytes = key.encode('utf-8')
+            signed = f"{svix_id}.{svix_ts}.{raw_body.decode('utf-8', errors='replace')}".encode('utf-8')
+            expected = _b64.b64encode(_hmac.new(key_bytes, signed, _hashlib.sha256).digest()).decode('ascii')
+            # svix may send multiple signatures (rotation); accept any match.
+            sigs = [s.strip() for s in svix_sig_header.split(' ') if s.strip()]
+            ok = False
+            for sig in sigs:
+                # Format "v1,<base64>" — strip the version prefix.
+                _, _, sig_b64 = sig.partition(',')
+                if sig_b64 and _hmac.compare_digest(expected, sig_b64.strip()):
+                    ok = True
+                    break
+            if not ok:
+                return {'error': 'signature mismatch'}, 400
+        except Exception as ver_err:
+            print(f"[resend_webhook] sig verify failed: {ver_err}")
+            return {'error': 'verification error'}, 400
+    else:
+        print("[resend_webhook] WARN: RESEND_WEBHOOK_SECRET not set; "
+              "accepting unsigned webhook for dev only")
+
+    # Parse the payload
+    import json as _json
+    try:
+        payload = _json.loads(raw_body.decode('utf-8'))
+    except Exception as e:
+        return {'error': f'bad json: {e}'}, 400
+
+    event_type = payload.get('type') or ''
+    if not event_type.startswith('email.'):
+        # Resend currently only sends email.* events; ignore anything else.
+        return {'ok': True, 'skipped': True}
+
+    data = payload.get('data') or {}
+    occurred_at = payload.get('created_at') or data.get('created_at')
+    resend_message_id = data.get('email_id') or data.get('id')
+    to_field = data.get('to') or []
+    if isinstance(to_field, str):
+        recipients = [to_field]
+    elif isinstance(to_field, list):
+        recipients = [r for r in to_field if r]
+    else:
+        recipients = []
+    primary_recipient = recipients[0].lower() if recipients else None
+
+    # Use svix-id as the idempotency key (Resend's webhook event id).
+    db = Database()
+    try:
+        db.record_email_event(
+            resend_event_id=svix_id or f"{event_type}:{resend_message_id}:{occurred_at}",
+            event_type=event_type,
+            recipient_email=primary_recipient,
+            resend_message_id=resend_message_id,
+            occurred_at=occurred_at,
+            user_agent=request.headers.get('User-Agent', '')[:200],
+            raw_payload=raw_body.decode('utf-8', errors='replace')[:4000],
+        )
+    except Exception as e:
+        print(f"[resend_webhook] record_email_event failed: {e}")
+        # Don't 500 — we don't want Resend to retry on our internal errors.
+    return {'ok': True}
+
+
 @app.route('/trigger-digest', methods=['POST'])
 @onboarding_required
 def trigger_digest():
@@ -9473,6 +9574,15 @@ def admin_dashboard():
                        'window_label': 'Last 7 Days', 'window_days': 7,
                        'total_signups': 0}
 
+    # Digest engagement — open rate aggregates from email_events. Keyed
+    # off Resend webhook events. Empty/zero until RESEND_WEBHOOK_SECRET
+    # is set + Resend webhook is subscribed in dashboard.
+    try:
+        engagement = db.get_open_rate_metrics(days_back=7)
+    except Exception as e:
+        engagement = {'error': str(e), 'total_sent': 0, 'total_opened': 0,
+                      'open_rate_pct': 0.0, 'by_state': [], 'by_time_bucket': []}
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -9487,6 +9597,7 @@ def admin_dashboard():
         last_social=last_social,
         health=health,
         acquisition=acquisition,
+        engagement=engagement,
     )
 
 

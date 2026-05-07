@@ -437,6 +437,125 @@
             {% endif %}
         </div>
 
+        {# ============ DIGEST ENGAGEMENT (open rate) ============ #}
+        {# Powered by Resend email.opened webhook events flowing into
+           email_events + denormalized onto digest_history.opened_at.
+           Empty/zero state when RESEND_WEBHOOK_SECRET isn't configured
+           or no opens have been recorded yet. Sliced by digest_state
+           (today_focused vs tomorrow_focused) and by send-time bucket
+           (morning / midday / evening / night). #}
+        <div class="briefing-card" id="engagement" style="margin-top: 16px;">
+            <div class="briefing-label">Digest Engagement · Last 7 days</div>
+
+            {% if engagement.error %}
+                <div style="color:#C62828;font-size:12px;padding:8px 0;">
+                    Failed to load: {{ engagement.error }}
+                </div>
+            {% elif engagement.total_sent == 0 %}
+                <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;
+                            font-size:14px;color:#8E8E93;padding:12px 0;">
+                    No digests sent in the last 7 days. (Or webhook not yet wired —
+                    check <code>RESEND_WEBHOOK_SECRET</code> on Render.)
+                </div>
+            {% else %}
+                <div class="briefing-metrics">
+                    <div class="briefing-metric">
+                        <div class="m-label">Open rate</div>
+                        <div class="m-value">{{ engagement.open_rate_pct }}%</div>
+                        <div style="font-size:11px;color:#8E8E93;margin-top:4px;">
+                            {{ engagement.total_opened }} of {{ engagement.total_sent }} opened
+                        </div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Sent</div>
+                        <div class="m-value">{{ engagement.total_sent }}</div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Opens recorded</div>
+                        <div class="m-value">{{ engagement.total_opened }}</div>
+                    </div>
+                </div>
+
+                {% if engagement.by_time_bucket %}
+                <div style="margin-top:18px;padding-top:14px;border-top:1px solid #F0F0F0;">
+                    <div style="font-size:11px;font-weight:800;color:#4a4a52;
+                                text-transform:uppercase;letter-spacing:1.2px;
+                                margin-bottom:10px;">By send-time bucket</div>
+                    <table style="width:100%;border-collapse:collapse;background:white;
+                                  border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                        <thead><tr>
+                            <th style="text-align:left;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Bucket</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Sent</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Opened</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Open rate</th>
+                        </tr></thead>
+                        <tbody>
+                            {% for b in engagement.by_time_bucket %}
+                            <tr style="border-bottom:1px solid #F4EFE7;">
+                                <td style="padding:8px 12px;font-size:13px;text-transform:capitalize;">{{ b.bucket }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.sent }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.opened }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ b.open_rate_pct }}%</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% endif %}
+
+                {% if engagement.by_state %}
+                <div style="margin-top:14px;">
+                    <div style="font-size:11px;font-weight:800;color:#4a4a52;
+                                text-transform:uppercase;letter-spacing:1.2px;
+                                margin-bottom:10px;">By digest state</div>
+                    <table style="width:100%;border-collapse:collapse;background:white;
+                                  border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                        <thead><tr>
+                            <th style="text-align:left;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">State</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Sent</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Opened</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Open rate</th>
+                        </tr></thead>
+                        <tbody>
+                            {% for s in engagement.by_state %}
+                            <tr style="border-bottom:1px solid #F4EFE7;">
+                                <td style="padding:8px 12px;font-size:13px;font-family:ui-monospace,Menlo,monospace;color:#4a4a52;">{{ s.state }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.sent }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.opened }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ s.open_rate_pct }}%</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% endif %}
+            {% endif %}
+        </div>
+
         {# ============ ACQUISITION SOURCES ============ #}
         {# Permanent section showing where every signup came from.
            Bucketing prioritizes Stripe promo codes over UTM params

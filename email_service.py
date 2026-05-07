@@ -89,7 +89,16 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
 
         if response.status_code in (200, 201):
             print(f"Email sent to {to} via Resend (subject: {subject[:50]})")
-            return
+            # Return the Resend response payload so callers can capture
+            # the message id. {"id": "...", ...} on success per Resend
+            # API. Old callers ignoring the return value still work
+            # (function used to return None). New callers consult the
+            # 'id' field to thread Resend's message_id back to the
+            # digest_history row for webhook reconciliation.
+            try:
+                return response.json()
+            except Exception:
+                return {}
 
         # Retry only on rate-limit and transient 5xx. Permanent errors
         # (4xx other than 429) raise immediately so callers see them.
