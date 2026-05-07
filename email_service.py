@@ -35,12 +35,19 @@ def _resend_throttle():
 
 
 def send_email(to: str, subject: str, html_body: str, text_body: str = None,
-               extra_headers: dict = None):
+               extra_headers: dict = None,
+               from_email: str = None, from_name: str = None):
     """Send an email via Resend API.
 
     Raises an exception if the send fails so callers can handle/log it.
     Includes 429 retry-with-backoff because Resend caps the account at ~5
     requests/second and parallel digest sends will otherwise stack up.
+
+    from_email / from_name override the default FROM_EMAIL / FROM_NAME
+    on a per-send basis. Used for the demo-funnel briefings which
+    ship from briefing@dailynest.io to differentiate from real digest
+    sends. The override sender must be a verified Resend identity
+    on the same domain.
     """
     api_key = os.environ.get('RESEND_API_KEY')
     if not api_key:
@@ -49,8 +56,10 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
             "Set this environment variable on Render."
         )
 
+    sender_email = (from_email or FROM_EMAIL).strip()
+    sender_name = (from_name or FROM_NAME).strip()
     payload = {
-        'from': f'{FROM_NAME} <{FROM_EMAIL}>',
+        'from': f'{sender_name} <{sender_email}>',
         'to': [to],
         'subject': subject,
         'html': html_body,

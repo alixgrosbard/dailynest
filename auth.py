@@ -243,6 +243,14 @@ def get_authorization_url(force_consent: bool = False) -> tuple:
         'state': state,
     }
 
+    # login_hint: pre-fill the email in Google's account picker so a
+    # known email (e.g. demo-funnel lead clicking through from a
+    # briefing CTA) skips the picker step. Optional. Falls through
+    # cleanly if not set.
+    login_hint = (session.get('oauth_login_hint') or '').strip()
+    if login_hint:
+        auth_params['login_hint'] = login_hint
+
     authorization_url, _ = flow.authorization_url(**auth_params)
 
     return authorization_url, state
@@ -348,21 +356,63 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         # Cohort tagging (Mother's Day campaign + future): pass through
         # whatever the landing page stashed in session.
         cohort = session.get('signup_cohort')
+        # Acquisition attribution captured at landing-page time by
+        # _capture_attribution. Persist on the new user record so the
+        # admin dashboard can surface "Source: meta · campaign: ..."
+        # without depending on external analytics.
+        utm_source = session.get('utm_source')
+        utm_medium = session.get('utm_medium')
+        utm_campaign = session.get('utm_campaign')
+        utm_content = session.get('utm_content')
+        landing_path = session.get('landing_path')
+        referer_url = session.get('referer_url')
         user_id = db.create_user(
             email=email,
             google_id=google_id,
             display_name=display_name,
             signup_cohort=cohort,
+            utm_source=utm_source,
+            utm_medium=utm_medium,
+            utm_campaign=utm_campaign,
+            utm_content=utm_content,
+            landing_path=landing_path,
+            referer_url=referer_url,
         )
-        print(f"[Auth] Created user {user_id} (cohort={cohort or 'none'})")
+        print(
+            f"[Auth] Created user {user_id} (cohort={cohort or 'none'}, "
+            f"utm_source={utm_source or 'organic'}, "
+            f"utm_campaign={utm_campaign or 'none'}, "
+            f"landing={landing_path or 'unknown'})"
+        )
         from datetime import timedelta as _td
-        # Cohort-aware trial length. Mother's Day cohort = 30 days, default 14.
-        # Stripe enforces the actual trial via subscription_data['trial_period_days']
-        # (see billing.create_checkout_session); this column is for UI/dashboards.
-        trial_days = 30 if cohort == 'mothersday_2026' else 14
+        # Cohort-aware trial length. Mother's Day + demo-funnel cohorts
+        # = 30 days, default 14. Stripe enforces the actual trial via
+        # subscription_data['trial_period_days'] (see
+        # billing.create_checkout_session); this column is for UI.
+        trial_days = 30 if cohort in ('mothersday_2026', 'demo_funnel') else 14
         trial_end = datetime.now() + _td(days=trial_days)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
         print(f"[Auth] Set trial end date ({trial_days} days)")
+
+        # Demo-funnel conversion attribution: if this email came in
+        # via the /mothers-day demo flow, link the user back to the
+        # demo_funnel_leads row and stamp which briefing converted
+        # them. Survives even if the user clears cookies between
+        # clicking a briefing CTA and completing OAuth — we look up
+        # by email, not session.
+        try:
+            existing_lead = db.get_demo_funnel_lead_by_email(email)
+            if existing_lead:
+                conv_briefing = session.get('demo_funnel_conversion_briefing')
+                db.mark_demo_funnel_lead_converted(
+                    existing_lead['id'], user_id,
+                    conversion_briefing=conv_briefing,
+                )
+                print(f"[Auth] demo-funnel conversion: lead "
+                      f"{existing_lead['id']} → user {user_id} "
+                      f"(briefing={conv_briefing or 'unattributed'})")
+        except Exception as df_err:
+            print(f"[Auth] demo-funnel conversion link failed (non-fatal): {df_err}")
 
         try:
             db.schedule_user_drips(user_id, signup_date=datetime.now())

@@ -162,6 +162,22 @@ class Database:
 
             # Migration: marketing cohort tag (Mother's Day campaign + future)
             try:
+                # Acquisition attribution columns — captured at landing-page
+                # time so paid-acquisition cohorts (Meta, Google, etc.) can
+                # be tracked without external analytics. utm_content was
+                # already in use via signup_cohort + session for the
+                # Mother's Day campaign; the rest are new 2026-05-06.
+                for _col in ('utm_source', 'utm_medium', 'utm_campaign',
+                             'utm_content', 'landing_path', 'referer_url'):
+                    try:
+                        cursor.execute(f"SELECT {_col} FROM users LIMIT 1")
+                    except sqlite3.OperationalError:
+                        try:
+                            cursor.execute(f"ALTER TABLE users ADD COLUMN {_col} TEXT")
+                            print(f"[DB Migration] Added {_col} column to users")
+                        except sqlite3.OperationalError as e:
+                            print(f"[DB Migration] Warning ({_col}): {e}")
+
                 cursor.execute("SELECT signup_cohort FROM users LIMIT 1")
             except Exception:
                 try:
@@ -231,6 +247,43 @@ class Database:
                     domain TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE(user_id, domain)
+                )
+            """)
+
+            # demo_funnel_leads — top-of-funnel email captures from the
+            # /mothers-day demo flow. Each lead receives 3 sample digest
+            # briefings over 3 days with embedded "Connect Gmail" CTAs.
+            # If they convert via OAuth before all 3 send, the remaining
+            # sends are skipped. status flips: demo_funnel → converted_oauth
+            # → trial_signup (handled by user record once OAuth completes),
+            # OR demo_funnel → nurture (3 sends, no convert).
+            #
+            # Attribution captured: which briefing they clicked from
+            # (clicked_oauth_from_briefing) and which one led to the
+            # actual OAuth completion (conversion_briefing). The two can
+            # diverge: a lead clicks the briefing #2 CTA but bails before
+            # consent, then re-clicks briefing #3 and converts.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS demo_funnel_leads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'demo_funnel',
+                    signup_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    briefing_1_sent_at TIMESTAMP,
+                    briefing_2_sent_at TIMESTAMP,
+                    briefing_3_sent_at TIMESTAMP,
+                    briefing_1_error TEXT,
+                    briefing_2_error TEXT,
+                    briefing_3_error TEXT,
+                    clicked_oauth_from_briefing INTEGER,
+                    clicked_oauth_at TIMESTAMP,
+                    conversion_briefing INTEGER,
+                    converted_at TIMESTAMP,
+                    converted_user_id TEXT,
+                    utm_source TEXT,
+                    utm_medium TEXT,
+                    utm_campaign TEXT,
+                    utm_content TEXT
                 )
             """)
 
@@ -1137,15 +1190,29 @@ class Database:
     # ============ USER MANAGEMENT ============
 
     def create_user(self, email: str, google_id: str, display_name: str = None,
-                    signup_cohort: str = None) -> str:
-        """Create a new user and return their ID."""
+                    signup_cohort: str = None,
+                    utm_source: str = None, utm_medium: str = None,
+                    utm_campaign: str = None, utm_content: str = None,
+                    landing_path: str = None, referer_url: str = None) -> str:
+        """Create a new user and return their ID.
+
+        Acquisition attribution params (utm_*, landing_path, referer_url)
+        captured at landing-page time and passed through here so paid
+        cohorts can be tracked without external analytics. All optional;
+        organic signups get NULLs.
+        """
         user_id = str(uuid.uuid4())
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO users (id, email, google_id, display_name, signup_cohort)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (user_id, email, google_id, display_name, signup_cohort)
+                """INSERT INTO users
+                   (id, email, google_id, display_name, signup_cohort,
+                    utm_source, utm_medium, utm_campaign, utm_content,
+                    landing_path, referer_url)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, email, google_id, display_name, signup_cohort,
+                 utm_source, utm_medium, utm_campaign, utm_content,
+                 landing_path, referer_url)
             )
         return user_id
 
@@ -1994,6 +2061,181 @@ class Database:
             cursor.execute(
                 "SELECT * FROM blocked_domains WHERE user_id = ? ORDER BY created_at DESC",
                 (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ============ DEMO-FUNNEL LEADS ============
+    # Top-of-funnel email captures from /mothers-day. See _init_db
+    # docstring for the full lifecycle.
+
+    def upsert_demo_funnel_lead(self, email: str,
+                                 utm_source: str = None, utm_medium: str = None,
+                                 utm_campaign: str = None, utm_content: str = None) -> int:
+        """Insert a new demo-funnel lead, or return the existing row's id
+        if this email has already entered the funnel. Idempotent — same
+        email re-submitting the form doesn't create duplicates and
+        doesn't reset the briefing schedule. Returns the lead id."""
+        normalized = (email or '').strip().lower()
+        if not normalized:
+            raise ValueError('email required')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id FROM demo_funnel_leads WHERE email = ?",
+                (normalized,),
+            )
+            row = cursor.fetchone()
+            if row:
+                # Existing lead — don't reset briefing schedule. We could
+                # update UTM params if the new submission has them and the
+                # old one was bare, but keep it simple for now.
+                return row[0]
+            cursor.execute(
+                """INSERT INTO demo_funnel_leads
+                       (email, utm_source, utm_medium, utm_campaign, utm_content)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (normalized, utm_source, utm_medium, utm_campaign, utm_content),
+            )
+            conn.commit()
+            return cursor.lastrowid
+
+    def get_demo_funnel_lead(self, lead_id: int) -> Dict:
+        """Fetch a single demo-funnel lead by id. Returns None if absent."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads WHERE id = ?", (lead_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_demo_funnel_lead_by_email(self, email: str) -> Dict:
+        """Fetch a lead by email. Used by the OAuth-completion hook to
+        link a converting user back to the lead row for attribution."""
+        normalized = (email or '').strip().lower()
+        if not normalized:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads WHERE email = ?", (normalized,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_demo_funnel_briefing_sent(self, lead_id: int, briefing_num: int,
+                                        error: str = None):
+        """Mark a briefing as sent (or failed) on the lead row. Sets
+        briefing_N_sent_at to now, or briefing_N_error to the error msg."""
+        if briefing_num not in (1, 2, 3):
+            raise ValueError('briefing_num must be 1, 2, or 3')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if error:
+                cursor.execute(
+                    f"UPDATE demo_funnel_leads "
+                    f"SET briefing_{briefing_num}_error = ? "
+                    f"WHERE id = ?",
+                    (error[:500], lead_id),
+                )
+            else:
+                cursor.execute(
+                    f"UPDATE demo_funnel_leads "
+                    f"SET briefing_{briefing_num}_sent_at = CURRENT_TIMESTAMP, "
+                    f"    briefing_{briefing_num}_error = NULL "
+                    f"WHERE id = ?",
+                    (lead_id,),
+                )
+            conn.commit()
+
+    def mark_demo_funnel_lead_click(self, lead_id: int, briefing_num: int = None):
+        """Mark that the lead clicked the OAuth CTA from a briefing.
+        Doesn't overwrite an earlier click — the FIRST click is what we
+        attribute to (so a lead who clicks #1 then #2 stays attributed
+        to #1 for click-through, but conversion attribution flows
+        separately on the actual OAuth completion)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT clicked_oauth_at FROM demo_funnel_leads WHERE id = ?",
+                (lead_id,),
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return  # already marked
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET clicked_oauth_from_briefing = ?,
+                       clicked_oauth_at = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
+                (briefing_num, lead_id),
+            )
+            conn.commit()
+
+    def mark_demo_funnel_lead_converted(self, lead_id: int, user_id: str,
+                                         conversion_briefing: int = None):
+        """Lead has completed OAuth → real account. Flips status, links
+        to the user record, and stamps the conversion briefing for
+        attribution. Idempotent — re-converting (rare; user re-runs
+        OAuth) preserves the original conversion data."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT converted_at FROM demo_funnel_leads WHERE id = ?",
+                (lead_id,),
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return  # already converted
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET status = 'converted_oauth',
+                       converted_at = CURRENT_TIMESTAMP,
+                       converted_user_id = ?,
+                       conversion_briefing = COALESCE(?, conversion_briefing)
+                   WHERE id = ?""",
+                (user_id, conversion_briefing, lead_id),
+            )
+            conn.commit()
+
+    def get_demo_funnel_leads_due(self, briefing_num: int) -> List[Dict]:
+        """Fetch leads who are due for briefing N. Used by the scheduler
+        every ~15 min. Filter logic:
+
+          - briefing 2: signed up >= 24h ago, briefing_1 sent, briefing_2 NOT sent,
+            still in 'demo_funnel' status (not converted), and current ET
+            time is at-or-after 06:47 ET on the day-after-signup.
+          - briefing 3: same shape, +24h further out.
+
+        SQL handles the "due time has passed" half via CURRENT_TIMESTAMP
+        comparisons; the caller filters to ET 06:47+ before sending so
+        we don't deliver at midnight UTC. Keeps SQL straightforward."""
+        if briefing_num not in (2, 3):
+            raise ValueError('briefing_num must be 2 or 3 for due query')
+        prev_num = briefing_num - 1
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""SELECT * FROM demo_funnel_leads
+                    WHERE status = 'demo_funnel'
+                      AND briefing_{prev_num}_sent_at IS NOT NULL
+                      AND briefing_{briefing_num}_sent_at IS NULL
+                      AND briefing_{prev_num}_sent_at <= datetime('now', '-20 hours')
+                """,
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def list_demo_funnel_leads(self, limit: int = 200) -> List[Dict]:
+        """For the /admin/demo-funnel page. Most-recent first."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads ORDER BY signup_at DESC LIMIT ?",
+                (limit,),
             )
             return [dict(row) for row in cursor.fetchall()]
 

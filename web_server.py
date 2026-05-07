@@ -480,6 +480,27 @@ def _start_scheduler():
         )
         print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
 
+        # ============ DEMO-FUNNEL BRIEFING DISPATCH ============
+        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
+        # day-2-after-signup. The actual time-window gating lives inside
+        # demo_funnel.run_scheduled_sends() so we can run the tick on a
+        # 15-min interval and still hit the 06:47 mark cleanly.
+        def _demo_funnel_tick():
+            try:
+                from demo_funnel import run_scheduled_sends
+                run_scheduled_sends()
+            except Exception as e:
+                print(f"[demo_funnel] tick error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_demo_funnel_tick, 'demo_funnel_tick'),
+            trigger=IntervalTrigger(minutes=15),
+            id='demo_funnel_dispatch',
+            name='Demo funnel briefing dispatch',
+            replace_existing=True
+        )
+        print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
+
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
@@ -642,6 +663,41 @@ def format_datetime_filter(value):
 
 # ============ AUTHENTICATION ROUTES ============
 
+def _capture_attribution(landing_path: str = None):
+    """Stash UTM params + referer + landing path into the session so
+    create_user can persist them on signup. No-op if the user is
+    already logged in (their attribution was captured at original
+    signup; don't overwrite).
+
+    Captured fields, all from request.args:
+      utm_source — meta, google, tiktok, organic, referral, email
+      utm_medium — cpc, social, email, referral, organic
+      utm_campaign — campaign identifier
+      utm_content — variant identifier (already used by Mother's Day)
+
+    Plus:
+      referer_url — request.referrer (raw HTTP referer)
+      landing_path — the route the user first hit (passed in by caller)
+
+    Each lands in session['<key>'] for downstream pickup by handle_oauth_callback.
+    """
+    if 'user_id' in session:
+        return  # already a user; don't overwrite original attribution
+    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
+        v = (request.args.get(key) or '').strip()
+        if v:
+            session[key] = v[:120]  # cap to avoid pathological lengths
+    ref = (request.referrer or '').strip()
+    if ref:
+        session['referer_url'] = ref[:500]
+    if landing_path:
+        # Only set landing_path on the FIRST landing — preserve original
+        # entry point even if user navigates between landing variants
+        # before signing up.
+        if not session.get('landing_path'):
+            session['landing_path'] = landing_path[:200]
+
+
 @app.route('/')
 def index():
     """Landing page or redirect to dashboard if logged in."""
@@ -649,6 +705,7 @@ def index():
     ref = request.args.get('ref')
     if ref:
         session['referrer_id'] = ref
+    _capture_attribution(landing_path='/')
 
     if 'user_id' in session:
         # Verify user actually exists before redirecting
@@ -686,6 +743,7 @@ def landing_launch():
     ref = request.args.get('ref')
     if ref:
         session['referrer_id'] = ref
+    _capture_attribution(landing_path='/launch')
     return render_template('landing.html', hero_variant='launch')
 
 
@@ -710,23 +768,23 @@ def landing_picture_day():
     ref = request.args.get('ref')
     if ref:
         session['referrer_id'] = ref
+    _capture_attribution(landing_path='/picture-day')
     return render_template('landing.html', hero_variant='picture-day')
 
 
 @app.route('/mothers-day')
 def landing_mothers_day():
-    """Mother's Day campaign landing page (May 4-10, 2026).
+    """Demo-funnel landing page — the email-capture top-of-funnel.
 
-    30-day trial cohort. Tags signup_cohort='mothersday_2026' in session so
-    downstream signup logic can extend Stripe trial_period_days to 30 and
-    flag the user for follow-up retention analysis.
+    Replaces the prior Mother's Day countdown landing on 2026-05-06. The
+    new flow: a single email-capture form that triggers a 3-day sample-
+    briefing sequence. No Gmail OAuth on this page — the OAuth invitation
+    rides inside each briefing email. Conversion attribution ('which
+    briefing converted them?') is tracked on the demo_funnel_leads row,
+    not via session cohort tags.
 
-    Renders the v2 template (May 5, 2026 deploy): hero with countdown pill,
-    "Moms do nothing. Picture day still gets remembered." headline, UTM-aware
-    mom-vs-partner copy, FAQ accordion, risk-reversal closer with annual/
-    monthly pricing toggle. CTAs route through /mothers-day-v2/connect for
-    the OAuth pre-disclosure step before /auth/login. Rollback: tag
-    `pre-mothers-day-v2-deploy` (commit 4cdd898) marks the prior state.
+    A signed-in user gets redirected to dashboard/onboarding as before
+    (don't show the capture form to someone who already has an account).
     """
     if 'user_id' in session:
         try:
@@ -738,17 +796,129 @@ def landing_mothers_day():
                 return redirect(url_for('onboard'))
         except Exception:
             session.clear()
-    # Tag the cohort so signup picks it up later
-    session['signup_cohort'] = 'mothersday_2026'
-    # Capture UTM params so mom/partner personalization survives OAuth hop.
-    _capture_mothers_day_v2_utm()
-    ref = request.args.get('ref')
-    if ref:
-        session['referrer_id'] = ref
-    return render_template(
-        'mothers_day_v2.html',
-        mothers_day_deadline_iso=MOTHERS_DAY_OFFER_END_ISO,
-    )
+    # Tag the cohort so OAuth-based signups (sign-in link in nav) still
+    # land in the demo-funnel attribution bucket.
+    session['signup_cohort'] = 'demo_funnel'
+    _capture_attribution(landing_path='/mothers-day')
+    return render_template('mothers_day.html', submitted=False)
+
+
+@app.route('/mothers-day/lead', methods=['POST'])
+def mothers_day_lead():
+    """Capture a demo-funnel lead. Validates the email, dedups, stores
+    the row, fires Briefing #1 in a daemon thread (return immediately so
+    the form post completes within ~1s), and renders the confirmation
+    state of mothers_day.html. Briefings #2 and #3 are dispatched by an
+    APScheduler interval job so they survive process restart.
+    """
+    email = (request.form.get('email') or '').strip().lower()
+    # Light-touch validation: format check + reject obvious fakes
+    import re as _re
+    if not email or not _re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
+        return render_template(
+            'mothers_day.html',
+            submitted=False,
+            error="That email doesn't look right. Try again?",
+        ), 400
+
+    # Persist UTM/attribution from the hidden form fields (these survived
+    # the hidden-input round-trip from the GET render). Falls back to
+    # session values captured at landing time.
+    utm_source = (request.form.get('utm_source') or session.get('utm_source') or '').strip().lower()
+    utm_medium = (request.form.get('utm_medium') or session.get('utm_medium') or '').strip().lower()
+    utm_campaign = (request.form.get('utm_campaign') or session.get('utm_campaign') or '').strip()
+    utm_content = (request.form.get('utm_content') or session.get('utm_content') or '').strip()
+
+    db = Database()
+    try:
+        lead_id = db.upsert_demo_funnel_lead(
+            email=email,
+            utm_source=utm_source or None,
+            utm_medium=utm_medium or None,
+            utm_campaign=utm_campaign or None,
+            utm_content=utm_content or None,
+        )
+    except Exception as e:
+        print(f"[mothers_day_lead] DB upsert failed for {email!r}: {e}")
+        return render_template(
+            'mothers_day.html',
+            submitted=False,
+            error="Something went wrong on our end. Try again in a minute?",
+        ), 500
+
+    # Fire Briefing #1 in the background. send_demo_briefing handles
+    # marking briefing_1_sent_at on success so the scheduler doesn't
+    # re-fire it. Failure is logged and surfaces in /admin/demo-funnel.
+    def _send_briefing_1():
+        try:
+            from demo_funnel import send_demo_briefing
+            send_demo_briefing(lead_id, briefing_num=1)
+        except Exception as bg_err:
+            print(f"[mothers_day_lead] Briefing #1 send failed for "
+                  f"lead_id={lead_id}: {bg_err}")
+    import threading as _t
+    _t.Thread(target=_send_briefing_1, daemon=True,
+              name=f'demo_briefing_1_{lead_id}').start()
+
+    # Meta Pixel: fire a Lead conversion event server-side. Optional —
+    # client-side fbq fires from the confirmation template too.
+    try:
+        if hasattr(app, '_meta_pixel'):
+            app._meta_pixel.send_event('Lead', email=email)
+    except Exception:
+        pass
+
+    # Stash email in session for the confirmation template + so the
+    # /mothers-day/connect route can resolve identity if the user clicks
+    # a briefing CTA on this same browser without re-typing email.
+    session['demo_funnel_email'] = email
+    session['demo_funnel_lead_id'] = lead_id
+    return render_template('mothers_day.html', submitted=True, lead_email=email)
+
+
+@app.route('/mothers-day/connect')
+def mothers_day_connect():
+    """Conversion CTA from inside a demo briefing email. Pre-fills the
+    user's email via Google OAuth login_hint so they skip the account
+    picker and go straight to consent. Tags the lead with which briefing
+    converted them so we can attribute lift per briefing.
+
+    URL shape: /mothers-day/connect?t=<signed_token>&b=<1|2|3>
+
+    Token authenticates the lead identity (no need to re-collect email)
+    and is tied to lead_id + email. Mismatched / missing token falls
+    back to /auth/login with cohort=demo_funnel.
+    """
+    from demo_funnel import verify_lead_token
+
+    token = (request.args.get('t') or '').strip()
+    briefing_num_raw = (request.args.get('b') or '').strip()
+    try:
+        briefing_num = int(briefing_num_raw) if briefing_num_raw else None
+    except ValueError:
+        briefing_num = None
+    if briefing_num not in (1, 2, 3):
+        briefing_num = None
+
+    db = Database()
+    lead = verify_lead_token(token, db) if token else None
+    if lead:
+        # Mark click attribution before we hop to OAuth
+        try:
+            db.mark_demo_funnel_lead_click(lead['id'], briefing_num)
+        except Exception as e:
+            print(f"[mothers_day_connect] click mark failed: {e}")
+        session['demo_funnel_email'] = lead['email']
+        session['demo_funnel_lead_id'] = lead['id']
+        session['demo_funnel_conversion_briefing'] = briefing_num
+        # login_hint: Google reads this and pre-selects the email in the
+        # account picker. If the user is already signed into Google with
+        # that email, the picker is skipped entirely.
+        session['oauth_login_hint'] = lead['email']
+
+    # Cohort tag drives attribution + 30-day trial extension downstream.
+    session['signup_cohort'] = 'demo_funnel'
+    return redirect(url_for('auth_login'))
 
 
 # ============ MOTHER'S DAY V2 (mock, not deployed yet) ============
@@ -1038,11 +1208,70 @@ def fix_account():
     return resp
 
 
+def _fire_welcome_digest_async(user_id: str) -> None:
+    """If the user has never received a digest, fire one in the background.
+
+    Triggered on every OAuth callback. We want every new sign-up to see
+    DailyNest in action within minutes — not 24 hours later when their
+    cron schedule next fires, and not gated on billing or kid-setup
+    completion. The point of the welcome digest is to demonstrate value
+    before any commitment.
+
+    Idempotent: skips if the user already has digest_history. Failures
+    are swallowed (we never want a digest hiccup to break OAuth).
+    """
+    try:
+        db = Database()
+        history = db.get_user_digest_history(user_id, limit=1)
+        if history:
+            return  # already has at least one digest, don't double-send
+        # Don't fire if a digest is already running (avoid races on
+        # multiple rapid /auth/callback requests, e.g. browser retries)
+        recent_jobs = []
+        try:
+            with db._connection() as conn:
+                import sqlite3
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT status FROM digest_jobs WHERE user_id = ? "
+                    "AND created_at >= datetime('now', '-30 minutes') "
+                    "ORDER BY created_at DESC LIMIT 5",
+                    (user_id,),
+                )
+                recent_jobs = [dict(r) for r in cursor.fetchall()]
+        except Exception:
+            pass
+        if any(j.get('status') == 'running' for j in recent_jobs):
+            return  # one's already in flight
+
+        # Spawn the digest in a daemon thread — auth_callback returns to
+        # the user immediately while the scan + send happen in background
+        def _run_welcome():
+            try:
+                from main import run_digest_for_user
+                run_digest_for_user(user_id)
+                print(f"[WelcomeDigest] sent first digest for user_id={user_id}")
+            except Exception as e:
+                print(f"[WelcomeDigest] failed for user_id={user_id}: {e}")
+        threading.Thread(target=_run_welcome, daemon=True).start()
+    except Exception as e:
+        print(f"[WelcomeDigest] schedule failed for user_id={user_id}: {e}")
+
+
 @app.route('/auth/callback')
 def auth_callback():
     """Handle Google OAuth callback."""
     try:
         result = handle_oauth_callback(request.args)
+        # Fire a welcome digest in the background for any user who hasn't
+        # received one yet. Doesn't gate on onboarding/billing completion
+        # — we want them to see the product working before they decide
+        # whether to finish setup or pay. Idempotent + async, never blocks.
+        try:
+            _fire_welcome_digest_async(result.get('user_id') or session.get('user_id'))
+        except Exception as e:
+            print(f"[WelcomeDigest] async fire skipped: {e}")
 
         # POST-data preservation: if the user was bounced through auth
         # while submitting a form (Safari ITP eviction is the typical
@@ -9015,11 +9244,63 @@ def admin_dashboard():
                     digest_timing = {'status': 'missed', 'label': 'Missed'}
             elif user.get('onboarding_complete'):
                 digest_timing = {'status': 'missed', 'label': 'Missed'}
+
+            # Signup-day suppression: if a billing_success / initial_scan
+            # job succeeded today AND today is the user's signup date,
+            # the "Late" badge is misleading. Their first scheduled
+            # digest is tomorrow's 8 AM, not today's. Heather Carraway
+            # case 2026-05-06: showed "3h Late" when actually her
+            # welcome digest had been delivered at 11:24 ET — her 8 AM
+            # ET schedule kicks in tomorrow.
+            if digest_timing and digest_timing.get('status') == 'late':
+                try:
+                    created_at_str = (user.get('created_at') or '')
+                    if created_at_str:
+                        created_date = (created_at_str if isinstance(created_at_str, str)
+                                        else created_at_str.isoformat())[:10]
+                        today_date = now_user.strftime('%Y-%m-%d')
+                        if created_date == today_date:
+                            # Brand-new signup — check if a welcome
+                            # trigger succeeded today.
+                            with db._connection() as conn3:
+                                c3 = conn3.cursor()
+                                c3.execute(
+                                    """SELECT COUNT(*) FROM digest_jobs
+                                       WHERE user_id = ?
+                                         AND status = 'success'
+                                         AND trigger_source IN ('billing_success','initial_scan','admin')
+                                         AND created_at >= datetime('now', '-24 hours')""",
+                                    (user_id,)
+                                )
+                                if (c3.fetchone() or [0])[0] > 0:
+                                    digest_timing = {
+                                        'status': 'on_time',
+                                        'label': 'Welcome digest delivered',
+                                    }
+                except Exception:
+                    pass
         except Exception:
             pass
 
-        # Total successful digests for this user
+        # Total successful digests for this user. Split between
+        # email-sending triggers (daily digests) and background scans
+        # (initial_scan does not send an email). Heather Carraway's
+        # card showed "Total Digests Sent: 2" but one was an
+        # initial_scan with no email — confusing. Surface both.
         total_digests = db.get_user_digest_count(user_id)
+        try:
+            with db._connection() as conn4:
+                c4 = conn4.cursor()
+                c4.execute(
+                    """SELECT COUNT(*) FROM digest_jobs
+                       WHERE user_id = ? AND status = 'success'
+                         AND trigger_source = 'initial_scan'""",
+                    (user_id,)
+                )
+                initial_scans_count = (c4.fetchone() or [0])[0]
+        except Exception:
+            initial_scans_count = 0
+        total_emails_sent = max(0, (total_digests or 0) - (initial_scans_count or 0))
 
         # Days since signup
         days_since_signup = None
@@ -9058,6 +9339,28 @@ def admin_dashboard():
         # imminent churn risk for that customer.
         dismiss_count_7d = _user_dismiss_count_7d(db, user_id)
 
+        # Acquisition source — surface where this customer came from.
+        # Format as a compact pretty string for the customer card.
+        attr = {
+            'utm_source': user.get('utm_source'),
+            'utm_medium': user.get('utm_medium'),
+            'utm_campaign': user.get('utm_campaign'),
+            'utm_content': user.get('utm_content'),
+            'landing_path': user.get('landing_path'),
+            'referer_url': user.get('referer_url'),
+        }
+        if attr['utm_source']:
+            parts = [attr['utm_source']]
+            if attr['utm_campaign']:
+                parts.append(attr['utm_campaign'])
+            attribution_label = ' · '.join(parts)
+        elif user.get('signup_cohort'):
+            attribution_label = f"cohort: {user.get('signup_cohort')}"
+        elif attr['referer_url']:
+            attribution_label = 'organic (referrer)'
+        else:
+            attribution_label = 'organic'
+
         customers.append({
             'user': user,
             'billing': billing,
@@ -9095,6 +9398,26 @@ def admin_dashboard():
     # Read-only; isolated failures don't blank the dashboard.
     health = _admin_health_metrics(db)
 
+    # Acquisition Sources — permanent section near the top showing
+    # where every signup came from. Reuses already-fetched billing
+    # data per customer; no extra Stripe calls. Window filter via
+    # ?acq_window=today|7|30|all (default 7).
+    acq_window_raw = (request.args.get('acq_window') or '7').strip().lower()
+    if acq_window_raw == 'today':
+        acq_window = 'today'
+    elif acq_window_raw in ('30', '30d'):
+        acq_window = 30
+    elif acq_window_raw in ('all', 'alltime', 'all-time'):
+        acq_window = None
+    else:
+        acq_window = 7
+    try:
+        acquisition = _admin_acquisition_view(customers, acq_window)
+    except Exception as e:
+        acquisition = {'error': str(e), 'summary': [], 'feed': [],
+                       'window_label': 'Last 7 Days', 'window_days': 7,
+                       'total_signups': 0}
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -9108,6 +9431,7 @@ def admin_dashboard():
         last_blog=last_blog,
         last_social=last_social,
         health=health,
+        acquisition=acquisition,
     )
 
 
@@ -9226,7 +9550,305 @@ def _admin_health_metrics(db) -> dict:
     except Exception as e:
         out['discovered_kids'] = {'error': str(e)}
 
+    # -------- Onboarding funnel (all-time + last 14 days) --------
+    # Five stages, derived from existing data. Each step gates the
+    # next, so % is always vs. the previous step (not vs. signups).
+    # Two windows: "all-time" gives stable denominators; "last 14d"
+    # surfaces recent-cohort dynamics for the active campaign.
+    try:
+        funnel = {}
+        with db._connection() as conn:
+            cur = conn.cursor()
+            for window_label, window_clause in (
+                ('all_time', ''),
+                ('last_14d', "WHERE created_at >= datetime('now', '-14 days')"),
+            ):
+                cur.execute(f"SELECT COUNT(*) FROM users {window_clause}")
+                signed_up = (cur.fetchone() or [0])[0]
+                cur.execute(
+                    f"SELECT COUNT(*) FROM users "
+                    f"{window_clause + ' AND' if window_clause else 'WHERE'} "
+                    f"onboarding_complete = 1"
+                )
+                onboarded = (cur.fetchone() or [0])[0]
+                cur.execute(
+                    f"SELECT COUNT(*) FROM users "
+                    f"{window_clause + ' AND' if window_clause else 'WHERE'} "
+                    f"stripe_customer_id IS NOT NULL"
+                )
+                stripe_started = (cur.fetchone() or [0])[0]
+                cur.execute(
+                    f"SELECT COUNT(DISTINCT u.id) FROM users u "
+                    f"INNER JOIN digest_history d ON d.user_id = u.id "
+                    f"{window_clause.replace('created_at', 'u.created_at') if window_clause else ''}"
+                )
+                first_digest_sent = (cur.fetchone() or [0])[0]
+                cur.execute(
+                    f"SELECT COUNT(*) FROM users "
+                    f"{window_clause + ' AND' if window_clause else 'WHERE'} "
+                    f"last_login IS NOT NULL"
+                )
+                logged_in = (cur.fetchone() or [0])[0]
+
+                def pct(num, den):
+                    return round(100 * num / den) if den else None
+
+                funnel[window_label] = {
+                    'signed_up': signed_up,
+                    'onboarded': onboarded,
+                    'onboarded_pct': pct(onboarded, signed_up),
+                    'stripe_started': stripe_started,
+                    'stripe_pct': pct(stripe_started, onboarded),
+                    'first_digest_sent': first_digest_sent,
+                    'first_digest_pct': pct(first_digest_sent, stripe_started),
+                    'logged_in': logged_in,
+                    'logged_in_pct': pct(logged_in, first_digest_sent),
+                }
+        out['funnel'] = funnel
+    except Exception as e:
+        out['funnel'] = {'error': str(e)}
+
+    # -------- Acquisition source breakdown --------
+    # Counts current customer base by utm_source. Helps see paid-vs-
+    # organic split as ad campaigns ramp. NULL utm_source bucketed as
+    # 'organic' (true for any signup that didn't pass through a UTM-
+    # tagged landing page).
+    try:
+        attribution = []
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT
+                       COALESCE(NULLIF(utm_source, ''), 'organic') AS source,
+                       COUNT(*) AS n
+                   FROM users
+                   GROUP BY source
+                   ORDER BY n DESC"""
+            )
+            for row in cur.fetchall():
+                attribution.append({'source': row[0], 'count': row[1]})
+        out['attribution'] = attribution
+    except Exception as e:
+        out['attribution'] = {'error': str(e)}
+
     return out
+
+
+# ============================================================
+# Acquisition Sources view
+# ----------------------------------------------------------------
+# A permanent /admin section that buckets every signup ever into
+# a normalized source label so we can see at a glance where users
+# come from. Reads from user.utm_* + Stripe billing_detail (already
+# fetched per customer in the main /admin loop, so no new Stripe
+# API cost). Bucketing logic prioritizes promo codes over UTM —
+# if a user redeemed a coupon, that's the ground-truth referral
+# relationship even if they also clicked through a paid ad first.
+# ============================================================
+
+def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
+    """Return (bucket_name, sub_source) for a single user.
+
+    bucket_name is the canonical source label rendered in the
+    summary table. sub_source is the detail line (campaign name,
+    coupon code, etc.) shown in the recent-signups feed.
+
+    Priority order:
+      1. Stripe coupon redemption — promo codes indicate explicit
+         referral or campaign relationships, beat UTM tracking.
+      2. utm_source — meta / google / organic social / email /
+         referral, with sub_source = utm_campaign.
+      3. signup_cohort — campaign cohort tag (e.g., 'mothers_day_2026').
+      4. referer_url — at least we know they came from somewhere.
+      5. fallback — "Direct / Unknown".
+    """
+    promo = (billing_detail or {}).get('promo_code') if billing_detail else None
+    if promo:
+        # Stripe coupon "id" is what we got back; use as-is. Caller
+        # is expected to have already-friendly names like 'DNFRIEND',
+        # 'MOTHERS_DAY_2026' — we don't try to remap here.
+        return (f"Promo Code: {promo}", promo)
+
+    utm_source = (user.get('utm_source') or '').strip().lower()
+    utm_medium = (user.get('utm_medium') or '').strip().lower()
+    utm_campaign = (user.get('utm_campaign') or '').strip()
+    sub = utm_campaign or '(no campaign)'
+
+    if utm_source == 'meta' or utm_source == 'facebook':
+        # Bucket as Meta Ads regardless of utm_medium — flag in
+        # sub_source if the medium isn't 'cpc' (e.g., organic post
+        # with UTM tags by accident).
+        if utm_medium and utm_medium != 'cpc':
+            sub = f"{sub} · {utm_medium}"
+        return ("Meta Ads", sub)
+
+    if utm_source == 'google':
+        if utm_medium and utm_medium != 'cpc':
+            sub = f"{sub} · {utm_medium}"
+        return ("Google Ads", sub)
+
+    if utm_source in ('twitter', 'x', 'instagram', 'tiktok', 'threads', 'linkedin'):
+        return ("Organic Social", f"{utm_source}{(' · ' + utm_campaign) if utm_campaign else ''}")
+
+    if utm_source == 'email':
+        return ("Email", utm_campaign or 'unspecified')
+
+    if utm_source == 'referral':
+        return ("Referral", utm_campaign or 'unspecified')
+
+    if utm_source:
+        # Unrecognized utm_source — surface raw so we can spot new
+        # sources without burying them in Direct / Unknown.
+        return (utm_source.title(), utm_campaign or '(no campaign)')
+
+    cohort = (user.get('signup_cohort') or '').strip()
+    if cohort:
+        return ("Campaign Cohort", cohort)
+
+    referer = (user.get('referer_url') or '').strip()
+    if referer:
+        # Strip protocol + path for compact display.
+        host = referer.replace('https://', '').replace('http://', '').split('/')[0]
+        return ("Direct / Unknown", f"referrer: {host}")
+
+    return ("Direct / Unknown", '')
+
+
+def _acquisition_status_label(billing: dict, user: dict) -> str:
+    """Map billing.status + grandfathered flag to a compact label
+    rendered in the recent-signups feed."""
+    if not billing:
+        return 'unknown'
+    if billing.get('grandfathered'):
+        return 'grandfathered'
+    status = (billing.get('status') or '').lower()
+    if status == 'trialing':
+        return 'active trial'
+    if status == 'active':
+        return 'paid'
+    if status == 'canceled':
+        return 'churned'
+    if status == 'trial_expired':
+        return 'trial expired'
+    if status == 'none':
+        return 'no billing'
+    return status or 'unknown'
+
+
+def _mask_email(email: str) -> str:
+    """Privacy-preserving display: first 3 chars of local-part + ***."""
+    if not email or '@' not in email:
+        return '***'
+    local, _, domain = email.partition('@')
+    head = local[:3] if len(local) >= 3 else local
+    return f"{head}***@{domain}"
+
+
+def _admin_acquisition_view(customers: list, window_days) -> dict:
+    """Build the Acquisition Sources section data.
+
+    customers is the already-built list of dicts from the main
+    /admin loop, each containing 'user', 'billing', 'billing_detail'
+    plus other fields. We reuse the data instead of re-querying.
+
+    window_days controls the recent-signups feed filter ('today'/
+    7/30/None=all-time). Summary table columns are FIXED — they
+    always show all-time / last-7d / today regardless of filter.
+    """
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+
+    now = _dt.now(_tz.utc)
+    today_cutoff = now - _td(days=1)
+    week_cutoff = now - _td(days=7)
+
+    if window_days == 'today':
+        feed_cutoff = today_cutoff
+    elif window_days in (7, '7'):
+        feed_cutoff = week_cutoff
+    elif window_days in (30, '30'):
+        feed_cutoff = now - _td(days=30)
+    else:
+        feed_cutoff = None  # all time
+
+    # Aggregator: bucket -> {all_time, last_7d, today, examples}
+    buckets: dict = {}
+    feed_entries = []
+
+    def parse_dt(raw):
+        if not raw:
+            return None
+        try:
+            if isinstance(raw, str):
+                return _dt.fromisoformat(raw.replace('Z', '').split('.')[0]).replace(tzinfo=_tz.utc)
+            if raw.tzinfo is None:
+                return raw.replace(tzinfo=_tz.utc)
+            return raw
+        except Exception:
+            return None
+
+    for c in customers:
+        user = c.get('user') or {}
+        billing = c.get('billing') or {}
+        billing_detail = c.get('billing_detail') or {}
+
+        bucket, sub = _acquisition_bucket(user, billing_detail)
+        created_dt = parse_dt(user.get('created_at'))
+
+        b = buckets.setdefault(bucket, {
+            'name': bucket, 'all_time': 0, 'last_7d': 0, 'today': 0,
+            'sub_sources': {},
+        })
+        b['all_time'] += 1
+        if created_dt:
+            if created_dt >= week_cutoff:
+                b['last_7d'] += 1
+            if created_dt >= today_cutoff:
+                b['today'] += 1
+        if sub:
+            b['sub_sources'][sub] = b['sub_sources'].get(sub, 0) + 1
+
+        # Feed entry — included if within filter window (or always
+        # if window is all-time).
+        if feed_cutoff is None or (created_dt and created_dt >= feed_cutoff):
+            feed_entries.append({
+                'created_at_iso': created_dt.isoformat() if created_dt else '',
+                'created_at_display': created_dt.strftime('%b %-d, %-I:%M %p') if created_dt else '—',
+                'masked_email': _mask_email(user.get('email') or ''),
+                'bucket': bucket,
+                'sub_source': sub or '—',
+                'status': _acquisition_status_label(billing, user),
+            })
+
+    total_signups = sum(b['all_time'] for b in buckets.values()) or 1
+    summary = []
+    for b in buckets.values():
+        b['pct_of_total'] = round(100 * b['all_time'] / total_signups, 1)
+        # Keep top-3 sub-sources for tooltip / detail display
+        ss = sorted(b['sub_sources'].items(), key=lambda kv: -kv[1])[:3]
+        b['top_sub_sources'] = [{'name': n, 'count': c} for n, c in ss]
+        summary.append(b)
+    summary.sort(key=lambda x: -x['all_time'])
+
+    feed_entries.sort(key=lambda e: e['created_at_iso'], reverse=True)
+    feed_entries = feed_entries[:50]
+
+    # Window label for UI display
+    if window_days == 'today':
+        window_label = 'Today'
+    elif window_days in (7, '7'):
+        window_label = 'Last 7 Days'
+    elif window_days in (30, '30'):
+        window_label = 'Last 30 Days'
+    else:
+        window_label = 'All Time'
+
+    return {
+        'summary': summary,
+        'feed': feed_entries,
+        'window_days': window_days if window_days else 'all',
+        'window_label': window_label,
+        'total_signups': total_signups if total_signups != 1 or buckets else 0,
+    }
 
 
 def _user_dismiss_count_7d(db, user_id: str) -> int:
@@ -10759,6 +11381,226 @@ def admin_send_week_ahead(email):
     thread.start()
 
     return {'status': 'sending', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
+
+
+@app.route('/admin/demo-funnel/preview')
+def admin_demo_funnel_preview():
+    """Render a demo briefing in the browser. ?b=1|2|3, optional ?email=
+    pre-fills the CTA token (otherwise uses a fake lead). Useful before
+    going live."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        briefing_num = int(request.args.get('b') or '1')
+    except ValueError:
+        briefing_num = 1
+    if briefing_num not in (1, 2, 3):
+        briefing_num = 1
+    email = (request.args.get('email') or 'preview@example.com').strip().lower()
+    lead = {'id': 0, 'email': email}
+    from demo_funnel import build_briefing_html, BRIEFING_CONTENT
+    html = build_briefing_html(briefing_num, lead)
+    # Wrap in a small banner so it's clear this is a preview
+    subj = BRIEFING_CONTENT[briefing_num]['subject']
+    banner = (
+        '<div style="background:#1A1A1F;color:white;padding:8px 14px;'
+        'font-family:Nunito,sans-serif;font-size:12px;font-weight:600;'
+        'text-align:center;letter-spacing:0.3px;">PREVIEW · briefing #'
+        f'{briefing_num} · subject: {subj} · '
+        f'<a href="/admin/demo-funnel/test?key={admin_key}&b={briefing_num}'
+        f'&email={email}" style="color:#FFD9D6;text-decoration:underline;">'
+        'send this to me</a></div>'
+    )
+    return banner + html
+
+
+@app.route('/admin/demo-funnel/test')
+def admin_demo_funnel_test_send():
+    """Fire a test send of a demo briefing to a real address. ?b=1|2|3,
+    ?email=alixgrosbard@gmail.com. Uses a transient lead row so attribution
+    doesn't pollute the funnel. Returns JSON with outcome."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        briefing_num = int(request.args.get('b') or '1')
+    except ValueError:
+        return {'error': 'b must be 1, 2, or 3'}, 400
+    if briefing_num not in (1, 2, 3):
+        return {'error': 'b must be 1, 2, or 3'}, 400
+    email = (request.args.get('email') or '').strip().lower()
+    if not email or '@' not in email:
+        return {'error': 'email required'}, 400
+
+    db = Database()
+    # Use a real lead row (idempotent upsert) so the CTA's signed
+    # token resolves to a real id. Mark it with a 'TEST_' prefix on
+    # utm_source so /admin/demo-funnel can filter it out later.
+    lead_id = db.upsert_demo_funnel_lead(email, utm_source='TEST_admin_send')
+    lead = db.get_demo_funnel_lead(lead_id)
+    from demo_funnel import build_briefing_html, BRIEFING_CONTENT
+    from email_service import send_email
+    try:
+        html = build_briefing_html(briefing_num, lead)
+        send_email(
+            to=email,
+            subject=f"[TEST] {BRIEFING_CONTENT[briefing_num]['subject']}",
+            html_body=html,
+            from_email='briefing@dailynest.io',
+            from_name='DailyNest',
+        )
+        return {'ok': True, 'sent_to': email, 'briefing': briefing_num,
+                'lead_id': lead_id}
+    except Exception as e:
+        return {'ok': False, 'error': str(e), 'lead_id': lead_id}, 500
+
+
+@app.route('/admin/demo-funnel')
+def admin_demo_funnel():
+    """Demo-funnel performance + recent leads. Renders inline HTML
+    (no template) so the deploy adds zero new template files.
+    Counts conversions by briefing (which one tipped them over)
+    and shows the last 200 leads with status + click attribution."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    leads = db.list_demo_funnel_leads(limit=200)
+
+    total = len(leads)
+    by_status = {'demo_funnel': 0, 'converted_oauth': 0, 'nurture': 0}
+    by_briefing_sent = {1: 0, 2: 0, 3: 0}
+    by_briefing_clicked = {1: 0, 2: 0, 3: 0}
+    by_briefing_converted = {1: 0, 2: 0, 3: 0}
+    convert_count = 0
+    convert_times_hrs = []
+
+    for ld in leads:
+        st = ld.get('status') or 'demo_funnel'
+        by_status[st] = by_status.get(st, 0) + 1
+        for n in (1, 2, 3):
+            if ld.get(f'briefing_{n}_sent_at'):
+                by_briefing_sent[n] += 1
+        cb = ld.get('clicked_oauth_from_briefing')
+        if cb in (1, 2, 3):
+            by_briefing_clicked[cb] += 1
+        cv = ld.get('conversion_briefing')
+        if cv in (1, 2, 3):
+            by_briefing_converted[cv] += 1
+        if ld.get('converted_at') and ld.get('signup_at'):
+            try:
+                from datetime import datetime as _dt
+                signed = _dt.fromisoformat(ld['signup_at'].replace('Z', '').split('.')[0])
+                converted = _dt.fromisoformat(ld['converted_at'].replace('Z', '').split('.')[0])
+                hrs = (converted - signed).total_seconds() / 3600.0
+                if hrs >= 0:
+                    convert_times_hrs.append(hrs)
+                    convert_count += 1
+            except Exception:
+                pass
+
+    median_hr = None
+    if convert_times_hrs:
+        convert_times_hrs.sort()
+        n = len(convert_times_hrs)
+        median_hr = convert_times_hrs[n // 2] if n % 2 else (convert_times_hrs[n // 2 - 1] + convert_times_hrs[n // 2]) / 2
+
+    convert_rate = round(100 * by_status.get('converted_oauth', 0) / total, 1) if total else 0
+
+    rows_html = []
+    for ld in leads:
+        signup = (ld.get('signup_at') or '')[:16]
+        email = (ld.get('email') or '')
+        status = ld.get('status') or 'demo_funnel'
+        sent_marks = ''.join(
+            ('●' if ld.get(f'briefing_{n}_sent_at') else '○') for n in (1, 2, 3)
+        )
+        click_b = ld.get('clicked_oauth_from_briefing') or '—'
+        conv_b = ld.get('conversion_briefing') or '—'
+        utm = (ld.get('utm_source') or '') + ((' · ' + ld['utm_campaign']) if ld.get('utm_campaign') else '')
+        status_color = {
+            'demo_funnel': '#8a8a94',
+            'converted_oauth': '#2A8A56',
+            'nurture': '#6B5840',
+        }.get(status, '#8a8a94')
+        rows_html.append(
+            f'<tr style="border-bottom:1px solid #F4EFE7;">'
+            f'<td style="padding:8px 12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#4a4a52;white-space:nowrap;">{signup}</td>'
+            f'<td style="padding:8px 12px;font-size:12.5px;color:#1A1A1F;">{email}</td>'
+            f'<td style="padding:8px 12px;font-size:12px;color:{status_color};font-weight:700;text-transform:uppercase;letter-spacing:0.4px;">{status}</td>'
+            f'<td style="padding:8px 12px;font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#4A7AE5;letter-spacing:2px;text-align:center;">{sent_marks}</td>'
+            f'<td style="padding:8px 12px;font-size:12.5px;color:#4a4a52;text-align:center;">{click_b}</td>'
+            f'<td style="padding:8px 12px;font-size:12.5px;color:#2A8A56;font-weight:700;text-align:center;">{conv_b}</td>'
+            f'<td style="padding:8px 12px;font-size:12px;color:#8a8a94;">{utm or "—"}</td>'
+            f'</tr>'
+        )
+
+    median_str = f"{median_hr:.1f} hr" if median_hr is not None else "—"
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Demo Funnel — DailyNest Admin</title>
+<style>
+  body {{ margin: 0; padding: 32px; background: #FDF8F3;
+         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+         color: #1A1A1F; }}
+  .container {{ max-width: 1200px; margin: 0 auto; }}
+  h1 {{ font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 28px; margin: 0 0 8px 0; letter-spacing: -0.5px; }}
+  h1 em {{ font-style: italic; color: #4A7AE5; font-weight: 400; }}
+  p.lede {{ font-size: 14px; color: #4a4a52; margin: 0 0 24px 0; }}
+  .metrics {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+              gap: 16px; margin-bottom: 24px; }}
+  .metric {{ background: white; border: 1px solid #E4DCD0; border-radius: 12px; padding: 16px 18px; }}
+  .m-label {{ font-size: 10px; font-weight: 800; color: #8a8a94;
+              text-transform: uppercase; letter-spacing: 1.6px; margin-bottom: 6px; }}
+  .m-value {{ font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+              font-size: 28px; color: #1A1A1F; line-height: 1.1; letter-spacing: -0.5px; }}
+  .m-sub {{ font-size: 12px; color: #4a4a52; margin-top: 4px; }}
+  table.leads {{ width: 100%; border-collapse: collapse; background: white;
+                 border: 1px solid #E4DCD0; border-radius: 8px; overflow: hidden; }}
+  table.leads th {{ text-align: left; padding: 9px 12px; font-size: 11px; font-weight: 800;
+                    color: #4a4a52; text-transform: uppercase; letter-spacing: 1.2px;
+                    background: #F8F0E6; border-bottom: 1px solid #E4DCD0; }}
+  table.leads th.center {{ text-align: center; }}
+</style>
+</head><body>
+<div class="container">
+  <h1>Demo Funnel <em>performance</em></h1>
+  <p class="lede">Top-of-funnel /mothers-day captures and 3-day briefing sequence. Click attribution = first briefing CTA clicked. Conversion attribution = briefing that immediately preceded OAuth completion.</p>
+
+  <div class="metrics">
+    <div class="metric"><div class="m-label">Total leads</div><div class="m-value">{total}</div></div>
+    <div class="metric"><div class="m-label">Conversion rate</div><div class="m-value">{convert_rate}%</div><div class="m-sub">{by_status.get('converted_oauth', 0)} converted / {total} total</div></div>
+    <div class="metric"><div class="m-label">Median time to convert</div><div class="m-value">{median_str}</div></div>
+    <div class="metric"><div class="m-label">Briefing #1 sent</div><div class="m-value">{by_briefing_sent[1]}</div></div>
+    <div class="metric"><div class="m-label">Briefing #2 sent</div><div class="m-value">{by_briefing_sent[2]}</div></div>
+    <div class="metric"><div class="m-label">Briefing #3 sent</div><div class="m-value">{by_briefing_sent[3]}</div></div>
+    <div class="metric"><div class="m-label">Clicks · #1</div><div class="m-value">{by_briefing_clicked[1]}</div></div>
+    <div class="metric"><div class="m-label">Clicks · #2</div><div class="m-value">{by_briefing_clicked[2]}</div></div>
+    <div class="metric"><div class="m-label">Clicks · #3</div><div class="m-value">{by_briefing_clicked[3]}</div></div>
+    <div class="metric"><div class="m-label">Conversions · #1</div><div class="m-value" style="color:#2A8A56;">{by_briefing_converted[1]}</div></div>
+    <div class="metric"><div class="m-label">Conversions · #2</div><div class="m-value" style="color:#2A8A56;">{by_briefing_converted[2]}</div></div>
+    <div class="metric"><div class="m-label">Conversions · #3</div><div class="m-value" style="color:#2A8A56;">{by_briefing_converted[3]}</div></div>
+  </div>
+
+  <table class="leads">
+    <thead><tr>
+      <th>Signup</th>
+      <th>Email</th>
+      <th>Status</th>
+      <th class="center">Sent (1·2·3)</th>
+      <th class="center">Click</th>
+      <th class="center">Convert</th>
+      <th>Source</th>
+    </tr></thead>
+    <tbody>{''.join(rows_html) or '<tr><td colspan="7" style="padding:24px;text-align:center;color:#8a8a94;font-style:italic;">No leads yet.</td></tr>'}</tbody>
+  </table>
+</div>
+</body></html>"""
 
 
 @app.route('/admin/survey-stats')

@@ -281,6 +281,102 @@
             color: #C62828;
             padding: 8px 0 0;
         }
+
+        /* ============ ACQUISITION SOURCES ============ */
+        .acq-head {
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 14px; gap: 12px; flex-wrap: wrap;
+        }
+        .acq-window-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .acq-window-label { font-size: 11px; font-weight: 700; color: #8E8E93;
+                            text-transform: uppercase; letter-spacing: 1px; }
+        .acq-pill {
+            display: inline-block; padding: 5px 11px; border-radius: 100px;
+            background: #FFFFFF; border: 1px solid #E4DCD0;
+            font-size: 12px; font-weight: 700; color: #4a4a52;
+            text-decoration: none; transition: 120ms;
+        }
+        .acq-pill:hover { border-color: #4A7AE5; color: #4A7AE5; }
+        .acq-pill.is-active { background: #4A7AE5; color: #FFFFFF; border-color: #4A7AE5; }
+        .acq-table {
+            width: 100%; border-collapse: collapse;
+            background: #FFFFFF; border: 1px solid #E4DCD0; border-radius: 8px;
+            overflow: hidden; margin-bottom: 18px;
+        }
+        .acq-table th {
+            text-align: left; padding: 10px 14px;
+            font-size: 11px; font-weight: 800; color: #4a4a52;
+            text-transform: uppercase; letter-spacing: 1.2px;
+            background: #F8F0E6; border-bottom: 1px solid #E4DCD0;
+        }
+        .acq-table th.num, .acq-table td.num { text-align: right; }
+        .acq-table td {
+            padding: 11px 14px; font-size: 13px; color: #1A1A1F;
+            border-bottom: 1px solid #F4EFE7;
+        }
+        .acq-table tbody tr:last-child td { border-bottom: none; }
+        .acq-table tbody tr:hover { background: #FBF5EC; }
+        .acq-sub-tag {
+            display: inline-block; margin-right: 6px; padding: 2px 8px;
+            background: #F4EFE7; border-radius: 100px;
+            font-size: 11px; color: #4a4a52; font-weight: 600;
+        }
+        .acq-sub-tag em {
+            font-style: normal; color: #4A7AE5; font-weight: 700;
+            margin-left: 4px;
+        }
+        .acq-feed-head {
+            display: flex; align-items: baseline; justify-content: space-between;
+            margin: 10px 4px 8px;
+        }
+        .acq-feed-title {
+            font-size: 11px; font-weight: 800; color: #4a4a52;
+            text-transform: uppercase; letter-spacing: 1.4px;
+        }
+        .acq-feed-meta { font-size: 12px; color: #8E8E93; font-style: italic; }
+        .acq-feed-table {
+            width: 100%; border-collapse: collapse;
+            background: #FFFFFF; border: 1px solid #E4DCD0; border-radius: 8px;
+            overflow: hidden;
+        }
+        .acq-feed-table th {
+            text-align: left; padding: 8px 12px;
+            font-size: 10px; font-weight: 800; color: #8E8E93;
+            text-transform: uppercase; letter-spacing: 1.2px;
+            background: #FBF5EC; border-bottom: 1px solid #E4DCD0;
+        }
+        .acq-feed-table td {
+            padding: 8px 12px; font-size: 12.5px; color: #1A1A1F;
+            border-bottom: 1px solid #F4EFE7;
+        }
+        .acq-feed-table tbody tr:last-child td { border-bottom: none; }
+        .acq-when { color: #4a4a52; font-variant-numeric: tabular-nums;
+                    white-space: nowrap; }
+        .acq-email { color: #4a4a52; font-family: ui-monospace, Menlo, monospace;
+                     font-size: 12px; }
+        .acq-sub { color: #4a4a52; font-size: 12px; }
+        .acq-status {
+            display: inline-block; padding: 2px 9px; border-radius: 100px;
+            font-size: 10.5px; font-weight: 800; letter-spacing: 0.4px;
+            text-transform: uppercase;
+        }
+        .acq-status-active-trial { background: #FFF1D6; color: #8a5b16; }
+        .acq-status-paid { background: #E6F4EC; color: #2A8A56; }
+        .acq-status-churned { background: #FBEDED; color: #C04545; }
+        .acq-status-trial-expired { background: #F4EDE4; color: #6B5840; }
+        .acq-status-grandfathered { background: #E6EBFA; color: #3858B5; }
+        .acq-status-no-billing, .acq-status-unknown {
+            background: #F4EDE4; color: #8E8E93;
+        }
+        .acq-empty {
+            padding: 18px 14px; text-align: center;
+            font-size: 13px; color: #8E8E93; font-style: italic;
+        }
+        .acq-error {
+            padding: 14px; border-radius: 8px;
+            background: #FBEDED; color: #C04545;
+            font-size: 12.5px;
+        }
     </style>
 </head>
 <body>
@@ -338,6 +434,96 @@
                     <p>Generate your first briefing to see a live summary of signups, MRR, and digest health.</p>
                     <a class="btn-primary" href="/admin/briefing/regenerate?key={{ admin_key }}">Generate first briefing</a>
                 </div>
+            {% endif %}
+        </div>
+
+        {# ============ ACQUISITION SOURCES ============ #}
+        {# Permanent section showing where every signup came from.
+           Bucketing prioritizes Stripe promo codes over UTM params
+           because a coupon redemption is the ground-truth referral
+           relationship. Date filter affects the recent-signups
+           feed; summary table columns are fixed (all-time / 7d /
+           today) regardless. #}
+        <div class="briefing-card" id="acquisition" style="margin-top: 16px;">
+            <div class="acq-head">
+                <div class="briefing-label">Acquisition Sources</div>
+                <div class="acq-window-filter">
+                    <span class="acq-window-label">Recent feed:</span>
+                    {% set windows = [('today', 'Today'), ('7', 'Last 7 Days'), ('30', 'Last 30 Days'), ('all', 'All Time')] %}
+                    {% for value, label in windows %}
+                        {% set active = (acquisition.window_days|string == value) or (acquisition.window_days == 'today' and value == 'today') or (acquisition.window_days == 7 and value == '7') or (acquisition.window_days == 30 and value == '30') or (acquisition.window_days == 'all' and value == 'all') or (acquisition.window_days is none and value == 'all') %}
+                        <a class="acq-pill {% if active %}is-active{% endif %}"
+                           href="/admin?key={{ admin_key }}&acq_window={{ value }}#acquisition">{{ label }}</a>
+                    {% endfor %}
+                </div>
+            </div>
+
+            {% if acquisition.error %}
+                <div class="acq-error">Failed to load: {{ acquisition.error }}</div>
+            {% elif not acquisition.summary %}
+                <div class="acq-empty">No signups yet.</div>
+            {% else %}
+                <table class="acq-table">
+                    <thead>
+                        <tr>
+                            <th>Source</th>
+                            <th class="num">All-Time</th>
+                            <th class="num">Last 7d</th>
+                            <th class="num">Today</th>
+                            <th class="num">% of Total</th>
+                            <th>Top sub-source</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for b in acquisition.summary %}
+                        <tr>
+                            <td><strong>{{ b.name }}</strong></td>
+                            <td class="num">{{ b.all_time }}</td>
+                            <td class="num">{{ b.last_7d }}</td>
+                            <td class="num">{{ b.today }}</td>
+                            <td class="num">{{ b.pct_of_total }}%</td>
+                            <td class="acq-sub">
+                                {% if b.top_sub_sources %}
+                                    {% for s in b.top_sub_sources %}
+                                        <span class="acq-sub-tag">{{ s.name }} <em>{{ s.count }}</em></span>
+                                    {% endfor %}
+                                {% else %}—{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+
+                <div class="acq-feed-head">
+                    <span class="acq-feed-title">Recent signups</span>
+                    <span class="acq-feed-meta">{{ acquisition.feed|length }} shown · {{ acquisition.window_label }}</span>
+                </div>
+                {% if acquisition.feed %}
+                <table class="acq-feed-table">
+                    <thead>
+                        <tr>
+                            <th>When</th>
+                            <th>Email</th>
+                            <th>Source</th>
+                            <th>Sub-source</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for e in acquisition.feed %}
+                        <tr>
+                            <td class="acq-when">{{ e.created_at_display }}</td>
+                            <td class="acq-email">{{ e.masked_email }}</td>
+                            <td>{{ e.bucket }}</td>
+                            <td class="acq-sub">{{ e.sub_source }}</td>
+                            <td><span class="acq-status acq-status-{{ e.status|replace(' ', '-') }}">{{ e.status }}</span></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% else %}
+                    <div class="acq-empty">No signups in this window.</div>
+                {% endif %}
             {% endif %}
         </div>
 
