@@ -192,6 +192,115 @@
     .md-footer a:hover { color: var(--ink, #1A1A1F); }
     .md-footer .copy { margin-top: 12px; color: rgba(160,160,168,0.6); font-size: 11px; }
 
+    /* Below-fold education sections (capture state only). Above-fold
+       stays clean — these only appear when a high-intent visitor
+       scrolls past the form. */
+    .md-below {
+        background: var(--paper, #FFFFFF);
+        border-top: 1px solid var(--line, #E4DCD0);
+        padding: 72px 32px 64px;
+    }
+    .md-below-inner { max-width: 880px; margin: 0 auto; }
+    .md-below .md-eyebrow {
+        font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 800;
+        color: var(--coral, #E8726A); letter-spacing: 2.4px;
+        text-transform: uppercase; margin-bottom: 14px; text-align: center;
+    }
+    .md-below h2 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 38px; line-height: 1.1; color: var(--ink, #1A1A1F);
+        margin: 0 auto 40px; letter-spacing: -1px; text-align: center;
+        max-width: 720px;
+    }
+    .md-below h2 em {
+        font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400;
+    }
+
+    /* How it works — 3-step grid */
+    .md-how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; max-width: 880px; margin: 0 auto; }
+    .md-how-step {
+        background: var(--cream, #FDF8F3); border: 1px solid var(--line, #E4DCD0);
+        border-radius: 16px; padding: 24px;
+    }
+    .md-how-step .num {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 22px; color: var(--coral, #E8726A); margin-bottom: 8px;
+        letter-spacing: -0.4px;
+    }
+    .md-how-step h3 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 20px; color: var(--ink, #1A1A1F);
+        margin: 0 0 8px 0; letter-spacing: -0.3px;
+    }
+    .md-how-step p {
+        font-family: 'Nunito', sans-serif; font-size: 14.5px; line-height: 1.55;
+        color: var(--text-dim, #4A4A52); margin: 0; font-weight: 500;
+    }
+
+    /* What we catch — 3 cards (school / camp / medical) */
+    .md-catch-block { padding-top: 64px; }
+    .md-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; max-width: 880px; margin: 0 auto; }
+    .md-card {
+        background: var(--paper, #FFFFFF); border: 1px solid var(--line, #E4DCD0);
+        border-radius: 16px; padding: 24px;
+    }
+    .md-card .pill {
+        display: inline-block; font-family: 'Nunito', sans-serif; font-size: 11px;
+        font-weight: 800; padding: 4px 10px; border-radius: 100px; margin-bottom: 14px;
+        letter-spacing: 0.6px; text-transform: uppercase;
+    }
+    .md-card .pill.school  { color: #3565C7; background: #DCE7FB; }
+    .md-card .pill.medical { color: #C0392B; background: #FBE6E1; }
+    .md-card .pill.activities { color: #8B4A6B; background: #F4E6EE; }
+    .md-card h3 {
+        font-family: 'Fraunces', Georgia, serif; font-size: 20px; font-weight: 400;
+        color: var(--ink, #1A1A1F); margin: 0 0 8px; line-height: 1.25; letter-spacing: -0.3px;
+    }
+    .md-card p {
+        font-family: 'Nunito', sans-serif; font-size: 14.5px; line-height: 1.55;
+        color: var(--text-dim, #4A4A52); margin: 0; font-weight: 500;
+    }
+
+    /* Testimonials */
+    .md-quotes-block { padding-top: 72px; }
+    .md-quotes { max-width: 880px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+    .md-quote { padding-left: 18px; border-left: 3px solid var(--coral, #E8726A); }
+    .md-quote p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 20px; line-height: 1.4; color: var(--ink, #1A1A1F);
+        margin: 0 0 12px; font-weight: 400; letter-spacing: -0.2px;
+    }
+    .md-quote footer {
+        font-family: 'Nunito', sans-serif; font-size: 13px; font-weight: 700;
+        color: var(--text-mute, #8A8A94);
+    }
+
+    /* Closer — second chance to capture */
+    .md-final {
+        text-align: center; padding: 72px 32px 32px;
+        max-width: 720px; margin: 0 auto;
+    }
+    .md-final h2 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 36px; line-height: 1.1; color: var(--coral, #E8726A);
+        margin: 0 auto 18px; letter-spacing: -0.9px;
+    }
+    .md-final h2 em {
+        font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400;
+    }
+    .md-final p {
+        font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.55;
+        color: var(--text-dim, #4A4A52); margin: 0 auto 24px; font-weight: 500;
+        max-width: 540px;
+    }
+    .md-final .scroll-link {
+        display: inline-block; background: var(--blue, #4A7AE5); color: white;
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 28px; border-radius: 100px; text-decoration: none;
+        letter-spacing: 0.2px; box-shadow: 0 4px 14px rgba(74,122,229,0.24);
+    }
+    .md-final .scroll-link:hover { background: var(--blue-deep, #3D66C8); }
+
     @media (max-width: 720px) {
         .md-nav { padding: 16px 20px; }
         .md-hero { padding: 32px 20px 56px; }
@@ -205,6 +314,13 @@
         .md-info-inner { padding: 40px 20px; }
         .md-info h2 { font-size: 26px; letter-spacing: -0.4px; }
         .md-day { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
+        .md-below { padding: 48px 20px; }
+        .md-below h2 { font-size: 28px; letter-spacing: -0.6px; margin-bottom: 28px; }
+        .md-how { grid-template-columns: 1fr; gap: 16px; }
+        .md-cards { grid-template-columns: 1fr; gap: 16px; }
+        .md-quotes { grid-template-columns: 1fr; gap: 24px; }
+        .md-final { padding: 48px 20px 24px; }
+        .md-final h2 { font-size: 28px; letter-spacing: -0.6px; }
     }
 </style>
 
@@ -274,11 +390,82 @@
             <input type="hidden" name="utm_content" value="{{ request.args.get('utm_content', '') }}">
             <div class="row">
                 <input type="email" name="email" placeholder="Your email" required autocomplete="email" autocapitalize="off" autocorrect="off">
-                <button type="submit">Send my first briefing</button>
+                <button type="submit">Send my first demo briefing</button>
             </div>
             {% if error %}<div class="err">{{ error }}</div>{% endif %}
             <div class="privacy">We'll send you three sample briefings. Unsubscribe with one click.</div>
         </form>
+    </section>
+
+    {# ============ BELOW-THE-FOLD EDUCATION ============ #}
+    {# Renders only on the capture state. High-intent visitors who scroll
+       past the form get a full picture of the product before they sign up.
+       Above-fold stays clean. #}
+    <section class="md-below">
+        <div class="md-below-inner">
+            <div class="md-eyebrow">How it works</div>
+            <h2>Three steps. <em>Ninety seconds a day.</em></h2>
+            <div class="md-how">
+                <div class="md-how-step">
+                    <div class="num">01</div>
+                    <h3>Connect Gmail</h3>
+                    <p>One click. Read-only. We only scan school and activity senders.</p>
+                </div>
+                <div class="md-how-step">
+                    <div class="num">02</div>
+                    <h3>We read and sort</h3>
+                    <p>Camp deadlines, school forms, schedule changes. Sorted by kid, sorted by what's urgent.</p>
+                </div>
+                <div class="md-how-step">
+                    <div class="num">03</div>
+                    <h3>Read with coffee</h3>
+                    <p>One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.</p>
+                </div>
+            </div>
+
+            <div class="md-catch-block">
+                <div class="md-eyebrow">What we catch for you</div>
+                <h2>Every kid email. <em>One daily briefing.</em></h2>
+                <div class="md-cards">
+                    <div class="md-card">
+                        <span class="pill school">School</span>
+                        <h3>Picture day, permission slips, snack week.</h3>
+                        <p>Schools send 11 emails a week on average. We read them all and surface the things that need an action.</p>
+                    </div>
+                    <div class="md-card">
+                        <span class="pill activities">Camps and activities</span>
+                        <h3>Schedules, packing lists, schedule changes.</h3>
+                        <p>Soccer, dance, summer camp, after-school. All in one briefing, sorted by kid, sorted by day.</p>
+                    </div>
+                    <div class="md-card">
+                        <span class="pill medical">Medical and admin</span>
+                        <h3>Doctor reminders, deadlines, due dates.</h3>
+                        <p>Forms that need a signature. Appointments you'd otherwise forget. The boring stuff that runs the household.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="md-quotes-block">
+                <div class="md-eyebrow">What parents say</div>
+                <h2>Before coffee. <em>Already handled.</em></h2>
+                <div class="md-quotes">
+                    <blockquote class="md-quote">
+                        <p>I used to attempt to keep track of everything in my head for my three kids, but inevitably would always forget something. Now, I have coffee and read one email.</p>
+                        <footer>Becky, mom of 3 &middot; Greenwich, CT</footer>
+                    </blockquote>
+                    <blockquote class="md-quote">
+                        <p>I didn't realize it was picture day until I read DailyNest with my coffee. By the time the bus came, my daughter was dressed and ready.</p>
+                        <footer>Laura, mom of 3 &middot; Philadelphia, PA</footer>
+                    </blockquote>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="md-final">
+        <h2>Try it on a <em>fictional family</em> first.</h2>
+        <p>Three sample briefings over three mornings. No Gmail connection needed. Then 30 days free if you want it for your real inbox.</p>
+        <a href="#" class="scroll-link" onclick="document.querySelector('input[name=email]').focus(); window.scrollTo({top:0,behavior:'smooth'}); return false;">Send my first demo briefing</a>
     </section>
 {% endif %}
 

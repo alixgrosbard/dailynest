@@ -876,6 +876,61 @@ def mothers_day_lead():
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
+@app.route('/mothers-day/stop')
+def mothers_day_stop():
+    """Lead-driven opt-out from the demo briefing sequence. Linked
+    from inside every demo briefing email. Token-authenticated.
+    One-click — no confirmation needed. Renders a small thank-you
+    page with the door left open if they want to come back via OAuth."""
+    from demo_funnel import verify_lead_token
+    token = (request.args.get('t') or '').strip()
+    db = Database()
+    lead = verify_lead_token(token, db) if token else None
+    if not lead:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    try:
+        db.mark_demo_funnel_lead_unsubscribed(lead['id'])
+    except Exception as e:
+        print(f"[mothers_day_stop] mark_unsubscribed failed: {e}")
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Skipped — DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body {{ margin: 0; padding: 60px 24px; background: #FDF8F3;
+         font-family: Nunito, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+         color: #1A1A1F; text-align: center; }}
+  .stage {{ max-width: 540px; margin: 0 auto; }}
+  .logo {{ height: 36px; margin-bottom: 36px; }}
+  h1 {{ font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+       font-size: 40px; line-height: 1.1; color: #E8726A;
+       margin: 0 0 16px 0; letter-spacing: -1px; }}
+  h1 em {{ font-style: italic; color: #4A7AE5; font-weight: 400; }}
+  p {{ font-family: Nunito, sans-serif; font-size: 16px; line-height: 1.6;
+      color: #4A4A52; margin: 0 0 16px 0; font-weight: 500; }}
+  .cta {{ display: inline-block; background: #4A7AE5; color: white;
+         font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+         padding: 14px 26px; border-radius: 100px; text-decoration: none;
+         margin-top: 16px; box-shadow: 0 4px 14px rgba(74,122,229,0.24); }}
+  .cta:hover {{ background: #3D66C8; }}
+  .home {{ display: inline-block; margin-top: 18px; font-size: 13px;
+          color: #8A8A94; text-decoration: none; }}
+  .home:hover {{ color: #4A4A52; }}
+</style></head>
+<body>
+<div class="stage">
+  <a href="/"><img class="logo" src="/static/brand/logo-horizontal.svg" alt="DailyNest"></a>
+  <h1>You're off the <em>sample list.</em></h1>
+  <p>We won't send any more demo briefings. Thanks for trying it out.</p>
+  <p>If you change your mind, you can connect your real Gmail anytime and start a 30-day free trial.</p>
+  <a class="cta" href="/mothers-day/connect?t={token}&amp;b=0">Connect Gmail and start 30 days free</a>
+  <div><a class="home" href="/">Back to dailynest.io</a></div>
+</div>
+</body></html>"""
+
+
 @app.route('/mothers-day/connect')
 def mothers_day_connect():
     """Conversion CTA from inside a demo briefing email. Pre-fills the

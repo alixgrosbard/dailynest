@@ -113,6 +113,15 @@ def connect_url_for_lead(lead: Dict, briefing_num: int,
     return f"{base}/mothers-day/connect?t={token}&b={briefing_num}"
 
 
+def stop_url_for_lead(lead: Dict, base_url: str = None) -> str:
+    """Build the /mothers-day/stop URL for opting out of the demo
+    sequence. One-click — no confirmation required, just stamps the
+    lead row and shows a confirmation page."""
+    base = (base_url or DEFAULT_BASE_URL).rstrip('/')
+    token = token_for_lead(lead)
+    return f"{base}/mothers-day/stop?t={token}"
+
+
 # ============================================================
 # Briefing content — fictional Lily/Ethan family
 # ============================================================
@@ -444,6 +453,7 @@ def build_briefing_html(briefing_num: int, lead: Dict,
         raise ValueError(f'unknown briefing_num: {briefing_num}')
     c = BRIEFING_CONTENT[briefing_num]
     cta_url = connect_url_for_lead(lead, briefing_num, base_url)
+    stop_url = stop_url_for_lead(lead, base_url)
 
     today_rows = ''.join(_row_today(it) for it in c['today'])
     week_rows = ''.join(_row_week(it) for it in c['this_week'])
@@ -455,6 +465,20 @@ def build_briefing_html(briefing_num: int, lead: Dict,
             f'line-height:1.5;color:{COLOR_INK};font-weight:400;'
             f'margin:32px 0 16px 0;text-align:center;">{c["cta_lead"]}</p>'
         )
+
+    # Sample-briefing banner at the top — clarifies to a 7am-coffee
+    # reader that this isn't a real digest, before they parse the
+    # content. Quiet typography so it informs without competing.
+    sample_banner = (
+        f'<div style="background:#FFF8EE;border:1px solid #F2DEAE;'
+        f'border-radius:10px;padding:11px 14px;margin:0 0 24px 0;">'
+        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+        f'font-size:13px;line-height:1.45;color:{COLOR_TEXT_DIM};margin:0;">'
+        f'This is a sample DailyNest briefing built from a fictional family. '
+        f'<strong style="font-weight:500;color:{COLOR_INK};font-style:normal;">'
+        f'Day {briefing_num} of 3.</strong>'
+        f'</p></div>'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -493,6 +517,8 @@ def build_briefing_html(briefing_num: int, lead: Dict,
          style="display:block;width:168px;height:auto;max-width:168px;" />
   </div>
 
+  {sample_banner}
+
   <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:{COLOR_TEXT_MUTE};letter-spacing:1.8px;text-transform:uppercase;margin:0 0 14px 0;">
     {c['date_eyebrow']}
   </div>
@@ -529,11 +555,15 @@ def build_briefing_html(briefing_num: int, lead: Dict,
     {c['cta_fineprint']}
   </p>
 
+  <p style="font-family:Nunito,sans-serif;font-size:12.5px;color:{COLOR_TEXT_MUTE};text-align:center;margin:18px 0 0 0;font-weight:500;">
+    Not feeling it? <a href="{stop_url}" style="color:{COLOR_TEXT_MUTE};text-decoration:underline;font-weight:600;">Skip the rest of the samples</a>
+  </p>
+
   <div style="height:1px;line-height:1px;font-size:0;background:{COLOR_LINE};margin:40px 0 18px;">&nbsp;</div>
   <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
     <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:{COLOR_TEXT_MUTE};font-weight:500;line-height:1.55;">
       You're getting this because you asked for a sample DailyNest briefing.
-      <a href="{DEFAULT_BASE_URL}/unsubscribe?email={lead['email']}" style="color:{COLOR_TEXT_MUTE};text-decoration:underline;">Unsubscribe</a>.
+      <a href="{stop_url}" style="color:{COLOR_TEXT_MUTE};text-decoration:underline;">Stop these samples</a>.
     </td></tr>
     <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:{COLOR_TEXT_MUTE};padding-top:6px;">
       <a href="{DEFAULT_BASE_URL}" style="color:{COLOR_TEXT_MUTE};text-decoration:none;">dailynest.io</a>
