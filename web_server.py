@@ -10826,6 +10826,66 @@ def admin_survey_stats():
     }
 
 
+@app.route('/admin/learning-foundation-counts')
+def admin_learning_foundation_counts():
+    """Post-merge smoke test for the learning-foundation deploy.
+
+    Returns row counts for the three new tables introduced by the
+    learning-foundation bundle. All three should be 0 immediately after
+    the migration runs on first boot of the new build. Non-zero values
+    in any of these would indicate the migration didn't run cleanly.
+
+    Usage: /admin/learning-foundation-counts?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    counts = {
+        'classification_outcomes': None,
+        'attribution_corrections': None,
+        'dismiss_signals_with_source': None,
+    }
+    errors = {}
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT COUNT(*) FROM classification_outcomes")
+            counts['classification_outcomes'] = int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            errors['classification_outcomes'] = str(e)
+        try:
+            cursor.execute("SELECT COUNT(*) FROM attribution_corrections")
+            counts['attribution_corrections'] = int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            errors['attribution_corrections'] = str(e)
+        try:
+            cursor.execute(
+                "SELECT COUNT(*) FROM dismiss_signals WHERE source IS NOT NULL"
+            )
+            counts['dismiss_signals_with_source'] = int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            errors['dismiss_signals_with_source'] = str(e)
+
+    return {
+        'counts': counts,
+        'errors': errors,
+        'expected_post_deploy': {
+            'classification_outcomes': 0,
+            'attribution_corrections': 0,
+            'dismiss_signals_with_source': 0,
+        },
+        'note': (
+            "All three should be 0 immediately after deploy. Non-zero on "
+            "any indicates the migration did not run cleanly. Errors dict "
+            "should be empty — any populated key means the table or column "
+            "is missing."
+        ),
+    }
+
+
 @app.route('/admin/resolve-classification')
 def admin_resolve_classification():
     """C1 nightly resolver. Closes observation windows on
