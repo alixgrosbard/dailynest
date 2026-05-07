@@ -11818,6 +11818,7 @@ def admin_learning_foundation_counts():
         'classification_outcomes': None,
         'attribution_corrections': None,
         'dismiss_signals_with_source': None,
+        'sender_kid_bindings': None,  # Ship 1 May 7 2026
     }
     errors = {}
     with db._connection() as conn:
@@ -11839,6 +11840,11 @@ def admin_learning_foundation_counts():
             counts['dismiss_signals_with_source'] = int(cursor.fetchone()[0] or 0)
         except Exception as e:
             errors['dismiss_signals_with_source'] = str(e)
+        try:
+            cursor.execute("SELECT COUNT(*) FROM sender_kid_bindings")
+            counts['sender_kid_bindings'] = int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            errors['sender_kid_bindings'] = str(e)
 
     return {
         'counts': counts,
@@ -11847,12 +11853,87 @@ def admin_learning_foundation_counts():
             'classification_outcomes': 0,
             'attribution_corrections': 0,
             'dismiss_signals_with_source': 0,
+            'sender_kid_bindings': 0,
         },
         'note': (
-            "All three should be 0 immediately after deploy. Non-zero on "
+            "All four should be 0 immediately after deploy. Non-zero on "
             "any indicates the migration did not run cleanly. Errors dict "
             "should be empty — any populated key means the table or column "
             "is missing."
+        ),
+    }
+
+
+@app.route('/admin/preview-binding-block/<path:email>')
+def admin_preview_binding_block(email):
+    """Ship 1 verification endpoint. Returns the rendered SENDER-KID
+    ROUTING PRIORS block for a given user — exactly what the parser
+    sees on its next call.
+
+    Used to confirm the binding wrote correctly + the parser-side
+    rendering picks it up. After a few digest cycles of confidence,
+    can be removed.
+
+    Usage: /admin/preview-binding-block/alixgrosbard@gmail.com?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': 'user not found', 'email': email}, 404
+
+    user_id = user['id']
+
+    # Surface raw rows + the grouped/rendered output so we can debug.
+    raw_rows = []
+    try:
+        with db._connection() as conn:
+            import sqlite3 as _sql
+            conn.row_factory = _sql.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT domain, kid_name, correction_count,
+                          created_at, last_corrected_at
+                   FROM sender_kid_bindings
+                   WHERE user_id = ?
+                   ORDER BY last_corrected_at DESC""",
+                (user_id,),
+            )
+            raw_rows = [dict(r) for r in cursor.fetchall()]
+    except Exception as e:
+        return {'error': f'raw query failed: {e}', 'user_id': user_id}, 500
+
+    grouped = db.list_sender_kid_bindings_grouped(user_id, limit=30)
+
+    # Render the actual prompt block by instantiating a parser stub.
+    from claude_parser import ClaudeParser
+    p = ClaudeParser.__new__(ClaudeParser)
+    p.user_id = user_id
+    p.db = db
+    p.user_name = None
+    p.priorities = []
+    p.watch_keywords = []
+    p.skip_topics = []
+    p.known_children = []
+    p.model = 'preview'
+    rendered = p._format_sender_kid_bindings_block()
+
+    return {
+        'user_id': user_id,
+        'email': email,
+        'raw_row_count': len(raw_rows),
+        'raw_rows': raw_rows,
+        'grouped': grouped,
+        'rendered_block': rendered,
+        'rendered_block_chars': len(rendered),
+        'note': (
+            "rendered_block is exactly what the parser inserts into the "
+            "prompt on the next scan. Empty string = no binding context "
+            "(default state for users with zero corrections)."
         ),
     }
 
