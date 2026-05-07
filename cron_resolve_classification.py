@@ -14,7 +14,7 @@ directly against the local SQLite DB.
 import os
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
@@ -36,8 +36,8 @@ def _run_locally() -> int:
 
 
 def main() -> int:
-    started = datetime.utcnow()
-    print(f"[cron_resolve_classification] start {started.isoformat()}Z")
+    started = datetime.now(timezone.utc)
+    print(f"[cron_resolve_classification] start {started.isoformat()}")
 
     url = os.environ.get('RESOLVE_CLASSIFICATION_TRIGGER_URL', '').strip()
     admin_key = os.environ.get('ADMIN_KEY', '').strip()
@@ -50,7 +50,7 @@ def main() -> int:
         traceback.print_exc()
         return 1
     finally:
-        elapsed = (datetime.utcnow() - started).total_seconds()
+        elapsed = (datetime.now(timezone.utc) - started).total_seconds()
         print(f"[cron_resolve_classification] done in {elapsed:.1f}s")
 
 
