@@ -10422,6 +10422,60 @@ def admin_customer(email):
         )
         digest_jobs = [dict(row) for row in cursor.fetchall()]
 
+    # Raw extracted items (last 30 days). Surfaced so support /
+    # debugging can answer "why did the digest say X?" without
+    # ssh'ing into Render. Read-only, same admin-key gate.
+    pending_events = []
+    action_items = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = __import__('sqlite3').Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id, title, start_time, all_day, child_name,
+                          source_email_id, created_at
+                   FROM pending_events
+                   WHERE user_id = ?
+                     AND created_at >= datetime('now', '-30 days')
+                   ORDER BY start_time DESC
+                   LIMIT 200""",
+                (user_id,),
+            )
+            for row in cur.fetchall():
+                pending_events.append({
+                    'id': row['event_id'],
+                    'title': row['title'],
+                    'date': row['start_time'],
+                    'all_day': bool(row['all_day']),
+                    'child_name': row['child_name'],
+                    'source_email_id': row['source_email_id'],
+                    'created_at': row['created_at'],
+                })
+
+            cur.execute(
+                """SELECT item_id, task, deadline, urgency, child_name,
+                          source_email_id, source_subject, created_at
+                   FROM action_items
+                   WHERE user_id = ?
+                     AND created_at >= datetime('now', '-30 days')
+                   ORDER BY COALESCE(deadline, created_at) DESC
+                   LIMIT 200""",
+                (user_id,),
+            )
+            for row in cur.fetchall():
+                action_items.append({
+                    'id': row['item_id'],
+                    'task': row['task'],
+                    'deadline': row['deadline'],
+                    'urgency': row['urgency'],
+                    'child_name': row['child_name'],
+                    'source_email_id': row['source_email_id'],
+                    'source_subject': row['source_subject'],
+                    'created_at': row['created_at'],
+                })
+    except Exception as e:
+        print(f"[admin_customer] pending_events/action_items fetch failed: {e}")
+
     return {
         'account': account,
         'settings': settings,
@@ -10432,6 +10486,8 @@ def admin_customer(email):
         'recipients': recipients,
         'digest_history': digest_history,
         'digest_jobs': digest_jobs,
+        'pending_events': pending_events,
+        'action_items': action_items,
     }
 
 

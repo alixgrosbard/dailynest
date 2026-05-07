@@ -914,15 +914,20 @@ class DigestSender:
         self._v2_skip_survey_card = True
 
     def _compute_fix_it_enabled(self) -> bool:
+        """Edit affordance is now live for every user. The 3-account
+        FIX_IT_ALLOWLIST has been retired — the picker had been live
+        for the testers without issue and is safe to render for all.
+        We still cache user_email here for downstream paths that
+        consult it. Always returns True if we have a user context."""
         if not self.user_id or not self.db:
             return False
         try:
             user = self.db.get_user(self.user_id) or {}
             email = (user.get('email') or '').strip().lower()
             self._cached_user_email = email
-            return email in {e.lower() for e in FIX_IT_ALLOWLIST}
+            return True
         except Exception:
-            return False
+            return True
 
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int) -> bool:
@@ -2288,6 +2293,28 @@ class DigestSender:
             f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
         )
 
+    def _v2_render_sorted_rows(self, actions: list, events: list) -> str:
+        """Merge actions + events into a single date-sorted stream and
+        render each row via the appropriate renderer. Fixes the bug
+        where May 15 actions could appear above May 8 events because
+        the previous code concatenated ALL actions then ALL events
+        instead of interleaving by date."""
+        items = []
+        for a in actions or []:
+            key = ((a.get('deadline') or '')[:16]) or '9999'
+            items.append((key, 'action', a))
+        for e in events or []:
+            key = ((e.get('date') or '')[:16]) or '9999'
+            items.append((key, 'event', e))
+        items.sort(key=lambda x: x[0])
+        out = []
+        for _, kind, it in items:
+            if kind == 'action':
+                out.append(self._v2_render_action_row(it))
+            else:
+                out.append(self._v2_render_event_row(it))
+        return ''.join(out)
+
     def _v2_format_date(self, iso_date: str) -> str:
         """Format a deadline/date string for display.
 
@@ -2329,6 +2356,17 @@ class DigestSender:
                 base = 'Tomorrow'
             else:
                 base = dt.strftime('%a, %b %-d')
+
+            # Suppress redundant section-prefix: when this row is being
+            # rendered inside a section header that ALREADY says
+            # "TOMORROW" (or "TODAY"), don't repeat it on every row.
+            # Just show the time-of-day word (or empty for all-day).
+            # See _v2_active_section_label set by the body builder.
+            active = getattr(self, '_v2_active_section_label', None)
+            if active and base.lower() == active.lower():
+                if time_of_day_word:
+                    return time_of_day_word.capitalize()
+                return ''
 
             if time_of_day_word:
                 return f"{base} {time_of_day_word}"
@@ -3863,15 +3901,23 @@ class DigestSender:
 
         items_today = len(sc_today) + len(actions_today) + len(events_today)
 
-        # Decide coral lead in priority order
+        # Decide coral lead in priority order. Strip the kid-name
+        # prefix from titles so the hero doesn't lead with "Emmie --
+        # Faculty Appreciation..." when the per-row already attributes
+        # the kid via a pill. Apply on each title source (change /
+        # task / title) before truncation.
         coral = ''
         if sc_today:
+            sc_kid = (sc_today[0].get('child') or 'Family')
             change = (sc_today[0].get('change') or '').strip().rstrip('.!?,')
+            change = self._v2_strip_kid_prefix(change, sc_kid)
             coral = f"{change}, today" if change else ''
         if not coral and actions_today:
             high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
             pick = (high or actions_today)[0]
+            pick_kid = (pick.get('child') or 'Family')
             task = (pick.get('task') or '').strip().rstrip('.!?,')
+            task = self._v2_strip_kid_prefix(task, pick_kid)
             # Cut at first sub-clause to keep it short
             for sep in [' — ', ' – ', '. ', ', ']:
                 if sep in task:
@@ -3881,7 +3927,9 @@ class DigestSender:
                 task = ' '.join(task.split()[:6]) + '...'
             coral = f"{task}, today" if task else ''
         if not coral and events_today and len(events_today) == 1:
+            ev_kid = (events_today[0].get('child') or 'Family')
             title = (events_today[0].get('title') or '').strip().rstrip('.!?,')
+            title = self._v2_strip_kid_prefix(title, ev_kid)
             if len(title.split()) > 7:
                 title = ' '.join(title.split()[:6]) + '...'
             coral = title
@@ -5201,17 +5249,15 @@ class DigestSender:
                 f'+ {count} more on your family timeline &rarr;</a></div>'
             )
 
-        # Section: today
-        today_rows_html = ''.join(
-            self._v2_render_action_row(a) for a in today_actions
-        ) + ''.join(
-            self._v2_render_event_row(e) for e in today_events
-        )
+        # Section: today (sorted by time, action+event interleaved).
+        # Section flag suppresses the redundant "Today" prefix on
+        # per-row eyebrows when the section header already says it.
+        self._v2_active_section_label = 'today'
+        today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+        self._v2_active_section_label = None
 
-        # Section: rest of week (actions + events)
-        rest_actions_html = ''.join(self._v2_render_action_row(a) for a in rest_actions)
-        rest_events_html = ''.join(self._v2_render_event_row(e) for e in rest_this_week)
-        rest_html = rest_actions_html + rest_events_html
+        # Section: rest of week (sorted, actions + events interleaved)
+        rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
         rest_overflow_count = rest_actions_overflow + rest_events_overflow
 
         # Section: looking ahead (events beyond this week)
@@ -5227,16 +5273,13 @@ class DigestSender:
                 coming_up_capped, flagged_items = self._v2_partition_low_confidence(
                     today_actions, today_events, rest_actions, rest_this_week, coming_up_capped
                 )
-            # Recompute downstream HTML strings to reflect the partition
+            # Recompute downstream HTML strings to reflect the partition.
+            # Re-apply section-flag + sorted render for today / rest.
             today_combined = today_actions + today_events
-            today_rows_html = ''.join(
-                self._v2_render_action_row(a) for a in today_actions
-            ) + ''.join(
-                self._v2_render_event_row(e) for e in today_events
-            )
-            rest_actions_html = ''.join(self._v2_render_action_row(a) for a in rest_actions)
-            rest_events_html = ''.join(self._v2_render_event_row(e) for e in rest_this_week)
-            rest_html = rest_actions_html + rest_events_html
+            self._v2_active_section_label = 'today'
+            today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+            self._v2_active_section_label = None
+            rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
             coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
         except Exception as e:
             print(f"[v2 flagged partition] failed: {e}")
@@ -5313,13 +5356,13 @@ class DigestSender:
 
             # Today section — only fires in today_focused state with
             # today populated. In tomorrow_focused state, today's events
-            # go to "Later tonight" instead.
+            # go to "Later tonight" instead. Section flag suppresses the
+            # redundant "Today" prefix on per-row eyebrows; sorted
+            # render interleaves actions + events by date.
             if v3_state == DIGEST_STATE_TODAY_POPULATED:
-                v3_today_rows = ''.join(
-                    self._v2_render_action_row(a) for a in v3_today_a
-                ) + ''.join(
-                    self._v2_render_event_row(e) for e in v3_today_e
-                )
+                self._v2_active_section_label = 'today'
+                v3_today_rows = self._v2_render_sorted_rows(v3_today_a, v3_today_e)
+                self._v2_active_section_label = None
                 if v3_today_rows:
                     sections.append(self._v2_eyebrow('Today'))
                     sections.append(
@@ -5329,10 +5372,11 @@ class DigestSender:
 
             # Later tonight — only fires in tomorrow_focused with future
             # tonight events. Renders chronologically before Tomorrow.
+            # No section-flag suppress (eyebrow says "Later tonight",
+            # per-row says "Today evening" — different words, no
+            # redundancy). Events are sorted by start time.
             if v3_state == DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT and v3_later_tonight:
-                v3_lt_rows = ''.join(
-                    self._v2_render_event_row(e) for e in v3_later_tonight
-                )
+                v3_lt_rows = self._v2_render_sorted_rows([], v3_later_tonight)
                 if v3_lt_rows:
                     sections.append(self._v2_eyebrow('Later tonight'))
                     sections.append(
@@ -5341,11 +5385,11 @@ class DigestSender:
                     )
 
             # Tomorrow — fires whenever populated, in either state band.
-            v3_tomorrow_rows = ''.join(
-                self._v2_render_action_row(a) for a in v3_tomorrow_a
-            ) + ''.join(
-                self._v2_render_event_row(e) for e in v3_tomorrow_e
-            )
+            # Section flag suppresses the redundant "Tomorrow" prefix
+            # on per-row eyebrows.
+            self._v2_active_section_label = 'tomorrow'
+            v3_tomorrow_rows = self._v2_render_sorted_rows(v3_tomorrow_a, v3_tomorrow_e)
+            self._v2_active_section_label = None
             if v3_tomorrow_rows:
                 sections.append(self._v2_eyebrow('Tomorrow'))
                 sections.append(
@@ -5354,12 +5398,10 @@ class DigestSender:
                 )
 
             # Coming up this week — ALWAYS means day-after-tomorrow
-            # through end of week. No more triple meaning.
-            v3_after_rows = ''.join(
-                self._v2_render_action_row(a) for a in v3_after_a
-            ) + ''.join(
-                self._v2_render_event_row(e) for e in v3_after_e
-            )
+            # through end of week. No more triple meaning. Per-row
+            # eyebrows say "Mon, May 8" etc — distinct from section
+            # header so no flag suppression needed; just date-sort.
+            v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e)
             if v3_after_rows:
                 sections.append(self._v2_eyebrow('Coming up this week'))
                 sections.append(
@@ -5368,7 +5410,8 @@ class DigestSender:
                 )
 
             # Looking ahead — same semantics as legacy (events beyond
-            # this calendar week). Uses the existing coming_up_html.
+            # this calendar week). Uses the existing coming_up_html
+            # which is already date-sorted earlier in render.
             if coming_up_html:
                 sections.append(self._v2_eyebrow('Looking ahead'))
                 sections.append(
