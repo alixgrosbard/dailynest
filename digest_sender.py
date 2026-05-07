@@ -1009,6 +1009,23 @@ class DigestSender:
                 text_to_send = base_text
                 subject_to_send = base_subject
 
+            # Idempotency key: deterministic hash of user + day + recipient
+            # + trigger_source so a watchdog auto-retry of an orphaned
+            # digest job hits Resend with the same key. Resend dedups —
+            # second call returns the original response without delivering
+            # a duplicate. Window is per-send-day in user's local TZ so a
+            # daily digest can't collide with the next day's send. Trigger
+            # source distinguishes scheduled / manual / billing_success /
+            # initial_scan flows.
+            try:
+                import hashlib as _hashlib
+                trigger_source = getattr(self, '_trigger_source', None) or 'scheduled'
+                ymd_local = datetime.now().strftime('%Y-%m-%d')
+                idem_seed = f"{self.user_id or 'unknown'}|{ymd_local}|{recipient_email.lower()}|{trigger_source}"
+                idem_key = 'dn-' + _hashlib.sha256(idem_seed.encode('utf-8')).hexdigest()[:32]
+            except Exception:
+                idem_key = None
+
             try:
                 resend_response = sendgrid_send(
                     to=recipient_email,
@@ -1018,7 +1035,8 @@ class DigestSender:
                     extra_headers={
                         'List-Unsubscribe': '<https://dailynest.io/settings>',
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    }
+                    },
+                    idempotency_key=idem_key,
                 )
                 # Capture the Resend message_id for the FIRST recipient
                 # (account holder) — that's the one we link to the

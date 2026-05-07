@@ -36,7 +36,8 @@ def _resend_throttle():
 
 def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                extra_headers: dict = None,
-               from_email: str = None, from_name: str = None):
+               from_email: str = None, from_name: str = None,
+               idempotency_key: str = None):
     """Send an email via Resend API.
 
     Raises an exception if the send fails so callers can handle/log it.
@@ -48,6 +49,14 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
     ship from briefing@dailynest.io to differentiate from real digest
     sends. The override sender must be a verified Resend identity
     on the same domain.
+
+    idempotency_key — optional. When passed, sent as the
+    `Idempotency-Key` header on Resend's POST /emails. Resend
+    deduplicates: same key + same payload returns the original
+    response without re-sending. Closes the watchdog auto-retry
+    duplicate-send risk: a retried digest job with the same key
+    won't deliver twice. Recommended shape: deterministic hash of
+    (user_id, ymd_local_send_date, recipient_email, trigger_source).
     """
     api_key = os.environ.get('RESEND_API_KEY')
     if not api_key:
@@ -72,16 +81,23 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
     if extra_headers:
         payload['headers'] = extra_headers
 
+    request_headers = {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type': 'application/json',
+    }
+    if idempotency_key:
+        # Truncated to 256 chars per Resend's documented limit on
+        # Idempotency-Key. Same key + same payload returns the
+        # original send's response without re-delivering.
+        request_headers['Idempotency-Key'] = str(idempotency_key)[:256]
+
     max_attempts = 5
     last_response = None
     for attempt in range(1, max_attempts + 1):
         _resend_throttle()
         response = requests.post(
             RESEND_API_URL,
-            headers={
-                'Authorization': f'Bearer {api_key}',
-                'Content-Type': 'application/json',
-            },
+            headers=request_headers,
             json=payload,
             timeout=30,
         )
