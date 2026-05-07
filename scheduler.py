@@ -74,13 +74,6 @@ class MultiUserScheduler:
             print(f"[Scheduler] User {user.get('email')}: onboarding_complete={onboarded}, digest_time={user.get('digest_time')}")
             if not onboarded:
                 continue
-            # Billing gate: non-grandfathered users who haven't completed
-            # Stripe Checkout (no stripe_customer_id) get nothing until they
-            # finish billing setup. The /billing/setup-required page nudges
-            # them, and the abandoned-billing follow-up email reminds them.
-            if not user.get('grandfathered') and not user.get('stripe_customer_id'):
-                print(f"[Scheduler] Skipping {user.get('email')}: billing not set up")
-                continue
             try:
                 self.schedule_user_digest(user)
                 scheduled_count += 1
@@ -108,18 +101,17 @@ class MultiUserScheduler:
         for user in users:
             if not user.get('onboarding_complete'):
                 continue
-            # Billing gate: same skip rule as scheduling. Bailed users
-            # don't get catch-up digests.
-            if not user.get('grandfathered') and not user.get('stripe_customer_id'):
-                continue
             try:
                 user_id = user['id']
                 email = user.get('email', user_id)
 
-                # Check billing — skip if not active
+                # Only explicit cancellations skip catch-up. Trial-expired,
+                # past-due, and never-finished-Stripe-Checkout users still
+                # get their digest — we'd rather over-send than gate value
+                # on payment state during early growth.
                 from billing import get_subscription_status
                 billing = get_subscription_status(user_id)
-                if billing.get('status', '') in ('trial_expired', 'canceled', 'past_due'):
+                if billing.get('status', '') == 'canceled':
                     continue
 
                 # Get their last successful digest
@@ -270,13 +262,15 @@ class MultiUserScheduler:
         try:
             print(f"\n[Scheduler] Running digest for user {user_id}")
 
-            # Check billing status — skip digest if trial expired and no subscription
+            # Only explicit cancellations skip the digest. Trial-expired
+            # and past-due users still receive it — we'd rather over-send
+            # than gate value on payment state during early growth.
             from billing import get_subscription_status
             billing = get_subscription_status(user_id)
             status = billing.get('status', '')
-            if status in ('trial_expired', 'canceled', 'past_due'):
+            if status == 'canceled':
                 user = self.db.get_user(user_id)
-                print(f"[Scheduler] Skipping digest for {user.get('email', user_id)}: billing status is '{status}'")
+                print(f"[Scheduler] Skipping digest for {user.get('email', user_id)}: subscription canceled")
                 return
 
             # Get all active recipients for this user
@@ -311,13 +305,13 @@ class MultiUserScheduler:
         try:
             print(f"\n[Scheduler] Running Week Ahead for user {user_id}")
 
-            # Check billing status
+            # Only explicit cancellations skip Week Ahead.
             from billing import get_subscription_status
             billing = get_subscription_status(user_id)
             status = billing.get('status', '')
-            if status in ('trial_expired', 'canceled', 'past_due'):
+            if status == 'canceled':
                 user = self.db.get_user(user_id)
-                print(f"[Scheduler] Skipping Week Ahead for {user.get('email', user_id)}: billing status is '{status}'")
+                print(f"[Scheduler] Skipping Week Ahead for {user.get('email', user_id)}: subscription canceled")
                 return
 
             from main import run_week_ahead_for_user
