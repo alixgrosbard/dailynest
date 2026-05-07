@@ -495,7 +495,235 @@ def main():
             raise AssertionError(f"is_enabled non-deterministic for {uid}")
     print(f"  ✓ deterministic across calls")
 
-    section("ALL CHECKS PASSED (gate-1 + gate-2)")
+    # =================================================================
+    # SHIP 1 ASSERTIONS — sender-kid binding (gate 3)
+    # =================================================================
+
+    from claude_parser import ClaudeParser as _ClaudeParser
+
+    def _make_parser(user_id, kids):
+        # Bypass __init__ — Anthropic client not needed for the
+        # binding-block formatter. We're testing the prompt-render
+        # surface, not making LLM calls.
+        p = _ClaudeParser.__new__(_ClaudeParser)
+        p.model = 'test'
+        p.user_name = None
+        p.priorities = []
+        p.watch_keywords = []
+        p.skip_topics = []
+        p.known_children = [{'name': k} for k in kids]
+        p.user_id = user_id
+        p.db = db
+        return p
+
+    def _correct_kid(user_id, sender, msg_id, from_kid, to_kid, day):
+        eid = str(uuid.uuid4())
+        db.add_pending_event(
+            event_id=eid, user_id=user_id, title=f'Event {msg_id}',
+            start_time=f'2026-05-{day:02d}', description='',
+            all_day=True, child_name=from_kid, source_email_id=msg_id,
+            source_subject='S', source_sender=sender,
+        )
+        it = db.get_pending_event(eid)
+        return db.propagate_kid_correction(
+            user_id=user_id, item=it, from_kid=from_kid, to_kid=to_kid,
+        )
+
+    section("(13) User corrects Jack→Lucie on soccerclub.com — binding written")
+    s13_user = db.create_user(email='s13@test.com', google_id='gs13', display_name='S13')
+    db.add_child(s13_user, 'Jack')
+    db.add_child(s13_user, 'Lucie')
+    result = _correct_kid(s13_user, 'Coach <coach@soccerclub.com>',
+                          'msg-soccer-1', 'Jack', 'Lucie', 15)
+    assert_eq(result['binding_written'], 1, "binding_written = 1 in summary dict")
+    bindings = db.list_sender_kid_bindings_grouped(s13_user, limit=30)
+    assert_eq(len(bindings), 1, "exactly one binding for s13_user")
+    assert_eq(bindings[0]['domain'], 'soccerclub.com', "binding domain")
+    assert_eq(bindings[0]['mode'], 'single', "binding mode = single")
+    assert_eq(bindings[0]['default_kid'], 'Lucie', "binding default_kid = Lucie")
+
+    section("(14) Parser sees binding context for soccerclub.com")
+    parser = _make_parser(s13_user, ['Jack', 'Lucie'])
+    block = parser._format_sender_kid_bindings_block()
+    if 'soccerclub.com → Lucie' not in block:
+        raise AssertionError(f"Missing binding line. Block: {block!r}")
+    if 'SENDER-KID ROUTING PRIORS' not in block:
+        raise AssertionError("Missing block header")
+    if 'Single-kid bindings' not in block:
+        raise AssertionError("Missing single-kid section")
+    print(f"  ✓ binding line present: 'soccerclub.com → Lucie'")
+    print(f"  ✓ block header + single-kid section both rendered")
+
+    section("(15) Conflict-resolution rule text in prompt block")
+    # Gate-1 decision #3: email-content-wins. The block asserts the
+    # rule textually so the LLM follows it. We verify the text is in
+    # the block; LLM compliance is gated by prompt instruction.
+    if 'content explicitly names a registered kid, that kid wins' not in block:
+        raise AssertionError("content-wins rule text missing from block")
+    if 'tiebreakers for ambiguous content, not overrides' not in block:
+        raise AssertionError("tiebreaker framing missing from block")
+    print(f"  ✓ content-wins rule text present in block")
+    print(f"  ✓ tiebreaker framing present in block")
+
+    section("(16) Multi-kid sender — 1→2→3 corrections; tie-break by first-corrected")
+    s16_user = db.create_user(email='s16@test.com', google_id='gs16', display_name='S16')
+    for k in ('Jack', 'Lucie', 'Cameron', 'Casey'):
+        db.add_child(s16_user, k)
+
+    # 1st correction → Lucie
+    _correct_kid(s16_user, 'X <x@dance.com>', 'msg-d-1', 'Jack', 'Lucie', 15)
+    bind = db.list_sender_kid_bindings_grouped(s16_user)
+    assert_eq(len(bind), 1, "1 sender after 1st correction")
+    assert_eq(bind[0]['mode'], 'single', "mode=single after 1 correction")
+    assert_eq(bind[0]['default_kid'], 'Lucie', "default=Lucie after 1 correction")
+
+    # 2nd correction → Cameron (different kid, same sender, after a delay
+    # so created_at differs)
+    import time as _time
+    _time.sleep(1)  # ensure created_at strictly later for the 2nd row
+    _correct_kid(s16_user, 'X <x@dance.com>', 'msg-d-2', 'Jack', 'Cameron', 16)
+    bind = db.list_sender_kid_bindings_grouped(s16_user)
+    assert_eq(bind[0]['mode'], 'single', "mode=single after 2 corrections (still 2 kids; threshold is 3+)")
+    # Tie-break: highest count, then first-corrected (created_at ASC).
+    # Both at count=1, Lucie row was inserted first → Lucie wins.
+    assert_eq(bind[0]['default_kid'], 'Lucie', "default=Lucie wins by first-corrected tie-break")
+    if set(bind[0]['kids']) != {'Lucie', 'Cameron'}:
+        raise AssertionError(f"kids should be Lucie+Cameron (got {bind[0]['kids']})")
+    print(f"  ✓ 2 rows tied at count=1: Lucie wins by created_at ASC tie-break")
+
+    # 3rd correction → Casey (third kid same sender = multi)
+    _time.sleep(1)
+    _correct_kid(s16_user, 'X <x@dance.com>', 'msg-d-3', 'Jack', 'Casey', 17)
+    bind = db.list_sender_kid_bindings_grouped(s16_user)
+    assert_eq(bind[0]['mode'], 'multi', "mode=multi at 3+ kids")
+    if bind[0]['default_kid'] is not None:
+        raise AssertionError(f"default_kid must be None for multi (got {bind[0]['default_kid']!r})")
+    if set(bind[0]['kids']) != {'Lucie', 'Cameron', 'Casey'}:
+        raise AssertionError(f"all 3 kids listed (got {bind[0]['kids']})")
+    print(f"  ✓ 3+ kids triggers multi-kid mode; default cleared to None")
+
+    # Dominance overrides tie-break: 5 corrections to Cameron + 1 to Lucie.
+    s16b_user = db.create_user(email='s16b@test.com', google_id='gs16b', display_name='S16b')
+    for k in ('Jack', 'Lucie', 'Cameron'): db.add_child(s16b_user, k)
+    for i in range(5):
+        _correct_kid(s16b_user, 'Y <y@swim.com>', f'msg-s-{i}', 'Jack', 'Cameron', 10 + i)
+    _correct_kid(s16b_user, 'Y <y@swim.com>', 'msg-s-99', 'Jack', 'Lucie', 20)
+    bind_b = db.list_sender_kid_bindings_grouped(s16b_user)
+    assert_eq(bind_b[0]['mode'], 'single', "still single mode (only 2 distinct kids)")
+    assert_eq(bind_b[0]['default_kid'], 'Cameron', "Cameron wins by count dominance (5 vs 1)")
+    print(f"  ✓ count dominance (5 vs 1) overrides tie-break: Cameron wins")
+
+    # Render the multi-kid block in the prompt and verify shape.
+    parser_multi = _make_parser(s16_user, ['Jack', 'Lucie', 'Cameron', 'Casey'])
+    multi_block = parser_multi._format_sender_kid_bindings_block()
+    if 'Multi-kid senders' not in multi_block:
+        raise AssertionError("multi-kid section header missing")
+    if 'dance.com' not in multi_block:
+        raise AssertionError("multi-kid sender domain missing from block")
+    for k in ('Lucie', 'Cameron', 'Casey'):
+        if k not in multi_block:
+            raise AssertionError(f"kid {k} missing from multi-kid line")
+    print(f"  ✓ multi-kid sender renders correctly in prompt block")
+
+    section("(17) Tier 2 auto-include treats 'kid_relevant' as include")
+    s17_user = db.create_user(email='s17@test.com', google_id='gs17', display_name='S17')
+    db.add_child(s17_user, 'Lucie')
+    direct = sqlite3.connect(TEST_DB)
+    direct.execute(
+        "INSERT INTO learned_senders (user_id, domain, classification, confidence) "
+        "VALUES (?, ?, 'kid_relevant', 1)",
+        (s17_user, 'kid-relevant-test.com'),
+    )
+    direct.commit()
+    direct.close()
+
+    from smart_scanner import SmartScanner as _SS
+    s17_scanner = _SS.__new__(_SS)
+    s17_scanner.user_id = s17_user
+    s17_scanner.db = db
+    s17_scanner.gmail = None
+    s17_scanner.service = None
+    s17_scanner.client = None
+    s17_scanner.model = 'test'
+    s17_scanner.batch_size = 50
+
+    test_email = {
+        'id': 'msg-kid-relevant-1',
+        'sender': 'Sender <hello@kid-relevant-test.com>',
+        'subject': 'School newsletter',
+        'snippet': 'Some content',
+    }
+    auto, needs = s17_scanner._keyword_pre_filter([test_email])
+    assert_eq(len(auto), 1, "kid_relevant cache hit → auto-included")
+    assert_eq(len(needs), 0, "did NOT pass to LLM classifier")
+    if auto[0] != 'msg-kid-relevant-1':
+        raise AssertionError(f"wrong email auto-included: {auto[0]}")
+    print(f"  ✓ Tier 2 auto-include now triggers on 'kid_relevant'")
+
+    # Negative control: 'skip' classification still blocks (existing
+    # behavior preserved by the new explicit OR condition).
+    direct = sqlite3.connect(TEST_DB)
+    direct.execute(
+        "INSERT INTO learned_senders (user_id, domain, classification, confidence) "
+        "VALUES (?, ?, 'skip', 5)",
+        (s17_user, 'definitely-skip.com'),
+    )
+    direct.commit()
+    direct.close()
+    skip_email = {
+        'id': 'msg-skip-1',
+        'sender': 'Spam <s@definitely-skip.com>',
+        'subject': 'Skip me',
+        'snippet': 'irrelevant',
+    }
+    auto2, needs2 = s17_scanner._keyword_pre_filter([skip_email])
+    assert_eq(len(auto2), 0, "skip still suppresses (existing behavior preserved)")
+    assert_eq(len(needs2), 0, "skip not sent to classifier either")
+    print(f"  ✓ 'skip' classification still works")
+
+    # Negative control: 'school:Brearley' still auto-includes (existing).
+    direct = sqlite3.connect(TEST_DB)
+    direct.execute(
+        "INSERT INTO learned_senders (user_id, domain, classification, confidence) "
+        "VALUES (?, ?, 'school:Brearley', 3)",
+        (s17_user, 'brearley.org'),
+    )
+    direct.commit()
+    direct.close()
+    school_email = {
+        'id': 'msg-school-1',
+        'sender': 'Brearley <newsletter@brearley.org>',
+        'subject': 'Weekly newsletter',
+        'snippet': 'School news',
+    }
+    auto3, needs3 = s17_scanner._keyword_pre_filter([school_email])
+    assert_eq(len(auto3), 1, "school:* still auto-includes (existing behavior)")
+    print(f"  ✓ 'school:*' classification still auto-includes")
+
+    section("(18) Regression: clean-user prompt block is byte-empty")
+    # The riskiest part of Ship 1 was the prompt insertion. Confirm the
+    # block returns '' for a user with no bindings, so the assembled
+    # prompt is byte-identical to pre-Ship-1 for clean accounts.
+    parser_clean = _make_parser(
+        db.create_user(email='clean@test.com', google_id='gc', display_name='Clean'),
+        []
+    )
+    out = parser_clean._format_sender_kid_bindings_block()
+    if out != '':
+        raise AssertionError(f"clean block must be byte-empty, got: {out!r}")
+    print(f"  ✓ Clean user (0 bindings) → '' (no prompt change)")
+
+    # Defensive return for parsers without db/user_id (covers the 2/6
+    # instantiation sites that don't pass them).
+    parser_no_db = _ClaudeParser.__new__(_ClaudeParser)
+    parser_no_db.user_id = None
+    parser_no_db.db = None
+    out_no_db = parser_no_db._format_sender_kid_bindings_block()
+    if out_no_db != '':
+        raise AssertionError(f"no-db block must be empty, got: {out_no_db!r}")
+    print(f"  ✓ Parser without db/user_id → '' (defensive return)")
+
+    section("ALL CHECKS PASSED (gate-1 + gate-2 + Ship 1)")
     print(f"  test DB: {TEST_DB}")
     print(f"  Cleaning up...")
     os.remove(TEST_DB)

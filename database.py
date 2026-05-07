@@ -1133,6 +1133,28 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_class_out_resolver ON classification_outcomes(observation_window_closed_at, created_at)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_class_out_sender ON classification_outcomes(user_id, sender_domain)")
 
+            # Sender-kid binding (Ship 1, May 7 2026 — sender→kid routing
+            # prior). Reads at parse time, writes from
+            # propagate_kid_correction. Closes the loop that A3's
+            # learned_senders write currently can't because
+            # learned_senders has no kid-binding column.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sender_kid_bindings (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id             TEXT NOT NULL,
+                    domain              TEXT NOT NULL,
+                    kid_name            TEXT NOT NULL,
+                    correction_count    INTEGER DEFAULT 1,
+                    last_corrected_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, domain, kid_name)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_skb_lookup "
+                "ON sender_kid_bindings(user_id, domain, last_corrected_at DESC)"
+            )
+
             # admin_actions audit trail. Every call to a tightly-scoped
             # admin endpoint logs here so we have forensic visibility
             # into who-touched-what when scope expands beyond the
@@ -1900,6 +1922,99 @@ class Database:
             )
             return [dict(r) for r in cursor.fetchall()]
 
+    def list_sender_kid_bindings_grouped(
+        self, user_id: str, limit: int = 30
+    ) -> List[Dict]:
+        """Fetch sender-kid bindings for a user, grouped by domain, with
+        binding-strength logic applied (Ship 1 gate-2 approved May 7 2026).
+
+        Returns a list of dicts, most-recent senders first:
+            {
+                'domain': str,
+                'mode': 'single' | 'multi',
+                'default_kid': str | None,   # set when mode='single'
+                'kids': List[str],           # all kid_names bound to domain
+                'last_corrected_at': str,
+            }
+
+        Binding strength rules:
+          - 0 rows for a domain: domain not returned.
+          - 1 row: mode='single', default_kid = that row's kid_name.
+          - 2 rows: mode='single'. Default kid = highest correction_count.
+                    Tie-break = FIRST-corrected (created_at ASC).
+                    Tie-break leans on user intent ordering — first
+                    correction is treated as the deliberate signal;
+                    later equal-count corrections may be accidental
+                    until proven otherwise by repeat corrections.
+                    Multi-kid threshold at 3+ rows catches the genuine
+                    multi-kid sender case.
+          - 3+ rows: mode='multi', default_kid=None. School-newsletter
+                    pattern; parser routes per email content.
+
+        Caps returned domains at `limit`, ordered by most-recent
+        correction across any of that domain's rows. Eviction via cap is
+        what does the work of decay logic in V1 — stale bindings sit in
+        the table without polluting the prompt.
+        """
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT domain, kid_name, correction_count,
+                              created_at, last_corrected_at
+                       FROM sender_kid_bindings
+                       WHERE user_id = ?
+                       ORDER BY domain ASC, last_corrected_at DESC""",
+                    (user_id,),
+                )
+                rows = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[Bindings] list_sender_kid_bindings_grouped failed: {e}")
+            return []
+
+        by_domain: Dict[str, List[Dict]] = {}
+        for row in rows:
+            d = (row.get('domain') or '').strip().lower()
+            if not d:
+                continue
+            by_domain.setdefault(d, []).append(row)
+
+        results = []
+        for domain, group in by_domain.items():
+            kids = [(r.get('kid_name') or '').strip() for r in group]
+            most_recent = max((r.get('last_corrected_at') or '') for r in group)
+
+            if len(group) >= 3:
+                mode = 'multi'
+                default_kid = None
+            else:
+                # 1 or 2 rows: single-kid binding active.
+                # Sort: highest correction_count first; tie → earliest
+                # created_at (first-corrected).
+                sorted_group = sorted(
+                    group,
+                    key=lambda r: (
+                        -(r.get('correction_count') or 0),
+                        r.get('created_at') or '',
+                    ),
+                )
+                mode = 'single'
+                default_kid = (sorted_group[0].get('kid_name') or '').strip() or None
+
+            results.append({
+                'domain': domain,
+                'mode': mode,
+                'default_kid': default_kid,
+                'kids': kids,
+                'last_corrected_at': most_recent,
+            })
+
+        results.sort(key=lambda r: r['last_corrected_at'], reverse=True)
+        return results[:limit]
+
     def delete_learned_sender(self, user_id: str, domain: str) -> int:
         """Remove a single binding (admin tool). Returns rows deleted."""
         domain = (domain or '').strip().lower()
@@ -2171,6 +2286,21 @@ class Database:
                        clicked_oauth_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
                 (briefing_num, lead_id),
+            )
+            conn.commit()
+
+    def mark_demo_funnel_lead_unsubscribed(self, lead_id: int):
+        """Lead clicked 'Skip the rest of the samples'. Flips status
+        so the scheduler tick (which filters status='demo_funnel')
+        skips them on the next pass. Idempotent and only fires for
+        active demo leads — won't re-flip a converted lead."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET status = 'unsubscribed_demo'
+                   WHERE id = ? AND status = 'demo_funnel'""",
+                (lead_id,),
             )
             conn.commit()
 
@@ -3280,13 +3410,15 @@ class Database:
 
         All writes are best-effort; failures are logged and the function
         returns a summary dict {'entities_decremented', 'entities_boosted',
-        'sender_bound', 'activities_updated'} for caller / test assertion.
+        'sender_bound', 'activities_updated', 'binding_written'} for
+        caller / test assertion.
         """
         summary = {
             'entities_decremented': 0,
             'entities_boosted': 0,
             'sender_bound': 0,
             'activities_updated': 0,  # always 0 in MVP
+            'binding_written': 0,     # Ship 1: sender_kid_bindings write
         }
         if not user_id or not from_kid or not to_kid:
             return summary
@@ -3409,7 +3541,48 @@ class Database:
             except Exception as e:
                 print(f"[A3] learned_senders bind failed: {e}")
 
-        # 3. kid_profiles.activities — TODO (deferred per gate-1 review).
+        # 3. sender_kid_bindings (Ship 1 May 7 2026): persist the
+        # (sender, kid) routing prior so the parser reads it as an
+        # attribution hint on the next email from this domain. Closes
+        # the loop that the learned_senders write opens but can't carry
+        # through (no kid column on that table).
+        #
+        # Strength model: N=1 to bind. UPSERT increments correction_count.
+        # No decay — eviction via the parser's top-30 most-recent cap
+        # handles staleness.
+        if domain and to_kid:
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT id FROM sender_kid_bindings "
+                        "WHERE user_id = ? AND domain = ? "
+                        "  AND LOWER(kid_name) = LOWER(?)",
+                        (user_id, domain, to_kid),
+                    )
+                    existing = cursor.fetchone()
+                    if existing:
+                        cursor.execute(
+                            "UPDATE sender_kid_bindings SET "
+                            "    correction_count = correction_count + 1, "
+                            "    last_corrected_at = CURRENT_TIMESTAMP "
+                            "WHERE id = ?",
+                            (existing['id'],),
+                        )
+                    else:
+                        cursor.execute(
+                            "INSERT INTO sender_kid_bindings "
+                            "    (user_id, domain, kid_name) "
+                            "VALUES (?, ?, ?)",
+                            (user_id, domain, to_kid),
+                        )
+                    conn.commit()
+                summary['binding_written'] = 1
+            except Exception as e:
+                print(f"[A3] sender_kid_bindings write failed: {e}")
+
+        # 4. kid_profiles.activities — TODO (deferred per gate-1 review).
         # Re-evaluate at 90 days if observed staleness causes routing errors.
 
         return summary

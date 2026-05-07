@@ -479,8 +479,11 @@ Return ONLY the JSON, no other text."""
                 if cls == 'skip' and conf >= 2:
                     # Confident skip — don't even consider this email
                     continue
-                if cls.startswith('school:') and conf >= 1:
-                    # Trusted school — auto-include without AI judgment
+                if (cls.startswith('school:') or cls == 'kid_relevant') and conf >= 1:
+                    # Trusted school OR sender bound to a kid via prior
+                    # user correction (Ship 1 May 7 2026 — closes the
+                    # loop that A3's learned_senders write opens).
+                    # Auto-include without AI judgment.
                     auto_include_ids.append(email['id'])
                     continue
 

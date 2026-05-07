@@ -677,9 +677,14 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                     f'use "Family" — never the parent\'s name.\n\n'
                 )
 
+        # Ship 1 (May 7 2026): sender-kid routing priors. Empty string
+        # when this user has no prior corrections — prompt is
+        # byte-identical to pre-Ship-1 for new accounts.
+        sender_kid_bindings_block = self._format_sender_kid_bindings_block()
+
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
-{personalization}{child_profiles_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
+{personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
 TODAY'S DATE (ISO): {datetime.now().strftime('%Y-%m-%d')}
 
 EMAILS TO ANALYZE:
@@ -1399,6 +1404,64 @@ Return ONLY the JSON object, no other text."""
             if act_names:
                 out.append(f"known activities (from history): {', '.join(act_names[:6])}")
         return out
+
+    def _format_sender_kid_bindings_block(self) -> str:
+        """Render the sender-kid binding context for the prompt (Ship 1,
+        May 7 2026). Returns empty string when no bindings exist —
+        prompt is byte-identical to today's prompt for users with zero
+        corrections.
+
+        Two sub-lists per gate-1 design:
+          - Single-kid bindings: "domain → kid_name" defaults. Apply
+            when email content is silent or ambiguous about kid.
+          - Multi-kid senders (3+ corrected kids on the same domain):
+            listed without a default. Parser routes per email content.
+
+        Token budget: ~6 tokens per line × top-30 cap = ~180 tokens max.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            bindings = self.db.list_sender_kid_bindings_grouped(
+                self.user_id, limit=30
+            )
+        except Exception as e:
+            print(f"[parser] list_sender_kid_bindings_grouped failed: {e}")
+            return ''
+
+        if not bindings:
+            return ''
+
+        single = [b for b in bindings
+                  if b.get('mode') == 'single' and b.get('default_kid')]
+        multi = [b for b in bindings if b.get('mode') == 'multi']
+
+        if not single and not multi:
+            return ''
+
+        lines = [
+            "SENDER-KID ROUTING PRIORS (from this user's prior corrections). "
+            "When an email's sender domain matches one of these and the "
+            "email content does NOT explicitly name a different registered "
+            "kid, default attribution to the bound kid. If content "
+            "explicitly names a registered kid, that kid wins (these "
+            "priors are tiebreakers for ambiguous content, not overrides).",
+        ]
+        if single:
+            lines.append("")
+            lines.append("Single-kid bindings (apply as default for ambiguous content):")
+            for b in single:
+                lines.append(f"  - {b['domain']} → {b['default_kid']}")
+        if multi:
+            lines.append("")
+            lines.append(
+                "Multi-kid senders (DO NOT default — route per email content):"
+            )
+            for b in multi:
+                kids_str = ', '.join(sorted(set(b['kids'])))
+                lines.append(f"  - {b['domain']} (corrected to: {kids_str})")
+        lines.append("")
+        return '\n'.join(lines) + '\n'
 
     def _format_personalization(self) -> str:
         """
