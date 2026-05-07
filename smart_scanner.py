@@ -46,7 +46,7 @@ class SmartScanner:
     No configuration needed - it just figures it out.
     """
 
-    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-20250514",
+    def __init__(self, gmail_client: GmailClient, model: str = "claude-sonnet-4-6",
                  user_id: str = None, db=None):
         self.gmail = gmail_client
         self.service = gmail_client.service

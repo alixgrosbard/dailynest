@@ -87,7 +87,7 @@ ACTIVITY_SYNONYMS = {
 
 
 class ClaudeParser:
-    def __init__(self, model: str = "claude-sonnet-4-20250514", user_name: str = None,
+    def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
                  skip_topics: List[str] = None, known_children=None,
                  user_id: str = None, db=None):
@@ -332,6 +332,10 @@ class ClaudeParser:
             'dropbox.com/sh',
             'drive.google.com/folders',
             'drive.google.com/drive/folders',
+            # Vimeo album / showcase URLs — schools post class
+            # videos via vimeo.com/album/<id> or showcase URLs.
+            'vimeo.com/album',
+            'vimeo.com/showcase',
         )
         for ml in all_results['media_links']:
             url_lower = (ml.get('url') or '').lower()
