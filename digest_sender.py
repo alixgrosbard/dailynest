@@ -2454,16 +2454,21 @@ class DigestSender:
     }
 
     def _dismiss_enabled(self) -> bool:
-        """Allowlisted only — keep churn low while we learn."""
+        """Smart Dismiss is now live for every user. The 3-account
+        allowlist (alixgrosbard, beckykatzdavis, jpkafenbaum) was
+        retired 2026-05-07 — same reasoning as the FIX_IT_ALLOWLIST
+        drop the night before. We've been collecting signal from the
+        3 testers for weeks; gating Dismiss out of customer digests
+        defeats the whole point of letting them tell us what's noise.
+        Jenny's 7 PM digest tonight had +Calendar/Who's got it?/See
+        email but no Dismiss — visibly missing a feature peers have.
+
+        SMART_DISMISS_ALLOWLIST kept as a code-level constant so we
+        can narrow back fast if we ever need to. Returns True for any
+        signed-in user with a DB context."""
         if not self.user_id or not self.db:
             return False
-        try:
-            user = self.db.get_user(self.user_id)
-            email = (user or {}).get('email', '').lower().strip()
-            return email in self.SMART_DISMISS_ALLOWLIST
-        except Exception as e:
-            print(f"[Smart Dismiss] allowlist check failed: {e}")
-            return False
+        return True
 
     def _dismiss_eligible(self, event_dict: Dict) -> bool:
         """During the 3-account allowlist test, show Dismiss on EVERY
