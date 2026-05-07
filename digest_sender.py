@@ -3874,14 +3874,61 @@ class DigestSender:
         """
         return True
 
+    @staticmethod
+    def _v2_validate_parsed_hero(coral: str, closer: str,
+                                  has_pending_actions: bool) -> bool:
+        """Sanity-check a parser-supplied hero pair before using it.
+        Returns True only if both parts pass every check. Failure routes
+        the renderer to the rule-based fallback.
+
+        Rules (the safety net behind the prompt's 'play it safe' framing):
+          - coral 5-90 chars, ≤9 words; closer 3-40 chars, ≤6 words
+          - no em-dashes (brand voice rule)
+          - 'Already handled.' / 'Sorted before coffee.' closers are
+            forbidden when there are still pending actions to handle
+            (Jenny saw 'Already handled.' next to an upcoming event;
+            this guard prevents that pattern)
+          - no obvious template-failure markers (e.g. unfilled brackets)
+        """
+        if not coral or not closer:
+            return False
+        if not (5 <= len(coral) <= 90):
+            return False
+        if not (3 <= len(closer) <= 40):
+            return False
+        if len(coral.split()) > 9 or len(closer.split()) > 6:
+            return False
+        bad_markers = ('—', '–', '[', ']', '{', '}', 'undefined', 'null')
+        for m in bad_markers:
+            if m in coral or m in closer:
+                return False
+        if has_pending_actions:
+            closer_lc = closer.lower().rstrip('. ')
+            if closer_lc in ('already handled', 'sorted before coffee',
+                             'all squared away', 'already on top of it'):
+                return False
+        return True
+
     def _v2_compose_daily_headline(self, schedule_changes: list,
                                     actions: list, this_week: list,
-                                    state: str = None) -> tuple:
+                                    state: str = None,
+                                    parsed_data: dict = None) -> tuple:
         """Compose the daily-digest hero headline as a (coral_part,
         italic_blue_part) tuple — same brand-signature pattern as the
         Saturday recap.
 
-        Coral lead is picked from today's content in priority order:
+        Two-tier composition:
+          - PARSER-SUPPLIED HERO (preferred): when parsed_data carries
+            hero_coral / hero_blue from Claude (constrained-output prompt),
+            run the pair through _v2_validate_parsed_hero. If both pass,
+            return them. This is the path that lets Claude judge what
+            matters — fixes hero/subhead mismatch where the rule-based
+            hero picked the wrong item.
+          - RULE-BASED FALLBACK (always-correct safety net): if the
+            parser hero is missing, malformed, or fails sanity checks,
+            fall through to the existing priority ladder below.
+
+        Coral lead priority (rule-based fallback):
           1. Schedule change today  →  "[Change], today"
           2. High-urgency action today  →  "[Task], today"
           3. Single event today  →  "[Title]"
@@ -3901,6 +3948,33 @@ class DigestSender:
         in one function so future copy changes happen in one place.
         Populated states fall through to the existing logic.
         """
+        # ============================================================
+        # Parser-supplied hero — short-circuit if Claude returned a
+        # safe pair. Claude has full context (knows kid attribution,
+        # which item matters most, whether the day is "advisory" or
+        # "actionable") and will produce something far better than the
+        # rule-based ladder for non-trivial days. The validator below
+        # blocks anything malformed or contradictory (e.g. "Already
+        # handled." closer when items are still pending).
+        # ============================================================
+        try:
+            parser_coral = (parsed_data or {}).get('hero_coral')
+            parser_blue = (parsed_data or {}).get('hero_blue')
+            if parser_coral and parser_blue:
+                # Pending = any action_items not done, OR any future event.
+                pending_actions = bool(actions or this_week)
+                if self._v2_validate_parsed_hero(
+                    parser_coral, parser_blue, pending_actions,
+                ):
+                    # Strip trailing period/punct off coral so the
+                    # renderer can append its own dot. Closer keeps
+                    # whatever Claude wrote (typically also period).
+                    coral_clean = parser_coral.rstrip('. !?,')
+                    return (coral_clean, parser_blue.rstrip())
+        except Exception as e:
+            print(f"[hero] parser-supplied hero validation failed: {e}")
+        # — fall through to legacy rule-based logic below —
+
         # v3 empty-state branch — return state-specific copy.
         if state in (
             DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
@@ -5557,6 +5631,7 @@ class DigestSender:
             coral_part, closer_part = self._v2_compose_daily_headline(
                 schedule_changes, actions, this_week,
                 state=v3_state_for_hero,
+                parsed_data=parsed_data,
             )
             if coral_part:
                 coral_with_period = _esc(coral_part) + '.'
