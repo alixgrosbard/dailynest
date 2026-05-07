@@ -183,6 +183,14 @@ def process_abandoned_billing_emails(db: Database = None):
             db.mark_abandoned_billing_email_sent(user['id'])
         except Exception as e:
             print(f"[AbandonedBilling] Failed to send to {user['email']}: {e}")
+        # Heads-up to founder so they can personally follow up with the user.
+        # Same dedup as the rescue email above (mark_abandoned_billing_email_sent
+        # only flips once, and we read the flag inside get_abandoned_billing_
+        # eligible_users — so we naturally only fire one founder alert per user).
+        try:
+            _alert_founder_about_stuck_signup(user, kind='abandoned_billing')
+        except Exception as e:
+            print(f"[AbandonedBilling] Founder alert failed for {user['email']}: {e}")
 
 
 def process_incomplete_onboarding_emails(db: Database = None):
@@ -218,6 +226,70 @@ def process_incomplete_onboarding_emails(db: Database = None):
             db.mark_incomplete_onboarding_email_sent(user['id'])
         except Exception as e:
             print(f"[IncompleteOnboarding] Failed to send to {user['email']}: {e}")
+        try:
+            _alert_founder_about_stuck_signup(user, kind='incomplete_onboarding')
+        except Exception as e:
+            print(f"[IncompleteOnboarding] Founder alert failed for {user['email']}: {e}")
+
+
+def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
+    """Send a one-time admin alert when a customer's signup has stalled.
+
+    kind = 'abandoned_billing' or 'incomplete_onboarding'
+
+    Mirrors the rescue email's once-per-user semantics — we ride the
+    same dedup flag (already-sent), so each stuck user produces exactly
+    one founder alert. No new database column needed.
+    """
+    try:
+        from email_service import send_email
+    except Exception as e:
+        print(f"[FounderAlert] email_service unavailable: {e}")
+        return
+
+    import os as _os
+    admin_email = _os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
+
+    if kind == 'abandoned_billing':
+        subject = f"DailyNest: {user.get('email')} stalled at billing"
+        body_intro = (
+            "A signup completed onboarding but never finished Stripe Checkout. "
+            "The rescue email just went out automatically. Want to follow up "
+            "personally?"
+        )
+    else:
+        subject = f"DailyNest: {user.get('email')} stalled at onboarding"
+        body_intro = (
+            "A signup connected Gmail but never finished onboarding (no kids "
+            "or schedule set). The rescue email just went out automatically. "
+            "Want to nudge them?"
+        )
+
+    name = user.get('display_name') or user.get('email') or '(unknown)'
+    signed_up = user.get('created_at') or '(unknown)'
+    text = f"""{body_intro}
+
+Customer: {name}
+Email:    {user.get('email')}
+Signed up: {signed_up}
+
+Admin: https://dailynest.io/admin?key=$ADMIN_KEY
+
+— DailyNest watchdog
+"""
+    html = (
+        f"<p>{body_intro}</p>"
+        f"<p><strong>Customer:</strong> {name}<br>"
+        f"<strong>Email:</strong> {user.get('email')}<br>"
+        f"<strong>Signed up:</strong> {signed_up}</p>"
+        f"<p><a href=\"https://dailynest.io/admin?key=$ADMIN_KEY\">Open admin</a></p>"
+        f"<p style=\"color:#7C7C8A;font-size:12px\">— DailyNest watchdog</p>"
+    )
+    try:
+        send_email(to=admin_email, subject=subject, html_body=html, text_body=text)
+        print(f"[FounderAlert] Notified {admin_email} about {user.get('email')} ({kind})")
+    except Exception as e:
+        print(f"[FounderAlert] send_email failed: {e}")
 
 
 def _get_user_stats(user_id: str, db: Database) -> dict:
