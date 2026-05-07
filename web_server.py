@@ -10826,6 +10826,48 @@ def admin_survey_stats():
     }
 
 
+@app.route('/admin/dismiss-signals-diagnostic')
+def admin_dismiss_signals_diagnostic():
+    """One-off diagnostic for the May 7 2026 deploy: confirms the
+    dismiss_signals.source column was populated correctly by the
+    ALTER TABLE migration. Three counts:
+      - 'edit_page'        — should be 0 (no production user has hit
+                              the new Remove-from-edit-page path yet)
+      - NOT IN ('row','edit_page') — should be 0 (any other value =
+                              corruption)
+      - IS NULL            — should be 0 (DEFAULT 'row' should have
+                              populated every existing row)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    out = {}
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM dismiss_signals WHERE source = 'edit_page'")
+        out['source_edit_page'] = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM dismiss_signals WHERE source NOT IN ('row', 'edit_page')")
+        out['source_unknown'] = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM dismiss_signals WHERE source IS NULL")
+        out['source_null'] = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM dismiss_signals WHERE source = 'row'")
+        out['source_row'] = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM dismiss_signals")
+        out['total'] = int(cursor.fetchone()[0] or 0)
+    return {
+        'counts': out,
+        'expected': {
+            'source_edit_page': 0,
+            'source_unknown': 0,
+            'source_null': 0,
+        },
+        'note': "If edit_page/unknown/null are all 0, the migration is healthy. source_row should equal total minus 0 (since no edit_page yet).",
+    }
+
+
 @app.route('/admin/learning-foundation-counts')
 def admin_learning_foundation_counts():
     """Post-merge smoke test for the learning-foundation deploy.
