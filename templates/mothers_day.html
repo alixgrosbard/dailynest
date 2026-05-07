@@ -275,7 +275,53 @@
         color: var(--text-mute, #8A8A94);
     }
 
-    /* Closer — second chance to capture */
+    /* Already-sold band — direct OAuth path for high-intent visitors
+       who don't need the 3-day demo. Sits between the product cards
+       and testimonials. Visually distinct (cream-deep band) so it
+       reads as a fork in the path, not as another demo pitch. */
+    .md-direct-band {
+        background: var(--cream, #FDF8F3);
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 20px;
+        padding: 40px 32px;
+        margin: 72px auto 0;
+        max-width: 760px;
+        text-align: center;
+        border-left: 4px solid var(--coral, #E8726A);
+    }
+    .md-direct-band .md-eyebrow {
+        margin-bottom: 10px;
+    }
+    .md-direct-band h2 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+        font-size: 32px; line-height: 1.12; color: var(--ink, #1A1A1F);
+        margin: 0 auto 14px; letter-spacing: -0.7px; max-width: 560px;
+    }
+    .md-direct-band h2 em {
+        font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400;
+    }
+    .md-direct-band p {
+        font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.55;
+        color: var(--text-dim, #4A4A52); margin: 0 auto 22px; font-weight: 500;
+        max-width: 520px;
+    }
+    .md-direct-band .direct-cta {
+        display: inline-block; background: var(--blue, #4A7AE5); color: white;
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 28px; border-radius: 100px; text-decoration: none;
+        letter-spacing: 0.2px; box-shadow: 0 4px 14px rgba(74,122,229,0.24);
+        transition: background 0.15s, transform 0.15s;
+    }
+    .md-direct-band .direct-cta:hover {
+        background: var(--blue-deep, #3D66C8); transform: translateY(-1px);
+    }
+    .md-direct-band .fineprint {
+        font-family: 'Nunito', sans-serif; font-size: 12.5px;
+        color: var(--text-mute, #8A8A94); margin-top: 12px;
+        font-weight: 500;
+    }
+
+    /* Closer — fork between demo and real trial */
     .md-final {
         text-align: center; padding: 72px 32px 32px;
         max-width: 720px; margin: 0 auto;
@@ -293,6 +339,10 @@
         color: var(--text-dim, #4A4A52); margin: 0 auto 24px; font-weight: 500;
         max-width: 540px;
     }
+    .md-final .fork {
+        display: flex; gap: 14px; justify-content: center; flex-wrap: wrap;
+        margin-top: 8px;
+    }
     .md-final .scroll-link {
         display: inline-block; background: var(--blue, #4A7AE5); color: white;
         font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
@@ -300,6 +350,16 @@
         letter-spacing: 0.2px; box-shadow: 0 4px 14px rgba(74,122,229,0.24);
     }
     .md-final .scroll-link:hover { background: var(--blue-deep, #3D66C8); }
+    .md-final .ghost-link {
+        display: inline-block; background: white; color: var(--ink, #1A1A1F);
+        border: 1.5px solid var(--line, #E4DCD0);
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 26px; border-radius: 100px; text-decoration: none;
+        letter-spacing: 0.2px;
+    }
+    .md-final .ghost-link:hover {
+        border-color: var(--blue, #4A7AE5); color: var(--blue, #4A7AE5);
+    }
 
     @media (max-width: 720px) {
         .md-nav { padding: 16px 20px; }
@@ -445,6 +505,14 @@
                 </div>
             </div>
 
+            <div class="md-direct-band">
+                <div class="md-eyebrow">Already sold?</div>
+                <h2>Skip the demo. <em>Start the real thing.</em></h2>
+                <p>Connect Gmail now and your first real briefing arrives tomorrow morning. 30 days free. Cancel in two clicks. No charge until your trial ends.</p>
+                <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="direct-cta">Sign up for the real thing</a>
+                <div class="fineprint">Read-only access. We only scan school and activity senders.</div>
+            </div>
+
             <div class="md-quotes-block">
                 <div class="md-eyebrow">What parents say</div>
                 <h2>Before coffee. <em>Already handled.</em></h2>
@@ -463,9 +531,12 @@
     </section>
 
     <section class="md-final">
-        <h2>Try it on a <em>fictional family</em> first.</h2>
-        <p>Three sample briefings over three mornings. No Gmail connection needed. Then 30 days free if you want it for your real inbox.</p>
-        <a href="#" class="scroll-link" onclick="document.querySelector('input[name=email]').focus(); window.scrollTo({top:0,behavior:'smooth'}); return false;">Send my first demo briefing</a>
+        <h2>Two ways <em>to start.</em></h2>
+        <p>See it on a fictional family first, or jump straight to your real inbox. Either way, 30 days free when you connect Gmail.</p>
+        <div class="fork">
+            <a href="#" class="scroll-link" onclick="document.querySelector('input[name=email]').focus(); window.scrollTo({top:0,behavior:'smooth'}); return false;">Send me a demo briefing</a>
+            <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="ghost-link">Start my 30-day free trial</a>
+        </div>
     </section>
 {% endif %}
 

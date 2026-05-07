@@ -178,9 +178,9 @@ BRIEFING_CONTENT = {
             },
         ],
         'closer_narrative': "This was a sample briefing, built from a fictional family, sent so you can see the format. Tomorrow morning at 6:47am, we'll send another one.",
-        'cta_lead': 'Want one for your real inbox?',
-        'cta_label': 'Connect Gmail and start 30 days free',
-        'cta_fineprint': 'Free for 30 days. Cancel in two clicks.',
+        'cta_lead': 'Want one for your real inbox? Connect your Gmail and we\'ll send you the real thing every morning, free for 30 days.',
+        'cta_label': 'Start my 30-day free trial',
+        'cta_fineprint': 'Free for 30 days. No charge until your trial ends. Cancel in two clicks.',
     },
     2: {
         'subject': 'Wednesday — One thing changed, two things to handle',
@@ -234,9 +234,9 @@ BRIEFING_CONTENT = {
             },
         ],
         'closer_narrative': "Day two of your sample briefings. One more tomorrow. This is what every Wednesday could look like. No scrolling, no missed picture day, no 47 emails.",
-        'cta_lead': '',
-        'cta_label': 'Connect Gmail and start 30 days free',
-        'cta_fineprint': 'Free for 30 days. Cancel in two clicks.',
+        'cta_lead': "Connect your Gmail and we'll send you the real thing every morning. Free for 30 days, no charge until your trial ends.",
+        'cta_label': 'Start my 30-day free trial',
+        'cta_fineprint': 'Free for 30 days. No charge until your trial ends. Cancel in two clicks.',
     },
     3: {
         'subject': 'Thursday — Picture day eve, and one thing you almost missed',
@@ -290,9 +290,9 @@ BRIEFING_CONTENT = {
             },
         ],
         'closer_narrative': "Last one. We hope you've enjoyed the view from the other side. Three days from now, this could be your real inbox. Sorted, scannable, signed off before your second cup.",
-        'cta_lead': '',
-        'cta_label': 'Connect Gmail and start 30 days free',
-        'cta_fineprint': 'Free for 30 days. Cancel in two clicks. No subscription needed during the trial.',
+        'cta_lead': "Connect your Gmail and the next briefing is your real one. Free for 30 days, then $24 a month. Cancel anytime.",
+        'cta_label': 'Start my 30-day free trial',
+        'cta_fineprint': 'Free for 30 days. No charge until your trial ends. Cancel in two clicks.',
     },
 }
 
