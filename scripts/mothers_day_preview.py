@@ -37,15 +37,17 @@ env.globals['request'] = FakeReq()
 
 tmpl = env.get_template('mothers_day.html')
 
-# Capture state
-capture_html = tmpl.render(submitted=False)
-with open('/tmp/mothers_day_capture.html', 'w') as f:
-    f.write(capture_html)
+# file:// URLs can't fetch /static/ paths, so swap them for the
+# absolute production URL when rendering the local preview. The
+# template stays relative; this transform is preview-only.
+def _absolutize(html):
+    return html.replace('src="/static/', 'src="https://dailynest.io/static/')
 
-# Confirmation state
-confirm_html = tmpl.render(submitted=True, lead_email='preview@example.com')
+with open('/tmp/mothers_day_capture.html', 'w') as f:
+    f.write(_absolutize(tmpl.render(submitted=False)))
+
 with open('/tmp/mothers_day_confirm.html', 'w') as f:
-    f.write(confirm_html)
+    f.write(_absolutize(tmpl.render(submitted=True, lead_email='preview@example.com')))
 
 print('/tmp/mothers_day_capture.html')
 print('/tmp/mothers_day_confirm.html')
