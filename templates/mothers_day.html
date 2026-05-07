@@ -192,6 +192,40 @@
     .md-footer a:hover { color: var(--ink, #1A1A1F); }
     .md-footer .copy { margin-top: 12px; color: rgba(160,160,168,0.6); font-size: 11px; }
 
+    /* Promoted fork — sits directly under the email-capture form.
+       Gives ad-driven visitors who clicked "30 days free" a one-tap
+       path to the real trial without scrolling. The "or" divider
+       reads as a calm alternative, not a competing CTA. */
+    .md-fork-promoted {
+        max-width: 460px; margin: 26px auto 0; text-align: center;
+    }
+    .md-fork-or {
+        position: relative; font-family: 'Fraunces', Georgia, serif;
+        font-style: italic; font-size: 14px; color: var(--text-mute, #8A8A94);
+        margin: 0 0 16px 0;
+    }
+    .md-fork-or::before, .md-fork-or::after {
+        content: ""; display: inline-block; width: 60px; height: 1px;
+        background: var(--line, #E4DCD0);
+        vertical-align: middle; margin: 0 12px;
+    }
+    .md-fork-cta {
+        display: inline-block;
+        background: white; color: var(--ink, #1A1A1F);
+        border: 1.5px solid var(--line, #E4DCD0);
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        padding: 14px 26px; border-radius: 100px;
+        text-decoration: none; letter-spacing: 0.2px;
+        transition: 0.15s;
+    }
+    .md-fork-cta:hover {
+        border-color: var(--blue, #4A7AE5); color: var(--blue, #4A7AE5);
+    }
+    .md-fork-note {
+        font-family: 'Nunito', sans-serif; font-size: 12.5px;
+        color: var(--text-mute, #8A8A94); margin-top: 10px; font-weight: 500;
+    }
+
     /* Below-fold education sections (capture state only). Above-fold
        stays clean — these only appear when a high-intent visitor
        scrolls past the form. */
@@ -455,6 +489,18 @@
             {% if error %}<div class="err">{{ error }}</div>{% endif %}
             <div class="privacy">We'll send you three sample briefings. Unsubscribe with one click.</div>
         </form>
+
+        {# Promoted fork — high visibility for ad-driven visitors who
+           clicked through on the "30 days free" promo. Sits directly
+           under the demo capture so the real-trial path is one tap
+           away with no scroll. #}
+        <div class="md-fork-promoted">
+            <div class="md-fork-or">or</div>
+            <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="md-fork-cta">
+                Start my 30-day free trial
+            </a>
+            <div class="md-fork-note">Connect Gmail. Free for 30 days. No charge until your trial ends.</div>
+        </div>
     </section>
 
     {# ============ BELOW-THE-FOLD EDUCATION ============ #}
@@ -505,14 +551,6 @@
                 </div>
             </div>
 
-            <div class="md-direct-band">
-                <div class="md-eyebrow">Already sold?</div>
-                <h2>Skip the demo. <em>Start the real thing.</em></h2>
-                <p>Connect Gmail now and your first real briefing arrives tomorrow morning. 30 days free. Cancel in two clicks. No charge until your trial ends.</p>
-                <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="direct-cta">Sign up for the real thing</a>
-                <div class="fineprint">Read-only access. We only scan school and activity senders.</div>
-            </div>
-
             <div class="md-quotes-block">
                 <div class="md-eyebrow">What parents say</div>
                 <h2>Before coffee. <em>Already handled.</em></h2>
@@ -531,12 +569,9 @@
     </section>
 
     <section class="md-final">
-        <h2>Two ways <em>to start.</em></h2>
-        <p>See it on a fictional family first, or jump straight to your real inbox. Either way, 30 days free when you connect Gmail.</p>
-        <div class="fork">
-            <a href="#" class="scroll-link" onclick="document.querySelector('input[name=email]').focus(); window.scrollTo({top:0,behavior:'smooth'}); return false;">Send me a demo briefing</a>
-            <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="ghost-link">Start my 30-day free trial</a>
-        </div>
+        <h2>Ready when <em>you are.</em></h2>
+        <p>Connect Gmail and your first real briefing arrives tomorrow morning. 30 days free, no charge until your trial ends.</p>
+        <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="scroll-link">Start my 30-day free trial</a>
     </section>
 {% endif %}
 
