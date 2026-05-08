@@ -506,7 +506,7 @@
         {# Demo preview — show the actual product before asking for the email.
            Reuses the canonical phone mockup (output of the MOCKUP_README workflow). #}
         <div class="md-demo-preview">
-            <h2 class="md-demo-header">This is what arrives in the <em>next two minutes.</em></h2>
+            <h2 class="md-demo-header">Here's what your morning <em>could look like.</em></h2>
             <div class="md-demo-phone-wrap">
                 <picture>
                     <source type="image/webp"
@@ -526,7 +526,7 @@
                          fetchpriority="high">
                 </picture>
             </div>
-            <p class="md-demo-bridge">Want one for your inbox?</p>
+            <p class="md-demo-bridge">Want a sample one in your inbox now?</p>
         </div>
 
         <form class="md-form" method="POST" action="{{ url_for('mothers_day_lead') }}" novalidate>
@@ -539,7 +539,7 @@
                 <button type="submit">Send it now</button>
             </div>
             {% if error %}<div class="err">{{ error }}</div>{% endif %}
-            <div class="privacy">Yours arrives in the next two minutes.</div>
+            <div class="privacy">Your sample arrives in the next two minutes. We use a fictional family so you can see the format before connecting your inbox.</div>
         </form>
 
         {# Promoted fork — high visibility for ad-driven visitors who
