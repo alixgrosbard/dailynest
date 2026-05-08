@@ -9177,6 +9177,145 @@ def admin_social_delete(post_id):
     return redirect(url_for('admin_dashboard') + f'?key={admin_key}#social')
 
 
+@app.route('/admin/magazine-readiness')
+def admin_magazine_readiness():
+    """Real-time visibility into the magazine-block (class_life recap)
+    pipeline. Answers two questions per active user:
+
+      1. Does this user have class_life narratives queued from school
+         newsletters in the last 7 days? (i.e. is their next digest
+         supposed to surface the magazine block at the top?)
+      2. Did their MOST RECENT digest actually render the block
+         (presence of WEEK IN REVIEW / Memory kept / dn-recap-headline
+         markers in digest_history.digest_content)?
+
+    Sorting puts the highest-attention rows first: users with fresh
+    class_life material whose last digest DIDN'T render a magazine
+    block. Those are the regressions worth chasing live, not just
+    after-the-fact in the post-digest verification.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+
+    # Pull active users (lightweight — same filter the scheduler uses)
+    with db._connection() as conn:
+        import sqlite3 as _sq_mr
+        conn.row_factory = _sq_mr.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT id, email, display_name, digest_time, timezone,
+                      onboarding_complete
+               FROM users
+               WHERE is_active = 1
+               ORDER BY email"""
+        )
+        users = [dict(r) for r in cursor.fetchall()]
+
+    rows = []
+    now_utc = datetime.utcnow()
+    for u in users:
+        uid = u['id']
+        try:
+            cl_rows = db.get_class_life_for_week(uid, days=7) or []
+        except Exception:
+            cl_rows = []
+
+        # Per-kid breakdown
+        by_kid = {}
+        latest_at = None
+        for r in cl_rows:
+            kid = (r.get('child_name') or 'Family').strip()
+            by_kid[kid] = by_kid.get(kid, 0) + 1
+            ts = r.get('created_at')
+            if ts and (latest_at is None or ts > latest_at):
+                latest_at = ts
+
+        # Last digest's HTML — look for magazine block markers
+        last_block_rendered = None  # tri-state: True / False / None (no digest yet)
+        last_sent_at = None
+        try:
+            with db._connection() as conn2:
+                conn2.row_factory = _sq_mr.Row
+                cur2 = conn2.cursor()
+                cur2.execute(
+                    """SELECT sent_at, digest_content
+                       FROM digest_history
+                       WHERE user_id = ?
+                       ORDER BY sent_at DESC LIMIT 1""",
+                    (uid,),
+                )
+                last = cur2.fetchone()
+                if last:
+                    last_sent_at = last['sent_at']
+                    body = last['digest_content'] or ''
+                    last_block_rendered = (
+                        'dn-recap-headline' in body
+                        or 'WEEK IN REVIEW' in body
+                        or 'Memory kept' in body
+                        or 'Read the full update' in body
+                    )
+        except Exception:
+            pass
+
+        # Next scheduled fire — compute from digest_time + timezone.
+        # Today if today's slot is still in the future, else tomorrow.
+        next_fire = ''
+        try:
+            tz_name = u.get('timezone') or 'America/New_York'
+            tz = pytz.timezone(tz_name)
+            digest_time = (u.get('digest_time') or '07:00').split(',')[0].strip()
+            hh, mm = map(int, digest_time.split(':'))
+            local_now = datetime.now(tz)
+            slot = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if slot <= local_now:
+                from datetime import timedelta as _td_mr
+                slot = slot + _td_mr(days=1)
+            next_fire = slot.strftime('%a %b %-d · %-I:%M %p %Z')
+        except Exception:
+            pass
+
+        # Severity sort key — prioritize: has fresh class_life AND
+        # last digest didn't render a block (potential regression).
+        if cl_rows and last_block_rendered is False:
+            severity = 0  # highest
+        elif cl_rows and last_block_rendered is None:
+            severity = 1
+        elif cl_rows:
+            severity = 2  # rendered fine
+        else:
+            severity = 3  # no class_life, nothing to render
+
+        rows.append({
+            'email': u.get('email') or uid[:8],
+            'display_name': u.get('display_name') or '',
+            'next_fire': next_fire,
+            'class_life_count': len(cl_rows),
+            'class_life_latest': latest_at or '',
+            'by_kid': by_kid,
+            'last_sent_at': last_sent_at or '',
+            'last_block_rendered': last_block_rendered,
+            'severity': severity,
+        })
+
+    rows.sort(key=lambda r: (r['severity'], -(r['class_life_count'] or 0), r['email']))
+
+    counts = {
+        'total': len(rows),
+        'with_material': sum(1 for r in rows if r['class_life_count'] > 0),
+        'regressions': sum(1 for r in rows if r['severity'] == 0),
+    }
+    return render_template(
+        'admin_magazine_readiness.html',
+        admin_key=admin_key,
+        rows=rows,
+        counts=counts,
+    )
+
+
 @app.route('/admin/redesign-preview')
 def admin_redesign_preview():
     """Static mockup of a redesigned /admin oriented around the

@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block container_class %}container-wide{% endblock %}
+{% block content %}
+<style>
+  .mr-eyebrow {
+    font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 800;
+    letter-spacing: 2px; text-transform: uppercase; color: var(--coral, #E8726A);
+    margin: 0 0 8px 0;
+  }
+  .mr-title {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px;
+    color: #1a1a1f; margin: 0 0 4px 0; letter-spacing: -0.4px;
+  }
+  .mr-title em { font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400; }
+  .mr-sub {
+    font-family: 'Nunito', sans-serif; font-size: 13px; color: #6e6e78;
+    margin: 0 0 24px 0; line-height: 1.5;
+  }
+  .mr-counts {
+    display: flex; gap: 12px; margin: 0 0 24px 0;
+  }
+  .mr-count-card {
+    background: white; border: 1px solid #E4DCD0; border-radius: 10px;
+    padding: 12px 16px; flex: 1;
+  }
+  .mr-count-card.danger { border-left: 3px solid #C04545; }
+  .mr-count-card.info { border-left: 3px solid var(--blue, #4A7AE5); }
+  .mr-count-card.muted { border-left: 3px solid #C9C2B5; }
+  .mr-count-label {
+    font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 800;
+    letter-spacing: 1.4px; text-transform: uppercase; color: #6e6e78;
+    margin: 0 0 4px 0;
+  }
+  .mr-count-big {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 26px;
+    color: #1a1a1f; line-height: 1.1;
+  }
+  .mr-count-big.warn { color: #C04545; }
+  .mr-table {
+    width: 100%; border-collapse: collapse; background: white;
+    border: 1px solid #E4DCD0; border-radius: 12px; overflow: hidden;
+    font-family: 'Nunito', sans-serif;
+  }
+  .mr-table th, .mr-table td {
+    padding: 10px 14px; font-size: 13px; text-align: left;
+    border-bottom: 1px solid #F4EFE7; vertical-align: middle;
+  }
+  .mr-table th {
+    background: #F8F0E6; font-size: 11px; font-weight: 800; color: #4a4a52;
+    letter-spacing: 1px; text-transform: uppercase;
+  }
+  .mr-table tr:last-child td { border-bottom: none; }
+  .mr-table tr.sev-0 td { background: #FFF6F4; }
+  .mr-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 100px;
+  }
+  .mr-pill-ok { background: #E5F4EA; color: #2E8B4A; }
+  .mr-pill-fail { background: #FCE0DC; color: #C04545; }
+  .mr-pill-pend { background: #FFF1D9; color: #8C6914; }
+  .mr-pill-muted { background: #F2EAE0; color: #6e6e78; }
+  .mr-kid-pill {
+    display: inline-block; font-size: 11px; font-weight: 600;
+    padding: 2px 8px; border-radius: 100px; margin-right: 4px; margin-bottom: 2px;
+    background: #F8F0E6; color: #1a1a1f;
+  }
+  .mr-num { font-variant-numeric: tabular-nums; color: #1a1a1f; font-weight: 700; }
+  .mr-when { font-size: 12px; color: #6e6e78; }
+  .mr-empty {
+    background: white; border: 1px solid #E4DCD0; border-radius: 10px;
+    padding: 24px; text-align: center;
+    font-family: 'Fraunces', Georgia, serif; font-style: italic;
+    color: #6e6e78;
+  }
+  .mr-back {
+    display: inline-block; margin-top: 16px;
+    font-family: 'Nunito', sans-serif; font-size: 13px; font-weight: 700;
+    color: var(--blue, #4A7AE5); text-decoration: none;
+  }
+</style>
+
+<div class="mr-eyebrow">Live signal · Magazine block readiness</div>
+<h1 class="mr-title">Who's queued for a <em>magazine block</em>?</h1>
+<p class="mr-sub">
+  Real-time view of the class_life pipeline. Each row shows whether a customer
+  has school-newsletter narratives queued from the last 7 days, when their next
+  digest fires, and whether their <strong>last</strong> digest actually rendered
+  the magazine block. Rows shaded coral are potential regressions —
+  fresh class_life material that didn't surface in the most recent digest.
+</p>
+
+<div class="mr-counts">
+  <div class="mr-count-card info">
+    <div class="mr-count-label">Active users</div>
+    <div class="mr-count-big">{{ counts.total }}</div>
+  </div>
+  <div class="mr-count-card info">
+    <div class="mr-count-label">With class_life material (7d)</div>
+    <div class="mr-count-big">{{ counts.with_material }}</div>
+  </div>
+  <div class="mr-count-card {% if counts.regressions > 0 %}danger{% else %}muted{% endif %}">
+    <div class="mr-count-label">Possible regressions</div>
+    <div class="mr-count-big {% if counts.regressions > 0 %}warn{% endif %}">{{ counts.regressions }}</div>
+  </div>
+</div>
+
+{% if rows %}
+<table class="mr-table">
+  <thead>
+    <tr>
+      <th>Customer</th>
+      <th>Class_life (7d)</th>
+      <th>Per kid</th>
+      <th>Latest material</th>
+      <th>Last digest</th>
+      <th>Magazine block?</th>
+      <th>Next fire</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr class="sev-{{ r.severity }}">
+      <td>
+        <div style="font-weight:700;color:#1a1a1f;">{{ r.display_name or r.email.split('@')[0] }}</div>
+        <div style="font-size:11px;color:#8a8a94;">{{ r.email }}</div>
+      </td>
+      <td>
+        <span class="mr-num">{{ r.class_life_count }}</span>
+        {% if r.class_life_count > 0 %}
+          <span class="mr-when">narrative{{ 's' if r.class_life_count != 1 else '' }}</span>
+        {% else %}
+          <span class="mr-when">—</span>
+        {% endif %}
+      </td>
+      <td>
+        {% if r.by_kid %}
+          {% for kid, n in r.by_kid.items() %}
+          <span class="mr-kid-pill">{{ kid }} · {{ n }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="mr-when">—</span>
+        {% endif %}
+      </td>
+      <td class="mr-when">{{ r.class_life_latest[:16] if r.class_life_latest else '—' }}</td>
+      <td class="mr-when">{{ r.last_sent_at[:16] if r.last_sent_at else '—' }}</td>
+      <td>
+        {% if r.last_block_rendered is none %}
+          <span class="mr-pill mr-pill-muted">—</span>
+        {% elif r.last_block_rendered %}
+          <span class="mr-pill mr-pill-ok">✓ Rendered</span>
+        {% else %}
+          {% if r.class_life_count > 0 %}
+          <span class="mr-pill mr-pill-fail">✗ Missed</span>
+          {% else %}
+          <span class="mr-pill mr-pill-muted">— No material</span>
+          {% endif %}
+        {% endif %}
+      </td>
+      <td class="mr-when">{{ r.next_fire }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="mr-empty">No active users found.</div>
+{% endif %}
+
+<a class="mr-back" href="{{ url_for('admin_dashboard') }}?key={{ admin_key }}">← Back to /admin</a>
+{% endblock %}
