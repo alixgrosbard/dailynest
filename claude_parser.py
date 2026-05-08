@@ -197,6 +197,50 @@ class ClaudeParser:
                                         source_email = email
                                         break
 
+                        # Fallback chain when none of the above pinned a
+                        # specific email. We'd rather link the parent to a
+                        # plausible source than hide the See-email link
+                        # entirely — even an imperfect link beats a missing
+                        # one because the parent gets useful context they
+                        # can navigate from. Two-step fallback:
+                        #   1. Sender-domain match: if the item carries a
+                        #      source_sender hint, find any email in the
+                        #      batch whose From: address shares the same
+                        #      domain (e.g. an item flagged as "from
+                        #      campshemesh.org" routes to whichever batch
+                        #      email was sent by campshemesh.org).
+                        #   2. Most-recent-in-batch: when the domain hint
+                        #      is missing too, default to the freshest
+                        #      email — that's the parent's most recent
+                        #      context on whatever this batch was about.
+                        # Bounded to the small smart-scanner batch (5-10
+                        # emails grouped on a topic), so we never link to
+                        # an unrelated email from a different week.
+                        if not source_email and batch:
+                            hint_sender = (item.get('source_sender', '') or '').lower()
+                            hint_domain = ''
+                            if '@' in hint_sender:
+                                # Pull bare domain from "Name <addr@domain>"
+                                hint_domain = hint_sender.split('@', 1)[1].rstrip('>').strip().split()[0] if '@' in hint_sender else ''
+                            if hint_domain:
+                                for email in batch:
+                                    sender = (email.get('sender', '') or '').lower()
+                                    if hint_domain in sender:
+                                        source_email = email
+                                        break
+                            if not source_email:
+                                # Most-recent-in-batch. Smart scanner returns
+                                # in roughly recency order; safely default
+                                # to the first item if 'date' fields are
+                                # missing or non-comparable.
+                                try:
+                                    source_email = max(
+                                        batch,
+                                        key=lambda e: (e.get('date') or e.get('internal_date') or ''),
+                                    )
+                                except Exception:
+                                    source_email = batch[0]
+
                         if source_email:
                             item['gmail_id'] = source_email.get('id', '')
                             item['source_sender'] = source_email.get('sender', '')
