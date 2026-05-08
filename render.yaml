@@ -109,3 +109,25 @@ services:
         sync: false
       - key: PYTHON_VERSION
         value: 3.11.6
+
+  # Watchdog — fires the stale-digest sweep every 10 minutes from a
+  # separate process. The web service ALSO runs the same sweep
+  # in-process via APScheduler; this cron is the belt-and-suspenders
+  # backup for when the in-process scheduler wedges (launch-night
+  # incident, May 2 2026 — a hung Anthropic/Gmail call locked the
+  # scheduler slot for hours, freezing all interval jobs including
+  # the watchdog itself). Out-of-process means an HTTP call lands on
+  # a fresh gunicorn request thread regardless of scheduler state.
+  - type: cron
+    name: dailynest-watchdog
+    runtime: python
+    schedule: "*/10 * * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_watchdog.py
+    envVars:
+      - key: WATCHDOG_TRIGGER_URL
+        value: https://dailynest.io/admin/watchdog/sweep
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6

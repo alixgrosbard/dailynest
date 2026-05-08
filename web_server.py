@@ -309,6 +309,69 @@ def _csv_to_list(raw: str) -> list:
     return parts
 
 
+def run_watchdog_sweep() -> dict:
+    """Stale-digest watchdog. Module-level so it can be invoked by both
+    the in-process APScheduler job AND the external cron-driven HTTP
+    endpoint at /admin/watchdog/sweep. Process isolation backstory:
+    when a hung Anthropic / Gmail call wedged the in-process scheduler
+    on launch night, the watchdog stopped firing along with everything
+    else. The external cron service running cron_watchdog.py hits
+    /admin/watchdog/sweep on its own schedule (in its own process) and
+    triggers this function via gunicorn's request thread — different
+    thread from the wedged scheduler thread, so the sweep keeps running
+    even when the in-process scheduler is stuck.
+
+    Returns a small dict so callers (HTTP route + cron logs) can see
+    what the sweep did this tick.
+    """
+    out = {'retries_spawned': 0, 'errors': []}
+    try:
+        from database import Database
+        db = Database()
+        retries = db.expire_stale_digest_jobs(max_age_minutes=10) or []
+        for retry in retries:
+            try:
+                new_job_id = db.create_digest_job(
+                    user_id=retry['user_id'],
+                    trigger_source=retry['trigger_source'],
+                    retry_count=retry['retry_count'],
+                    parent_job_id=retry['original_job_id'],
+                )
+            except Exception as e:
+                msg = f"could not create retry job for user_id={retry['user_id']}: {e}"
+                print(f"[Watchdog] {msg}")
+                out['errors'].append(msg)
+                continue
+
+            def _run_retry(uid, jid, trig):
+                try:
+                    from main import run_digest_for_user, run_initial_scan_for_user
+                    if trig == 'initial_scan':
+                        run_initial_scan_for_user(uid, hours_back=720, job_id=jid)
+                    else:
+                        run_digest_for_user(uid, job_id=jid)
+                except Exception as e:
+                    print(f"[Watchdog retry {jid}] failed: {e}")
+
+            import threading as _threading
+            _threading.Thread(
+                target=_run_retry,
+                args=(retry['user_id'], new_job_id, retry['trigger_source']),
+                daemon=True,
+            ).start()
+            print(
+                f"[Watchdog] spawned retry job {new_job_id} for orphan "
+                f"{retry['original_job_id']} (user_id={retry['user_id']}, "
+                f"trigger={retry['trigger_source']})"
+            )
+            out['retries_spawned'] += 1
+    except Exception as e:
+        msg = f"sweep error: {e}"
+        print(f"[Watchdog] {msg}")
+        out['errors'].append(msg)
+    return out
+
+
 def _send_admin_alert(subject: str, details: str):
     """Send an alert email to the admin when something breaks."""
     try:
@@ -423,56 +486,14 @@ def _start_scheduler():
         # expire_stale_digest_jobs returns a list of jobs needing retry
         # spawn. We thread each retry off so the sweep itself stays fast
         # and a slow retry doesn't block other watchdog checks.
-        def _sweep_stale_digests():
-            try:
-                from database import Database
-                db = Database()
-                retries = db.expire_stale_digest_jobs(max_age_minutes=10) or []
-                for retry in retries:
-                    try:
-                        new_job_id = db.create_digest_job(
-                            user_id=retry['user_id'],
-                            trigger_source=retry['trigger_source'],
-                            retry_count=retry['retry_count'],
-                            parent_job_id=retry['original_job_id'],
-                        )
-                    except Exception as e:
-                        print(f"[StaleSweep] Could not create retry job for "
-                              f"user_id={retry['user_id']}: {e}")
-                        continue
-
-                    # Spawn the retry in its own thread so the sweep
-                    # doesn't block. _threaded wrapper isn't quite right
-                    # here because we need the run_digest_for_user import
-                    # in main scope.
-                    def _run_retry(uid, jid, trig):
-                        try:
-                            from main import run_digest_for_user, run_initial_scan_for_user
-                            # Mirror the trigger-specific entry point
-                            # the original job would've taken.
-                            if trig == 'initial_scan':
-                                run_initial_scan_for_user(uid, hours_back=720, job_id=jid)
-                            else:
-                                run_digest_for_user(uid, job_id=jid)
-                        except Exception as e:
-                            print(f"[StaleSweep retry {jid}] failed: {e}")
-
-                    import threading as _threading
-                    _threading.Thread(
-                        target=_run_retry,
-                        args=(retry['user_id'], new_job_id, retry['trigger_source']),
-                        daemon=True,
-                    ).start()
-                    print(
-                        f"[StaleSweep] Spawned retry job {new_job_id} for orphan "
-                        f"{retry['original_job_id']} (user_id={retry['user_id']}, "
-                        f"trigger={retry['trigger_source']})"
-                    )
-            except Exception as e:
-                print(f"[StaleSweep] Error: {e}")
-
+        # Wrap the module-level run_watchdog_sweep so the in-process
+        # APScheduler still runs the sweep on its own cadence — but the
+        # actual sweep logic is shared with the new external cron path
+        # (/admin/watchdog/sweep + cron_watchdog.py). Belt-and-suspenders:
+        # if the in-process scheduler wedges, the external cron still
+        # triggers the same sweep over HTTP from a separate process.
         scheduler.scheduler.add_job(
-            func=_threaded(_sweep_stale_digests, 'stale_sweep'),
+            func=_threaded(run_watchdog_sweep, 'stale_sweep'),
             trigger=IntervalTrigger(minutes=5),
             id='stale_digest_sweep',
             name='Stale digest job sweep',
@@ -8746,6 +8767,30 @@ def admin_scheduler_reload():
         'scheduled_jobs': len(jobs),
         'jobs': [{'id': j.id, 'name': j.name, 'next_run': str(j.next_run_time)} for j in jobs],
     }
+
+
+@app.route('/admin/watchdog/sweep')
+def admin_watchdog_sweep():
+    """Run the stale-digest watchdog sweep once. Designed to be hit by
+    the dailynest-watchdog Render cron service (cron_watchdog.py) every
+    5 minutes — gives us process isolation from the in-process
+    APScheduler watchdog. If a hung Anthropic / Gmail call wedges the
+    in-process scheduler, the external cron call still lands here on a
+    fresh gunicorn request thread and the sweep keeps running.
+
+    Belt-and-suspenders with the in-process job that calls the same
+    run_watchdog_sweep() function. Idempotent: if the in-process job
+    already cleaned a stale row, expire_stale_digest_jobs returns it
+    once, and the second caller sees nothing to do.
+
+    Requires admin key.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    result = run_watchdog_sweep()
+    return {'status': 'ok', **result}
 
 
 @app.route('/debug/check')
