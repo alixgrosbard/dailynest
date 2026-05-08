@@ -9177,6 +9177,22 @@ def admin_social_delete(post_id):
     return redirect(url_for('admin_dashboard') + f'?key={admin_key}#social')
 
 
+@app.route('/admin/redesign-preview')
+def admin_redesign_preview():
+    """Static mockup of a redesigned /admin oriented around the
+    "what needs me right now?" question rather than database-style
+    one-row-per-customer. Sample data only — no live queries — so
+    Alix can preview the layout on phone or laptop without it
+    confusing the live admin surface. Gated on ADMIN_KEY same as
+    /admin. The real rebuild lives on a follow-up after design
+    feedback."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    return render_template('admin_redesign_preview.html', admin_key=admin_key)
+
+
 @app.route('/admin')
 def admin_dashboard():
     """Clean admin dashboard showing all customers at a glance."""

@@ -148,13 +148,27 @@ def get_subscription_status(user_id: str) -> dict:
     # Has a Stripe subscription, check its status
     try:
         sub = stripe.Subscription.retrieve(stripe_subscription_id)
-        return {
+        out = {
             'status': sub.status,  # active, past_due, canceled, trialing, etc.
             'plan': 'DailyNest',
             'current_period_end': datetime.fromtimestamp(sub.current_period_end).strftime('%B %d, %Y'),
             'customer_id': stripe_customer_id,
             'subscription_id': stripe_subscription_id,
         }
+        # When status is 'trialing', surface days_left so the admin
+        # dashboard can render "Trial · Nd left" instead of the empty
+        # "Trial (d left)" we shipped before this fix. Pulls
+        # sub.trial_end (Unix timestamp). Falls back gracefully when
+        # trial_end is missing (treats as 0 days left).
+        if sub.status == 'trialing' and getattr(sub, 'trial_end', None):
+            try:
+                trial_end_dt = datetime.fromtimestamp(sub.trial_end)
+                days_left = (trial_end_dt - datetime.now()).days
+                out['days_left'] = max(days_left, 0)
+                out['trial_end'] = trial_end_dt.strftime('%B %d, %Y')
+            except Exception:
+                pass
+        return out
     except Exception:
         return {'status': 'error', 'plan': None, 'customer_id': stripe_customer_id}
 

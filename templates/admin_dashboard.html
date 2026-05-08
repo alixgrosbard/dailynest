@@ -693,10 +693,16 @@
                     </tbody>
                 </table>
 
-                <div class="acq-feed-head">
-                    <span class="acq-feed-title">Recent signups</span>
-                    <span class="acq-feed-meta">{{ acquisition.feed|length }} shown · {{ acquisition.window_label }}</span>
-                </div>
+                {# Recent signups feed — collapsed by default. The
+                   full table can run 100+ rows on a busy week, which
+                   buried the engagement / spend cards beneath it.
+                   Click the summary to expand. #}
+                <details style="margin-top:14px;border:1px solid #E4DCD0;border-radius:10px;background:white;">
+                    <summary style="padding:12px 16px;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;font-family:'Nunito',sans-serif;font-size:13px;font-weight:700;color:#1a1a1f;">
+                        <span style="display:inline-flex;align-items:center;gap:8px;"><span style="font-size:10px;color:#8a8a94;">▶</span> Recent signups</span>
+                        <span style="font-size:12px;font-weight:600;color:#8a8a94;">{{ acquisition.feed|length }} shown · {{ acquisition.window_label }}</span>
+                    </summary>
+                    <div style="padding:0 16px 16px;">
                 {% if acquisition.feed %}
                 <table class="acq-feed-table">
                     <thead>
@@ -723,6 +729,8 @@
                 {% else %}
                     <div class="acq-empty">No signups in this window.</div>
                 {% endif %}
+                    </div>
+                </details>
             {% endif %}
         </div>
 
@@ -1133,7 +1141,18 @@
                         <span class="badge {{ 'badge-green' if c.last_job.status == 'success' else 'badge-red' if c.last_job.status == 'failed' else 'badge-yellow' }}">{{ c.last_job.status }}</span>
                         <span>{{ c.last_job.trigger_source or '' }}</span>
                         {% if c.last_job.error %}
+                        {# A success-with-error string is the dedup
+                           reason ("Skipped: welcome digest already
+                           delivered.") — that's working-as-intended,
+                           not a customer-visible failure. Render it
+                           muted gray instead of alarming red. Real
+                           failures (status='failed') keep the red
+                           treatment. #}
+                        {% if c.last_job.status == 'success' %}
+                        <span style="color:#8a8a94; font-size:12px; font-style:italic; word-break:break-all;">{{ c.last_job.error[:120] }}</span>
+                        {% else %}
                         <span style="color:#C62828; font-size:12px; word-break:break-all;">{{ c.last_job.error[:120] }}</span>
+                        {% endif %}
                         {% endif %}
                     </div>
                 </div>

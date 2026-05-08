@@ -1,0 +1,406 @@
+{% extends "base.html" %}
+{% block container_class %}container-wide{% endblock %}
+{% block content %}
+<style>
+  /* Mockup-only styles. Static layout demonstrating a redesigned
+     admin surface oriented around "what needs me right now?" rather
+     than database-style row-per-customer. Brand tokens from base.html;
+     the section/list patterns here are candidates for the real
+     admin_dashboard.html rebuild. */
+  .dnr-page-eyebrow {
+    font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 800;
+    letter-spacing: 2px; text-transform: uppercase; color: var(--coral, #E8726A);
+    margin: 0 0 8px 0;
+  }
+  .dnr-page-title {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+    font-size: 32px; color: #1a1a1f; line-height: 1.2;
+    margin: 0 0 4px 0; letter-spacing: -0.5px;
+  }
+  .dnr-page-title em { font-style: italic; color: var(--blue, #4A7AE5); font-weight: 400; }
+  .dnr-page-when {
+    font-family: 'Nunito', sans-serif; font-size: 13px; color: #6e6e78;
+    margin: 0 0 28px 0;
+  }
+  .dnr-mockup-callout {
+    background: #FBE6E1; border-left: 3px solid var(--coral, #E8726A);
+    border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 0 0 28px 0;
+    font-family: 'Nunito', sans-serif; font-size: 13px; color: #4a4a52;
+    line-height: 1.5;
+  }
+  .dnr-mockup-callout strong { color: #1a1a1f; }
+
+  /* Pulse stripe */
+  .dnr-pulse {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+    margin: 0 0 28px 0;
+  }
+  .dnr-pulse-card {
+    background: white; border: 1px solid #E4DCD0; border-radius: 12px;
+    padding: 16px 18px; position: relative;
+  }
+  .dnr-pulse-card.tone-good { border-left: 3px solid #4ABE6A; }
+  .dnr-pulse-card.tone-warn { border-left: 3px solid #E8726A; }
+  .dnr-pulse-card.tone-info { border-left: 3px solid var(--blue, #4A7AE5); }
+  .dnr-pulse-label {
+    font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 800;
+    letter-spacing: 1.4px; text-transform: uppercase; color: #6e6e78;
+    margin: 0 0 6px 0;
+  }
+  .dnr-pulse-big {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+    font-size: 28px; color: #1a1a1f; line-height: 1.1;
+  }
+  .dnr-pulse-big.warn { color: #C04545; }
+  .dnr-pulse-big.good { color: #2E8B4A; }
+  .dnr-pulse-sub {
+    font-family: 'Nunito', sans-serif; font-size: 12px; color: #8a8a94;
+    margin-top: 4px;
+  }
+  @media (max-width: 720px) {
+    .dnr-pulse { grid-template-columns: 1fr 1fr; }
+  }
+
+  /* Needs attention block — top priority */
+  .dnr-section { margin: 0 0 28px 0; }
+  .dnr-section-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    margin: 0 0 14px 0;
+  }
+  .dnr-section-title {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+    font-size: 20px; color: #1a1a1f; margin: 0;
+  }
+  .dnr-section-count {
+    font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 700;
+    color: #8a8a94; letter-spacing: 0.3px;
+  }
+  .dnr-issue {
+    background: white; border: 1px solid #E4DCD0;
+    border-left: 3px solid var(--coral, #E8726A);
+    border-radius: 0 12px 12px 0;
+    padding: 14px 18px; margin-bottom: 10px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px;
+  }
+  .dnr-issue.severity-high { border-left-color: #C04545; background: #FFF6F4; }
+  .dnr-issue.severity-low { border-left-color: #C58B2A; background: #FFFDF7; }
+  .dnr-issue-meta { flex: 1 1 60%; min-width: 240px; }
+  .dnr-issue-name {
+    font-family: 'Nunito', sans-serif; font-size: 14px; font-weight: 800; color: #1a1a1f;
+  }
+  .dnr-issue-email {
+    font-family: 'Nunito', sans-serif; font-size: 12px; color: #8a8a94;
+    margin-left: 6px;
+  }
+  .dnr-issue-reason {
+    font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: #4a4a52;
+    margin-top: 4px; line-height: 1.45;
+  }
+  .dnr-issue-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .dnr-btn {
+    font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 700;
+    padding: 7px 14px; border-radius: 100px;
+    text-decoration: none; cursor: pointer; border: 1px solid transparent;
+    transition: 120ms;
+  }
+  .dnr-btn-primary { background: var(--blue, #4A7AE5); color: white; }
+  .dnr-btn-primary:hover { background: var(--blue-deep, #3565C7); }
+  .dnr-btn-ghost {
+    background: transparent; color: #4a4a52; border-color: #C9C2B5;
+  }
+  .dnr-btn-ghost:hover { background: #F8F0E6; }
+  .dnr-clear {
+    background: white; border: 1px solid #E4DCD0; border-left: 3px solid #4ABE6A;
+    border-radius: 0 12px 12px 0; padding: 16px 18px;
+    font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: #4a4a52;
+    line-height: 1.5;
+  }
+  .dnr-clear strong { color: #2E8B4A; font-family: 'Nunito', sans-serif; font-weight: 700; }
+
+  /* Today's digests compact table */
+  .dnr-digests {
+    width: 100%; border-collapse: collapse; background: white;
+    border: 1px solid #E4DCD0; border-radius: 12px; overflow: hidden;
+    font-family: 'Nunito', sans-serif;
+  }
+  .dnr-digests th, .dnr-digests td {
+    padding: 10px 14px; font-size: 13px; text-align: left;
+    border-bottom: 1px solid #F4EFE7;
+  }
+  .dnr-digests th {
+    background: #F8F0E6; font-size: 11px; font-weight: 800; color: #4a4a52;
+    letter-spacing: 1px; text-transform: uppercase;
+  }
+  .dnr-digests tr:last-child td { border-bottom: none; }
+  .dnr-status-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 100px;
+  }
+  .dnr-status-ok { background: #E5F4EA; color: #2E8B4A; }
+  .dnr-status-pend { background: #DCE7FB; color: var(--blue-deep, #3565C7); }
+  .dnr-status-fail { background: #FCE0DC; color: #C04545; }
+  .dnr-status-empty { background: #FFF1D9; color: #8C6914; }
+
+  /* Collapsible drilldowns */
+  details.dnr-details {
+    background: white; border: 1px solid #E4DCD0; border-radius: 12px;
+    margin-bottom: 12px; padding: 0;
+  }
+  details.dnr-details summary {
+    padding: 14px 18px; cursor: pointer; list-style: none;
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: 'Nunito', sans-serif; font-size: 14px; font-weight: 700;
+    color: #1a1a1f;
+  }
+  details.dnr-details summary::-webkit-details-marker { display: none; }
+  details.dnr-details summary::before {
+    content: '▶'; margin-right: 10px; color: #8a8a94; font-size: 10px;
+    transition: transform 120ms;
+  }
+  details.dnr-details[open] summary::before { transform: rotate(90deg); }
+  details.dnr-details summary .dnr-summary-count {
+    font-size: 12px; font-weight: 600; color: #8a8a94;
+  }
+  details.dnr-details > div { padding: 4px 18px 18px; }
+
+  /* Customer rows in expanded "All customers" section */
+  .dnr-customer-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 0; border-bottom: 1px solid #F4EFE7;
+    font-family: 'Nunito', sans-serif; font-size: 13px;
+  }
+  .dnr-customer-row:last-child { border-bottom: none; }
+  .dnr-customer-name { font-weight: 700; color: #1a1a1f; min-width: 130px; }
+  .dnr-customer-meta { color: #6e6e78; flex: 1; font-size: 12px; }
+  .dnr-customer-action { color: var(--blue, #4A7AE5); font-weight: 700; text-decoration: none; font-size: 12px; }
+  .dnr-customer-action:hover { color: var(--blue-deep, #3565C7); }
+
+  /* Activity feed in collapsed drawer */
+  .dnr-activity-row {
+    padding: 8px 0; border-bottom: 1px solid #F4EFE7;
+    font-family: 'Nunito', sans-serif; font-size: 12px; color: #4a4a52;
+  }
+  .dnr-activity-row:last-child { border-bottom: none; }
+  .dnr-activity-time { color: #8a8a94; margin-right: 10px; font-variant-numeric: tabular-nums; }
+  .dnr-activity-event { color: #1a1a1f; font-weight: 600; }
+</style>
+
+<div class="dnr-page-eyebrow">Mockup · Not live data</div>
+<h1 class="dnr-page-title">DailyNest Admin <em>at a glance.</em></h1>
+<div class="dnr-page-when">Friday, May 8 · 11:34 AM ET</div>
+
+<div class="dnr-mockup-callout">
+  <strong>This is a preview, not the live admin.</strong> Sample data only.
+  The redesign answers one question first — <em>"do any of my customers need
+  me right now?"</em> — then lets you drill into the rest only when you want
+  to. Toggle the collapsible sections at the bottom to see what's hidden by
+  default. Real <a href="{{ url_for('admin_dashboard') }}?key={{ admin_key }}" style="color:var(--coral,#E8726A);">admin
+  dashboard is here</a>.
+</div>
+
+<!-- ============ TOP PULSE STRIPE ============ -->
+<div class="dnr-pulse">
+  <div class="dnr-pulse-card tone-good">
+    <div class="dnr-pulse-label">Today's digests</div>
+    <div class="dnr-pulse-big good">28 / 30</div>
+    <div class="dnr-pulse-sub">2 still scheduled · 0 failed</div>
+  </div>
+  <div class="dnr-pulse-card tone-warn">
+    <div class="dnr-pulse-label">Need attention</div>
+    <div class="dnr-pulse-big warn">2</div>
+    <div class="dnr-pulse-sub">stalled onboarding · trial UI bug</div>
+  </div>
+  <div class="dnr-pulse-card tone-info">
+    <div class="dnr-pulse-label">New today</div>
+    <div class="dnr-pulse-big">+3</div>
+    <div class="dnr-pulse-sub">Blair · Ashley · Lauren</div>
+  </div>
+  <div class="dnr-pulse-card tone-info">
+    <div class="dnr-pulse-label">Claude spend (7d)</div>
+    <div class="dnr-pulse-big">$3.42</div>
+    <div class="dnr-pulse-sub">87 calls · trending flat</div>
+  </div>
+</div>
+
+<!-- ============ NEEDS ATTENTION ============ -->
+<section class="dnr-section">
+  <div class="dnr-section-head">
+    <h2 class="dnr-section-title">Needs your attention</h2>
+    <div class="dnr-section-count">2 customers · sorted by severity</div>
+  </div>
+
+  <div class="dnr-issue severity-high">
+    <div class="dnr-issue-meta">
+      <span class="dnr-issue-name">Faqih Inaseem</span>
+      <span class="dnr-issue-email">faqihinaseem@gmail.com</span>
+      <div class="dnr-issue-reason">
+        Onboarding stalled <strong>12 days ago</strong>. Authed with Google but
+        never finished /onboard/schedule. No digest ever delivered.
+      </div>
+    </div>
+    <div class="dnr-issue-actions">
+      <a class="dnr-btn dnr-btn-primary" href="#">Send recovery email</a>
+      <a class="dnr-btn dnr-btn-ghost" href="#">View profile</a>
+    </div>
+  </div>
+
+  <div class="dnr-issue severity-low">
+    <div class="dnr-issue-meta">
+      <span class="dnr-issue-name">Sarah Bober</span>
+      <span class="dnr-issue-email">sarahbober@gmail.com</span>
+      <div class="dnr-issue-reason">
+        Onboarding incomplete · started 4 days ago. 24-hr rescue email already fired.
+      </div>
+    </div>
+    <div class="dnr-issue-actions">
+      <a class="dnr-btn dnr-btn-ghost" href="#">View profile</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TODAY'S DIGESTS ============ -->
+<section class="dnr-section">
+  <div class="dnr-section-head">
+    <h2 class="dnr-section-title">Today's digests</h2>
+    <div class="dnr-section-count">28 sent · 2 scheduled · 0 failed</div>
+  </div>
+  <table class="dnr-digests">
+    <thead>
+      <tr>
+        <th>Status</th>
+        <th>Time</th>
+        <th>Customer</th>
+        <th>Items</th>
+        <th>Note</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-ok">✓ Delivered</span></td>
+        <td>07:00</td>
+        <td><strong>Alix Anfang</strong></td>
+        <td>10 events · 6 actions</td>
+        <td style="color:#8a8a94;">—</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-ok">✓ Delivered</span></td>
+        <td>07:00</td>
+        <td><strong>Becky Davis</strong></td>
+        <td>11 events · 4 actions</td>
+        <td style="color:#8a8a94;">—</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-empty">⚠ Empty</span></td>
+        <td>07:00</td>
+        <td><strong>Heather Carraway</strong></td>
+        <td>0 items</td>
+        <td style="color:#8C6914;">No school emails detected — investigate sender list</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-ok">✓ Delivered</span></td>
+        <td>07:00</td>
+        <td><strong>Blair Dver</strong></td>
+        <td>8 items</td>
+        <td style="color:#8a8a94;">First digest · welcome path</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-ok">✓ Delivered</span></td>
+        <td>08:00</td>
+        <td><strong>Lauren Freeman</strong></td>
+        <td>12 items</td>
+        <td style="color:#8a8a94;">—</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-pend">⏳ Scheduled</span></td>
+        <td>17:30</td>
+        <td><strong>Jordan Kafenbaum</strong></td>
+        <td>—</td>
+        <td style="color:#8a8a94;">—</td>
+      </tr>
+      <tr>
+        <td><span class="dnr-status-pill dnr-status-pend">⏳ Scheduled</span></td>
+        <td>19:00</td>
+        <td><strong>Jenna Wood</strong></td>
+        <td>—</td>
+        <td style="color:#8a8a94;">—</td>
+      </tr>
+    </tbody>
+  </table>
+  <div style="font-family:'Nunito',sans-serif;font-size:12px;color:#8a8a94;margin-top:10px;">
+    Showing 7 of 30 · <a href="#" style="color:var(--blue,#4A7AE5);text-decoration:none;font-weight:700;">Show all</a>
+  </div>
+</section>
+
+<!-- ============ COLLAPSIBLES ============ -->
+<details class="dnr-details">
+  <summary>
+    <span>Recent activity</span>
+    <span class="dnr-summary-count">12 events · last 7 days</span>
+  </summary>
+  <div>
+    <div class="dnr-activity-row"><span class="dnr-activity-time">11:25 AM</span><span class="dnr-activity-event">Ashley Russo signed up</span> · annual plan, no promo</div>
+    <div class="dnr-activity-row"><span class="dnr-activity-time">09:00 AM</span><span class="dnr-activity-event">Blair Dver signed up</span> · 20% off promo · welcome digest delivered</div>
+    <div class="dnr-activity-row"><span class="dnr-activity-time">07:28 AM</span><span class="dnr-activity-event">Lauren Freeman signed up</span> · 30-day free trial · welcome digest delivered</div>
+    <div class="dnr-activity-row"><span class="dnr-activity-time">May 7 · 22:55</span><span class="dnr-activity-event">Blake Z. signed up</span> · annual · welcome digest delivered</div>
+    <div class="dnr-activity-row"><span class="dnr-activity-time">May 7 · 22:48</span><span class="dnr-activity-event">Jenna Wood signed up</span> · annual · welcome digest delivered</div>
+    <div style="margin-top:10px;text-align:center;"><a href="#" style="color:var(--blue,#4A7AE5);text-decoration:none;font-weight:700;font-size:12px;font-family:'Nunito',sans-serif;">Show 7 more →</a></div>
+  </div>
+</details>
+
+<details class="dnr-details">
+  <summary>
+    <span>All customers</span>
+    <span class="dnr-summary-count">30 total · 28 trialing · 2 subscribed</span>
+  </summary>
+  <div>
+    <div class="dnr-customer-row">
+      <div class="dnr-customer-name">Alix Anfang</div>
+      <div class="dnr-customer-meta">Founder · 2 kids · 7 AM ET · 247 digests</div>
+      <a href="#" class="dnr-customer-action">Open →</a>
+    </div>
+    <div class="dnr-customer-row">
+      <div class="dnr-customer-name">Ashley Russo</div>
+      <div class="dnr-customer-meta">Trial · 14 days left · 7 AM PT · 5 digests</div>
+      <a href="#" class="dnr-customer-action">Open →</a>
+    </div>
+    <div class="dnr-customer-row">
+      <div class="dnr-customer-name">Becky Davis</div>
+      <div class="dnr-customer-meta">Subscribed · 7 AM ET · 89 digests</div>
+      <a href="#" class="dnr-customer-action">Open →</a>
+    </div>
+    <div class="dnr-customer-row">
+      <div class="dnr-customer-name">Blair Dver</div>
+      <div class="dnr-customer-meta">Trial · 14 days left · MsVD7YmX promo · 7 AM ET · 4 digests</div>
+      <a href="#" class="dnr-customer-action">Open →</a>
+    </div>
+    <div style="margin-top:10px;text-align:center;"><a href="#" style="color:var(--blue,#4A7AE5);text-decoration:none;font-weight:700;font-size:12px;font-family:'Nunito',sans-serif;">Show 26 more →</a></div>
+  </div>
+</details>
+
+<details class="dnr-details">
+  <summary>
+    <span>Engineering metrics</span>
+    <span class="dnr-summary-count">Open rate · Claude spend · acquisition</span>
+  </summary>
+  <div>
+    <p style="font-family:'Nunito',sans-serif;font-size:13px;color:#6e6e78;line-height:1.5;">
+      The current admin's "Digest Engagement", "Claude API Spend", and "Acquisition
+      Sources" cards live behind this drawer. Useful for weekly reviews and
+      cost monitoring; not part of the daily triage answer.
+    </p>
+  </div>
+</details>
+
+<!-- ============ DESIGN NOTES ============ -->
+<div class="dnr-mockup-callout" style="margin-top:32px;background:#F8F0E6;border-left-color:#C58B2A;">
+  <strong>Design principles applied:</strong>
+  <ul style="margin:8px 0 0 0;padding-left:20px;font-size:13px;line-height:1.7;">
+    <li><strong>Triage first, browse second.</strong> "Needs attention" only renders if anything's wrong; otherwise a single green "All clear at HH:MM" line replaces it.</li>
+    <li><strong>One row per question, not one row per customer.</strong> Today's digest table answers "did everyone get their morning?" in 30 seconds. Drilldowns are folded.</li>
+    <li><strong>Severity-coded, not equal-weighted.</strong> A failed digest gets red+left-rule prominence; a stalled onboarding gets coral; a routine signup is in the activity drawer.</li>
+    <li><strong>Customer voice, not engineering voice.</strong> "First digest delivered via welcome path" instead of "Skipped: welcome digest already delivered." Internal mechanics stay in logs.</li>
+    <li><strong>Collapsibles persist via localStorage.</strong> Your preference for what's open/closed survives reloads — you only re-open what you actually want.</li>
+  </ul>
+</div>
+{% endblock %}
