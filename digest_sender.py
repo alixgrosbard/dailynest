@@ -1010,18 +1010,25 @@ class DigestSender:
                 subject_to_send = base_subject
 
             # Idempotency key: deterministic hash of user + day + recipient
-            # + trigger_source so a watchdog auto-retry of an orphaned
-            # digest job hits Resend with the same key. Resend dedups —
-            # second call returns the original response without delivering
-            # a duplicate. Window is per-send-day in user's local TZ so a
-            # daily digest can't collide with the next day's send. Trigger
-            # source distinguishes scheduled / manual / billing_success /
-            # initial_scan flows.
+            # + trigger_source + BODY HASH. The body hash is critical —
+            # without it, two concurrent paths (e.g. billing_success'
+            # send_first thread racing with the scheduled cron job) would
+            # build the same seed but render different Claude-generated
+            # bodies, and Resend rejects the second with HTTP 409
+            # invalid_idempotent_request. With the body hash included, true
+            # network-level retries (same rendered body, same key) still
+            # dedupe correctly, but rerenders with new content get a fresh
+            # key and proceed. Backstory: May 7 2026, Blake Z + Jenna W's
+            # first digests both triggered 409s when send_first raced
+            # with the scheduler.
             try:
                 import hashlib as _hashlib
                 trigger_source = getattr(self, '_trigger_source', None) or 'scheduled'
                 ymd_local = datetime.now().strftime('%Y-%m-%d')
-                idem_seed = f"{self.user_id or 'unknown'}|{ymd_local}|{recipient_email.lower()}|{trigger_source}"
+                body_hash = _hashlib.sha256(
+                    (html_to_send or '').encode('utf-8', errors='ignore')
+                ).hexdigest()[:16]
+                idem_seed = f"{self.user_id or 'unknown'}|{ymd_local}|{recipient_email.lower()}|{trigger_source}|{body_hash}"
                 idem_key = 'dn-' + _hashlib.sha256(idem_seed.encode('utf-8')).hexdigest()[:32]
             except Exception:
                 idem_key = None
