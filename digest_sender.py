@@ -3335,6 +3335,109 @@ class DigestSender:
             print(f"[v2 render-time one-off dedup] failed: {e}")
 
         # ============================================================
+        # TODAY SAFETY NET (May 8 2026 — Lucie Oak Room incident).
+        # The single most important guarantee of this product is "don't
+        # miss something happening today." If anywhere in the filter +
+        # dedup pipeline above silently dropped a pending_events row
+        # dated today (or an action_items row whose deadline is today),
+        # we re-inject it here. This is a backstop, not a substitute
+        # for finding the underlying dropper — but it's the difference
+        # between a bug that costs the customer real life and a bug
+        # that just leaves us a trace to fix later.
+        #
+        # Re-queries pending_events + action_items for today only.
+        # Skips schedule_change rows (they render in their own block).
+        # Skips dismissed/done rows. Skips already-passed-time rows.
+        # Logs every re-injection so the trace surfaces in Render logs.
+        # ============================================================
+        try:
+            if self.user_id and self.db:
+                import sqlite3 as _sq_safety
+                existing_event_ids = {
+                    (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
+                    for ev in this_week_events
+                    if (ev.get('date') or '')[:10] == today_str
+                }
+                existing_action_ids = {
+                    (a.get('_action_id') or '')
+                    for a in actions
+                    if (a.get('deadline') or '')[:10] == today_str
+                }
+
+                with self.db._connection() as _safety_conn:
+                    _safety_conn.row_factory = _sq_safety.Row
+                    _safety_cur = _safety_conn.cursor()
+
+                    _safety_cur.execute(
+                        """SELECT * FROM pending_events
+                           WHERE user_id = ?
+                             AND substr(start_time, 1, 10) = ?
+                             AND dismissed_at IS NULL
+                             AND (memory_type IS NULL OR memory_type != 'schedule_change')""",
+                        (self.user_id, today_str),
+                    )
+                    _injected = 0
+                    for _row in _safety_cur.fetchall():
+                        _row = dict(_row)
+                        if (_row.get('event_id') or '') in existing_event_ids:
+                            continue
+                        ev = dict(_row)
+                        ev['date'] = _row.get('start_time') or today_str
+                        ev['child'] = _row.get('child_name') or 'Family'
+                        ev['gmail_id'] = _row.get('source_email_id') or ''
+                        ev['end_date'] = _row.get('end_time')
+                        if _has_passed_today(ev.get('date')):
+                            continue
+                        this_week_events.append(ev)
+                        _injected += 1
+                        print(
+                            f"[today_safety] re-injected EVENT "
+                            f"{(_row.get('event_id') or '')[:8]} "
+                            f"kid={_row.get('child_name')!r} "
+                            f"title={(_row.get('title') or '')[:60]!r}"
+                        )
+
+                    _safety_cur.execute(
+                        """SELECT * FROM action_items
+                           WHERE user_id = ?
+                             AND substr(deadline, 1, 10) = ?
+                             AND (done IS NULL OR done = 0)
+                             AND dismissed_at IS NULL""",
+                        (self.user_id, today_str),
+                    )
+                    for _row in _safety_cur.fetchall():
+                        _row = dict(_row)
+                        aid = _row.get('item_id') or ''
+                        if aid in existing_action_ids:
+                            continue
+                        a = {
+                            'task': _row.get('task') or '',
+                            'deadline': _row.get('deadline') or '',
+                            'urgency': _row.get('urgency') or 'low',
+                            'child': _row.get('child_name') or 'Family',
+                            'gmail_id': _row.get('source_email_id') or '',
+                            'source_subject_full': _row.get('source_subject') or '',
+                            '_action_id': aid,
+                            '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
+                        }
+                        if _has_passed_today(a.get('deadline')):
+                            continue
+                        actions.append(a)
+                        _injected += 1
+                        print(
+                            f"[today_safety] re-injected ACTION {aid[:8]} "
+                            f"kid={_row.get('child_name')!r} "
+                            f"task={(_row.get('task') or '')[:60]!r}"
+                        )
+                    if _injected:
+                        print(
+                            f"[today_safety] {_injected} today item(s) re-injected for user {self.user_id} "
+                            f"(date={today_str}). Check upstream filter pipeline for the dropper."
+                        )
+        except Exception as e:
+            print(f"[today_safety] re-injection failed: {e}")
+
+        # ============================================================
         # Two-state framing (Grace fix). Compute strict sub-buckets +
         # state name and stash on self for the renderer + subject builder
         # to consume. The legacy 4-tuple return shape is preserved so
@@ -3616,7 +3719,8 @@ class DigestSender:
 
     @staticmethod
     def _v2_validate_parsed_hero(coral: str, closer: str,
-                                  has_pending_actions: bool) -> bool:
+                                  has_pending_actions: bool,
+                                  today_item_count: int = None) -> bool:
         """Sanity-check a parser-supplied hero pair before using it.
         Returns True only if both parts pass every check. Failure routes
         the renderer to the rule-based fallback.
@@ -3629,6 +3733,12 @@ class DigestSender:
             (Jenny saw 'Already handled.' next to an upcoming event;
             this guard prevents that pattern)
           - no obvious template-failure markers (e.g. unfilled brackets)
+          - numeric count consistency (May 8 2026 fix): if coral mentions
+            a literal count of "things" / "items" / "events" / "tasks",
+            it must match today_item_count. Caught Claude writing
+            "Two things on the radar today" while the deterministic
+            subhead said "1 thing on your radar today" — same paragraph,
+            two different counts, embarrassingly visible to the reader.
         """
         if not coral or not closer:
             return False
@@ -3647,6 +3757,35 @@ class DigestSender:
             if closer_lc in ('already handled', 'sorted before coffee',
                              'all squared away', 'already on top of it'):
                 return False
+        # Numeric count consistency check
+        if today_item_count is not None:
+            import re as _re_count
+            _NUM_WORDS = {
+                'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+                'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
+            }
+            coral_lc = (coral or '').lower()
+            # Match "<number> thing(s) / item(s) / event(s) / task(s)"
+            m = _re_count.search(
+                r'\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+'
+                r'(thing|item|event|task|reminder)s?\b',
+                coral_lc,
+            )
+            if m:
+                claimed = m.group(1)
+                claimed_n = _NUM_WORDS.get(claimed, None)
+                if claimed_n is None:
+                    try:
+                        claimed_n = int(claimed)
+                    except Exception:
+                        claimed_n = None
+                if claimed_n is not None and claimed_n != today_item_count:
+                    print(
+                        f"[hero validator] count mismatch — coral claims "
+                        f"{claimed_n!r} but today_item_count={today_item_count}; "
+                        f"falling through to rule-based hero. coral={coral!r}"
+                    )
+                    return False
         return True
 
     def _v2_compose_daily_headline(self, schedule_changes: list,
@@ -3703,8 +3842,22 @@ class DigestSender:
             if parser_coral and parser_blue:
                 # Pending = any action_items not done, OR any future event.
                 pending_actions = bool(actions or this_week)
+                # Today item count for numeric-consistency check inside
+                # validator. Sums today's schedule_changes + actions +
+                # events the same way the rule-based ladder below does.
+                _today_local = self._v2_now_local()
+                _today_str_pre = _today_local.strftime('%Y-%m-%d')
+                _today_count = (
+                    sum(1 for s in (schedule_changes or [])
+                        if (s.get('date') or '')[:10] == _today_str_pre)
+                    + sum(1 for a in (actions or [])
+                          if (a.get('deadline') or '')[:10] == _today_str_pre)
+                    + sum(1 for e in (this_week or [])
+                          if (e.get('date') or '')[:10] == _today_str_pre)
+                )
                 if self._v2_validate_parsed_hero(
                     parser_coral, parser_blue, pending_actions,
+                    today_item_count=_today_count,
                 ):
                     # Strip trailing period/punct off coral so the
                     # renderer can append its own dot. Closer keeps
