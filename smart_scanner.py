@@ -99,6 +99,31 @@ class SmartScanner:
         kid_emails = self._fetch_full_emails(all_ids)
         print(f"  Total: {len(kid_emails)} kid-related emails")
 
+        # Persist each classified kid-related email to processed_emails.
+        # The table is the data source for /settings/senders (the
+        # auto-detected list that powers the Remove pill) and for
+        # is_email_processed dedup. Without this call the table stays
+        # empty in production — every user's /settings/senders shows
+        # 0 senders and the sender prune feature is invisible.
+        # Backstory: bug surfaced May 7 2026 when the founder hit her
+        # own /settings/senders page and saw "0 senders" despite
+        # weeks of digest history. mark_email_processed had been
+        # defined and tested but never called from any production
+        # path. Idempotent (INSERT OR REPLACE), so safe to call on
+        # every scan even when the same email re-appears in a later
+        # window.
+        if self.user_id and self.db:
+            for em in kid_emails:
+                try:
+                    self.db.mark_email_processed(
+                        email_id=em.get('id') or '',
+                        subject=em.get('subject') or '',
+                        sender=em.get('sender') or '',
+                        user_id=self.user_id,
+                    )
+                except Exception as e:
+                    print(f"[SmartScanner] mark_email_processed failed for {em.get('id')}: {e}")
+
         return kid_emails
 
     def scan_preview(self, hours_back: int = 168) -> Dict[str, Any]:
