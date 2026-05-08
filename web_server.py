@@ -33,10 +33,24 @@ if not os.environ.get('SECRET_KEY') and not app.debug:
     warnings.warn("SECRET_KEY not set! Sessions will not persist across restarts.")
 from datetime import timedelta
 import pytz
-app.permanent_session_lifetime = timedelta(days=30)
+# Session lifetime extended to 90 days as part of the Safari ITP
+# mitigation (May 2026). iOS Safari evicts website cookies after ~7
+# days of inactivity even when the cookie's Max-Age says 30 days, so
+# the previous 30-day setting was being silently truncated. The
+# longer Max-Age is upper-bound — Safari still applies its own ITP
+# rules — but it gives us headroom on every other browser, plus
+# users who do return within ITP's window stay logged in. The real
+# silent-recovery story is the prompt=none re-auth on /auth/login
+# (separate /auth/login route handler).
+app.permanent_session_lifetime = timedelta(days=90)
 app.config['SESSION_COOKIE_SECURE'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+# Cookie shared across dailynest.io and join.dailynest.io. Without
+# this, a user who first hit join.dailynest.io and signed in there
+# could not be recognized when they next loaded dailynest.io — the
+# session cookie was scoped to the originating host.
+app.config['SESSION_COOKIE_DOMAIN'] = '.dailynest.io'
 
 # Handle reverse proxy (Render terminates TLS, Flask sees http://)
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -121,7 +135,12 @@ def _verify_remember_token(token: str):
 
 
 def _set_remember_cookie(resp, user_id: str):
-    """Attach the long-lived remember cookie to a response."""
+    """Attach the long-lived remember cookie to a response.
+
+    Domain=.dailynest.io scopes the cookie across both apex and
+    join.dailynest.io so a user who first hit the join subdomain
+    isn't treated as a new visitor when they later land on the apex.
+    """
     resp.set_cookie(
         REMEMBER_COOKIE_NAME,
         _make_remember_token(user_id),
@@ -129,12 +148,16 @@ def _set_remember_cookie(resp, user_id: str):
         httponly=True,
         secure=True,
         samesite='Lax',
+        domain='.dailynest.io',
     )
 
 
 def _clear_remember_cookie(resp):
-    """Delete the remember cookie. Called on explicit logout / fix-account."""
-    resp.delete_cookie(REMEMBER_COOKIE_NAME)
+    """Delete the remember cookie. Called on explicit logout /
+    fix-account. Domain match is critical — without it, delete_cookie
+    would target a host-only cookie that doesn't exist, leaving the
+    .dailynest.io-scoped cookie alive."""
+    resp.delete_cookie(REMEMBER_COOKIE_NAME, domain='.dailynest.io')
 
 
 @app.before_request
@@ -1212,9 +1235,22 @@ def auth_login():
         # user who toggled monthly then back to annual ends up on annual.
         session.pop('signup_plan', None)
 
+    # Safari ITP silent-recovery (May 2026): if the user has a valid
+    # remember cookie OR the dn_authed marker, attempt prompt=none
+    # OAuth so Google bounces them straight back without a consent
+    # screen. ?show_login=1 opts out of the silent retry — set when
+    # the prompt=none roundtrip already failed (Google returned
+    # login_required), so we don't loop forever.
+    show_login = (request.args.get('show_login') or '').strip() == '1'
+    has_remember = bool(_verify_remember_token(request.cookies.get(REMEMBER_COOKIE_NAME)))
+    has_dn_authed = request.cookies.get('dn_authed') == '1'
+    if not show_login and (has_remember or has_dn_authed):
+        return redirect(url_for('auth_google', prompt='none'))
+
     is_returning = (
         bool(session.get('next'))
-        or request.cookies.get('dn_authed') == '1'
+        or has_dn_authed
+        or has_remember
     )
     return render_template('login.html', is_returning=is_returning)
 
@@ -1242,7 +1278,16 @@ def auth_google():
     potential information leak.
     """
     force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
-    authorization_url, state = get_authorization_url(force_consent=force)
+    # Optional ?prompt= override. Used by /auth/login's silent-recovery
+    # path with prompt=none — if Google still has the user's auth in
+    # the browser, the consent screen is skipped entirely. Only "none"
+    # is honored here; anything else falls back to the default. Other
+    # values (e.g. prompt=consent) should go through ?force_consent=1.
+    prompt_qs = (request.args.get('prompt') or '').strip().lower()
+    prompt_override = 'none' if prompt_qs == 'none' else None
+    authorization_url, state = get_authorization_url(
+        force_consent=force, prompt_override=prompt_override,
+    )
     resp = make_response('', 302)
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'
@@ -1356,6 +1401,16 @@ def _fire_welcome_digest_async(user_id: str) -> None:
 @app.route('/auth/callback')
 def auth_callback():
     """Handle Google OAuth callback."""
+    # Silent-recovery short-circuit: when /auth/login fired prompt=none
+    # but Google had no usable session (Safari ITP did evict their
+    # Google cookie too, OR they signed out of Google entirely), the
+    # callback comes back with ?error=login_required (or
+    # consent_required / interaction_required). Bounce to the visible
+    # login page with show_login=1 so we don't try the silent path
+    # again on this hop.
+    error = (request.args.get('error') or '').strip().lower()
+    if error in ('login_required', 'consent_required', 'interaction_required'):
+        return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)
         # Fire a welcome digest in the background for any user who hasn't

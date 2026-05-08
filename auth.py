@@ -191,7 +191,8 @@ def create_oauth_flow(redirect_uri: str = None) -> Flow:
     return flow
 
 
-def get_authorization_url(force_consent: bool = False) -> tuple:
+def get_authorization_url(force_consent: bool = False,
+                            prompt_override: str = None) -> tuple:
     """Get the Google OAuth authorization URL.
 
     DEFAULT (force_consent=False) uses prompt='select_account'. This is
@@ -237,9 +238,23 @@ def get_authorization_url(force_consent: bool = False) -> tuple:
     # and the consent screen / verification stay in sync. Trade-off: a future
     # incremental scope add would re-prompt some users; we'd handle that as a
     # one-off if/when it ever happens.
+    # Silent-recovery support (May 2026 Safari ITP fix):
+    # prompt_override='none' is used by the auth_login route when a
+    # returning user lands with a valid dn_remember cookie. Google
+    # checks the user's existing browser session — if they're still
+    # signed in to the same Google account, the consent screen is
+    # skipped and we get redirected straight to /auth/callback. If
+    # they aren't, Google returns ?error=login_required which the
+    # callback short-circuits to a normal /auth/login page.
+    if prompt_override:
+        prompt_value = prompt_override
+    elif force_consent:
+        prompt_value = 'consent'
+    else:
+        prompt_value = 'select_account'
     auth_params = {
         'access_type': 'offline',
-        'prompt': 'consent' if force_consent else 'select_account',
+        'prompt': prompt_value,
         'state': state,
     }
 
