@@ -2057,7 +2057,7 @@ def _build_on_deck_items(db, user_id):
         a stored source_email_id).
     """
     from datetime import datetime as _dt, timedelta as _td
-    from digest_sender import signed_picker_url, signed_email_url, _gcal_url
+    from digest_sender import signed_picker_url, signed_email_url, signed_track_url, _gcal_url
 
     now = _dt.now()
     horizon = (now + _td(days=7)).isoformat()
@@ -2105,6 +2105,15 @@ def _build_on_deck_items(db, user_id):
                     print(f"[ComingUp] gcal URL error for event {row['event_id']}: {e}")
                 source_url = signed_email_url(base_url, user_id, row['source_email_id']) if row['source_email_id'] else ''
                 avatar = _compute_avatar(row['display_name'], row['kind']) if is_assigned else None
+                _picker_raw = signed_picker_url(base_url, user_id, 'event', row['event_id'])
+                _picker_tracked = signed_track_url(
+                    base_url, user_id, 'event', row['event_id'],
+                    'whos_got_it', _picker_raw, source='dashboard',
+                ) if _picker_raw else _picker_raw
+                _src_tracked = signed_track_url(
+                    base_url, user_id, 'event', row['event_id'],
+                    'see_email', source_url, source='dashboard',
+                ) if source_url else source_url
                 items.append({
                     'sort_key': row['start_time'],
                     'when_label': _format_when(row['start_time'], row['all_day']),
@@ -2117,9 +2126,9 @@ def _build_on_deck_items(db, user_id):
                     'avatar_bg': avatar['bg'] if avatar else '',
                     'avatar_fg': avatar['fg'] if avatar else '',
                     'avatar_initial': avatar['initial'] if avatar else '',
-                    'picker_url': signed_picker_url(base_url, user_id, 'event', row['event_id']),
+                    'picker_url': _picker_tracked,
                     'cal_url': cal_url,
-                    'source_url': source_url,
+                    'source_url': _src_tracked,
                     'edit_start_local': _to_datetime_local(row['start_time']),
                     'edit_end_local': _to_datetime_local(row['end_time']),
                     'edit_all_day': bool(row['all_day']),
@@ -2168,6 +2177,15 @@ def _build_on_deck_items(db, user_id):
                 except Exception as e:
                     print(f"[ComingUp] gcal URL error for action {row['item_id']}: {e}")
                 avatar = _compute_avatar(row['display_name'], row['kind']) if is_assigned else None
+                _picker_raw = signed_picker_url(base_url, user_id, 'action', row['item_id'])
+                _picker_tracked = signed_track_url(
+                    base_url, user_id, 'action', row['item_id'],
+                    'whos_got_it', _picker_raw, source='dashboard',
+                ) if _picker_raw else _picker_raw
+                _src_tracked = signed_track_url(
+                    base_url, user_id, 'action', row['item_id'],
+                    'see_email', source_url, source='dashboard',
+                ) if source_url else source_url
                 items.append({
                     'sort_key': row['deadline'],
                     'when_label': _format_when(row['deadline'], True),
@@ -2180,9 +2198,9 @@ def _build_on_deck_items(db, user_id):
                     'avatar_bg': avatar['bg'] if avatar else '',
                     'avatar_fg': avatar['fg'] if avatar else '',
                     'avatar_initial': avatar['initial'] if avatar else '',
-                    'picker_url': signed_picker_url(base_url, user_id, 'action', row['item_id']),
+                    'picker_url': _picker_tracked,
                     'cal_url': cal_url,
-                    'source_url': source_url,
+                    'source_url': _src_tracked,
                     'edit_deadline_date': (row['deadline'] or '')[:10],
                     'item_kind': 'action',
                     'item_id': row['item_id'],
@@ -5126,6 +5144,71 @@ def fix_item_apply(item_kind, item_id):
         new_date_label=new_date_label,
         subhead=subhead,
     )
+
+
+@app.route('/track', methods=['GET'])
+def track_click_route():
+    """Click telemetry redirector. Wraps every Dismiss / Edit / Who's
+    got it? / See email / Mark done link in the digest email + dashboard
+    + kid timeline. Logs the click to affordance_clicks then 302-redirects
+    to the original destination.
+
+    Query params:
+      u (user_id), kind (event/action/schedule_change),
+      id (item_id), aff (affordance), src (source surface),
+      next (destination URL), t (HMAC token).
+
+    Token verification binds (user, item_kind, item_id, affordance) so
+    a leaked tracking link only logs ONE specific click. If the token
+    fails, we still redirect (don't break the user's click) but skip
+    the log — refusing to redirect would create a worse experience
+    than missing one click record.
+
+    Open-redirect mitigation: only honor 'next' if it points to
+    dailynest.io OR is a relative path. Anything else falls back to
+    /dashboard.
+    """
+    user_id = (request.args.get('u') or '').strip()
+    item_kind = (request.args.get('kind') or '').strip()
+    item_id = (request.args.get('id') or '').strip()
+    affordance = (request.args.get('aff') or '').strip()
+    source = (request.args.get('src') or 'digest').strip()
+    next_url = (request.args.get('next') or '').strip()
+    token = (request.args.get('t') or '').strip()
+
+    # Sanitize next: dailynest.io (any subdomain) OR relative path.
+    safe_next = '/dashboard'
+    if next_url:
+        from urllib.parse import urlparse
+        try:
+            parsed = urlparse(next_url)
+            if not parsed.netloc:
+                # Relative path — keep as-is
+                safe_next = next_url
+            elif parsed.netloc.endswith('dailynest.io'):
+                safe_next = next_url
+            # else: external URL, fall through to /dashboard
+        except Exception:
+            pass
+
+    # Verify token + log. Token failure is non-fatal — we still
+    # redirect so the user's click works.
+    from digest_sender import verify_track_token
+    if user_id and verify_track_token(user_id, item_kind, item_id, affordance, token):
+        try:
+            db = Database()
+            ua = (request.headers.get('User-Agent') or '')[:300]
+            db.record_affordance_click(
+                user_id=user_id,
+                item_kind=item_kind,
+                item_id=item_id,
+                affordance=affordance,
+                source=source,
+                user_agent=ua,
+            )
+        except Exception as e:
+            print(f"[/track] log failed: {e}")
+    return redirect(safe_next, code=302)
 
 
 @app.route('/event/<event_id>/dismiss', methods=['GET'])
@@ -12537,15 +12620,26 @@ def kid_timeline(name):
     # as an all-day calendar entry) and — for UPCOMING rows — try to
     # resolve a matching pending_events row so the "Who's got it?"
     # picker affordance can render.
-    from digest_sender import signed_email_url, signed_picker_url, _gcal_url
+    from digest_sender import signed_email_url, signed_picker_url, signed_track_url, _gcal_url
     base_url = request.url_root.rstrip('/')
 
     def _attach_row_affordances(rows, allow_picker):
         for r in rows:
             gid = r.get('source_email_id')
+            row_item_id = str(r.get('id') or r.get('event_id') or '')
             if gid:
                 try:
-                    r['source_url'] = signed_email_url(base_url, user_id, gid)
+                    raw_src = signed_email_url(base_url, user_id, gid)
+                    # Wrap with click telemetry — same pattern as the
+                    # digest email + dashboard. source='kid_timeline'
+                    # so we can slice "where did the click come from?"
+                    # later. Falls back to the raw URL if row_item_id
+                    # is missing (telemetry would have nothing to
+                    # attribute the click to).
+                    r['source_url'] = signed_track_url(
+                        base_url, user_id, 'event', row_item_id,
+                        'see_email', raw_src, source='kid_timeline',
+                    ) if row_item_id else raw_src
                 except Exception:
                     r['source_url'] = ''
             else:
@@ -12593,7 +12687,11 @@ def kid_timeline(name):
                         match = cur.fetchone()
                     if match:
                         is_assigned = bool(match['parent_id'])
-                        r['picker_url'] = signed_picker_url(base_url, user_id, 'event', match['event_id'])
+                        _picker_raw = signed_picker_url(base_url, user_id, 'event', match['event_id'])
+                        r['picker_url'] = signed_track_url(
+                            base_url, user_id, 'event', match['event_id'],
+                            'whos_got_it', _picker_raw, source='kid_timeline',
+                        ) if _picker_raw else _picker_raw
                         r['is_assigned'] = is_assigned
                         r['owner_name'] = (match['display_name'] or '') if is_assigned else ''
                         r['is_owner_self'] = (match['kind'] == 'owner') if is_assigned else False

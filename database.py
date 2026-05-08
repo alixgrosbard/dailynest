@@ -819,6 +819,35 @@ class Database:
                 "ON email_events(user_id, event_type, occurred_at)"
             )
 
+            # Affordance click telemetry — every Dismiss / Edit / Who's
+            # got it? / See email / Mark done click on a digest row,
+            # dashboard On Deck row, or kid timeline row writes a
+            # record here. Powers the "what's actually noise vs signal
+            # to this user?" learning loop the Dismiss + Edit links
+            # were shipped to feed. + Calendar is NOT tracked — that
+            # link goes straight to calendar.google.com (Google's URL,
+            # we can't intercept).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS affordance_clicks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT,
+                    item_kind TEXT,
+                    item_id TEXT,
+                    affordance TEXT,
+                    source TEXT,
+                    user_agent TEXT,
+                    clicked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_aff_clicks_user "
+                "ON affordance_clicks(user_id, clicked_at)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_aff_clicks_item "
+                "ON affordance_clicks(item_kind, item_id, affordance)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -3027,6 +3056,34 @@ class Database:
                  digest_state, resend_message_id)
             )
             conn.commit()
+
+    # ============ AFFORDANCE CLICK TELEMETRY ============
+
+    def record_affordance_click(self, user_id: str, item_kind: str,
+                                  item_id: str, affordance: str,
+                                  source: str = 'digest',
+                                  user_agent: str = None) -> None:
+        """Log a single Dismiss / Edit / Who's got it? / See email /
+        Mark done click. Source is the surface (digest / dashboard /
+        kid_timeline). Idempotency-free by design — every click is its
+        own row, including repeated clicks (those are signal too:
+        "user clicked Dismiss twice on the same item" tells us the
+        first click might have looked like it didn't work)."""
+        if not user_id or not affordance:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO affordance_clicks
+                       (user_id, item_kind, item_id, affordance, source, user_agent)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (user_id, item_kind or '', item_id or '',
+                     affordance, source or 'digest', user_agent or '')
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[affordance_click] insert failed: {e}")
 
     # ============ EMAIL EVENTS (Resend webhook) ============
 

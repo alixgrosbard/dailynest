@@ -298,6 +298,51 @@ def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> b
     return hmac.compare_digest(expected, token)
 
 
+def signed_track_url(base_url: str, user_id: str, item_kind: str,
+                      item_id: str, affordance: str, dest_url: str,
+                      source: str = 'digest') -> str:
+    """Wrap dest_url so a click first hits /track which logs the click
+    to affordance_clicks and 302-redirects to dest_url. Returns the
+    wrapped URL.
+
+    Click telemetry pattern (May 2026): every Dismiss / Edit / Who's
+    got it? / See email / Mark done in the digest email + dashboard +
+    kid timeline funnels through this. The token binds the click
+    metadata so a leaked tracking link can only count ONE specific
+    click for ONE specific user/item/affordance (same HMAC pattern as
+    every other signed URL in this file).
+
+    + Calendar is NOT wrapped — that destination is calendar.google.com
+    which we can't intercept. We accept the loss.
+
+    Falls back to dest_url unchanged if any required arg is missing
+    so a render-time bug never breaks the underlying link.
+    """
+    if not all([user_id, item_kind, item_id, affordance, dest_url]):
+        return dest_url
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"track:{user_id}:{item_kind}:{item_id}:{affordance}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    from urllib.parse import urlencode
+    qs = urlencode({
+        'u': user_id, 'kind': item_kind, 'id': item_id,
+        'aff': affordance, 'src': source or 'digest',
+        'next': dest_url, 't': sig,
+    })
+    return f"{base_url.rstrip('/')}/track?{qs}"
+
+
+def verify_track_token(user_id: str, item_kind: str, item_id: str,
+                         affordance: str, token: str) -> bool:
+    """Counterpart for /track."""
+    if not all([user_id, item_kind, item_id, affordance, token]):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"track:{user_id}:{item_kind}:{item_id}:{affordance}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def signed_fix_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
     """Build a tamper-proof URL to open the Fix It picker for an item.
 
@@ -2207,6 +2252,15 @@ class DigestSender:
         if not picker_url:
             return ''
 
+        # Wrap with click telemetry. Records which user clicked
+        # "Who's got it?" on which item, before redirecting to the
+        # actual picker page. Same wrapping pattern Edit / Dismiss /
+        # See email use.
+        picker_url = signed_track_url(
+            self.base_url, self.user_id, item_kind, item_id,
+            'whos_got_it', picker_url, source='digest',
+        )
+
         # Spacing: action rows depend on the built-in margin-right to
         # space the chip from neighbouring affordances. Event rows
         # render the chip inside a primary-tier group with explicit
@@ -2481,8 +2535,12 @@ class DigestSender:
         if done_url:
             # Mark done in primary blue (was coral, which is the brand
             # accent — not an action color). Action color is blue.
+            tracked_done = signed_track_url(
+                self.base_url, self.user_id, 'action', action_id,
+                'mark_done', done_url, source='digest',
+            ) if action_id else done_url
             primary_links.append(
-                f'<a href="{done_url}" style="font-family:Nunito,sans-serif;'
+                f'<a href="{tracked_done}" style="font-family:Nunito,sans-serif;'
                 f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
                 f'letter-spacing:0.3px;">Mark done</a>'
             )
@@ -2505,8 +2563,12 @@ class DigestSender:
             try:
                 fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
                 if fix_url:
+                    tracked_fix = signed_track_url(
+                        self.base_url, self.user_id, 'action', action_id,
+                        'edit', fix_url, source='digest',
+                    )
                     secondary_links.append(
-                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
                         f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                         f'letter-spacing:0.3px;">Edit</a>'
                     )
@@ -2514,8 +2576,12 @@ class DigestSender:
                 print(f"[Edit] action row render failed for {action_id}: {e}")
 
         if source_url:
+            tracked_src = signed_track_url(
+                self.base_url, self.user_id, 'action', action_id,
+                'see_email', source_url, source='digest',
+            ) if action_id else source_url
             secondary_links.append(
-                f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                f'<a href="{tracked_src}" style="font-family:Nunito,sans-serif;'
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                 f'letter-spacing:0.3px;">See email</a>'
             )
@@ -2529,8 +2595,12 @@ class DigestSender:
             try:
                 dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
                 if dismiss_url:
+                    tracked_dismiss = signed_track_url(
+                        self.base_url, self.user_id, 'action', action_id,
+                        'dismiss', dismiss_url, source='digest',
+                    )
                     secondary_links.append(
-                        f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
                         f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                         f'letter-spacing:0.3px;">Dismiss</a>'
                     )
@@ -2694,8 +2764,12 @@ class DigestSender:
             try:
                 fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
                 if fix_url:
+                    tracked_fix = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'edit', fix_url, source='digest',
+                    )
                     secondary_links.append(
-                        f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                        f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
                         f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                         f'letter-spacing:0.3px;">Edit</a>'
                     )
@@ -2703,8 +2777,12 @@ class DigestSender:
                 print(f"[Edit] event row render failed for {event_id}: {e}")
 
         if source_url:
+            tracked_src = signed_track_url(
+                self.base_url, self.user_id, 'event', event_id,
+                'see_email', source_url, source='digest',
+            ) if event_id else source_url
             secondary_links.append(
-                f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                f'<a href="{tracked_src}" style="font-family:Nunito,sans-serif;'
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                 f'letter-spacing:0.3px;">See email</a>'
             )
@@ -2715,8 +2793,12 @@ class DigestSender:
             try:
                 dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
                 if dismiss_url:
+                    tracked_dismiss = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'dismiss', dismiss_url, source='digest',
+                    )
                     secondary_links.append(
-                        f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
                         f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                         f'letter-spacing:0.3px;">Dismiss</a>'
                     )
@@ -4344,8 +4426,12 @@ class DigestSender:
                 try:
                     fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
                     if fix_url:
+                        tracked_fix = signed_track_url(
+                            self.base_url, self.user_id, 'event', event_id,
+                            'edit', fix_url, source='digest',
+                        )
                         secondary_links.append(
-                            f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                            f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
                             f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                             f'letter-spacing:0.3px;">Edit</a>'
                         )
@@ -4356,8 +4442,12 @@ class DigestSender:
             gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
             source_url = self._v2_source_url(gmail_id)
             if source_url:
+                tracked_src = signed_track_url(
+                    self.base_url, self.user_id, 'event', event_id,
+                    'see_email', source_url, source='digest',
+                ) if event_id else source_url
                 secondary_links.append(
-                    f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                    f'<a href="{tracked_src}" style="font-family:Nunito,sans-serif;'
                     f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                     f'letter-spacing:0.3px;">See email</a>'
                 )
@@ -4367,8 +4457,12 @@ class DigestSender:
                 try:
                     dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
                     if dismiss_url:
+                        tracked_dismiss = signed_track_url(
+                            self.base_url, self.user_id, 'event', event_id,
+                            'dismiss', dismiss_url, source='digest',
+                        )
                         secondary_links.append(
-                            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                            f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
                             f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                             f'letter-spacing:0.3px;">Dismiss</a>'
                         )
