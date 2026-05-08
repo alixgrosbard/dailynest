@@ -1668,14 +1668,6 @@ def onboard_schedule():
                             subject=f"30-day backfill failed for {_email} (grandfathered)",
                             details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                         )
-                    # Phase 1.5: Ship 4 / B5 — compute day-one highlights
-                    # from the backfill. Failures are non-fatal: the
-                    # digest will fall back to generic onboarding copy.
-                    try:
-                        from day_one_highlights import compute_day_one_highlights
-                        compute_day_one_highlights(uid, db)
-                    except Exception as e:
-                        print(f"[Onboarding] B5 highlight compute failed for user={uid}: {e}")
                     # Phase 2: regular first digest (24h scan + send).
                     try:
                         from main import run_digest_for_user
@@ -3235,17 +3227,6 @@ def billing_success():
                     subject=f"30-day backfill failed for {_email}",
                     details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                 )
-            # Phase 1.5: Ship 4 / B5 — compute day-one highlights from
-            # the backfill. Failures are non-fatal: digest assembly
-            # falls back to generic onboarding copy. This call is
-            # sequential before the digest send, so the 90s wait
-            # promised in gate-1 is implicit (B5 finishes before
-            # run_digest_for_user fires).
-            try:
-                from day_one_highlights import compute_day_one_highlights
-                compute_day_one_highlights(uid, db)
-            except Exception as e:
-                print(f"[Billing] B5 highlight compute failed for user={uid}: {e}")
             # Phase 2: regular first digest (24h scan + send). Failures
             # here are tracked via digest_jobs (run_digest_for_user
             # writes status=failed on exception), but the bare except
@@ -3266,18 +3247,7 @@ def billing_success():
                 already_sent = bool(db.get_user_digest_history(uid, limit=1))
             except Exception:
                 already_sent = False
-            # Ship 4 (B5) scope-down: if the welcome digest already
-            # delivered BUT we have fresh day-one highlights waiting to
-            # render, fire the second digest anyway. The two digests
-            # are no longer body-equivalent — the second carries the
-            # personalization layer that the welcome (24h scan only)
-            # could not. Without this carve-out, B5 spend would never
-            # reach non-grandfathered users.
-            try:
-                pending_b5 = db.has_pending_day_one_highlights(uid)
-            except Exception:
-                pending_b5 = False
-            if already_sent and not pending_b5:
+            if already_sent:
                 try:
                     db.complete_digest_job(
                         jid,
