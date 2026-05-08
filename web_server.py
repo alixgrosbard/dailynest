@@ -1301,8 +1301,26 @@ def _fire_welcome_digest_async(user_id: str) -> None:
             return  # one's already in flight
 
         # Spawn the digest in a daemon thread — auth_callback returns to
-        # the user immediately while the scan + send happen in background
+        # the user immediately while the scan + send happen in background.
+        #
+        # Two-phase, mirroring send_first: Phase 1 = initial scan persists
+        # events to pending_events with stable UUIDs; Phase 2 = digest
+        # renders, picking those rows up so event-row affordance gates
+        # (Edit, Dismiss, Who's got it) all have an event_id to bind to.
+        # Without Phase 1, every event row falls through the gates with
+        # event_id='' and customers see only +Calendar / See email.
+        # Backstory: May 7 2026 — Blake, Jenna's first, Jordan's first
+        # all rendered without event-row affordances. Jordan's second
+        # digest (billing-success) was fine because send_first's Phase 1
+        # had already populated pending_events by then.
         def _run_welcome():
+            try:
+                from main import run_initial_scan_for_user
+                # Light 24h window — matches the digest's own scan window
+                # so we're not double-charging the parser on the welcome path.
+                run_initial_scan_for_user(user_id, hours_back=24)
+            except Exception as e:
+                print(f"[WelcomeDigest] Phase-1 backfill failed for user_id={user_id}: {e}")
             try:
                 from main import run_digest_for_user
                 run_digest_for_user(user_id)
@@ -1650,6 +1668,14 @@ def onboard_schedule():
                             subject=f"30-day backfill failed for {_email} (grandfathered)",
                             details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                         )
+                    # Phase 1.5: Ship 4 / B5 — compute day-one highlights
+                    # from the backfill. Failures are non-fatal: the
+                    # digest will fall back to generic onboarding copy.
+                    try:
+                        from day_one_highlights import compute_day_one_highlights
+                        compute_day_one_highlights(uid, db)
+                    except Exception as e:
+                        print(f"[Onboarding] B5 highlight compute failed for user={uid}: {e}")
                     # Phase 2: regular first digest (24h scan + send).
                     try:
                         from main import run_digest_for_user
@@ -3207,6 +3233,17 @@ def billing_success():
                     subject=f"30-day backfill failed for {_email}",
                     details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                 )
+            # Phase 1.5: Ship 4 / B5 — compute day-one highlights from
+            # the backfill. Failures are non-fatal: digest assembly
+            # falls back to generic onboarding copy. This call is
+            # sequential before the digest send, so the 90s wait
+            # promised in gate-1 is implicit (B5 finishes before
+            # run_digest_for_user fires).
+            try:
+                from day_one_highlights import compute_day_one_highlights
+                compute_day_one_highlights(uid, db)
+            except Exception as e:
+                print(f"[Billing] B5 highlight compute failed for user={uid}: {e}")
             # Phase 2: regular first digest (24h scan + send). Failures
             # here are tracked via digest_jobs (run_digest_for_user
             # writes status=failed on exception), but the bare except
@@ -3227,7 +3264,18 @@ def billing_success():
                 already_sent = bool(db.get_user_digest_history(uid, limit=1))
             except Exception:
                 already_sent = False
-            if already_sent:
+            # Ship 4 (B5) scope-down: if the welcome digest already
+            # delivered BUT we have fresh day-one highlights waiting to
+            # render, fire the second digest anyway. The two digests
+            # are no longer body-equivalent — the second carries the
+            # personalization layer that the welcome (24h scan only)
+            # could not. Without this carve-out, B5 spend would never
+            # reach non-grandfathered users.
+            try:
+                pending_b5 = db.has_pending_day_one_highlights(uid)
+            except Exception:
+                pending_b5 = False
+            if already_sent and not pending_b5:
                 try:
                     db.complete_digest_job(
                         jid,
