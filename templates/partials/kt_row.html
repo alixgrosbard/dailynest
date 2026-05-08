@@ -17,54 +17,63 @@
         <div class="kt-row-detail">{{ item.detail }}</div>
         {% endif %}
 
-        {# Affordance row — same Nunito 11px / 700 / 0.3px / 14px gap as the
-           digest's _v2_blue_link / _v2_coral_link helpers. Owner uses an
-           initial-circle avatar (size 14, blue for owner / coral for recipient
-           / sand for custom labels) — same treatment as the digest assignment block. #}
-        <div style="margin-top: 8px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap;">
+        {# Two-tier affordance row — mirrors the digest email + dashboard v3.
+           Primary tier (blue 700, 12px): + Add to calendar, Who's got it? /
+           assignee chip. Secondary tier (mute 600, 11px): Source email, Edit,
+           Delete. The 18px tier-gap visually separates the two clusters
+           without an explicit divider. Ports dd9f18b's pattern from
+           dashboard_v3.html so the timeline row, dashboard, and digest all
+           feel like one product. #}
+        <div style="margin-top: 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+            {# ===== PRIMARY TIER ===== #}
             {% if item.cal_url %}
             <a href="{{ item.cal_url }}" target="_blank" rel="noopener"
                style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                      font-size: 11px; font-weight: 700;
-                      color: var(--coral, #E8726A); text-decoration: none; letter-spacing: 0.3px;">
+                      font-size: 12px; font-weight: 700;
+                      color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;
+                      white-space: nowrap;">
                 + Add to calendar
-            </a>
-            {% endif %}
-            {% if item.source_url %}
-            <a href="{{ item.source_url }}" target="_blank" rel="noopener"
-               style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                      font-size: 11px; font-weight: 700;
-                      color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;">
-                Source email
             </a>
             {% endif %}
             {% if item.picker_url %}
                 {% if item.is_assigned %}
+                {# Soft-tint chip — same as dashboard v3 chip pattern. #}
                 <a href="{{ item.picker_url }}"
-                   style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                          font-size: 11px; font-weight: 700;
-                          color: var(--ink, #1a1a1f); text-decoration: none; letter-spacing: 0.3px;
-                          display: inline-flex; align-items: center; gap: 5px;">
-                    <span style="display: inline-flex; align-items: center; justify-content: center;
-                                 width: 14px; height: 14px; border-radius: 100px;
-                                 background: {{ item.avatar_bg or '#E8726A' }}; color: {{ item.avatar_fg or '#FFFFFF' }};
-                                 font-size: 9px; font-weight: 800; letter-spacing: -0.3px;
-                                 vertical-align: middle;">{{ item.avatar_initial or '?' }}</span>
-                    {{ item.owner_name }}
+                   style="display: inline-block;
+                          font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                          font-size: 11px; font-weight: 600;
+                          padding: 3px 11px; border-radius: 100px;
+                          text-decoration: none; white-space: nowrap;
+                          background: {% if item.is_owner_self %}var(--blue-soft, #DCE7FB){% else %}var(--coral-soft, #FBE6E1){% endif %};
+                          color: {% if item.is_owner_self %}var(--blue-deep, #3565C7){% else %}var(--coral-deep, #D55A53){% endif %};">
+                    {% if item.is_owner_self %}You{% else %}{{ item.owner_name }}{% endif %}
                 </a>
                 {% else %}
                 <a href="{{ item.picker_url }}"
                    style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                          font-size: 11px; font-weight: 700;
-                          color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;">
+                          font-size: 12px; font-weight: 700;
+                          color: var(--blue, #4A7AE5); text-decoration: none; letter-spacing: 0.3px;
+                          white-space: nowrap;">
                     Who's got it? &rarr;
                 </a>
                 {% endif %}
             {% endif %}
+            {# Tier gap — 18px on desktop, full break on narrow screens. #}
+            <span style="display: inline-block; width: 18px;" aria-hidden="true"></span>
+            {# ===== SECONDARY TIER ===== #}
+            {% if item.source_url %}
+            <a href="{{ item.source_url }}" target="_blank" rel="noopener"
+               style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+                      font-size: 11px; font-weight: 600;
+                      color: var(--text-mute, #8A8A94); text-decoration: none; letter-spacing: 0.3px;
+                      white-space: nowrap;">
+                Source email
+            </a>
+            {% endif %}
             <details style="display: inline-block;">
                 <summary style="font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                                font-size: 11px; font-weight: 700; letter-spacing: 0.3px;
-                                color: #6e6e78; cursor: pointer; list-style: none;
+                                font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
+                                color: var(--text-mute, #8A8A94); cursor: pointer; list-style: none;
                                 user-select: none;">
                     Edit
                 </summary>
@@ -120,18 +129,19 @@
                     </div>
                 </form>
             </details>
-            {# Delete sits next to Edit in the affordances row — single click,
-               no need to open the drawer first. Confirm prompt prevents
-               accidental deletes. #}
+            {# Delete anchors the destructive-last position in the secondary
+               tier — same visual treatment as Dismiss in the digest email and
+               dashboard v3. Muted (not coral) so it doesn't shout for
+               attention; the confirm prompt is the actual safety net. #}
             <form method="POST"
                   action="{{ url_for('kid_timeline_delete_item', item_id=item.id) }}"
                   style="display: inline-block; margin: 0;"
                   onsubmit="return confirm('Remove this item from the timeline? This can&apos;t be undone.');">
                 <button type="submit"
-                        style="background: transparent; color: var(--coral, #E8726A); border: none;
+                        style="background: transparent; color: var(--text-mute, #8A8A94); border: none;
                                padding: 0;
                                font-family: Nunito, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
-                               font-size: 11px; font-weight: 700; letter-spacing: 0.3px;
+                               font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
                                cursor: pointer;">
                     Delete
                 </button>
