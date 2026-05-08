@@ -3539,6 +3539,11 @@ class DigestSender:
         for cu in parsed_data.get('coming_up', []) or []:
             if not (cu.get('title') or '').strip():
                 continue
+            # Schedule-change rows live in their own dedicated red-flag
+            # block at the top of the digest. Skip them here so they
+            # don't double-render in the regular event list.
+            if (cu.get('memory_type') or '') == 'schedule_change':
+                continue
             ev = dict(cu)
             if 'date' not in ev or not ev.get('date'):
                 ev['date'] = cu.get('start_time') or ''
@@ -4602,7 +4607,22 @@ class DigestSender:
 
     def _v2_render_schedule_changes_block(self, schedule_changes: list) -> str:
         """Red-flag schedule-change block. Rendered at the top of the body
-        when there's at least one change. 3px coral left rule + bold copy."""
+        when there's at least one change. 3px coral left rule + bold copy.
+
+        Carries the same affordance row as regular event/action rows so
+        the parent can act on a schedule change just like any other item:
+          + Calendar → grab the corrected time into their calendar
+          Who's got it? → assign the change to a co-parent
+          Edit → fix kid attribution if we routed it wrong (feeds the
+                 same learning loop we run on regular events)
+          See email → verify the source
+          Dismiss → tell us this one isn't relevant (signal we mine)
+        Each row needs a stable event_id (set by main.py's
+        schedule_change persistence loop into pending_events with
+        memory_type='schedule_change'). When event_id isn't on the
+        dict yet, falls back to find_pending_event_id by (user, title,
+        date) — same fallback the regular event row uses.
+        """
         if not schedule_changes:
             return ''
         rows = []
@@ -4617,11 +4637,131 @@ class DigestSender:
                 f'<span style="color:#8a8a94;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;">'
                 f'{_esc(date_label)}{extra}</span>'
             ) if date_label else ''
+
+            # Resolve event_id: prefer the in-place stamp from main.py's
+            # schedule_change persistence loop; fall back to a DB lookup
+            # by (user, title, date) when the stamp is missing.
+            event_id = sc.get('event_id') or ''
+            if not event_id and self.db and self.user_id:
+                try:
+                    event_id = self.db.find_pending_event_id(
+                        self.user_id, change, date_iso
+                    ) or ''
+                except Exception as e:
+                    print(f"[v2 SC] event_id fallback lookup failed: {e}")
+
+            primary_links = []
+            secondary_links = []
+
+            # + Calendar — needs date, no event_id required. Stitches
+            # new_time into start so the calendar event reflects the
+            # corrected time when one was given.
+            try:
+                full_date = sc.get('date') or ''
+                if new_time and full_date and 'T' not in full_date and ' ' not in full_date:
+                    import re as _re_t
+                    m = _re_t.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$',
+                                     new_time, _re_t.IGNORECASE)
+                    if m:
+                        hh = int(m.group(1))
+                        mm = int(m.group(2) or 0)
+                        mer = (m.group(3) or '').lower()
+                        if mer == 'pm' and hh < 12:
+                            hh += 12
+                        elif mer == 'am' and hh == 12:
+                            hh = 0
+                        full_date = f"{full_date[:10]} {hh:02d}:{mm:02d}"
+                cal_url = _gcal_url(
+                    title=change,
+                    start=full_date,
+                    end=None,
+                    description=change,
+                    all_day=(' ' not in full_date and 'T' not in full_date),
+                    child_name=kid if kid not in ('Family', '', 'Unknown') else None,
+                )
+                if cal_url:
+                    primary_links.append(
+                        f'<a href="{cal_url}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                        f'letter-spacing:0.3px;">+ Calendar</a>'
+                    )
+            except Exception as e:
+                print(f"[v2 SC] gcal URL error: {e}")
+
+            # Who's got it? — needs event_id.
+            if event_id:
+                try:
+                    existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
+                    assign_link = self._v2_render_assignment_block('event', event_id, existing, inline=True)
+                    if assign_link:
+                        primary_links.append(assign_link)
+                except Exception as e:
+                    print(f"[v2 SC] assignment render failed: {e}")
+
+            # Edit — needs event_id + global enable.
+            if event_id and self._fix_it_enabled:
+                try:
+                    fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
+                    if fix_url:
+                        secondary_links.append(
+                            f'<a href="{fix_url}" style="font-family:Nunito,sans-serif;'
+                            f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                            f'letter-spacing:0.3px;">Edit</a>'
+                        )
+                except Exception as e:
+                    print(f"[Edit] schedule_change row render failed: {e}")
+
+            # See email — needs gmail_id.
+            gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
+            source_url = self._v2_source_url(gmail_id)
+            if source_url:
+                secondary_links.append(
+                    f'<a href="{source_url}" style="font-family:Nunito,sans-serif;'
+                    f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                    f'letter-spacing:0.3px;">See email</a>'
+                )
+
+            # Dismiss — needs event_id + global enable + eligibility.
+            if event_id and self._dismiss_enabled() and self._dismiss_eligible(sc):
+                try:
+                    dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
+                    if dismiss_url:
+                        secondary_links.append(
+                            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+                            f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                            f'letter-spacing:0.3px;">Dismiss</a>'
+                        )
+                except Exception as e:
+                    print(f"[Smart Dismiss] schedule_change row render failed: {e}")
+
+            sep = (
+                '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
+                'font-size:11px;margin:0 6px;">&middot;</span>'
+            )
+            tier_gap = '<span style="display:inline-block;width:18px;"></span>'
+            affordance_parts = []
+            if primary_links:
+                affordance_parts.append(
+                    '<span style="white-space:nowrap;">' + sep.join(primary_links) + '</span>'
+                )
+            if secondary_links:
+                affordance_parts.append(
+                    '<span style="white-space:nowrap;">' + sep.join(secondary_links) + '</span>'
+                )
+            affordance_html = ''
+            if affordance_parts:
+                affordance_html = (
+                    f'<div style="margin-top:8px;line-height:1.6;">'
+                    + tier_gap.join(affordance_parts)
+                    + '</div>'
+                )
+
             rows.append(
-                f'<div style="margin-bottom:10px;">'
+                f'<div style="margin-bottom:14px;">'
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;line-height:1.45;'
                 f'color:#1a1a1f;font-weight:500;">{self._v2_kid_pill(kid)} &nbsp;{_esc(change)}</div>'
-                f'<div style="margin-top:4px;">{date_html}</div></div>'
+                f'<div style="margin-top:4px;">{date_html}</div>'
+                f'{affordance_html}</div>'
             )
         rows_html = ''.join(rows)
         return (

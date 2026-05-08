@@ -2649,7 +2649,7 @@ class Database:
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
-                 memory_type if memory_type in ('transactional', 'durable', 'milestone') else 'durable')
+                 memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable')
             )
             conn.commit()
             return event_id

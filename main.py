@@ -442,6 +442,67 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[Digest] On Deck event persistence skipped: {e}")
 
+        # Persist schedule_changes to pending_events with memory_type
+        # 'schedule_change' so each row in the red-flag schedule-change
+        # block gets a stable event_id. Unlocks the full affordance
+        # treatment on schedule changes (Edit, Dismiss, Who's got it?,
+        # See email, + Calendar) — same learning loop we run on regular
+        # events. The renderer reads memory_type and filters
+        # schedule_change rows out of the regular event list so they
+        # appear only in the schedule-change block at the top.
+        try:
+            from datetime import datetime as _dt_sc
+            today_str_sc = _dt_sc.now().strftime('%Y-%m-%d')
+            for sc in parsed_data.get('schedule_changes', []) or []:
+                change_text = (sc.get('change') or '').strip()
+                if not change_text:
+                    continue
+                sc_date = (sc.get('date') or '').strip()
+                if not sc_date or sc_date[:10] < today_str_sc:
+                    continue
+                # Stitch new_time into start_time so the persisted event
+                # carries the corrected time — the calendar URL the row
+                # builds at render time reflects that.
+                new_time = (sc.get('new_time') or '').strip()
+                start_time = sc_date
+                if new_time and 'T' not in start_time and ' ' not in start_time:
+                    try:
+                        import re as _re_t
+                        m = _re_t.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$',
+                                         new_time, _re_t.IGNORECASE)
+                        if m:
+                            hh = int(m.group(1))
+                            mm = int(m.group(2) or 0)
+                            mer = (m.group(3) or '').lower()
+                            if mer == 'pm' and hh < 12:
+                                hh += 12
+                            elif mer == 'am' and hh == 12:
+                                hh = 0
+                            start_time = f"{sc_date[:10]} {hh:02d}:{mm:02d}"
+                    except Exception:
+                        pass
+                try:
+                    persisted_id = db.add_pending_event(
+                        event_id=str(uuid.uuid4()),
+                        title=change_text,
+                        start_time=start_time,
+                        end_time=None,
+                        description=change_text,
+                        all_day=(' ' not in start_time and 'T' not in start_time),
+                        child_name=sc.get('child'),
+                        source_email_id=sc.get('gmail_id') or '',
+                        source_subject=sc.get('source_subject_full') or sc.get('source_subject') or '',
+                        source_sender=sc.get('source_sender') or '',
+                        user_id=user_id,
+                        memory_type='schedule_change',
+                    )
+                    if persisted_id:
+                        sc['event_id'] = persisted_id
+                except Exception as inner:
+                    print(f"[Digest] Could not persist schedule_change: {inner}")
+        except Exception as e:
+            print(f"[Digest] Schedule-change persistence skipped: {e}")
+
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
             upcoming = db.get_week_ahead_events(user_id)
