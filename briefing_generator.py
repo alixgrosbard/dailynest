@@ -302,6 +302,11 @@ Write the update. Just the update text, no preamble."""
         max_tokens=120,
         messages=[{"role": "user", "content": prompt}],
     )
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='briefing', model=BRIEFING_MODEL)
+    except Exception:
+        pass
 
     text = response.content[0].text.strip()
     # Strip quotes if Claude wraps the sentence

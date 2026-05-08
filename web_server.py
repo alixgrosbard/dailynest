@@ -9411,6 +9411,55 @@ def admin_dashboard():
         engagement = {'error': str(e), 'total_sent': 0, 'total_opened': 0,
                       'open_rate_pct': 0.0, 'by_state': [], 'by_time_bucket': []}
 
+    # Anthropic API spend rollup — last 7 days. Cost is computed at
+    # read-time from the published per-token price for each model so a
+    # price-list change is a one-line update here, not a migration over
+    # historical claude_calls rows. Prices in $ per million tokens
+    # (input, output). Defaults to (3, 15) for unrecognized models.
+    PRICE_PER_MTOK = {
+        'claude-opus-4-7':              (15.0, 75.0),
+        'claude-opus-4-7[1m]':          (15.0, 75.0),
+        'claude-sonnet-4-6':            (3.0,  15.0),
+        'claude-sonnet-4-20250514':     (3.0,  15.0),
+        'claude-haiku-4-5-20251001':    (1.0,  5.0),
+        'claude-haiku-4-5':             (1.0,  5.0),
+    }
+    try:
+        spend_rows_raw = db.get_claude_spend_rollup(days=7)
+    except Exception as e:
+        spend_rows_raw = []
+    spend_rows = []
+    spend_total = 0.0
+    spend_input_tokens = 0
+    spend_output_tokens = 0
+    spend_calls = 0
+    for r in spend_rows_raw:
+        m = (r.get('model') or '').strip()
+        in_price, out_price = PRICE_PER_MTOK.get(m, (3.0, 15.0))
+        in_tok = int(r.get('input_tokens') or 0)
+        out_tok = int(r.get('output_tokens') or 0)
+        cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
+        spend_rows.append({
+            'caller': r.get('caller') or '',
+            'model': m,
+            'calls': int(r.get('calls') or 0),
+            'input_tokens': in_tok,
+            'output_tokens': out_tok,
+            'cost_usd': cost,
+        })
+        spend_total += cost
+        spend_input_tokens += in_tok
+        spend_output_tokens += out_tok
+        spend_calls += int(r.get('calls') or 0)
+    spend = {
+        'rows': spend_rows,
+        'total_usd': spend_total,
+        'total_calls': spend_calls,
+        'total_input_tokens': spend_input_tokens,
+        'total_output_tokens': spend_output_tokens,
+        'window_days': 7,
+    }
+
     return render_template(
         'admin_dashboard.html',
         customers=customers,
@@ -9426,6 +9475,7 @@ def admin_dashboard():
         health=health,
         acquisition=acquisition,
         engagement=engagement,
+        claude_spend=spend,
     )
 
 

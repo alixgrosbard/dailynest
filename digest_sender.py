@@ -4763,6 +4763,13 @@ class DigestSender:
                 temperature=0.4,
                 messages=[{'role': 'user', 'content': prompt}],
             )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(resp, caller='recap_headline',
+                             model='claude-sonnet-4-20250514',
+                             user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
             text = ''
             for block in resp.content:
                 if hasattr(block, 'text'):

@@ -848,6 +848,31 @@ class Database:
                 "ON affordance_clicks(item_kind, item_id, affordance)"
             )
 
+            # Anthropic API spend telemetry — one row per .messages.create
+            # call across the whole codebase. Stores raw input + output
+            # token counts + the model name; cost is computed at read-time
+            # in /admin (so price-list changes are a one-line update in
+            # the view, not a migration over historical rows).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS claude_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    caller TEXT,
+                    model TEXT,
+                    input_tokens INTEGER DEFAULT 0,
+                    output_tokens INTEGER DEFAULT 0,
+                    user_id TEXT,
+                    called_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_claude_calls_called_at "
+                "ON claude_calls(called_at)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_claude_calls_caller "
+                "ON claude_calls(caller, called_at)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -3084,6 +3109,57 @@ class Database:
                 conn.commit()
         except Exception as e:
             print(f"[affordance_click] insert failed: {e}")
+
+    # ============ CLAUDE API SPEND TELEMETRY ============
+
+    def record_claude_call(self, caller: str, model: str,
+                            input_tokens: int = 0, output_tokens: int = 0,
+                            user_id: str = None) -> None:
+        """Log a single Anthropic messages.create call. Drop-in,
+        fail-soft: any error is swallowed (we never want telemetry
+        to break a Claude call). user_id is optional — system-level
+        callers (briefing, blog drafter) leave it null."""
+        if not caller:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO claude_calls
+                       (caller, model, input_tokens, output_tokens, user_id)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (caller, model or '', int(input_tokens or 0),
+                     int(output_tokens or 0), user_id)
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[claude_call] log failed: {e}")
+
+    def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
+        """Return per-(caller, model) rollup over the last N days.
+        Returns: list of dicts with caller, model, calls, input_tokens,
+        output_tokens. Cost is computed at read-time (in /admin)
+        because the per-token price changes — storing dollars on each
+        row would mean rewriting history when prices change."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT caller, model,
+                              COUNT(*) AS calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                       FROM claude_calls
+                       WHERE called_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY caller, model
+                       ORDER BY (COALESCE(SUM(input_tokens), 0) +
+                                COALESCE(SUM(output_tokens), 0)) DESC""",
+                )
+                cols = [c[0] for c in cursor.description]
+                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[claude_spend] rollup failed: {e}")
+            return []
 
     # ============ EMAIL EVENTS (Resend webhook) ============
 

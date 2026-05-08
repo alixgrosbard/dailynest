@@ -165,6 +165,11 @@ Return ONLY the JSON object, no other text."""
             max_tokens=2048,
             messages=[{"role": "user", "content": prompt}],
         )
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(response, caller='kid_discovery', model=DISCOVERY_MODEL)
+        except Exception:
+            pass
         text = response.content[0].text.strip()
         if text.startswith('```'):
             lines = text.split('\n')

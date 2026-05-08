@@ -125,6 +125,11 @@ def draft_blog_post(post: Dict, notion: Optional[NotionClient] = None) -> Dict:
         max_tokens=4000,
         messages=[{"role": "user", "content": prompt}],
     )
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='blog_drafter', model=BLOG_DRAFTING_MODEL)
+    except Exception:
+        pass
     body = response.content[0].text.strip()
 
     today = datetime.now(timezone.utc).strftime('%Y-%m-%d')

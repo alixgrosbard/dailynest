@@ -153,6 +153,11 @@ Return ONLY the JSON object. No other text."""
         max_tokens=8000,
         messages=[{"role": "user", "content": prompt}],
     )
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='calendar_pdf', model=CALENDAR_PARSER_MODEL)
+    except Exception:
+        pass
     response_text = response.content[0].text.strip()
 
     # Strip markdown code block if Claude wrapped the JSON

@@ -617,6 +617,12 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                 max_tokens=4000,
                 messages=[{"role": "user", "content": prompt}],
             )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(response, caller='parser_batch', model=self.model,
+                             user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
             text = response.content[0].text.strip()
             if text.startswith('```'):
                 lines = text.split('\n')
@@ -1281,9 +1287,16 @@ Return ONLY the JSON object, no other text."""
             # 'kid_profile_signals' arrays alongside the existing
             # events/actions/changes/brings output. School newsletters
             # routinely produce 15+ entities across the four entity types.
+            # (Claude usage telemetry logged below the create call.)
             max_tokens=12000,
             messages=[{"role": "user", "content": prompt}]
         )
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(response, caller='parser_main', model=self.model,
+                         user_id=getattr(self, 'user_id', None))
+        except Exception:
+            pass
 
         response_text = response.content[0].text.strip()
 
@@ -1882,6 +1895,12 @@ Both hero phrases should end with a period or no punctuation. Both should be sho
                 max_tokens=400,
                 messages=[{"role": "user", "content": prompt}]
             )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(response, caller='parser_verify', model=self.model,
+                             user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
             raw = response.content[0].text.strip()
             # Strip code-fence wrappers if Claude added them
             if raw.startswith('```'):
@@ -2970,6 +2989,12 @@ Answer:"""
                 max_tokens=8,
                 messages=[{"role": "user", "content": prompt}],
             )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(resp, caller='parser_grounding', model=VERIFIER_MODEL,
+                             user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
             answer = resp.content[0].text.strip().upper().split()[0] if resp.content else ''
             if answer.startswith('NO'):
                 return False

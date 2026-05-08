@@ -206,6 +206,12 @@ Return ONLY the JSON, no other text."""
                     max_tokens=4096,
                     messages=[{"role": "user", "content": prompt}]
                 )
+                try:
+                    from claude_usage import log as _log_claude
+                    _log_claude(response, caller='scanner_preview', model=self.model,
+                                 user_id=getattr(self, 'user_id', None))
+                except Exception:
+                    pass
 
                 response_text = response.content[0].text.strip()
 
@@ -751,6 +757,12 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                     max_tokens=2048,
                     messages=[{"role": "user", "content": prompt}]
                 )
+                try:
+                    from claude_usage import log as _log_claude
+                    _log_claude(response, caller='scanner_classify', model=self.model,
+                                 user_id=getattr(self, 'user_id', None))
+                except Exception:
+                    pass
 
                 response_text = response.content[0].text.strip()
 

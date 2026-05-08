@@ -556,6 +556,86 @@
             {% endif %}
         </div>
 
+        {# ============ CLAUDE API SPEND ============ #}
+        {# Per-(caller, model) rollup over the last 7 days, with cost
+           computed at read-time from the published per-token price for
+           each model. Helps spot cost regressions when a new caller
+           is added or an existing one starts running hotter. #}
+        <div class="briefing-card" id="claude-spend" style="margin-top: 16px;">
+            <div class="briefing-label">Claude API Spend · Last 7 days</div>
+            {% if not claude_spend or not claude_spend.rows %}
+                <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;
+                            font-size:14px;color:#8E8E93;padding:12px 0;">
+                    No Claude calls logged in the last 7 days.
+                    (Telemetry just shipped — fills as scans + digests run.)
+                </div>
+            {% else %}
+                <div class="briefing-metrics">
+                    <div class="briefing-metric">
+                        <div class="m-label">7-day spend</div>
+                        <div class="m-value">${{ '%.2f' % claude_spend.total_usd }}</div>
+                        <div style="font-size:11px;color:#8E8E93;margin-top:4px;">
+                            {{ claude_spend.total_calls }} calls
+                        </div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Input tokens</div>
+                        <div class="m-value">{{ '{:,}'.format(claude_spend.total_input_tokens) }}</div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Output tokens</div>
+                        <div class="m-value">{{ '{:,}'.format(claude_spend.total_output_tokens) }}</div>
+                    </div>
+                </div>
+                <div style="margin-top:18px;padding-top:14px;border-top:1px solid #F0F0F0;">
+                    <div style="font-size:11px;font-weight:800;color:#4a4a52;
+                                text-transform:uppercase;letter-spacing:1.2px;
+                                margin-bottom:10px;">By caller × model</div>
+                    <table style="width:100%;border-collapse:collapse;background:white;
+                                  border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                        <thead><tr>
+                            <th style="text-align:left;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Caller</th>
+                            <th style="text-align:left;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Model</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Calls</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Input tokens</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Output tokens</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Cost</th>
+                        </tr></thead>
+                        <tbody>
+                            {% for r in claude_spend.rows %}
+                            <tr style="border-bottom:1px solid #F4EFE7;">
+                                <td style="padding:8px 12px;font-size:13px;font-family:ui-monospace,Menlo,monospace;color:#4a4a52;">{{ r.caller }}</td>
+                                <td style="padding:8px 12px;font-size:12px;font-family:ui-monospace,Menlo,monospace;color:#8a8a94;">{{ r.model }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ r.calls }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ '{:,}'.format(r.input_tokens) }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ '{:,}'.format(r.output_tokens) }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;font-variant-numeric:tabular-nums;">${{ '%.3f' % r.cost_usd }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </div>
+
         {# ============ ACQUISITION SOURCES ============ #}
         {# Permanent section showing where every signup came from.
            Bucketing prioritizes Stripe promo codes over UTM params
