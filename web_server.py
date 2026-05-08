@@ -3211,6 +3211,33 @@ def billing_success():
             # here are tracked via digest_jobs (run_digest_for_user
             # writes status=failed on exception), but the bare except
             # used to swallow the traceback before it could be alerted.
+            #
+            # Welcome-digest dedup: the OAuth callback may have already
+            # fired a "welcome" digest (web_server.py:_fire_welcome_digest_async)
+            # before the user reached billing. If digest_history already
+            # has a row for this user, skip the billing-success send so
+            # the user doesn't get two digests on signup. Mark the job
+            # 'success' (it would be misleading to flag it failed).
+            # Backstory: May 7 2026 — Jenna/Blake/Jordan signed up live
+            # with Alix, all received a welcome digest at OAuth and a
+            # second send_first attempt 2-4 minutes later. Resend 409s
+            # masked the duplication; once we shipped the body-hash idem
+            # fix, both paths would have delivered.
+            try:
+                already_sent = bool(db.get_user_digest_history(uid, limit=1))
+            except Exception:
+                already_sent = False
+            if already_sent:
+                try:
+                    db.complete_digest_job(
+                        jid,
+                        status='success',
+                        error='Skipped: welcome digest already delivered.',
+                    )
+                except Exception:
+                    pass
+                print(f"[Billing] Skipped first digest for user={uid} — welcome digest already delivered.")
+                return
             try:
                 from main import run_digest_for_user
                 run_digest_for_user(uid, job_id=jid)
