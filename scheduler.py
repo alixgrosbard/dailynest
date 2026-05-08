@@ -129,8 +129,10 @@ class MultiUserScheduler:
                 if last_job and last_job.get('status') == 'running':
                     continue  # Already in progress
 
-                # Figure out when they should have last received a digest
-                digest_time = user.get('digest_time', '19:00').split(',')[0].strip()
+                # Figure out when they should have last received a digest.
+                # Default 07:00 (7 AM) for users who never picked a time —
+                # matches the onboarding form's recommended morning slot.
+                digest_time = user.get('digest_time', '07:00').split(',')[0].strip()
                 timezone_str = user.get('timezone', 'America/New_York')
                 tz = pytz.timezone(timezone_str)
                 now_user = datetime.now(tz)
@@ -180,7 +182,12 @@ class MultiUserScheduler:
     def schedule_user_digest(self, user: dict):
         """Schedule a digest job for a specific user."""
         user_id = user['id']
-        digest_time = user.get('digest_time', '19:00')
+        # Default 07:00 (7 AM) for users who never picked a time. Matches
+        # the onboarding form's recommended morning slot — flipped from
+        # 7 PM to 7 AM May 3 2026 (memory: onboarding_default_time_7am.md)
+        # because the path-of-least-resistance was driving 7 PM, which
+        # contradicts DailyNest's morning-briefing positioning.
+        digest_time = user.get('digest_time', '07:00')
         timezone_str = user.get('timezone', 'America/New_York')
         digest_frequency = user.get('digest_frequency', 'daily')
         digest_days = user.get('digest_days', 'everyday')
@@ -203,7 +210,7 @@ class MultiUserScheduler:
                 continue
 
         if not parsed_times:
-            parsed_times = [(19, 0)]  # fallback to 7pm
+            parsed_times = [(7, 0)]  # fallback to 7 AM (matches onboarding default)
 
         job_id = f'digest_{user_id}'
         job_id_2 = f'digest_{user_id}_2'

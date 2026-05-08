@@ -56,7 +56,7 @@ def get_user_config(db: Database, user_id: str) -> Dict:
 
         # Digest settings
         'digest': {
-            'send_time': user.get('digest_time', '19:00'),
+            'send_time': user.get('digest_time', '07:00'),
             'timezone': user.get('timezone', 'America/New_York')
         },
 

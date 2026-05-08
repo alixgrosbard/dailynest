@@ -8266,7 +8266,7 @@ def admin_rollout_announce():
         try:
             tz_name = u.get('timezone') or 'America/New_York'
             local_tz = _pytz.timezone(tz_name)
-            digest_time = (u.get('digest_time') or '19:00').strip()
+            digest_time = (u.get('digest_time') or '07:00').strip()
             hh, mm = digest_time.split(':')
             local_now = datetime.now(local_tz)
             local_fire = local_now.replace(
@@ -9264,7 +9264,7 @@ def admin_dashboard():
         # Check if last digest was on time
         digest_timing = None
         try:
-            digest_time_str = user.get('digest_time', '19:00').split(',')[0].strip()
+            digest_time_str = user.get('digest_time', '07:00').split(',')[0].strip()
             tz_str = user.get('timezone', 'America/New_York')
             tz = pytz.timezone(tz_str)
             now_user = datetime.now(tz)
