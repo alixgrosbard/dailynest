@@ -1992,16 +1992,18 @@ def dashboard():
 
     done_actions = db.get_done_actions(user_id, limit=20)
 
-    # ===== Dashboard v3 allowlisted rollout (2026-05-03) =====
-    # Allowlisted users see the cleaner v3 dashboard with action pills,
-    # de-carded sections, and the new On Deck section. Everyone else
-    # stays on the v2 layout. Roll out widely once verified.
+    # Dashboard v3 went to every user May 7 2026 after a 4-day allowlist
+    # test (alixgrosbard, beckykatzdavis, jpkafenbaum). The constant is
+    # kept as a code-level marker for fast narrow-back if a regression
+    # surfaces; the gate is now always-True for any signed-in user.
+    # Full removal of the constant is a follow-up cleanup once we're a
+    # couple weeks past stable.
     DASHBOARD_V3_ALLOWLIST = {
         'alixgrosbard@gmail.com',
         'beckykatzdavis@gmail.com',
         'jpkafenbaum@gmail.com',
     }
-    use_v3 = (user.get('email') or '').lower() in DASHBOARD_V3_ALLOWLIST
+    use_v3 = True
 
     on_deck_items = []
     today_label = ''
