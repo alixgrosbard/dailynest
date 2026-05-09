@@ -3416,6 +3416,62 @@ class DigestSender:
         # unchanged, only its position in the pipeline.
         events_for_render = self._v2_dedup_events(events_for_render)
 
+        # STEP 2.5 — stale-today filter (Option B, May 9 2026). Catches
+        # mis-extracted today events that survived STEP 2's dedup
+        # because the past anchor row was filtered out at the DB load
+        # step (db.get_week_ahead_events keeps start_time >= today
+        # only). Queries pending_events directly for the past 7 days
+        # and compares each today-dated event in events_for_render
+        # against those anchors using a looser fuzzy match (Family/
+        # empty as wildcard kid, 40% word-overlap threshold). Drops
+        # any today event that matches a past anchor and records the
+        # title in self._v2_shadowed_titles so the hero composer can
+        # suppress a parser-supplied hero referencing the same event.
+        # Backstory in the comment block above the helper methods.
+        shadowed_titles: list = []
+        try:
+            today_str_check = today.strftime('%Y-%m-%d')
+            today_events_in_pool = [
+                ev for ev in events_for_render
+                if (ev.get('date') or '')[:10] == today_str_check
+            ]
+            if today_events_in_pool and self.user_id and self.db:
+                past_anchors = self._v2_load_past_event_anchors(days=7)
+                if past_anchors:
+                    surviving = []
+                    for ev in events_for_render:
+                        ev_date = (ev.get('date') or '')[:10]
+                        if ev_date != today_str_check:
+                            surviving.append(ev)
+                            continue
+                        # This is a today event — check anchors.
+                        stale_match = None
+                        for anchor in past_anchors:
+                            if self._v2_today_event_is_stale(ev, anchor):
+                                stale_match = anchor
+                                break
+                        if stale_match:
+                            ev_title = ev.get('title') or ''
+                            anchor_title = stale_match.get('title') or ''
+                            anchor_date = (stale_match.get('start_time') or '')[:10]
+                            print(
+                                f"[v2 stale-today] dropping {ev_title!r} "
+                                f"(date={ev_date}) shadowed by past row "
+                                f"{anchor_title!r} (date={anchor_date})"
+                            )
+                            shadowed_titles.append(ev_title)
+                        else:
+                            surviving.append(ev)
+                    events_for_render = surviving
+        except Exception as e:
+            print(f"[v2 stale-today] non-fatal error: {e}")
+
+        # Cache shadowed titles on self so the hero composer can detect
+        # parser-supplied hero text that points at a shadowed event.
+        # Always set, even when empty, so the hero check can rely on
+        # the attribute existing.
+        self._v2_shadowed_titles = shadowed_titles
+
         # STEP 3 — apply past-event filter and bucket into this_week
         # vs coming_up.
         this_week_events = []
@@ -3764,6 +3820,131 @@ class DigestSender:
                 kept.append((kid, words, date_iso, ev.get('title') or ''))
         return deduped
 
+    # ============================================================
+    # Stale-today event filter (Option B, May 9 2026).
+    #
+    # When the parser non-deterministically extracts a past event with
+    # date=today, the bucket dedup at _v2_dedup_events can't catch it
+    # because past pending_events rows are filtered out at the DB load
+    # step (db.get_week_ahead_events keeps start_time >= today only).
+    # The two helpers below pull past pending_events directly from the
+    # DB at render time and compare them to today-dated events using
+    # a slightly looser fuzzy match than _v2_dedup_events. The third
+    # helper checks if a parser-supplied hero text refers to an event
+    # that was just dropped, so the hero falls through to rule-based.
+    #
+    # Backstory: Alix's "Parent/Guardian-Teacher Conferences" was
+    # extracted today (May 9) when the conference was actually Friday
+    # May 8. Two correctly-dated May 8 anchor rows existed in
+    # pending_events but were excluded from the bucket pool by the DB
+    # filter. With this filter querying pending_events directly, both
+    # anchors are visible and either suffices to drop the May 9 dup.
+    # ============================================================
+
+    def _v2_load_past_event_anchors(self, days: int = 7) -> list:
+        """Return pending_events rows for this user with start_time
+        in the past `days` days (exclusive of today). Used by the
+        stale-today filter to detect when a freshly-parsed event with
+        date=today is actually a re-extraction of a past event the
+        parser previously persisted with the correct earlier date.
+
+        Returns a list of dicts (title, child_name, start_time,
+        source_email_id). Empty list when no user_id, no DB, or
+        the query fails. Failure is non-fatal — the caller falls back
+        to letting the today event render as-is.
+        """
+        if not self.user_id or not self.db:
+            return []
+        try:
+            from datetime import timedelta as _td_anchor
+            today_local = self._v2_now_local()
+            today_str_anchor = today_local.strftime('%Y-%m-%d')
+            cutoff_str = (today_local - _td_anchor(days=days)).strftime('%Y-%m-%d')
+            import sqlite3 as _sq_anchor
+            with self.db._connection() as conn:
+                conn.row_factory = _sq_anchor.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT title, child_name, start_time, source_email_id
+                       FROM pending_events
+                       WHERE user_id = ?
+                         AND substr(start_time, 1, 10) >= ?
+                         AND substr(start_time, 1, 10) < ?
+                         AND dismissed_at IS NULL""",
+                    (self.user_id, cutoff_str, today_str_anchor),
+                )
+                return [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            print(f"[v2 stale-today] anchor load failed (non-fatal): {e}")
+            return []
+
+    def _v2_today_event_is_stale(self, today_ev: dict, past_anchor: dict) -> bool:
+        """Looser fuzzy match for the stale-today filter. Returns True
+        if past_anchor should shadow today_ev. More aggressive than
+        _v2_dedup_events:
+          - Family / empty / unknown is a wildcard kid match
+          - 40% word-set overlap (down from 50%)
+
+        Date check is implicit — caller already loaded only past
+        anchors. Stop word list mirrors _v2_dedup_events for parity.
+        """
+        # Effective kid recovery on both sides — past_anchor's
+        # child_name field maps to 'child' for _v2_effective_kid.
+        today_kid = self._v2_effective_kid(today_ev)
+        past_kid = self._v2_effective_kid({
+            'child': past_anchor.get('child_name'),
+            'title': past_anchor.get('title'),
+        })
+        GENERIC = ('family', 'unknown', 'both', '')
+        kids_compatible = (
+            today_kid == past_kid
+            or today_kid in GENERIC
+            or past_kid in GENERIC
+        )
+        if not kids_compatible:
+            return False
+
+        STOP = {
+            'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+            'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+            'family', 'jack', 'lucie',
+        }
+        today_words = set(self._v2_normalize_text(today_ev.get('title') or '').split()) - STOP
+        past_words = set(self._v2_normalize_text(past_anchor.get('title') or '').split()) - STOP
+        if not today_words or not past_words:
+            return False
+        shared = today_words & past_words
+        shorter = min(len(today_words), len(past_words))
+        threshold = max(2, int(shorter * 0.4))
+        return len(shared) >= threshold
+
+    def _v2_hero_overlaps_shadowed_title(self, hero_text: str) -> bool:
+        """True if a parser-supplied hero coral text overlaps with any
+        title that the stale-today filter just dropped from the bucket.
+        Used by _v2_compose_daily_headline to suppress hero text that
+        points at an event the body no longer renders. Returns False
+        when no shadowed titles were recorded (the common case)."""
+        shadowed = getattr(self, '_v2_shadowed_titles', None) or []
+        if not shadowed or not hero_text:
+            return False
+        STOP = {
+            'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+            'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+            'family', 'jack', 'lucie', 'today', 'tomorrow',
+        }
+        hero_words = set(self._v2_normalize_text(hero_text).split()) - STOP
+        if not hero_words:
+            return False
+        for st in shadowed:
+            st_words = set(self._v2_normalize_text(st).split()) - STOP
+            if not st_words:
+                continue
+            shared = hero_words & st_words
+            shorter = min(len(hero_words), len(st_words))
+            if len(shared) >= max(2, int(shorter * 0.4)):
+                return True
+        return False
+
     def _v2_first_name(self) -> str:
         """Look up the recipient's first name. Falls back to '' if we
         don't have one. Used by both greeting and hero composer.
@@ -3965,6 +4146,31 @@ class DigestSender:
         try:
             parser_coral = (parsed_data or {}).get('hero_coral')
             parser_blue = (parsed_data or {}).get('hero_blue')
+
+            # Stale-today shadow check (Option B, May 9 2026). If the
+            # parser-supplied hero coral overlaps with any title we
+            # just dropped from the bucket as a stale-today duplicate
+            # (see _v2_bucket_items STEP 2.5), force the parser hero
+            # to None so we fall through to rule-based hero
+            # composition. Without this, the body shows the corrected
+            # event list but the hero still calls out the wrong
+            # event by name. Same root cause as the bucket filter:
+            # parser non-deterministically dated a past event as
+            # today. Catches Alix's "Parent/Guardian-Teacher
+            # Conferences" case (hero text matched the shadowed
+            # title; falls through to event-count-based hero).
+            if (parser_coral
+                    and self._v2_hero_overlaps_shadowed_title(parser_coral)):
+                print(
+                    f"[v2 hero shadow] dropping parser-supplied hero "
+                    f"coral={parser_coral!r} closer={parser_blue!r} — "
+                    f"overlaps shadowed-today event(s) "
+                    f"{getattr(self, '_v2_shadowed_titles', [])!r}; "
+                    f"falling through to rule-based hero"
+                )
+                parser_coral = None
+                parser_blue = None
+
             if parser_coral and parser_blue:
                 # Pending = any action_items not done, OR any future event.
                 pending_actions = bool(actions or this_week)
@@ -5641,7 +5847,7 @@ class DigestSender:
                         f'text-transform:uppercase;margin:0 0 6px 0;">What\'s new</div>'
                         f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
                         f'line-height:1.55;color:#2A2A33;margin:0;">'
-                        f'New: <strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
                         f'and <strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
                         f'buttons. With expanded scanning, you may see items that '
                         f'aren\'t relevant. Tap '
