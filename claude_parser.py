@@ -522,18 +522,14 @@ class ClaudeParser:
         all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_actions_by_full_key(all_results['items_to_bring'], 'item')
 
-        # Generate conversational summary + hero (coral lead + italic
-        # blue closer). Both come from one Claude call. Hero output is
-        # constrained to a small set of safe structures with sanity
-        # checks downstream — if anything looks off, digest_sender
-        # falls back to the rule-based hero builder.
+        # Generate conversational summary. Hero generation moved to
+        # digest_sender.py:_v2_compose_daily_headline as a deterministic
+        # state-driven template lookup (May 9 2026) — no more LLM hero
+        # text. parsed_data['hero_coral'] / ['hero_blue'] are no longer
+        # written; the renderer ignores them either way.
         narrative_block = self._generate_conversational_summary(all_results, emails)
         if isinstance(narrative_block, dict):
             all_results['summary'] = narrative_block.get('summary') or ''
-            if narrative_block.get('hero_coral'):
-                all_results['hero_coral'] = narrative_block['hero_coral']
-            if narrative_block.get('hero_blue'):
-                all_results['hero_blue'] = narrative_block['hero_blue']
         else:
             # Backwards compat: function previously returned a string.
             all_results['summary'] = narrative_block or ''
@@ -1843,10 +1839,6 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
 Here's what was found in their kid-related emails (each date is pre-formatted, each item is tagged with the kid it belongs to):
 {items_summary}
 
-You will produce TWO things, returned as JSON:
-1) A 2-3 sentence conversational summary ("narrative")
-2) A short two-part headline for the top of the digest ("hero_coral" + "hero_blue")
-
 ==== NARRATIVE RULES ====
 
 Tone: warm and personal, like a helpful friend giving a quick heads-up. Mention the most important items coming up. If it's a quiet day, acknowledge that. Do NOT use bullet points. Do NOT use em-dashes. Keep it natural and brief. No more than 3 sentences.
@@ -1858,60 +1850,13 @@ CRITICAL ON KID ATTRIBUTION: Each item is tagged "(for <kid>)". The kid name is 
 - If "(for Lucie)", attribute to Lucie. Never reassign.
 - Do NOT mention kids who don't appear in the items list.
 
-==== HERO RULES ====
-
-The hero is two short phrases that render at the top of the digest as:
-  CORAL_PART. ITALIC_BLUE_PART.
-
-PLAY IT SAFE. Generic and correct beats specific and wrong. When uncertain, pick a generic count-based structure. NEVER make claims that aren't true.
-
-Pick ONE structure for hero_coral that fits today's content. Light customization only.
-
-Structure 1 — count-based (USE THIS WHEN UNCERTAIN):
-  hero_coral: "[N] thing[s] on the radar today." (where N is the actual count of items today)
-  Example: "Three things on the radar today."
-
-Structure 2 — quiet day:
-  hero_coral: "A quiet [weekday]." (today's weekday name)
-  Example: "A quiet Thursday."
-  Use when 0 items today and 1+ items later this week.
-
-Structure 3 — fully clear:
-  hero_coral: "Today's clear."
-  Use only when 0 items today AND 0 items in the next 7 days.
-
-Structure 4 — single specific event (USE SPARINGLY):
-  hero_coral: "[Kid] has [event], today." (≤7 words total)
-  Example: "Lucie has her checkup, today."
-  Use ONLY if there is EXACTLY ONE item today, it has a specific time/event, and the title can be paraphrased to ≤6 words. If the item is a soft "consider X" / "registration opens tomorrow" / "FYI" — do NOT use this structure. Use Structure 5.
-
-Structure 5 — heads-up:
-  hero_coral: "Heads up: [≤6 word summary]."
-  Example: "Heads up: dance signup opens tomorrow."
-  Use for advisory/FYI items: anything containing "consider", "FYI", "heads up", "registration opens", "deadline", or future-dated language.
-
-Structure 6 — busy:
-  hero_coral: "Busy [weekday] for the family."
-  Use when 6+ items today.
-
-For hero_blue, pick a closer that matches the actual day:
-
-  - "Here's what's coming." — DEFAULT SAFE for any day with pending items.
-  - "On your radar." — heads-up days, anything advisory.
-  - "You're set." — specific event with no action required from the user.
-  - "Here's the day." — generic safe.
-  - "Already handled." — ONLY if every item shown is already marked done. NEVER use if items are pending.
-  - "Sorted before coffee." — same restriction as "Already handled." — only if items are done.
-
-NEVER use "Already handled" or "Sorted before coffee" if the digest has any pending action. Default to "Here's what's coming." or "On your radar." when in doubt.
-
 ==== OUTPUT FORMAT ====
 
 Return ONLY valid JSON, no preamble:
 
-{{"narrative": "2-3 sentence summary here.", "hero_coral": "Coral lead phrase.", "hero_blue": "Italic closer phrase."}}
+{{"narrative": "2-3 sentence summary here."}}
 
-Both hero phrases should end with a period or no punctuation. Both should be short (hero_coral ≤9 words, hero_blue ≤5 words). Use plain ASCII (no smart quotes, no em-dashes)."""
+Hero/headline composition is now state-driven and deterministic in the renderer (see digest_sender.py:_v2_compose_daily_headline). Do not generate hero_coral or hero_blue. Use plain ASCII (no smart quotes, no em-dashes)."""
 
         try:
             response = self.client.messages.create(
@@ -1938,16 +1883,13 @@ Both hero phrases should end with a period or no punctuation. Both should be sho
             except Exception:
                 # Claude returned non-JSON despite the instruction.
                 # Fall back to legacy: treat as narrative-only string.
-                return {'summary': raw, 'hero_coral': None, 'hero_blue': None}
+                return {'summary': raw}
             return {
                 'summary': (parsed.get('narrative') or '').strip(),
-                'hero_coral': (parsed.get('hero_coral') or '').strip() or None,
-                'hero_blue': (parsed.get('hero_blue') or '').strip() or None,
             }
         except Exception:
             # Fallback to simple summary on any API/parse error
-            return {'summary': self._generate_simple_summary(results),
-                    'hero_coral': None, 'hero_blue': None}
+            return {'summary': self._generate_simple_summary(results)}
 
     def _generate_simple_summary(self, results: Dict) -> str:
         """Fallback summary if Claude call fails."""

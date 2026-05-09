@@ -3429,6 +3429,7 @@ class DigestSender:
         # suppress a parser-supplied hero referencing the same event.
         # Backstory in the comment block above the helper methods.
         shadowed_titles: list = []
+        intentionally_dropped_ids: set = set()
         try:
             today_str_check = today.strftime('%Y-%m-%d')
             today_events_in_pool = [
@@ -3460,17 +3461,35 @@ class DigestSender:
                                 f"{anchor_title!r} (date={anchor_date})"
                             )
                             shadowed_titles.append(ev_title)
+                            # Record the event_id so the TODAY SAFETY
+                            # NET below doesn't re-inject it. Without
+                            # this, the safety net queries pending_events
+                            # directly for today rows, doesn't see this
+                            # one in this_week_events (we just dropped
+                            # it), and treats the absence as a "silent
+                            # upstream drop" worth restoring. With this
+                            # set, the safety net knows the drop was
+                            # intentional and skips re-injection.
+                            eid = (
+                                ev.get('event_id')
+                                or ev.get('_event_id')
+                                or ev.get('id')
+                                or ''
+                            )
+                            if eid:
+                                intentionally_dropped_ids.add(eid)
                         else:
                             surviving.append(ev)
                     events_for_render = surviving
         except Exception as e:
             print(f"[v2 stale-today] non-fatal error: {e}")
 
-        # Cache shadowed titles on self so the hero composer can detect
-        # parser-supplied hero text that points at a shadowed event.
-        # Always set, even when empty, so the hero check can rely on
-        # the attribute existing.
+        # Cache on self so the hero composer (shadowed_titles) and the
+        # TODAY SAFETY NET (intentionally_dropped_ids) can read them.
+        # Always set, even when empty, so downstream code can rely on
+        # the attributes existing.
         self._v2_shadowed_titles = shadowed_titles
+        self._v2_intentionally_dropped_event_ids = intentionally_dropped_ids
 
         # STEP 3 — apply past-event filter and bucket into this_week
         # vs coming_up.
@@ -3559,9 +3578,27 @@ class DigestSender:
                         (self.user_id, today_str),
                     )
                     _injected = 0
+                    # Respect intentional drops from STEP 2.5 stale-
+                    # today filter. Without this, the safety net would
+                    # treat any pending_events row not in
+                    # this_week_events as "silently dropped upstream"
+                    # and restore it — including rows STEP 2.5
+                    # intentionally dropped because they're stale
+                    # duplicates of past events. May 9 2026 fix.
+                    intentional_drops = getattr(
+                        self, '_v2_intentionally_dropped_event_ids', set()
+                    )
                     for _row in _safety_cur.fetchall():
                         _row = dict(_row)
-                        if (_row.get('event_id') or '') in existing_event_ids:
+                        eid = _row.get('event_id') or ''
+                        if eid in existing_event_ids:
+                            continue
+                        if eid and eid in intentional_drops:
+                            print(
+                                f"[today_safety] skipping re-injection of "
+                                f"{eid[:8]} — intentionally dropped by "
+                                f"stale-today filter"
+                            )
                             continue
                         ev = dict(_row)
                         ev['date'] = _row.get('start_time') or today_str
@@ -3574,7 +3611,7 @@ class DigestSender:
                         _injected += 1
                         print(
                             f"[today_safety] re-injected EVENT "
-                            f"{(_row.get('event_id') or '')[:8]} "
+                            f"{eid[:8]} "
                             f"kid={_row.get('child_name')!r} "
                             f"title={(_row.get('title') or '')[:60]!r}"
                         )
@@ -4099,255 +4136,202 @@ class DigestSender:
                                     actions: list, this_week: list,
                                     state: str = None,
                                     parsed_data: dict = None) -> tuple:
-        """Compose the daily-digest hero headline as a (coral_part,
-        italic_blue_part) tuple — same brand-signature pattern as the
-        Saturday recap.
+        """Deterministic state-driven hero composer. Returns
+        (coral_part, '') — the second slot is preserved for caller
+        compatibility but is now ALWAYS empty. The italic-blue closer
+        slot was retired May 9 2026 in favor of a two-slot design
+        (hero + narrative) with no closer rendered at all.
 
-        Two-tier composition:
-          - PARSER-SUPPLIED HERO (preferred): when parsed_data carries
-            hero_coral / hero_blue from Claude (constrained-output prompt),
-            run the pair through _v2_validate_parsed_hero. If both pass,
-            return them. This is the path that lets Claude judge what
-            matters — fixes hero/subhead mismatch where the rule-based
-            hero picked the wrong item.
-          - RULE-BASED FALLBACK (always-correct safety net): if the
-            parser hero is missing, malformed, or fails sanity checks,
-            fall through to the existing priority ladder below.
+        Each digest state maps to a single deterministic coral
+        template. No LLM, no validator, no fallback ladder.
+        Personalization uses _v2_first_name(); when that returns an
+        empty string (no display name, no email-derived name), the
+        templates fall back to name-less variants like "Today's clear"
+        rather than rendering a dangling comma.
 
-        Coral lead priority (rule-based fallback):
-          1. Schedule change today  →  "[Change], today"
-          2. High-urgency action today  →  "[Task], today"
-          3. Single event today  →  "[Title]"
-          4. Multiple items today (2-5)  →  "N things on the calendar"
-          5. Many items today (6+)  →  "Busy day for the family"
-          6. Nothing today, items later this week  →  "A quiet [weekday]"
-          7. Nothing today, nothing later  →  greeting fallback
+        Coral leads schedule_changes when present today. Otherwise
+        count-based templates by today item count. Empty + tomorrow
+        states have their own copy. parsed_data is accepted for
+        backward compat but ignored — hero_coral / hero_blue from the
+        parser are no longer read.
 
-        Italic-blue closer rotates through DAILY_DIGEST_CLOSERS
-        (or quiet/heavy sub-libraries based on content tone), keyed
-        deterministically by (user_id, send_date). Same digest re-fired
-        always renders the same closer; two adjacent days never repeat.
-
-        v3 state override: when `state` is one of the empty-state
-        labels, returns a state-specific (coral, closer) pair instead
-        of running the priority ladder. Centralizes empty-state copy
-        in one function so future copy changes happen in one place.
-        Populated states fall through to the existing logic.
+        Two render slots remain after this composer:
+          coral     — subject of attention (kid + event, or count phrase)
+          narrative — count + week framing (in _v2_narrative_html)
         """
-        # ============================================================
-        # Parser-supplied hero — short-circuit if Claude returned a
-        # safe pair. Claude has full context (knows kid attribution,
-        # which item matters most, whether the day is "advisory" or
-        # "actionable") and will produce something far better than the
-        # rule-based ladder for non-trivial days. The validator below
-        # blocks anything malformed or contradictory (e.g. "Already
-        # handled." closer when items are still pending).
-        # ============================================================
-        try:
-            parser_coral = (parsed_data or {}).get('hero_coral')
-            parser_blue = (parsed_data or {}).get('hero_blue')
-
-            # Stale-today shadow check (Option B, May 9 2026). If the
-            # parser-supplied hero coral overlaps with any title we
-            # just dropped from the bucket as a stale-today duplicate
-            # (see _v2_bucket_items STEP 2.5), force the parser hero
-            # to None so we fall through to rule-based hero
-            # composition. Without this, the body shows the corrected
-            # event list but the hero still calls out the wrong
-            # event by name. Same root cause as the bucket filter:
-            # parser non-deterministically dated a past event as
-            # today. Catches Alix's "Parent/Guardian-Teacher
-            # Conferences" case (hero text matched the shadowed
-            # title; falls through to event-count-based hero).
-            if (parser_coral
-                    and self._v2_hero_overlaps_shadowed_title(parser_coral)):
-                print(
-                    f"[v2 hero shadow] dropping parser-supplied hero "
-                    f"coral={parser_coral!r} closer={parser_blue!r} — "
-                    f"overlaps shadowed-today event(s) "
-                    f"{getattr(self, '_v2_shadowed_titles', [])!r}; "
-                    f"falling through to rule-based hero"
-                )
-                parser_coral = None
-                parser_blue = None
-
-            if parser_coral and parser_blue:
-                # Pending = any action_items not done, OR any future event.
-                pending_actions = bool(actions or this_week)
-                # Today item count for numeric-consistency check inside
-                # validator. Sums today's schedule_changes + actions +
-                # events the same way the rule-based ladder below does.
-                _today_local = self._v2_now_local()
-                _today_str_pre = _today_local.strftime('%Y-%m-%d')
-                _today_count = (
-                    sum(1 for s in (schedule_changes or [])
-                        if (s.get('date') or '')[:10] == _today_str_pre)
-                    + sum(1 for a in (actions or [])
-                          if (a.get('deadline') or '')[:10] == _today_str_pre)
-                    + sum(1 for e in (this_week or [])
-                          if (e.get('date') or '')[:10] == _today_str_pre)
-                )
-                if self._v2_validate_parsed_hero(
-                    parser_coral, parser_blue, pending_actions,
-                    today_item_count=_today_count,
-                ):
-                    # Strip trailing period/punct off coral so the
-                    # renderer can append its own dot. Closer keeps
-                    # whatever Claude wrote (typically also period).
-                    coral_clean = parser_coral.rstrip('. !?,')
-                    return (coral_clean, parser_blue.rstrip())
-        except Exception as e:
-            print(f"[hero] parser-supplied hero validation failed: {e}")
-        # — fall through to legacy rule-based logic below —
-
-        # v3 empty-state branch — return state-specific copy.
-        if state in (
-            DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
-            DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
-            DIGEST_STATE_TOMORROW_EMPTY,
-        ):
-            first_name = self._v2_first_name() or 'there'
-            local_hour = self._v2_now_local().hour
-            if state == DIGEST_STATE_TOMORROW_EMPTY:
-                greeting = "Good evening"
-                acknowledgment = "Tomorrow's clear"
-            elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
-                greeting = "Good morning" if local_hour < 12 else "Hi"
-                acknowledgment = "Today and tomorrow are clear"
-            else:  # today_empty_with_tomorrow
-                greeting = "Good morning" if local_hour < 12 else "Hi"
-                acknowledgment = "Today's clear"
-            coral = f"{greeting}, {first_name}. {acknowledgment}"
-            closer = "Here's what's coming"
-            return (coral, closer)
+        from datetime import timedelta as _td_compose
 
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
-        weekday_long = today.strftime('%A')
+        tomorrow_str = (today + _td_compose(days=1)).strftime('%Y-%m-%d')
 
+        # _v2_first_name returns '' when no usable name source exists.
+        # Templates check for empty and fall back to name-less variants.
+        first_name = self._v2_first_name()
+
+        # Today bucket counts. Match _v2_narrative_html semantics:
+        # actions + events count; schedule_changes are tracked in their
+        # own block above the body and don't get added to "things
+        # today" wording.
         sc_today = [s for s in (schedule_changes or [])
                     if (s.get('date') or '')[:10] == today_str]
         actions_today = [a for a in (actions or [])
                          if (a.get('deadline') or '')[:10] == today_str]
         events_today = [e for e in (this_week or [])
                         if (e.get('date') or '')[:10] == today_str]
+        today_count = len(actions_today) + len(events_today)
 
-        items_today = len(sc_today) + len(actions_today) + len(events_today)
+        # ===== State-specific empty + tomorrow templates =====
+        if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+            coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
+            return (coral, "")
+        if state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+            coral = f"All clear, {first_name}" if first_name else "All clear"
+            return (coral, "")
+        if state == DIGEST_STATE_TOMORROW_EMPTY:
+            coral = f"Tomorrow's clear, {first_name}" if first_name else "Tomorrow's clear"
+            return (coral, "")
 
-        # Decide coral lead in priority order. Strip the kid-name
-        # prefix from titles so the hero doesn't lead with "Emmie --
-        # Faculty Appreciation..." when the per-row already attributes
-        # the kid via a pill. Apply on each title source (change /
-        # task / title) before truncation.
-        coral = ''
+        if state in (DIGEST_STATE_TOMORROW_POPULATED,
+                     DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT):
+            tomorrow_events = [e for e in (this_week or [])
+                               if (e.get('date') or '')[:10] == tomorrow_str]
+            tomorrow_actions = [a for a in (actions or [])
+                                if (a.get('deadline') or '')[:10] == tomorrow_str]
+            tomorrow_total = len(tomorrow_events) + len(tomorrow_actions)
+            if tomorrow_total == 1:
+                item = (tomorrow_events + tomorrow_actions)[0]
+                kid = (item.get('child') or '').strip()
+                if kid and kid.lower() not in ('family', 'unknown', 'both'):
+                    coral = f"Tomorrow: {kid}"
+                else:
+                    coral = "Tomorrow: 1 item"
+            else:
+                coral = f"Tomorrow: {tomorrow_total} items"
+            return (coral, "")
+
+        # ===== Schedule change today is the highest-priority hero =====
+        # User already gets the schedule_changes red-flag block at the
+        # top of the body, but the hero leading with the change sets
+        # the right tone (changes are more actionable than events).
         if sc_today:
-            sc_kid = (sc_today[0].get('child') or 'Family')
-            change = (sc_today[0].get('change') or '').strip().rstrip('.!?,')
+            sc = sc_today[0]
+            sc_kid = (sc.get('child') or 'Family').strip()
+            change = (sc.get('change') or '').strip().rstrip('.!?,')
             change = self._v2_strip_kid_prefix(change, sc_kid)
-            coral = f"{change}, today" if change else ''
-        if not coral and actions_today:
-            high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
-            pick = (high or actions_today)[0]
-            pick_kid = (pick.get('child') or 'Family')
-            task = (pick.get('task') or '').strip().rstrip('.!?,')
-            task = self._v2_strip_kid_prefix(task, pick_kid)
-            # Cut at first sub-clause to keep it short
-            for sep in [' — ', ' – ', '. ', ', ']:
-                if sep in task:
-                    task = task.split(sep)[0]
-                    break
-            if len(task.split()) > 7:
-                task = ' '.join(task.split()[:6]) + '...'
-            coral = f"{task}, today" if task else ''
-        if not coral and events_today and len(events_today) == 1:
-            ev_kid = (events_today[0].get('child') or 'Family')
-            title = (events_today[0].get('title') or '').strip().rstrip('.!?,')
-            title = self._v2_strip_kid_prefix(title, ev_kid)
-            if len(title.split()) > 7:
-                title = ' '.join(title.split()[:6]) + '...'
-            coral = title
-        if not coral and items_today >= 2 and items_today <= 5:
-            coral = f"{items_today} things on the calendar"
-        if not coral and items_today >= 6:
-            coral = "Big day for the family"
-        if not coral and items_today == 0 and (this_week or []):
-            coral = f"A quiet {weekday_long}"
-        if not coral:
-            # Fall back to greeting fallback — still gets a closer. Uses
-            # the recipient's local TZ so a 10 AM ET send doesn't read as
-            # afternoon.
-            first_name = self._v2_first_name()
-            local_hour = self._v2_now_local().hour
-            tod = 'morning' if local_hour < 12 else 'afternoon' if local_hour < 17 else 'evening'
-            coral = f"Good {tod}, {first_name}" if first_name else f"Good {tod}"
+            if len(change) > 60:
+                change = change[:57].rstrip() + '...'
+            coral = f"{change}, today" if change else f"Schedule change for {sc_kid}"
+            return (coral, "")
 
-        # Decide content tone for closer override
-        if items_today == 0:
-            tone = 'quiet'
-        elif items_today >= 6:
-            tone = 'heavy'
-        else:
-            tone = 'baseline'
+        # ===== Today populated: count-based templates =====
+        if today_count >= 6:
+            return ("Big day for the family", "")
+        if today_count >= 2:
+            return (f"{today_count} on the calendar today", "")
+        if today_count == 1:
+            item = (events_today + actions_today)[0]
+            kid = (item.get('child') or '').strip()
+            title = (item.get('title') or item.get('task') or '').strip()
+            title = self._v2_strip_kid_prefix(title, kid)
+            title = self._v2_strip_trailing_date(title)
+            title = title.rstrip('.!?,').strip()
+            if kid and kid.lower() not in ('family', 'unknown', 'both'):
+                # Truncate so "Kid: Title" stays around 50 chars total.
+                max_title_len = max(8, 50 - len(kid) - 2)
+                if len(title) > max_title_len:
+                    title = title[:max_title_len - 3].rstrip() + '...'
+                coral = f"{kid}: {title}" if title else f"{kid}'s day"
+            else:
+                if len(title) > 50:
+                    title = title[:47].rstrip() + '...'
+                coral = title or "One on the calendar"
+            return (coral, "")
 
-        closer = self._v2_pick_closer(DAILY_DIGEST_CLOSERS, content_tone=tone, salt='daily')
-
-        # Final length cap — combined > 12 words, drop the closer.
-        if len(coral.split()) + len(closer.split()) > 12:
-            closer = ''
-
-        return (coral, closer)
+        # ===== state == LEGACY or None, today_count == 0, no SC =====
+        # No today, no scheduled change. Fall back to a time-of-day
+        # greeting. Used when state detection failed upstream or the
+        # caller didn't pass state.
+        local_hour = today.hour
+        tod = ('morning' if local_hour < 12
+               else 'afternoon' if local_hour < 17
+               else 'evening')
+        coral = f"Good {tod}, {first_name}" if first_name else f"Good {tod}"
+        return (coral, "")
 
     def _v2_narrative_html(self, parsed_data: Dict, schedule_changes: list,
-                           actions: list, this_week: list, coming_up: list) -> str:
+                           actions: list, this_week: list, coming_up: list,
+                           state: str = None) -> str:
         """Render the warm narrative paragraph (Fraunces, 2-3 sentences).
 
-        Prefers parsed_data['summary'] (already generated by claude_parser),
-        which is written in a warm conversational tone. Falls back to a
-        rule-based one-liner if summary is missing OR too long.
+        State-driven for empty digest states (May 9 2026 update). Each
+        empty state has a single deterministic narrative that pairs
+        cleanly with the deterministic hero composer above:
 
-        The LLM-generated summary historically came back as a multi-sentence
-        paragraph that (a) baked in the account holder's first name in a
-        salutation that didn't apply when sent to a recipient, and (b)
-        repeated the same items the structured sections render below.
-        Founder feedback 2026-05-06: 'long, wrong, and repetitive.'
-        Treatment: strip the salutation, take only the first sentence,
-        and if it's still over the length cap, fall through to the
-        rule-based one-liners.
+          TODAY_EMPTY_WITH_TOMORROW → "Quiet morning. Here's what's coming up."
+          TODAY_EMPTY_NO_TOMORROW   → "Nothing on the radar."
+          TOMORROW_EMPTY            → "Tomorrow's clear."
+
+        For populated states (TODAY_POPULATED, TOMORROW_POPULATED,
+        LEGACY), prefer parsed_data['summary'] (warm conversational
+        narrative from claude_parser). Falls back to a rule-based
+        one-liner if summary is missing OR outside the 20-110 char
+        window.
+
+        The salutation strip + first-sentence extraction protects
+        against historical multi-sentence summaries that baked in the
+        account holder's first name (wrong when sent to a non-account
+        recipient) and repeated the structured rows below. Founder
+        feedback 2026-05-06: 'long, wrong, and repetitive.'
         """
-        raw_summary = (parsed_data.get('summary') or '').strip()
-        # Strip "Hi NAME," / "Good morning, NAME." prefix if present.
-        cleaned = _strip_salutation(raw_summary)
-        # Take only the first sentence so we don't render a paragraph
-        # that duplicates the rows below.
-        first_sentence = cleaned
-        for terminator in ('. ', '! ', '? '):
-            idx = cleaned.find(terminator)
-            if idx != -1:
-                first_sentence = cleaned[:idx + 1]
-                break
-        first_sentence = first_sentence.strip()
-        SUMMARY_LEN_CAP = 110
-        if first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP:
-            text = first_sentence
+        # State-driven empty branches override parser summary entirely.
+        # Empty digests should read with calm static copy, not LLM
+        # variations.
+        if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+            text = "Quiet morning. Here's what's coming up."
+        elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+            text = "Nothing on the radar."
+        elif state == DIGEST_STATE_TOMORROW_EMPTY:
+            text = "Tomorrow's clear."
         else:
-            today = self._v2_now_local()
-            today_str = today.strftime('%Y-%m-%d')
-            actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
-            events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
-            # Brand-voice rule: never imply we only watch the last 24 hours.
-            # When the inbox is quiet, pivot to what's still on the radar
-            # from earlier emails — that's the actual product promise.
-            if schedule_changes:
-                text = "Schedule change to flag at the top. Skim the alert below before the day gets going."
-            elif actions_today or events_today:
-                count = len(actions_today) + len(events_today)
-                text = f"{count} thing{'s' if count != 1 else ''} on your radar today, plus a quick look at the rest of the week."
-            elif this_week:
-                text = "Quiet morning. Here's what's still on the radar this week."
-            elif coming_up:
-                text = "Quiet morning. Here's what's still ahead from earlier emails."
+            raw_summary = (parsed_data.get('summary') or '').strip()
+            # Strip "Hi NAME," / "Good morning, NAME." prefix if present.
+            cleaned = _strip_salutation(raw_summary)
+            # Take only the first sentence so we don't render a paragraph
+            # that duplicates the rows below.
+            first_sentence = cleaned
+            for terminator in ('. ', '! ', '? '):
+                idx = cleaned.find(terminator)
+                if idx != -1:
+                    first_sentence = cleaned[:idx + 1]
+                    break
+            first_sentence = first_sentence.strip()
+            SUMMARY_LEN_CAP = 110
+            if first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP:
+                text = first_sentence
             else:
-                text = "All clear. Nothing new, and nothing on the radar from before."
+                today = self._v2_now_local()
+                today_str = today.strftime('%Y-%m-%d')
+                actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+                events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+                # Brand-voice rule: never imply we only watch the last 24
+                # hours. When the inbox is quiet, pivot to what's still
+                # on the radar from earlier emails — that's the actual
+                # product promise.
+                if schedule_changes:
+                    text = "Schedule change to flag at the top. Skim the alert below before the day gets going."
+                elif actions_today or events_today:
+                    # Shortened May 9 2026 to remove count-word
+                    # duplication with the coral hero, which already
+                    # states the count (e.g. "3 on the calendar today"
+                    # or "Jack: Soccer practice").
+                    text = "Plus a quick look at the rest of your week."
+                elif this_week:
+                    text = "Quiet morning. Here's what's still on the radar this week."
+                elif coming_up:
+                    text = "Quiet morning. Here's what's still ahead from earlier emails."
+                else:
+                    text = "All clear. Nothing new, nothing on the calendar."
         return (
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
             f'font-size:17px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'
@@ -5744,6 +5728,7 @@ class DigestSender:
                 greeting_html = ''
             narrative_html = self._v2_narrative_html(
                 parsed_data, schedule_changes, actions, this_week, coming_up,
+                state=v3_state_for_hero,
             )
             top_block_html = ''
 
