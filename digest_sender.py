@@ -3390,37 +3390,51 @@ class DigestSender:
                 ev['end_date'] = cu.get('end_time') or None
             all_events.append(ev)
 
+        # STEP 1 — collect events that have a renderable date. Empty-date
+        # events can't surface anywhere, drop them now.
+        events_for_render = [
+            ev for ev in all_events
+            if (ev.get('date') or '')[:10]
+        ]
+
+        # STEP 2 — fuzzy dedup across the FULL pool (past + present +
+        # future). Same kid + similar title within ±3 days → keep the
+        # earliest. Reordered May 9 2026 to run BEFORE the past-event
+        # filter so a correctly-dated past event can shadow a today
+        # duplicate that the parser non-deterministically mis-dated.
+        # Backstory: Alix's "Parent/Guardian-Teacher Conferences" was
+        # extracted today (May 9) by a fresh parser run when the actual
+        # conference was yesterday (May 8). Old correct rows in
+        # pending_events held date=May 8 but were being dropped by the
+        # past filter before dedup ran, so dedup never saw them and the
+        # wrong May 9 row survived to render in TODAY. With dedup
+        # running first, the May 8 row wins on earliest-date and the
+        # May 9 dup is discarded; STEP 3 then drops the May 8 row by
+        # past filter. Net: nothing renders, stale event suppressed.
+        # Also still catches the original parser-hallucination case
+        # (baseball Apr 28 + phantom Apr 29) — dedup logic itself
+        # unchanged, only its position in the pipeline.
+        events_for_render = self._v2_dedup_events(events_for_render)
+
+        # STEP 3 — apply past-event filter and bucket into this_week
+        # vs coming_up.
         this_week_events = []
         coming_up_events = []
-        for ev in all_events:
+        for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
-            if not ev_date or ev_date < today_str:
+            if ev_date < today_str:
                 continue
             # Drop today's events whose start TIME has already passed.
             # All-day events on today (no time component) survive; timed
             # events that have already elapsed do not. Grace's "stuff
-            # that already happened today is not great" feedback 2026-05-05.
+            # that already happened today is not great" feedback
+            # 2026-05-05.
             if _has_passed_today(ev.get('date')):
                 continue
             if ev_date <= end_of_week:
                 this_week_events.append(ev)
             else:
                 coming_up_events.append(ev)
-
-        # Fuzzy dedup across the merged event pool: same kid + same
-        # normalized title within 3 days → keep the earliest. Catches
-        # parser hallucinations that invent neighboring dates (e.g.
-        # baseball Apr 28 + phantom Apr 29; talent show Apr 29 + phantom
-        # K-1st Apr 30).
-        merged = self._v2_dedup_events(this_week_events + coming_up_events)
-        this_week_events = [
-            e for e in merged
-            if today_str <= (e.get('date') or '')[:10] <= end_of_week
-        ]
-        coming_up_events = [
-            e for e in merged
-            if (e.get('date') or '')[:10] > end_of_week
-        ]
 
         this_week_events.sort(key=lambda e: (e.get('date') or ''))
         coming_up_events.sort(key=lambda e: (e.get('date') or ''))
@@ -5594,6 +5608,52 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 apology] render failed (non-fatal): {e}")
 
+        # Phase 1 classification overhaul — announcement banner (May 9-11
+        # 2026 only). Tells users about the Dismiss + Edit affordances now
+        # that classification is more inclusive, so they have a clear path
+        # to prune false positives and correct kid attribution. Auto-expires
+        # after May 11 — the conditional returns empty string everywhere
+        # outside the window. Five calendar days gives daily users about
+        # 5 exposures and weekday-only users about 3. Same render-slot
+        # pattern as the May 3 apology block. Visually: cream-deep
+        # background sitting one tone darker than the page, soft coral
+        # left rule, "WHAT'S NEW" eyebrow, Fraunces body. Bolded
+        # "Dismiss" and "Edit" so the eye lands on the affordance names
+        # that match the per-row labels.
+        phase1_announcement_html_v2 = ''
+        try:
+            if self.user_id and self.db:
+                _u_p1 = self.db.get_user(self.user_id) or {}
+                try:
+                    import pytz as _pytz_p1
+                    _tz_p1 = _pytz_p1.timezone(_u_p1.get('timezone') or 'America/New_York')
+                except Exception:
+                    import pytz as _pytz_p1
+                    _tz_p1 = _pytz_p1.timezone('America/New_York')
+                _today_p1 = datetime.now(_tz_p1).strftime('%Y-%m-%d')
+                if '2026-05-09' <= _today_p1 <= '2026-05-11':
+                    phase1_announcement_html_v2 = (
+                        f'<div style="margin:0 0 24px 0;background:#F8F0E6;'
+                        f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
+                        f'border-radius:0 12px 12px 0;padding:14px 18px;">'
+                        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+                        f'font-weight:800;color:#E8726A;letter-spacing:2px;'
+                        f'text-transform:uppercase;margin:0 0 6px 0;">What\'s new</div>'
+                        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
+                        f'line-height:1.55;color:#2A2A33;margin:0;">'
+                        f'New: <strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
+                        f'and <strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
+                        f'buttons. With expanded scanning, you may see items that '
+                        f'aren\'t relevant. Tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
+                        f'to remove it permanently. Tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
+                        f'if we tagged the wrong kid. The system will learn as it goes.'
+                        f'</p></div>'
+                    )
+        except Exception as e:
+            print(f"[v2 phase1 announcement] render failed (non-fatal): {e}")
+
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
         notable_announcements_html = self._v2_render_notable_announcements_block(
@@ -5677,6 +5737,7 @@ class DigestSender:
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{apology_html_v2}\n'
+            f'{phase1_announcement_html_v2}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
