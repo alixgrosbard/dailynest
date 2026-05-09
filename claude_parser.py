@@ -1814,7 +1814,31 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         name_greeting = self.user_name if self.user_name else "there"
         today = datetime.now().strftime('%A, %B %-d')
 
-        prompt = f"""You are writing the morning briefing for a parent's daily digest. Address them as "{name_greeting}". Today is {today}.
+        # Time-of-day framing — "morning briefing" was hardcoded, which
+        # produced "Good morning Neha!" leading copy on PM-cohort
+        # digests sent at 7 PM. Compute the user's local hour from
+        # their stored timezone (fallback America/New_York) and use
+        # the right phrase. Greeting words are: morning < 12,
+        # afternoon 12-17, evening >= 17. Falls back to "morning" if
+        # we can't resolve the user.
+        time_of_day = 'morning'
+        try:
+            if self.user_id and self.db:
+                _u = self.db.get_user(self.user_id) or {}
+                _tz_name = (_u.get('timezone') or 'America/New_York').strip()
+                import pytz as _pytz_tod
+                _tz = _pytz_tod.timezone(_tz_name)
+                _hour_local = datetime.now(_tz).hour
+                if _hour_local < 12:
+                    time_of_day = 'morning'
+                elif _hour_local < 17:
+                    time_of_day = 'afternoon'
+                else:
+                    time_of_day = 'evening'
+        except Exception:
+            pass
+
+        prompt = f"""You are writing the {time_of_day} briefing for a parent's daily digest. Address them as "{name_greeting}". Today is {today}.
 
 Here's what was found in their kid-related emails (each date is pre-formatted, each item is tagged with the kid it belongs to):
 {items_summary}

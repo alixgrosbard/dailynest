@@ -1983,8 +1983,25 @@ class DigestSender:
         """Render a kid attribution pill — sentence case, soft tinted bg
         from the editorial palette, no border. Reads as a name, not a
         category label (compare to the eyebrow style, which is uppercase
-        + letter-spaced for category use)."""
+        + letter-spaced for category use).
+
+        Comma-separated values render as MULTIPLE pills, side by side
+        with a 4px gap. Used for multi-kid same-school events (May 8
+        2026 — Neha's Bodie + Lyla both at ECFS): a school-wide notice
+        gets tagged 'Bodie,Lyla' by the routing pass and surfaces
+        here as two adjacent pills. Single-value calls behave exactly
+        as before — back-compat preserved.
+        """
         name = (kid_name or 'Family').strip()
+        if ',' in name:
+            parts = [p.strip() for p in name.split(',') if p.strip()]
+            parts = [p for p in parts if p.lower() not in ('', 'unknown')]
+            if len(parts) >= 2:
+                return ' '.join(self._v2_kid_pill(p) for p in parts)
+            if len(parts) == 1:
+                name = parts[0]
+            else:
+                name = 'Family'
         if name.lower() in ('', 'unknown'):
             name = 'Family'
         colors = self._v2_kid_pill_colors(name)
@@ -3099,7 +3116,22 @@ class DigestSender:
                             if pat.search(haystack_title)]
             if len(name_matches) == 1:
                 chosen = name_matches[0]
-            # 2. School promotion (single-kid match only)
+            # 2. School promotion. Single match → that kid. Multiple
+            # matches AND no specific kid named anywhere → tag ALL
+            # the matching kids as comma-separated. This fixes the
+            # multi-kid same-school problem (May 8 2026 — Neha's
+            # Bodie + Lyla both at ECFS): a school-wide notice that
+            # previously got tagged to just one kid (or fell to Family)
+            # now produces an event the renderer can show with TWO
+            # kid pills, one per affected kid. Renderer downstream
+            # splits on comma.
+            #
+            # Guard against false positives — when only ONE kid is
+            # named in the FULL haystack (subject + body + description),
+            # the email is likely about that kid specifically (e.g.
+            # "Bodie's class is hosting a fundraiser"). Keep them solo
+            # even when both kids' schools match. Multi-kid tag is
+            # reserved for emails with no single-kid signal anywhere.
             elif per_kid_tokens:
                 school_matches = [
                     kid for kid, tokens in per_kid_tokens.items()
@@ -3107,6 +3139,15 @@ class DigestSender:
                 ]
                 if len(school_matches) == 1:
                     chosen = school_matches[0]
+                elif len(school_matches) > 1:
+                    full_name_matches = [
+                        n for n, pat in kid_word_patterns.items()
+                        if pat.search(haystack_full)
+                    ]
+                    if len(full_name_matches) == 1:
+                        chosen = full_name_matches[0]
+                    else:
+                        chosen = ','.join(sorted(school_matches))
 
             if chosen:
                 # Write to whichever field this item uses (and to both
