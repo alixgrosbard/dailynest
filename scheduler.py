@@ -64,17 +64,7 @@ class MultiUserScheduler:
             print("Scheduler stopped.")
 
     def _load_user_jobs(self):
-        """Load digest jobs for every active user — including those who
-        signed up via Google but never finished /onboard/schedule.
-        Defaults are applied (7 PM ET weekdays, America/New_York) so
-        the unfinished-onboarding cohort still gets value while we wait
-        for them to come back. Same growth rationale that drove
-        a5715fe (send to onboarded users without payment): we'd
-        rather over-send than gate value on a setup step the user
-        skipped. Backstory: Samantha Rappaport (May 8 2026) — Google
-        signed-in 5/6, never opened /onboard/schedule, last digest
-        was a one-shot admin trigger. Scheduler never registered her
-        because of the onboarding gate, so she missed 5/7 + 5/8."""
+        """Load digest jobs for all active users who have completed onboarding."""
         users = self.db.get_active_users()
         scheduled_count = 0
 
@@ -82,6 +72,8 @@ class MultiUserScheduler:
         for user in users:
             onboarded = user.get('onboarding_complete')
             print(f"[Scheduler] User {user.get('email')}: onboarding_complete={onboarded}, digest_time={user.get('digest_time')}")
+            if not onboarded:
+                continue
             try:
                 self.schedule_user_digest(user)
                 scheduled_count += 1
@@ -105,12 +97,10 @@ class MultiUserScheduler:
         self._catch_up_missed_digests(users)
 
     def _catch_up_missed_digests(self, users: list):
-        """Check each user and fire digest immediately if they missed
-        their last one. Same wide-net policy as _load_user_jobs:
-        unfinished-onboarding users still get catch-up sends so they
-        see DailyNest working on default-time even before they pick
-        their schedule."""
+        """Check each user and fire digest immediately if they missed their last one."""
         for user in users:
+            if not user.get('onboarding_complete'):
+                continue
             try:
                 user_id = user['id']
                 email = user.get('email', user_id)
@@ -340,13 +330,9 @@ class MultiUserScheduler:
             traceback.print_exc()
 
     def update_user_schedule(self, user_id: str):
-        """Called when user updates their digest time, or when a fresh
-        signup needs immediate registration (post-OAuth, post-billing).
-        Drops the onboarding_complete gate so signed-in-but-not-yet-
-        scheduled users still get digests on default values (7 PM ET
-        weekdays). Mirrors the wide-net policy in _load_user_jobs."""
+        """Called when user updates their digest time."""
         user = self.db.get_user(user_id)
-        if user and user.get('is_active'):
+        if user and user.get('is_active') and user.get('onboarding_complete'):
             self.schedule_user_digest(user)
 
     def remove_user_schedule(self, user_id: str):
