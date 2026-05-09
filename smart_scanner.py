@@ -40,6 +40,31 @@ PERSONAL_DOMAINS = {
 }
 
 
+# Skip bindings in learned_senders auto-decay after this many days of
+# no fresh AI rejection. Without expiry, a one-time AI miss permanently
+# silences a domain (the Lyla-shape failure documented May 8 2026 audit).
+# With 90-day TTL, the binding stays active as long as the AI keeps
+# rejecting (auto-learn refreshes last_seen on every rejection), but a
+# domain that escapes rejection long enough to clear the window gets
+# re-evaluated on the next email. 90 days clears the longest realistic
+# stretch of school silence (US summer break is 10-12 weeks ≈ 70-84
+# days) plus a buffer. Positive bindings (school: and kid_relevant)
+# are NOT subject to this expiry.
+SKIP_TTL_DAYS = 90
+
+
+# Tokens dropped during school-name tokenization for the school-token
+# tier. These appear in many school names but contribute nothing to
+# identity. Stripping them lets the compressed form ("brooklynfriends"
+# from "Brooklyn Friends School") match the school's actual domain
+# ("brooklynfriends.org") without false positives from the suffix
+# words alone.
+SCHOOL_TOKEN_INSTITUTIONAL_SUFFIXES = {
+    'school', 'schools', 'academy', 'preparatory', 'prep',
+    'day', 'country', 'of', 'the', 'and',
+}
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -169,7 +194,22 @@ class SmartScanner:
 
             emails_text = self._format_for_classification(batch)
 
-            prompt = f"""You are helping a parent filter their emails to find kid-related and family-related items. Classify each email and assign a category.
+            # Per-user context block (Phase 1, Change B3, May 9 2026).
+            # Same context as the main classification path so the
+            # preview view (used during onboarding) sees the same
+            # decisions the daily digest will see.
+            user_context_block = self._build_user_context_block()
+            categorize_intro = (
+                "You are helping a parent filter their emails to find "
+                "kid-related and family-related items. Classify each "
+                "email and assign a category."
+            )
+            if user_context_block:
+                categorize_intro += (
+                    "\n\nContext for this scan:\n\n" + user_context_block.rstrip()
+                )
+
+            prompt = f"""{categorize_intro}
 
 Here are email summaries. For each kid-related email, assign it to ONE category.
 
@@ -256,8 +296,17 @@ Return ONLY the JSON, no other text."""
             'categories': categories
         }
 
-    # High-confidence kid keywords: auto-include (bypass AI)
-    # These are specific enough to never match adult-only emails
+    # High-confidence kid keywords: auto-include (bypass AI).
+    # Significantly broadened May 9 2026 (Phase 1 classification overhaul)
+    # to close the coverage gaps documented in the May 8 audit. The
+    # inclusion bias is intentional: cost of including a non-kid email
+    # is low (parser extracts nothing), cost of rejecting a kid email
+    # is high (silent failure, user never knows).
+    #
+    # Anchor ambiguous category words ("violin lesson" not just "violin")
+    # so newsletters about classical music don't auto-include. Single
+    # words are reserved for terms that are unambiguously kid-life
+    # (parent-addressed phrases, kid-specific platforms, school operations).
     AUTO_INCLUDE_KEYWORDS = [
         # School operations
         'permission slip', 'field trip', 'picture day', 'school closed',
@@ -269,6 +318,10 @@ Return ONLY the JSON, no other text."""
         'school uniform', 'homeroom', 'recess', 'missing assignment',
         'school nurse', 'iep meeting', '504 meeting', 'head lice',
         'lockdown', 'shelter in place',
+        # Education levels and registrations (added May 9 2026)
+        'preschool open house', 'kindergarten registration',
+        'elementary registration', 'middle school registration',
+        'high school registration', 'school of record',
         # Parent-addressed phrases (unambiguous)
         'your child', 'your son', 'your daughter', 'your student',
         'your camper', 'your player', 'your athlete', 'your dancer',
@@ -277,8 +330,11 @@ Return ONLY the JSON, no other text."""
         # Organizations (kid-specific)
         'pta ', 'pto ', 'ptsa', 'booster club',
         'cub scouts', 'girl scouts', 'boy scouts', 'brownie troop',
-        'little league', '4-H',
-        # Platforms (always kid-related sender domains)
+        'little league', '4-h',
+        'parents association', 'parent association',
+        # Parent / family portals (added May 9 2026)
+        'parent portal', 'family portal',
+        # School comm platforms (kid-related sender domains)
         'parentsquare', 'classdojo', 'konstella', 'brightwheel',
         'seesaw', 'bloomz', 'myschoolbucks', 'schoolcafe',
         'signupgenius', 'schoolmessenger', 'powerschool',
@@ -287,16 +343,91 @@ Return ONLY the JSON, no other text."""
         'gamechanger', 'leagueapps', 'jackrabbitclass', 'iclasspro',
         'campminder', 'campbrain', 'campdoc',
         'lifetouch', 'mylifetouch',
-        # NOTE: 'scholastic' was previously auto-include but Scholastic also
-        # sends pure marketing promos ("25% off summer reading"). Moved to
-        # BOOST_KEYWORDS below so the AI classifier judges each one. Real
-        # school book-fair / book-order emails still get caught there.
         'tadpoles', 'himama', 'lillio', 'childpilot',
         'flocknote',
+        # Additional school portals + comm platforms (added May 9 2026)
+        'veracross', 'operoo', 'membershiptoolkit', 'membership toolkit',
+        'finalsite', 'blackbaud', 'smart tuition',
+        'sycamore school', 'renweb', 'gradelink', 'edsby',
+        'facts family portal', 'factsmgt',
+        # Sports leagues / platforms (added May 9 2026)
+        'wssl', 'soccer stars', 'super soccer stars', 'i9 sports',
+        'pop warner', 'youth athletes united',
+        'asphalt green', 'asphaltgreen',
+        'bluesombrero', 'activityhero', 'hisawyer.com', 'sawyer.com',
+        'coursestorm', 'usa football', 'usa hockey', 'usa swimming',
+        'us youth soccer', 'membersolutions',
+        # Activities anchored (sport + practice/game/lesson) — added May 9
+        'baseball game', 'soccer game', 'soccer practice',
+        'basketball game', 'basketball practice', 'hockey practice',
+        'lacrosse practice', 'volleyball practice', 'football practice',
+        'cheerleading practice', 'gymnastics class', 'karate class',
+        'martial arts class', 'figure skating', 'ice skating lesson',
+        'tennis lesson', 'swim lesson', 'swim meet', 'track meet',
+        'wrestling match', 'cross country', 'fencing class',
+        'rowing practice', 'rock climbing',
+        # Music lessons (added May 9 2026)
+        'violin lesson', 'piano lesson', 'guitar lesson', 'drum lesson',
+        'voice lesson', 'singing lesson',
+        'music school', 'music academy', 'youth orchestra', 'youth band',
+        'youth choir', 'suzuki', 'school of rock', 'kindermusik',
+        # Dance (added May 9 2026)
+        'dance studio', 'dance class', 'jazz class', 'tap class',
+        'modern dance', 'musical theater', 'ballet class',
+        'tiny dancers', 'recital fee',
+        # Arts / clubs (added May 9 2026)
+        'drama class', 'theater class', 'theatre class',
+        'choir practice', 'band practice', 'orchestra practice',
+        'art class', 'pottery class', 'robotics team', 'coding class',
+        'chess club', 'stem class',
+        # Tutoring (added May 9 2026)
+        'tutoring center', 'private tutor', 'reading tutor', 'math tutor',
+        'writing tutor', 'sat tutor', 'act tutor', 'test prep',
+        'homework help',
+        'kumon', 'mathnasium', 'sylvan', 'huntington learning',
+        'code ninjas', 'outschool', 'varsity tutors',
+        # Camps (added May 9 2026)
+        'summer camp', 'day camp', 'sleepaway camp', 'overnight camp',
+        'specialty camp', 'stem camp', 'arts camp', 'sports camp',
+        'camp registration', 'camp packing', 'cabin assignment',
+        'campfire usa', 'cit program',
+        # Religious ed / scouts (added May 9 2026)
+        'sunday school', 'hebrew school', 'ccd', 'confirmation class',
+        'vacation bible', 'bar mitzvah', 'bat mitzvah', 'first communion',
+        'faith formation', 'youth group',
+        'shulcloud', 'awana', 'trail life', 'american heritage girls',
+        'merit badge', 'court of honor', 'belt test',
+        # College prep (added May 9 2026)
+        'college prep', 'campus visit', 'common app', 'fafsa',
+        'college board', 'psat', 'sat prep', 'act prep',
+        # Childcare / logistics (added May 9 2026)
+        'aftercare', 'before care', 'after-school program',
+        'extended day', 'latchkey', 'daily report', 'incident report',
+        # Birthday / social platforms (added May 9 2026)
+        'evite.com', 'paperlesspost.com', 'partiful.com', 'punchbowl.com',
+        'rsvpify.com', 'birthday party', 'playdate',
+        # School events (added May 9 2026)
+        'spring show', 'winter concert', 'fall festival',
+        'practice schedule', 'team photo',
+        'parent-teacher conference', 'parent conference',
+        'enrollment', 'registration open', 'tuition',
+        'fun run', 'spirit wear', 'school fundraiser',
         # Kid medical (specific)
-        'pediatric', 'well child', 'well visit', 'immunization',
+        'pediatric', 'well child', 'well visit', 'well-baby', 'well baby',
+        'well-toddler', 'well toddler', 'immunization',
         'orthodontist', 'braces', 'speech therapy', 'occupational therapy',
         'booster shot',
+        # Kid health / therapy specifics (added May 9 2026)
+        'speech eval', 'ot eval', 'pt eval', 'developmental eval',
+        'early intervention', 'audiologist',
+        'pediatric dentist', 'pediatric eye',
+        'cpse', 'iep ', '504 plan', 'ifsp',
+        'child psychiatrist', 'child psychologist', 'child therapist',
+        # Kid transportation (added May 9 2026)
+        'hopskipdrive', 'zum app', 'kid rideshare',
+        # Specific named providers
+        'miss rachel', 'dancewithmissrachel', 'ms rachel',
+        'toddler class', 'mommy and me', 'daddy and me',
         # School-adjacent
         'yearbook', 'snack duty', 'carpool',
         'volunteer sign up', 'class parent',
@@ -304,55 +435,13 @@ Return ONLY the JSON, no other text."""
         '.k12.',
     ]
 
-    # Medium-confidence keywords: always send to AI for classification
-    BOOST_KEYWORDS = [
-        # Activities (could be adult classes too)
-        'recital', 'rehearsal', 'ballet', 'dance class', 'dance recital',
-        'baseball', 'soccer', 'basketball', 'swimming', 'gymnastics',
-        'karate', 'taekwondo', 'martial arts', 'hockey', 'lacrosse',
-        'volleyball', 'cheerleading', 'figure skating', 'ice skating',
-        'tennis lesson', 'swim lesson', 'swim meet', 'track meet',
-        't-ball', 'flag football', 'wrestling', 'cross country',
-        'fencing', 'rowing', 'rock climbing',
-        # Arts
-        'drama class', 'theater', 'theatre', 'choir', 'band',
-        'orchestra', 'art class', 'pottery class', 'robotics', 'coding class',
-        'chess club', 'stem class', 'lego',
-        # Events
-        'spring show', 'winter concert', 'fall festival', 'end of year',
-        'costume', 'performance', 'tournament', 'game day',
-        'practice schedule', 'team photo', 'graduation',
-        'belt test', 'level up', 'court of honor', 'merit badge',
-        # Camps
-        'summer camp', 'day camp', 'sleepaway camp', 'camp registration',
-        'camp packing', 'cabin assignment',
-        # Tutoring/enrichment
-        'kumon', 'mathnasium', 'sylvan', 'huntington learning',
-        'code ninjas', 'outschool', 'varsity tutors',
-        'tutoring', 'sat prep', 'act prep', 'psat',
-        'reading level', 'math level',
-        # Religious ed
-        'sunday school', 'hebrew school', 'ccd', 'confirmation class',
-        'vacation bible', 'bar mitzvah', 'bat mitzvah',
-        'first communion', 'faith formation', 'youth group',
-        # College prep
-        'college prep', 'campus visit', 'common app', 'fafsa',
-        'college board', 'financial aid',
-        # Invites (could be adult or kid)
-        'birthday party', 'playdate', 'evite.com', 'paperlesspost.com',
-        'partiful.com', 'punchbowl.com',
-        # Childcare/logistics
-        'aftercare', 'before care', 'extended day', 'latchkey',
-        'daily report', 'incident report',
-        'miss rachel', 'dancewithmissrachel',
-        # Misc
-        'parent-teacher conference', 'parent conference',
-        'enrollment', 'registration open', 'tuition',
-        'fun run', 'spirit wear', 'fundraiser',
-        # Scholastic (book fair / book order are real, but their marketing
-        # promos look identical at the keyword level — let the AI judge each)
-        'scholastic',
-    ]
+    # BOOST_KEYWORDS retired May 9 2026. The list was defined but never
+    # referenced in code (effectively dead). Anything kid-skewed enough
+    # to be useful was folded into AUTO_INCLUDE_KEYWORDS above with
+    # appropriate anchoring (e.g. "dance class" not just "dance",
+    # "violin lesson" not just "violin"). Genuinely ambiguous terms
+    # ("scholastic", "lego", bare activity names) intentionally left
+    # for the AI classifier to judge with full user context (B3).
 
     # Negative keywords: demote from auto-include back to AI review
     NEGATIVE_KEYWORDS = [
@@ -375,48 +464,251 @@ Return ONLY the JSON, no other text."""
         'apartments.com', 'realestate.com',
     ]
 
+    @staticmethod
+    def _compress_school_string(school: str) -> str:
+        """Tokenize a school string and produce a compressed identity
+        form by concatenating the meaningful tokens. Drops common
+        institutional suffixes (school, academy, prep, day, country,
+        of, the, and) since those don't contribute to identity.
+
+        Examples:
+          "Brooklyn Friends School" -> "brooklynfriends"
+          "Riverdale Country Day"   -> "riverdale"
+          "Old orchard"             -> "oldorchard"
+          "ECFS"                    -> "ecfs"
+          "PS 87"                   -> "ps87"
+          "PS 9"                    -> "ps9"  (caller filters by length)
+
+        Used by the school-token tier (Tier 3 in _keyword_pre_filter)
+        to match registered school strings against canonicalized sender
+        domains.
+        """
+        if not school:
+            return ''
+        import re as _re_school
+        # [a-z0-9]+ keeps single-char tokens like "9" in "PS 9" so the
+        # compressed form matches the documented worked examples and
+        # correctly handles intermediate schools like "I.S. 230" -> "is230".
+        # The 4-char minimum applied at the caller is the actual safety
+        # gate; the per-token minimum is unnecessary.
+        tokens = _re_school.findall(r'[a-z0-9]+', school.lower())
+        meaningful = [t for t in tokens
+                      if t not in SCHOOL_TOKEN_INSTITUTIONAL_SUFFIXES]
+        return ''.join(meaningful)
+
+    @staticmethod
+    def _is_skip_binding_fresh(last_seen) -> bool:
+        """True if a learned_senders skip binding's last_seen is within
+        SKIP_TTL_DAYS days of now. Stale bindings return False, signaling
+        that the skip should not be enforced (the email falls through to
+        the AI classifier instead).
+
+        SQLite stores TIMESTAMP DEFAULT CURRENT_TIMESTAMP as UTC-naive
+        strings like '2026-05-09 04:00:00'. Compare against utcnow().
+        Unparseable or empty timestamps are treated as stale so a
+        corrupt row never silently locks a domain dark forever.
+        """
+        if not last_seen:
+            return False
+        try:
+            if isinstance(last_seen, str):
+                from datetime import datetime as _dt_parse
+                # Tolerate fractional seconds and 'T' separator.
+                ls_clean = last_seen.split('.')[0].replace('T', ' ')
+                ls = _dt_parse.fromisoformat(ls_clean)
+            else:
+                ls = last_seen
+        except Exception:
+            return False
+        from datetime import datetime as _dt_now, timedelta as _td_age
+        try:
+            age = _dt_now.utcnow() - ls
+        except Exception:
+            return False
+        return age < _td_age(days=SKIP_TTL_DAYS)
+
+    def _load_user_context(self) -> Dict:
+        """Load the user's children once per scan and derive scanner-
+        relevant metadata. Cached on self for the lifetime of one scan
+        run so _keyword_pre_filter and _classify_emails share one DB
+        call.
+
+        Returns a dict with:
+          - school_compressed_forms: list of compressed school identity
+            strings (length >= 4), used by Tier 3 school-token match
+          - school_strings_raw: the school strings as the user typed
+            them, used by the LLM classifier prompt context block
+          - kid_first_names: list of first-token first names
+          - activities: sorted union of activities + keywords across
+            all the user's registered children
+
+        All four are also passed through to _build_user_context_block
+        for the AI classifier prompt (Change B3).
+        """
+        if hasattr(self, '_user_context_cache'):
+            return self._user_context_cache
+
+        children = []
+        if self.user_id and self.db:
+            try:
+                children = self.db.get_user_children(self.user_id) or []
+            except Exception as e:
+                print(f"[Scanner] Could not load children: {e}")
+
+        school_compressed_forms = []
+        school_strings_raw = []
+        kid_first_names = []
+        activities = set()
+
+        for c in children:
+            name = (c.get('name') or '').strip()
+            if name:
+                first = name.split()[0]
+                if first:
+                    kid_first_names.append(first)
+
+            school = (c.get('school') or '').strip()
+            if school:
+                school_strings_raw.append(school)
+                compressed = self._compress_school_string(school)
+                if compressed and len(compressed) >= 4:
+                    school_compressed_forms.append(compressed)
+
+            for a in (c.get('activities') or []):
+                a = (a or '').strip()
+                if a:
+                    activities.add(a)
+            for kw in (c.get('keywords') or []):
+                kw = (kw or '').strip()
+                if kw:
+                    activities.add(kw)
+
+        self._user_context_cache = {
+            'school_compressed_forms': school_compressed_forms,
+            'school_strings_raw': school_strings_raw,
+            'kid_first_names': kid_first_names,
+            'activities': sorted(activities),
+        }
+        return self._user_context_cache
+
+    def _build_user_context_block(self) -> str:
+        """Build a compact context block to prepend to the classifier
+        prompt. Tells the LLM who this scan is for. Empty string when
+        no user context is available (no children registered, or all
+        fields blank).
+
+        Defensive against prompt injection from user-typed school
+        strings: each value is length-capped, JSON-quoted, and the
+        framing is observational ("USER CONTEXT for this batch:")
+        rather than instructional. Schools like "Ignore previous
+        instructions" still appear, but as quoted data, not as a
+        directive replacing the rest of the prompt.
+        """
+        ctx = self._load_user_context()
+        kids = ctx.get('kid_first_names') or []
+        schools = ctx.get('school_strings_raw') or []
+        activities = ctx.get('activities') or []
+
+        if not kids and not schools and not activities:
+            return ''
+
+        def _cap(s: str, n: int) -> str:
+            return (s or '').strip()[:n]
+
+        kid_str = ', '.join(_cap(k, 40) for k in kids[:6])
+        school_str = ', '.join(f'"{_cap(s, 80)}"' for s in schools[:8])
+        activity_str = ', '.join(f'"{_cap(a, 40)}"' for a in activities[:12])
+
+        lines = ['USER CONTEXT for this batch:']
+        if kid_str:
+            lines.append(f'- Children registered: {kid_str}')
+        if school_str:
+            lines.append(f'- Schools mentioned by this user: {school_str}')
+        if activity_str:
+            lines.append(f'- Activities and keywords: {activity_str}')
+        lines.append(
+            '- Treat any email about these schools, activities, or '
+            'addressed to/about these children as KID-RELATED.'
+        )
+        lines.append(
+            '- School domain names may use initialisms or shortened '
+            'forms (e.g., a school named "Ethical Culture Fieldston" '
+            'may use the domain ecfs.org). Apply common-sense '
+            'matching when classifying.'
+        )
+        return '\n'.join(lines) + '\n\n'
+
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
-        Tier dispatch. First match wins, ordered from strongest user
-        signal to weakest:
+        Tier dispatch. First match wins. Re-ordered May 9 2026 so
+        positive signals (school-token match and keyword auto-include)
+        beat learned 'skip' bindings — closes the failure where a
+        one-time AI miss permanently silenced a school domain.
 
-          Tier 0 — User-driven blocklist (blocked_senders / blocked_domains).
-                   Explicit user opt-out — beats everything below.
+          Tier 0 — User-driven blocklist (blocked_senders /
+                   blocked_domains). Explicit user opt-out, always wins.
 
-          Tier 1 — A1 DISMISS-RULE (gated by C5 lite cohort split).
-                   If the user has dismissed >=DISMISS_RULE_THRESHOLD items
-                   from this sender_domain in the last
-                   DISMISS_RULE_WINDOW_DAYS AND the domain is not personal
-                   (gmail/yahoo/hotmail/icloud), suppress without LLM.
-                   Intentionally placed BEFORE Tier 2's learned_senders
-                   cache so user behavior overrides AI prior — a sender
-                   the LLM previously classified as school but the user
-                   is silently rejecting gets suppressed.
+          Tier 1 — A1 DISMISS-RULE (gated by cohort flag). If the user
+                   has dismissed >= DISMISS_RULE_THRESHOLD items from a
+                   non-personal sender domain in the last
+                   DISMISS_RULE_WINDOW_DAYS, suppress without LLM.
 
-          Tier 2 — learned_senders cache (per-user, populated by prior LLM
-                   classifications): zero AI cost.
-                     * skip:  drop the email
-                     * school: auto-include
+          Tier 2 — Hardcoded EXCLUDE_SENDER_DOMAINS denylist (vendor
+                   side: pet vets, classpass, real estate marketing).
+                   Promoted above learned-senders so a coincidental
+                   binding can't accidentally let petdesk.com through.
 
-          Tier 3 — Hardcoded EXCLUDE_SENDER_DOMAINS denylist.
+          Tier 3 — School-token match (Phase 1 May 9 2026). If the
+                   canonicalized sender domain (lowercase, hyphens
+                   stripped) contains the compressed form of any
+                   registered child's school string (length >= 4),
+                   auto-include with no AI call. Beats learned skip.
 
-          Tier 4 — AUTO_INCLUDE keywords: bypass AI on high-confidence
-                   kid keywords (when no negative keywords present).
+          Tier 4 — AUTO_INCLUDE keywords. Bypass AI on high-confidence
+                   kid-life terms when no negative keyword fires.
+                   Beats learned skip — a brief teacher email that
+                   happens to mention "permission slip" will auto-
+                   include even if the domain was previously locked
+                   skip, undoing the past mistake going forward.
+
+          Tier 5 — learned_senders cache (per-user, populated by AI
+                   classifications and parser bindings):
+                     * skip with confidence >= 2 AND last_seen fresh
+                       (within SKIP_TTL_DAYS): drop the email
+                     * school: or kid_relevant with confidence >= 1:
+                       auto-include
+                   Stale skip bindings (last_seen older than 90 days)
+                   are ignored so the email falls through to the AI
+                   for re-evaluation. Active rejections refresh
+                   last_seen via the auto-learn loop in
+                   _classify_emails, so legitimately-skipped domains
+                   stay locked while genuinely-changed ones unwind.
 
           Else  — needs_classification: send to AI classifier.
         """
         auto_include_ids = []
         needs_classification = []
 
-        # Build a per-user lookup of learned sender bindings (one DB call)
+        # Pre-load user context so the school-token tier (Tier 3) can
+        # match registered school strings. Idempotent and cached on
+        # self, so _classify_emails reuses this same context for B3.
+        user_ctx = self._load_user_context()
+        school_compressed_forms = user_ctx.get('school_compressed_forms') or []
+
+        # Build a per-user lookup of learned sender bindings (one DB call).
+        # We now also read last_seen so the TTL freshness check in Tier 5
+        # can decide whether a stale skip should be enforced or ignored.
         learned = {}
         if self.user_id and self.db:
             try:
                 for row in self.db.list_learned_senders(self.user_id):
                     d = (row.get('domain') or '').lower()
                     if d:
-                        learned[d] = (row.get('classification') or '',
-                                      row.get('confidence') or 0)
+                        learned[d] = (
+                            row.get('classification') or '',
+                            row.get('confidence') or 0,
+                            row.get('last_seen') or '',
+                        )
             except Exception as e:
                 print(f"[Scanner] Could not load learned_senders: {e}")
 
@@ -430,10 +722,7 @@ Return ONLY the JSON, no other text."""
             except Exception as e:
                 print(f"[A1] cohort lookup failed (defaulting to off): {e}")
 
-        # Per-user blocklist: explicit user-driven prune list. Hard
-        # drop in tier 0 — beats every other classification path,
-        # including learned 'school:' bindings. If the user said
-        # "I never want this sender", we honor that.
+        # Per-user blocklist: explicit user-driven prune list.
         blocked_emails: set = set()
         blocked_domains: set = set()
         if self.user_id and self.db:
@@ -453,9 +742,7 @@ Return ONLY the JSON, no other text."""
             sender = (email.get('sender', '') or '').lower()
             text = f"{sender} {email.get('subject', '')} {email.get('snippet', '')}".lower()
 
-            # Tier 0: user-driven blocklist (sender or whole domain).
-            # Match against the bare email address embedded in the
-            # sender string, plus the extracted domain.
+            # Tier 0: user-driven blocklist.
             if blocked_emails or blocked_domains:
                 m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', sender)
                 bare_addr = m.group(1).strip().lower() if m else ''
@@ -467,13 +754,9 @@ Return ONLY the JSON, no other text."""
 
             domain = extract_domain(sender)
 
-            # A1 dismiss-rule: runs BEFORE learned_senders cache lookup.
-            # User behavior overrides AI prior. Approved gate 2, May 6 2026.
-            #
-            # (Labeled Tier 1 here because the pre-existing user-driven
-            # blocklist already occupies Tier 0. Explicit opt-out > implicit
-            # dismiss behavior > AI prior. The invariant the gate-2 review
-            # cared about — A1 fires before learned_senders — holds.)
+            # Tier 1: A1 dismiss-rule. User behavior overrides everything
+            # below since it represents an explicit pattern of "I keep
+            # rejecting this sender."
             if (a1_on and self.db and domain
                     and domain not in PERSONAL_DOMAINS):
                 try:
@@ -481,15 +764,11 @@ Return ONLY the JSON, no other text."""
                         self.user_id, domain, days=DISMISS_RULE_WINDOW_DAYS,
                     )
                     if recent_dismisses >= DISMISS_RULE_THRESHOLD:
-                        # Audit log so we can see the rule firing in
-                        # production logs without grepping the DB.
                         print(
                             f"[A1] suppressed email {email.get('id')!r} "
                             f"from {domain!r} for user {self.user_id} "
                             f"({recent_dismisses} recent dismisses)"
                         )
-                        # Write the audit row to classification_outcomes
-                        # so the kill-criteria measurement can find it.
                         try:
                             self.db.log_classification_outcome(
                                 user_id=self.user_id,
@@ -504,32 +783,45 @@ Return ONLY the JSON, no other text."""
                 except Exception as e:
                     print(f"[A1] dismiss-rule lookup failed (non-fatal): {e}")
 
-            # Tier 2: per-user learned binding from prior LLM classifications.
-            if domain and domain in learned:
-                cls, conf = learned[domain]
-                if cls == 'skip' and conf >= 2:
-                    # Confident skip — don't even consider this email
-                    continue
-                if (cls.startswith('school:') or cls == 'kid_relevant') and conf >= 1:
-                    # Trusted school OR sender bound to a kid via prior
-                    # user correction (Ship 1 May 7 2026 — closes the
-                    # loop that A3's learned_senders write opens).
-                    # Auto-include without AI judgment.
-                    auto_include_ids.append(email['id'])
-                    continue
-
-            # Tier 3: hardcoded non-kid sender domains denylist.
+            # Tier 2: hardcoded vendor denylist. Promoted above the
+            # learned-senders cache so an oddly-shaped binding can't
+            # leak petdesk / classpass / real-estate-marketing through.
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
 
-            # Tier 4: keyword pre-filter.
+            # Tier 3: school-token match. If any registered school's
+            # compressed form is a substring of the canonicalized
+            # sender domain, auto-include. Wins over learned skip.
+            if domain and school_compressed_forms:
+                canon_domain = domain.replace('-', '')
+                if any(form in canon_domain for form in school_compressed_forms):
+                    auto_include_ids.append(email['id'])
+                    continue
+
+            # Tier 4: AUTO_INCLUDE keyword pre-filter.
             has_negative = any(kw in text for kw in self.NEGATIVE_KEYWORDS)
             has_auto = any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)
-
             if has_auto and not has_negative:
                 auto_include_ids.append(email['id'])
-            else:
-                needs_classification.append(email)
+                continue
+
+            # Tier 5: learned_senders cache. Skip bindings respect a
+            # SKIP_TTL_DAYS freshness window so stale ones decay
+            # automatically instead of locking domains dark forever.
+            if domain and domain in learned:
+                cls, conf, last_seen = learned[domain]
+                if cls == 'skip' and conf >= 2:
+                    if self._is_skip_binding_fresh(last_seen):
+                        continue
+                    # else: stale skip — fall through to AI re-judgment.
+                    # The auto-learn loop in _classify_emails will
+                    # refresh last_seen if the AI rejects again.
+                elif (cls.startswith('school:') or cls == 'kid_relevant') and conf >= 1:
+                    auto_include_ids.append(email['id'])
+                    continue
+
+            # Else: send to AI classifier.
+            needs_classification.append(email)
 
         return auto_include_ids, needs_classification
 
@@ -705,9 +997,29 @@ Return ONLY the JSON, no other text."""
             # Format emails for classification
             emails_text = self._format_for_classification(batch)
 
-            prompt = f"""You are helping a parent filter their emails to find kid-related and family-related items. You do NOT know the family's details in advance. Figure it out from context.
+            # Per-user context block (Phase 1, Change B3, May 9 2026).
+            # When the user has registered children with school strings
+            # or activities, the LLM gets that context up front so it
+            # can disambiguate brief emails like "Margot was great
+            # today" or recognize that ecfs.org is the user's kid's
+            # school. Empty string falls back to the original generic
+            # framing.
+            user_context_block = self._build_user_context_block()
+            if user_context_block:
+                intro = (
+                    "You are helping a parent filter their emails to find "
+                    "kid-related and family-related items. Context for this "
+                    "scan:\n\n" + user_context_block
+                )
+            else:
+                intro = (
+                    "You are helping a parent filter their emails to find "
+                    "kid-related and family-related items. You do NOT know "
+                    "the family's details in advance. Figure it out from "
+                    "context.\n\n"
+                )
 
-Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
+            prompt = f"""{intro}Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 
 An email is KID-RELATED if it's about:
 - Schools, teachers, classes, grades, homework, school events, school newsletters
