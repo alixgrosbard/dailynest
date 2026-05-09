@@ -1809,7 +1809,11 @@ class DigestSender:
                 DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
                 DIGEST_STATE_TOMORROW_EMPTY,
             ):
-                return "DailyNest"
+                try:
+                    return self._v2_subject_for_v3_empty(v3_state)
+                except Exception as _e:
+                    print(f"[v3 empty subject] failed, using date stamp: {_e}")
+                    return f"DailyNest · {self._v2_now_local().strftime('%b %-d')}"
             # else: state is None or 'legacy' — fall through to legacy logic
 
         # Sunday subtle layer — forward-looking subject. Set by the
@@ -1833,6 +1837,73 @@ class DigestSender:
         return self._v2_subject_for_combined(
             schedule_changes, actions, this_week, coming_up,
         )
+
+    def _v2_subject_for_v3_empty(self, state: str) -> str:
+        """Forward-looking subject for the three v3 empty states.
+
+        Names the next upcoming item from the appropriate forward stash:
+          today_empty_with_tomorrow -> tomorrow's items
+          today_empty_no_tomorrow   -> day-after-tomorrow onward
+          tomorrow_empty            -> later-tonight (if any) + day-after onward
+
+        Events preferred over actions when both exist (events are the more
+        salient subject anchor for parents). Falls back to a "DailyNest ·
+        May 9" date stamp when every forward stash is empty.
+        """
+        events: list = []
+        actions: list = []
+        date_word = None  # 'tomorrow' for the with_tomorrow state, else None
+
+        if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+            events = list(getattr(self, '_v2_tomorrow_events', []) or [])
+            actions = list(getattr(self, '_v2_tomorrow_actions', []) or [])
+            date_word = 'tomorrow'
+        elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+            events = list(getattr(self, '_v2_after_tomorrow_events', []) or [])
+            actions = list(getattr(self, '_v2_after_tomorrow_actions', []) or [])
+        elif state == DIGEST_STATE_TOMORROW_EMPTY:
+            events = (
+                list(getattr(self, '_v2_later_tonight_events', []) or [])
+                + list(getattr(self, '_v2_after_tomorrow_events', []) or [])
+            )
+            actions = list(getattr(self, '_v2_after_tomorrow_actions', []) or [])
+
+        events.sort(key=lambda e: (e.get('date') or ''))
+        actions.sort(key=lambda a: (a.get('deadline') or ''))
+
+        def _kid_suffix(item: Dict) -> str:
+            kid = (item.get('child') or '').strip()
+            if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
+                return f" for {kid}"
+            return ''
+
+        def _date_suffix(iso: str) -> str:
+            if date_word:
+                return f" {date_word}"
+            try:
+                ev_dt = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+                return f" on {ev_dt.strftime('%a %b %-d')}"
+            except Exception:
+                return ''
+
+        if events:
+            ev = events[0]
+            title = (ev.get('title') or '').strip()[:80]
+            return f"DailyNest: {title}{_kid_suffix(ev)}{_date_suffix(ev.get('date'))}."
+        if actions:
+            a = actions[0]
+            task = (a.get('task') or '').strip()[:80]
+            kid = _kid_suffix(a)
+            if date_word:
+                return f"DailyNest: {task}{kid} by {date_word}."
+            try:
+                d_dt = datetime.strptime((a.get('deadline') or '')[:10], '%Y-%m-%d')
+                return f"DailyNest: {task}{kid} by {d_dt.strftime('%a %b %-d')}."
+            except Exception:
+                return f"DailyNest: {task}{kid}."
+
+        # Truly nothing upcoming anywhere in the user's data.
+        return f"DailyNest · {self._v2_now_local().strftime('%b %-d')}"
 
     @staticmethod
     def _v2_strip_trailing_date(title: str) -> str:
