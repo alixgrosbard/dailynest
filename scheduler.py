@@ -130,11 +130,15 @@ class MultiUserScheduler:
                 h, m = map(int, digest_time.split(':'))
                 scheduled_today = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
 
-                # If scheduled time hasn't passed yet today, check yesterday
+                # If today's cron has not yet fired, wait for it. Catching up
+                # now would cause a double-send when the cron fires later
+                # today. Backstory: May 8 c8ea5a7 cohort got both a 17:29
+                # catch_up and a 19:00 scheduled digest the same evening.
                 if now_user < scheduled_today:
-                    expected_last = scheduled_today - timedelta(days=1)
-                else:
-                    expected_last = scheduled_today
+                    print(f"[Scheduler] Catch-up skipping for user_id={user_id} ({email}): today's cron at {digest_time} has not yet fired")
+                    continue
+
+                expected_last = scheduled_today
 
                 # Check if they got a successful digest since then
                 if last_job:
