@@ -9177,6 +9177,158 @@ def admin_social_delete(post_id):
     return redirect(url_for('admin_dashboard') + f'?key={admin_key}#social')
 
 
+@app.route('/admin/inbox-search')
+def admin_inbox_search():
+    """Diagnostic: search a customer's Gmail inbox using their OAuth
+    credentials, cross-reference against processed_emails (was the
+    email classified as kid-related by smart_scanner?) and
+    pending_events / action_items (did the parser extract anything
+    from it?). Read-only — never modifies, never sends.
+
+    Usage:
+      /admin/inbox-search?key=...&email=neha@gmail.com&q=parent+teacher+conference&days=60
+
+    q is a Gmail search query (any valid Gmail filter syntax).
+    Defaults to last 60 days, max 50 results.
+
+    Use cases:
+      - "Did the user actually receive the email she's asking about?"
+      - "Did smart_scanner classify it as kid-related, or reject it?"
+      - "If classified, did the parser extract events or actions?"
+
+    The combo answers: scanner missed / parser missed / never received.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_param = (request.args.get('email') or '').strip().lower()
+    query = (request.args.get('q') or '').strip()
+    try:
+        days = int(request.args.get('days') or 60)
+    except Exception:
+        days = 60
+    max_results = min(int(request.args.get('limit') or 50), 100)
+
+    if not email_param:
+        return {'error': 'missing email param'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email_param) if hasattr(db, 'get_user_by_email') else None
+    if not user:
+        # Fallback: scan users
+        with db._connection() as conn:
+            import sqlite3 as _sq
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute("SELECT id, email FROM users WHERE LOWER(email) = ? LIMIT 1", (email_param,))
+            row = cur.fetchone()
+            user = dict(row) if row else None
+    if not user:
+        return {'error': f'no user with email {email_param}'}, 404
+
+    user_id = user['id']
+
+    from auth import get_user_credentials
+    creds = get_user_credentials(user_id)
+    if not creds:
+        return {'error': 'OAuth credentials missing — user needs re-auth', 'user_id': user_id}, 400
+
+    # Build Gmail client without running file-based init
+    from googleapiclient.discovery import build
+    from gmail_client import GmailClient
+    import google_auth_httplib2 as _gah, httplib2 as _httplib2
+    gmail = GmailClient.__new__(GmailClient)
+    gmail.credentials_dir = None
+    gmail.creds = creds
+    http = _gah.AuthorizedHttp(creds, http=_httplib2.Http(timeout=60))
+    gmail.service = build('gmail', 'v1', http=http)
+
+    # Compose the Gmail search. If user gave a query, AND it with the
+    # 'after:' window. If no query, just pull recent.
+    after_ts = int((datetime.now() - timedelta(days=days)).timestamp())
+    full_q = f'after:{after_ts}'
+    if query:
+        full_q = f'{full_q} ({query})'
+
+    try:
+        listing = gmail.service.users().messages().list(
+            userId='me', q=full_q, maxResults=max_results,
+        ).execute()
+    except Exception as e:
+        return {'error': f'gmail list failed: {e}'}, 500
+
+    msg_ids = [m['id'] for m in (listing.get('messages') or [])]
+
+    # Pull processed_emails membership (does smart_scanner know about it?)
+    classified_ids = set()
+    if msg_ids:
+        placeholders = ','.join(['?'] * len(msg_ids))
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT email_id FROM processed_emails WHERE user_id = ? AND email_id IN ({placeholders})",
+                [user_id] + msg_ids,
+            )
+            classified_ids = {r[0] for r in cur.fetchall()}
+
+    # Pull events + actions extracted from each msg_id
+    event_extract_counts = {}
+    action_extract_counts = {}
+    if msg_ids:
+        placeholders = ','.join(['?'] * len(msg_ids))
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT source_email_id, COUNT(*) FROM pending_events "
+                f"WHERE user_id = ? AND source_email_id IN ({placeholders}) "
+                f"GROUP BY source_email_id",
+                [user_id] + msg_ids,
+            )
+            event_extract_counts = {r[0]: r[1] for r in cur.fetchall()}
+            cur.execute(
+                f"SELECT source_email_id, COUNT(*) FROM action_items "
+                f"WHERE user_id = ? AND source_email_id IN ({placeholders}) "
+                f"GROUP BY source_email_id",
+                [user_id] + msg_ids,
+            )
+            action_extract_counts = {r[0]: r[1] for r in cur.fetchall()}
+
+    # Hydrate each message with metadata
+    out_rows = []
+    for mid in msg_ids:
+        try:
+            msg = gmail.service.users().messages().get(
+                userId='me', id=mid, format='metadata',
+                metadataHeaders=['Subject', 'From', 'Date'],
+            ).execute()
+            headers = {h['name']: h['value'] for h in msg.get('payload', {}).get('headers', [])}
+            out_rows.append({
+                'id': mid,
+                'subject': headers.get('Subject', '')[:160],
+                'from': headers.get('From', '')[:120],
+                'date': headers.get('Date', '')[:60],
+                'snippet': (msg.get('snippet') or '')[:240],
+                'classified_kid_related': mid in classified_ids,
+                'events_extracted': event_extract_counts.get(mid, 0),
+                'actions_extracted': action_extract_counts.get(mid, 0),
+            })
+        except Exception as e:
+            out_rows.append({'id': mid, 'error': str(e)[:120]})
+
+    return {
+        'user_id': user_id,
+        'email': email_param,
+        'query_used': full_q,
+        'window_days': days,
+        'total_matches': len(out_rows),
+        'classified_count': sum(1 for r in out_rows if r.get('classified_kid_related')),
+        'rejected_count': sum(1 for r in out_rows if r.get('classified_kid_related') is False),
+        'rows': out_rows,
+    }
+
+
 @app.route('/admin/magazine-readiness')
 def admin_magazine_readiness():
     """Real-time visibility into the magazine-block (class_life recap)
