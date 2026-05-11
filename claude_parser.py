@@ -2291,6 +2291,61 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             per_kid_tokens[kid] = toks
             all_kid_school_tokens.update(toks)
 
+        # Same-school sibling map: a kid has a same-school sibling when
+        # their school_tokens() set intersects with any other registered
+        # kid's set in this household. Used below by the school-ambiguous
+        # demoter — when school doesn't discriminate, require a kid-
+        # specific signal (name/alias) in the haystack to keep the
+        # attribution; otherwise demote to Family. The Edit-button
+        # feedback loop creates the per-sender binding the next time
+        # the user assigns the email to a specific kid.
+        same_school_siblings = {
+            kid_lower: any(
+                per_kid_tokens[kid_lower] & per_kid_tokens[other]
+                for other in per_kid_tokens if other != kid_lower
+            )
+            for kid_lower in per_kid_tokens
+        }
+
+        # Per-kid alias sets (registered first name + onboarding keywords)
+        # compiled into one word-boundary regex per kid. Per-kid rather
+        # than user-wide because the demoter asks "is THIS kid named",
+        # not "is ANY kid named". Haystack is already lowercased at the
+        # call site, so patterns are lowercase without IGNORECASE.
+        kid_aliases_by_kid: Dict[str, set] = {}
+        for child_dict in self.known_children:
+            kid_name_lower = (child_dict.get('name') or '').strip().lower()
+            if not kid_name_lower:
+                continue
+            aliases = {kid_name_lower}
+            # Multi-word registered name (e.g. "Emmie Senio", "Oliver
+            # Davis"): emails usually refer to the kid by first name
+            # only. Add the first token as an additional alias so
+            # word-boundary matching catches "Emmie --" titles too.
+            # No-op for single-word names — tokens[0] == kid_name_lower.
+            tokens = kid_name_lower.split()
+            if tokens and tokens[0] != kid_name_lower:
+                aliases.add(tokens[0])
+            kws = child_dict.get('keywords') or ''
+            if isinstance(kws, list):
+                for k in kws:
+                    if isinstance(k, str) and k.strip():
+                        aliases.add(k.strip().lower())
+            elif isinstance(kws, str) and kws:
+                for k in kws.split(','):
+                    alias = k.strip().lower()
+                    if alias:
+                        aliases.add(alias)
+            kid_aliases_by_kid[kid_name_lower] = aliases
+
+        kid_name_patterns: Dict[str, re.Pattern] = {
+            kid_lower: re.compile(
+                r'\b(' + '|'.join(re.escape(a) for a in aliases) + r')\b'
+            )
+            for kid_lower, aliases in kid_aliases_by_kid.items()
+            if aliases
+        }
+
         # Helper: build the source-email haystack we search for school cues
         def _haystack_for(item):
             return ' '.join([
@@ -2439,6 +2494,23 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             this_kid_tokens = per_kid_tokens.get(child_lower, set())
             mentions_their_school = any(t in haystack for t in this_kid_tokens)
             if mentions_their_school:
+                # Same-school sibling guard: when this kid's school is also
+                # some other registered kid's school in the household, the
+                # school name on its own doesn't disambiguate. Require a
+                # kid-specific signal (name or alias) in the haystack to
+                # keep the attribution; otherwise demote to Family. The
+                # Edit-button feedback loop creates the per-sender binding
+                # at Layer 1 the next time the user assigns this sender's
+                # emails to a specific kid.
+                if same_school_siblings.get(child_lower, False):
+                    kid_pattern = kid_name_patterns.get(child_lower)
+                    if not (kid_pattern and kid_pattern.search(haystack)):
+                        item[child_field] = 'Family'
+                        item['_routing_source'] = 'school_ambiguous'
+                        # Intentionally NOT calling _maybe_learn_binding —
+                        # the binding would re-poison the same row we just
+                        # demoted (and bypass this validator next pass).
+                        continue
                 # Auto-learn: bind sender domain to this kid's school for
                 # faster Tier-1 lookups on future emails.
                 this_kid_school = kid_by_lower.get(child_lower, {}).get('school') or ''
