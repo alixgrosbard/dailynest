@@ -35,10 +35,35 @@ import sqlite3
 import sys
 from collections import Counter, defaultdict
 
-# Import the production constants so the dry-run cannot drift from the
-# runtime parsing logic. sender_utils has no heavy deps (just `re`).
+# Reuse the production domain extractor so the dry-run cannot drift
+# from the runtime parsing logic. sender_utils has no heavy deps
+# (just `re`).
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sender_utils import extract_domain, ACTIVITY_PLATFORM_DOMAINS
+from sender_utils import extract_domain
+
+
+# Hardcoded inline so this script can run on Render against the
+# production DB BEFORE the runtime change lands. Once the matching
+# constant is added to sender_utils.py and the runtime ships, this
+# list and sender_utils.ACTIVITY_PLATFORM_DOMAINS must be kept in
+# sync by hand. If you add, remove, or rename a platform here, do
+# the same in sender_utils.py in the same commit.
+ACTIVITY_PLATFORM_DOMAINS = [
+    "signupgenius.com",
+    "classdojo.com",
+    "remind.com",
+    "teamsnap.com",
+    "sportsengine.com",
+    "gomotionapp.com",
+    "jackrabbitclass.com",
+    "jackrabbittech.com",
+    "hisawyer.com",
+    "seesaw.me",
+    "brightwheel.com",
+    "procaresoftware.com",
+    "operoo.com",
+    "membershiptoolkit.com",
+]
 
 
 BILLING_SUBJECT_KEYWORDS = [
