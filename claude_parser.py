@@ -2507,6 +2507,9 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                     if not (kid_pattern and kid_pattern.search(haystack)):
                         item[child_field] = 'Family'
                         item['_routing_source'] = 'school_ambiguous'
+                        print(f"[Parser] school_ambiguous demote: "
+                              f"'{(item.get('title') or item.get('task') or '')[:60]}' "
+                              f"{child} -> Family (user={self.user_id})")
                         # Intentionally NOT calling _maybe_learn_binding —
                         # the binding would re-poison the same row we just
                         # demoted (and bypass this validator next pass).
