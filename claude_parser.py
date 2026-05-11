@@ -549,6 +549,18 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] weekday sanity failed: {e}")
 
+        # 4c. Last-name normalization. Collapses "Hayes Pennington" -> "Hayes"
+        #     when the parser wrote the full name but only the first name is
+        #     registered. Without this, downstream code (pending_events, On
+        #     Deck, kid timeline, Discovery) treats the two variants as
+        #     different kids. Strict prefix + word-boundary match, single-
+        #     registered-kid only — see method docstring for the full rules.
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._normalize_child_to_registered_kid(all_results[k])
+            except Exception as e:
+                print(f"[parser] child-name normalization failed for {k}: {e}")
+
         # 5. Filter past deadlines/dates (today and future only)
         today = datetime.now().strftime('%Y-%m-%d')
         all_results['events'] = [
@@ -2603,6 +2615,84 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 it['child'] = matches[0]
                 it['_routing_source'] = 'title_name'
             # 0 or >1 → leave unchanged
+        return items
+
+    def _normalize_child_to_registered_kid(self, items: List[Dict]) -> List[Dict]:
+        """Collapse child names that include a last name (or other suffix)
+        down to the registered first-name form.
+
+        The parser writes whatever the email said: sometimes 'Hayes', sometimes
+        'Hayes Pennington' from the same OT therapist series. Without this
+        step, downstream code (pending_events, On Deck picker, kid timeline,
+        Discovery) treats the two variants as different kids.
+
+        Logic for each item with a specific kid name (not Family/Both/Unknown):
+          1. Build the set of registered kid names from self.known_children.
+          2. For each registered name, check if the item's child value starts
+             with that name at a word boundary (case-insensitive).
+          3. Exactly one match -> rewrite to the registered form.
+             Zero matches -> leave as-is (could be a new kid, Discovery picks
+             it up later).
+             Two or more matches -> leave as-is and log a warning. Example: if
+             both 'Mary' and 'Mary Jane' are registered and the item says
+             'Mary Jane Smith', we can't pick the right one.
+
+        Strict prefix + word-boundary match by design:
+          - 'Maddie' does NOT match 'Madeline' (not a prefix of the same word)
+          - 'Hayes' matches 'Hayes Pennington' (space is a word boundary)
+          - 'Hayes' matches 'Hayes-Davidson' (hyphen is a word boundary)
+          - 'Charlie' does NOT match 'Charles' (not a prefix)
+
+        No nickname resolution (Charles -> Charlie) and no phonetic / fuzzy
+        matching. Those are separate fixes with their own risk of false merges
+        (Charlie / Charlotte) and need an aliases table first.
+        """
+        if not self.known_children or not items:
+            return items
+
+        # Map registered-lowercase -> registered display form. Using the full
+        # registered name (not just the first token) so a kid registered as
+        # 'Mary Jane' matches 'Mary Jane Smith' and not just 'Mary'.
+        registered = {}
+        for c in self.known_children:
+            name = (c.get('name') or '').strip()
+            if not name:
+                continue
+            registered[name.lower()] = name
+        if not registered:
+            return items
+
+        # ^name\b at the start of the child string, case-insensitive. The \b
+        # makes sure 'Hayesden' does NOT match 'Hayes' while 'Hayes Pennington'
+        # and 'Hayes-Davidson' both do.
+        patterns = {
+            low: re.compile(r'^' + re.escape(low) + r'\b', re.IGNORECASE)
+            for low in registered
+        }
+
+        GENERIC = {'family', 'both', 'unknown', ''}
+
+        for it in items:
+            current = (it.get('child') or '').strip()
+            current_lower = current.lower()
+            if current_lower in GENERIC:
+                continue
+            # Already exactly equal to a registered kid -> nothing to do.
+            if current_lower in registered:
+                continue
+            matches = [low for low, pat in patterns.items() if pat.match(current)]
+            if len(matches) == 1:
+                target = registered[matches[0]]
+                print(f"[Parser] normalized child_name: {current!r} -> {target!r} "
+                      f"(user={self.user_id})")
+                it['child'] = target
+            elif len(matches) > 1:
+                # Ambiguous (e.g. both 'Mary' and 'Mary Jane' registered and
+                # the value is 'Mary Jane Smith'). Don't guess.
+                print(f"[Parser] ambiguous child_name {current!r} matched "
+                      f"multiple registered kids {matches} (user={self.user_id}) "
+                      f"- leaving as-is")
+            # 0 matches: leave as-is. Could be a new kid; Discovery handles it.
         return items
 
     def _enforce_user_name_guard(self, items: List[Dict]) -> List[Dict]:
