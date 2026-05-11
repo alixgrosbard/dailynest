@@ -69,11 +69,18 @@ def school_tokens(school_name: str) -> set:
 
 def build_aliases(name: str, keywords) -> set:
     """Mirror the precompute block in _enforce_school_routing: registered
-    first name + any onboarding keywords (list or comma-string)."""
+    name + first-token (for multi-word names like "Emmie Senio") + any
+    onboarding keywords (list or comma-string)."""
     name_lower = (name or '').strip().lower()
     if not name_lower:
         return set()
     aliases = {name_lower}
+    # Multi-word registered name: emails usually refer to the kid by
+    # first name only ("Emmie -- Friday play club"). Add the first
+    # token as an additional alias. No-op for single-word names.
+    tokens = name_lower.split()
+    if tokens and tokens[0] != name_lower:
+        aliases.add(tokens[0])
     if isinstance(keywords, list):
         for k in keywords:
             if isinstance(k, str) and k.strip():
