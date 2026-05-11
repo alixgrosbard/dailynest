@@ -65,6 +65,17 @@ SCHOOL_TOKEN_INSTITUTIONAL_SUFFIXES = {
 }
 
 
+# Kid first names that are also common English words or widely-known
+# proper nouns. When a registered child has one of these as their first
+# name, the kid-name tier (Tier 3.5 in _keyword_pre_filter) requires
+# an AUTO_INCLUDE keyword to also be present in the same email before
+# firing. Otherwise the scanner would false-include on "Mason jar",
+# "Jay Leno", "Riley The Movie", "Hayes Hotel reservation", etc.
+# Names NOT on this list are specific enough that a bare word-boundary
+# match is safe.
+COMMON_WORD_KID_NAMES = {'jay', 'mason', 'hayes', 'riley', 'nash'}
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -541,8 +552,16 @@ Return ONLY the JSON, no other text."""
           - kid_first_names: list of first-token first names
           - activities: sorted union of activities + keywords across
             all the user's registered children
+          - safe_kid_name_pattern: compiled regex matching any kid
+            first name not on the COMMON_WORD_KID_NAMES list, word-
+            bounded and case-insensitive. None if no safe names.
+            Used by Tier 3.5 in _keyword_pre_filter.
+          - common_kid_name_pattern: compiled regex matching kid
+            first names that ARE on COMMON_WORD_KID_NAMES. Tier 3.5
+            requires an AUTO_INCLUDE keyword nearby before firing
+            on these.
 
-        All four are also passed through to _build_user_context_block
+        The first four are also passed through to _build_user_context_block
         for the AI classifier prompt (Change B3).
         """
         if hasattr(self, '_user_context_cache'):
@@ -583,11 +602,44 @@ Return ONLY the JSON, no other text."""
                 if kw:
                     activities.add(kw)
 
+        # Build kid-name regex patterns once per scan. Used by Tier 3.5
+        # in _keyword_pre_filter. Two patterns: one for names where a
+        # bare word-boundary match is safe (auto-include immediately),
+        # one for names in COMMON_WORD_KID_NAMES which need an
+        # AUTO_INCLUDE keyword nearby before firing. Multi-word names
+        # (e.g. "Mary Jane") match the exact phrase only thanks to
+        # re.escape(name) being wrapped in \b...\b.
+        safe_names = []
+        common_names = []
+        seen_names = set()
+        for raw in kid_first_names:
+            n = (raw or '').strip().lower()
+            if not n or n in seen_names:
+                continue
+            seen_names.add(n)
+            if n in COMMON_WORD_KID_NAMES:
+                common_names.append(n)
+            else:
+                safe_names.append(n)
+
+        import re as _re
+
+        def _compile_kid_names(names):
+            if not names:
+                return None
+            alts = '|'.join(_re.escape(n) for n in names)
+            return _re.compile(rf'\b(?:{alts})\b', _re.IGNORECASE)
+
+        safe_kid_name_pattern = _compile_kid_names(safe_names)
+        common_kid_name_pattern = _compile_kid_names(common_names)
+
         self._user_context_cache = {
             'school_compressed_forms': school_compressed_forms,
             'school_strings_raw': school_strings_raw,
             'kid_first_names': kid_first_names,
             'activities': sorted(activities),
+            'safe_kid_name_pattern': safe_kid_name_pattern,
+            'common_kid_name_pattern': common_kid_name_pattern,
         }
         return self._user_context_cache
 
@@ -663,6 +715,17 @@ Return ONLY the JSON, no other text."""
                    stripped) contains the compressed form of any
                    registered child's school string (length >= 4),
                    auto-include with no AI call. Beats learned skip.
+
+          Tier 3.5 — Kid first-name match (May 10 2026). Auto-include
+                   when any registered child's first name appears in
+                   the scan text (sender + subject + snippet), word-
+                   bounded and case-insensitive. Catches teacher/coach
+                   emails that mention the kid by name without any
+                   AUTO_INCLUDE keyword ("Margot's drawing was
+                   selected", "Bodie scored 3 goals today"). Common-
+                   word names (Jay, Mason, Hayes, Riley, Nash) require
+                   an AUTO_INCLUDE keyword in the same scan text
+                   before firing. Body is NOT scanned at this tier.
 
           Tier 4 — AUTO_INCLUDE keywords. Bypass AI on high-confidence
                    kid-life terms when no negative keyword fires.
@@ -795,6 +858,38 @@ Return ONLY the JSON, no other text."""
             if domain and school_compressed_forms:
                 canon_domain = domain.replace('-', '')
                 if any(form in canon_domain for form in school_compressed_forms):
+                    auto_include_ids.append(email['id'])
+                    continue
+
+            # Tier 3.5: registered kid first-name match. Auto-include
+            # when any kid's first name appears (word-boundary, case-
+            # insensitive) in the scan text. Catches short emails that
+            # mention the kid by name but lack AUTO_INCLUDE keywords.
+            # Common-word names (Jay, Mason, etc.) additionally
+            # require an AUTO_INCLUDE keyword in the same text to
+            # avoid false-includes on "Mason jar" / "Jay Leno".
+            # NOTE: scan text here is sender + subject + snippet only.
+            # Body is NOT scanned at this tier; expanding to body
+            # would require switching the metadata fetch to
+            # format='full' (separate decision, deferred).
+            safe_kid_pat = user_ctx.get('safe_kid_name_pattern')
+            common_kid_pat = user_ctx.get('common_kid_name_pattern')
+            if safe_kid_pat or common_kid_pat:
+                matched_kid = None
+                if safe_kid_pat:
+                    m_safe = safe_kid_pat.search(text)
+                    if m_safe:
+                        matched_kid = m_safe.group(0)
+                if not matched_kid and common_kid_pat:
+                    m_common = common_kid_pat.search(text)
+                    if m_common and any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS):
+                        matched_kid = m_common.group(0)
+                if matched_kid:
+                    print(
+                        f"[Scanner] tier=kid_name user={self.user_id} "
+                        f"match={matched_kid!r} "
+                        f"subject={(email.get('subject') or '')[:80]!r}"
+                    )
                     auto_include_ids.append(email['id'])
                     continue
 
