@@ -440,7 +440,7 @@ Return ONLY the JSON, no other text."""
         'miss rachel', 'dancewithmissrachel', 'ms rachel',
         'toddler class', 'mommy and me', 'daddy and me',
         # School-adjacent
-        'yearbook', 'snack duty', 'carpool',
+        'yearbook', 'snack duty', 'snack week', 'carpool',
         'volunteer sign up', 'class parent',
         # K12 domains
         '.k12.',
