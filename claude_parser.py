@@ -6,10 +6,64 @@ Auto-discovers children, schools, and family context from the emails themselves.
 
 import json
 import os
+import re
 from datetime import datetime
 from typing import List, Dict, Any
 
 import anthropic
+
+
+def _sender_match_key(sender_raw: str) -> Dict[str, str]:
+    """Break a sender header into matchable parts.
+
+    Input forms we see:
+      'Bloom Pediatric Dentistry <hello@bloompediatric.com>'
+      'hello@bloompediatric.com'
+      'Bloom Pediatric Dentistry'
+
+    Returns a dict {'full', 'email', 'domain'} (any/all may be empty).
+    Used by _enforce_sender_history_routing for substring matching that
+    avoids SQL leading-wildcard LIKE.
+    """
+    s = (sender_raw or '').strip().lower()
+    if not s:
+        return {}
+    email = ''
+    m = re.search(r'<([^>]+)>', s)
+    if m:
+        email = m.group(1).strip()
+    elif '@' in s:
+        # bare "user@host" with no display name
+        email = s.split()[-1].strip().strip('<>')
+    domain = ''
+    if email and '@' in email:
+        domain = email.rsplit('@', 1)[-1].strip()
+    return {'full': s, 'email': email, 'domain': domain}
+
+
+def _sender_matches(historic_sender_lower: str, key: Dict[str, str]) -> bool:
+    """Decide if a historic sender string matches today's sender key.
+
+    Match if either:
+      - full normalized sender strings are equal
+      - today's email address appears in the historic sender
+      - today's domain (prefixed with '@') appears in the historic sender
+
+    The '@'-prefix on the domain check stops false matches across
+    unrelated senders that happen to share a token in the display name.
+    """
+    if not historic_sender_lower:
+        return False
+    full = key.get('full') or ''
+    email = key.get('email') or ''
+    domain = key.get('domain') or ''
+    if full and full == historic_sender_lower:
+        return True
+    if email and email in historic_sender_lower:
+        return True
+    if domain and ('@' + domain) in historic_sender_lower:
+        return True
+    return False
 
 
 # === Hallucination guard ====================================================
@@ -452,6 +506,15 @@ class ClaudeParser:
                 all_results[k] = self._enforce_school_promotion(all_results[k])
             except Exception as e:
                 print(f"[parser] school promotion failed for {k}: {e}")
+
+        # 1c. Sender history routing (Layer 3 — PROMOTE Family/Unknown
+        #     items when this user's past extracted_entities from the
+        #     same sender point strongly to a single registered kid)
+        for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+            try:
+                all_results[k] = self._enforce_sender_history_routing(all_results[k])
+            except Exception as e:
+                print(f"[parser] sender history routing failed for {k}: {e}")
 
         # 2. Activity routing (kid_profiles activity priors)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
@@ -2658,6 +2721,124 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 it['child'] = matches[0]
                 it['_routing_source'] = 'school_promotion'
             # 0 or >1 → leave unchanged (multi-kid same-school is ambiguous)
+        return items
+
+    def _enforce_sender_history_routing(self, items: List[Dict]) -> List[Dict]:
+        """Layer 3 routing. PROMOTE Family/Unknown items to a specific kid
+        when this user has a track record of that sender producing
+        entities tied to that one kid.
+
+        Example caught by this validator:
+          Sarah's `extracted_entities` has three rows tied to Bodie that
+          all source back to emails from "Bloom Pediatric Dentistry".
+          A new generic appointment-reminder lands tagged 'Family'.
+          This enforcer routes it to Bodie with _routing_source='sender_history'.
+
+        Decision rule:
+          - need 2+ historical entities to one registered kid from this sender
+          - no other registered kid may have any entities from this sender
+          - otherwise leave alone (Family / Unknown / whatever)
+
+        Window: try 90 days first; if the sender has zero matches in 90
+        days, retry against 180 days. Past 180 days we treat the signal
+        as stale.
+
+        Per-parse-run cache: the pull of historical rows happens once
+        (self._sender_history_rows), and the per-key aggregation result
+        is memoized in self._sender_history_cache.
+        """
+        if not items or not self.user_id or not self.db:
+            return items
+
+        registered_names_lower = {
+            (c.get('name') or '').strip().lower()
+            for c in (self.known_children or [])
+        }
+        registered_names_lower.discard('')
+        if not registered_names_lower:
+            return items
+
+        # First call this parse: pull the user's 180-day sender->kid
+        # history once. Subsequent calls (one per item-type) reuse it.
+        if not hasattr(self, '_sender_history_rows'):
+            try:
+                self._sender_history_rows = self.db.get_sender_history_entities(
+                    self.user_id, days=180
+                ) or []
+            except Exception as e:
+                print(f"[parser] sender history pull failed: {e}")
+                self._sender_history_rows = []
+            self._sender_history_cache = {}
+
+        rows = self._sender_history_rows
+        if not rows:
+            return items
+        cache = self._sender_history_cache
+
+        # 90-day cutoff in the same string format SQLite uses for
+        # CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS'), so the in-memory
+        # comparison matches what the SQL filter already applied.
+        from datetime import timedelta
+        now = datetime.now()
+        cutoff_90 = (now - timedelta(days=90)).strftime('%Y-%m-%d %H:%M:%S')
+
+        def aggregate(key: Dict, only_recent: bool) -> Dict[str, int]:
+            dist: Dict[str, int] = {}
+            for r in rows:
+                hist_sender = (r.get('sender') or '').strip().lower()
+                if not hist_sender:
+                    continue
+                if not _sender_matches(hist_sender, key):
+                    continue
+                last_seen = r.get('last_seen') or ''
+                if only_recent and last_seen < cutoff_90:
+                    continue
+                kid = (r.get('child_name') or '').strip()
+                if not kid or kid.lower() not in registered_names_lower:
+                    continue
+                dist[kid] = dist.get(kid, 0) + 1
+            return dist
+
+        for it in items:
+            current = (it.get('child') or '').strip().lower()
+            if current not in ('', 'family', 'unknown'):
+                continue
+            if it.get('_routing_source') in (
+                'school', 'title_name', 'school_promotion'
+            ):
+                continue
+
+            sender_raw = (it.get('source_sender') or '').strip()
+            if not sender_raw:
+                continue
+            key = _sender_match_key(sender_raw)
+            if not key:
+                continue
+
+            cache_key = (key.get('full'), key.get('email'), key.get('domain'))
+            if cache_key in cache:
+                distribution = cache[cache_key]
+            else:
+                distribution = aggregate(key, only_recent=True)
+                if not distribution:
+                    # Nothing in last 90 days; widen to 180.
+                    distribution = aggregate(key, only_recent=False)
+                cache[cache_key] = distribution
+
+            if not distribution:
+                continue
+
+            kids_with_entities = [k for k, v in distribution.items() if v >= 1]
+            if len(kids_with_entities) != 1:
+                # 0 → no signal; 2+ → ambiguous. Leave the item alone.
+                continue
+            kid = kids_with_entities[0]
+            if distribution[kid] < 2:
+                # Single-entity sender — insufficient signal.
+                continue
+
+            it['child'] = kid
+            it['_routing_source'] = 'sender_history'
         return items
 
     def _enforce_activity_routing(self, items: List[Dict]) -> List[Dict]:

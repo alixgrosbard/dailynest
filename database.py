@@ -611,6 +611,12 @@ class Database:
 
             # Create indexes for user_id lookups
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_processed_emails_user ON processed_emails(user_id)")
+            # Speeds up Layer 3 sender-history routing
+            # (claude_parser._enforce_sender_history_routing): the join from
+            # extracted_entities.source_email_id -> processed_emails.email_id
+            # needs a fast (user_id, sender) lookup, and the entity-side
+            # lookup needs source_email_id covered too.
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_processed_emails_user_sender ON processed_emails(user_id, sender)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_events_user ON pending_events(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_history_user ON digest_history(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_children_user ON children(user_id)")
@@ -806,6 +812,11 @@ class Database:
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_entities_user_type "
                 "ON extracted_entities(user_id, entity_type)"
+            )
+            # Layer 3 sender-history routing joins on source_email_id.
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entities_user_source_email "
+                "ON extracted_entities(user_id, source_email_id)"
             )
 
             # email_events — Resend webhook stream. Every email.delivered /
@@ -4971,6 +4982,43 @@ class Database:
                 (user_id, child_name),
             )
             return {row[0]: row[1] for row in cursor.fetchall()}
+
+    def get_sender_history_entities(self, user_id: str, days: int = 180) -> List[Dict]:
+        """Return prior extracted_entities for this user, each joined with
+        the sender of the email it came from.
+
+        Used by Layer 3 sender-history routing in claude_parser.py:
+        if a new generic email arrives from a sender that has historically
+        produced entities tied to one specific kid, we route the new item
+        to that kid.
+
+        Window is last `days` days based on extracted_entities.last_seen.
+        The join key is (source_email_id, user_id) against processed_emails.
+
+        Returns a list of dicts with keys: sender, child_name, last_seen.
+        Rows whose source_email_id is missing or doesn't match a
+        processed_emails row are dropped by the inner join.
+        """
+        if not user_id:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""SELECT pe.sender       AS sender,
+                           ee.child_name   AS child_name,
+                           ee.last_seen    AS last_seen
+                    FROM extracted_entities ee
+                    JOIN processed_emails pe
+                      ON pe.email_id = ee.source_email_id
+                     AND pe.user_id  = ee.user_id
+                    WHERE ee.user_id = ?
+                      AND ee.source_email_id IS NOT NULL
+                      AND ee.source_email_id != ''
+                      AND ee.last_seen >= datetime('now', '-{int(days)} days')""",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def update_kid_profile(self, user_id: str, child_name: str,
                            school: str = None, teacher: str = None,
