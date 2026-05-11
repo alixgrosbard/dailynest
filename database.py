@@ -66,6 +66,26 @@ def _events_are_similar(a: str, b: str) -> bool:
     return overlap >= max(2, shorter * 0.6)
 
 
+# Shared SQL normalization expressions for the pending_events fuzzy-dedup
+# tuple. The unique index idx_pending_events_dedup AND the recovery SELECT
+# inside add_pending_event must reference the same expressions — drift
+# silently reintroduces the orphan event_id bug (INSERT OR IGNORE
+# suppresses the row, recovery misses, function returns a uuid that
+# doesn't resolve to any row). Keep these two helpers as the single
+# source of truth.
+def _pending_events_date_sql(col: str) -> str:
+    """SQL expression for the date part of the dedup tuple. `col` is a
+    column name like 'start_time' or a parameter placeholder like '?'."""
+    return f"substr(coalesce({col}, ''), 1, 10)"
+
+
+def _pending_events_title_sql(col: str) -> str:
+    """SQL expression for the title part of the dedup tuple. Lowercases,
+    strips single + double quotes, collapses one pair of doubled spaces.
+    `col` is a column name like 'title' or a parameter placeholder '?'."""
+    return f"lower(replace(replace(replace({col}, '''', ''), '\"', ''), '  ', ' '))"
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
@@ -697,12 +717,14 @@ class Database:
             # checks before inserting; making it a UNIQUE INDEX turns the
             # check-then-insert into an atomic "INSERT OR IGNORE" so two
             # concurrent digests can't both insert the same row.
+            # Expressions come from the shared helpers above so the
+            # recovery SELECT in add_pending_event uses the same SQL.
             try:
                 cursor.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_events_dedup "
                     "ON pending_events(user_id, "
-                    "  substr(coalesce(start_time, ''), 1, 10), "
-                    "  lower(replace(replace(replace(title, '''', ''), '\"', ''), '  ', ' ')))"
+                    f"  {_pending_events_date_sql('start_time')}, "
+                    f"  {_pending_events_title_sql('title')})"
                 )
             except Exception as e:
                 print(f"[DB Migration] pending_events dedup index warning: {e}")
@@ -2749,6 +2771,34 @@ class Database:
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable')
             )
+            if cursor.rowcount == 0:
+                # Unique index suppressed the insert and Stage A's Python
+                # similarity check (above) missed the duplicate. Recover
+                # the existing row's event_id using the SAME SQL
+                # expressions the index is built on — without this we'd
+                # return the fresh uuid, which doesn't resolve to any
+                # row, and any affordance the renderer emits pointing at
+                # it 404s (the orphan event_id bug).
+                recovery_sql = (
+                    "SELECT event_id FROM pending_events "
+                    "WHERE user_id = ? "
+                    f"  AND {_pending_events_date_sql('start_time')} "
+                    f"      = {_pending_events_date_sql('?')} "
+                    f"  AND {_pending_events_title_sql('title')} "
+                    f"      = {_pending_events_title_sql('?')} "
+                    "LIMIT 1"
+                )
+                cursor.execute(recovery_sql, (user_id, start_time, title))
+                existing = cursor.fetchone()
+                print(
+                    f"[add_pending_event] dedup recovery: user={user_id} "
+                    f"date={(start_time or '')[:10]} title={(title or '')!r}"
+                )
+                if existing and existing[0]:
+                    conn.commit()
+                    return existing[0]
+                # Index says a row exists but the SELECT couldn't find
+                # it. Should be unreachable; the log above flags it.
             conn.commit()
             return event_id
 

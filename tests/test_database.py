@@ -175,6 +175,88 @@ class TestPendingEvents:
         assert temp_db.get_pending_event("no-such-id") is None
 
 
+class TestPendingEventDedupRecovery:
+    """Regression tests for the orphan event_id bug. The bug fires when
+    `_normalize_event_title` collapses a title to '' (or all-stopwords)
+    so the Python pre-check inside `add_pending_event` misses the
+    duplicate, but the unique index `idx_pending_events_dedup` catches
+    it via SQL-level lowercase+quote-strip+space-collapse. Without the
+    recovery SELECT, the second insert returns a fresh uuid that has no
+    row in `pending_events`, which the renderer then stamps into Edit /
+    Dismiss / Who's-got-it tracking URLs, producing 404 clicks."""
+
+    def _row_count(self, temp_db, user_id):
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT count(*) FROM pending_events WHERE user_id = ?",
+                (user_id,),
+            )
+            return cur.fetchone()[0]
+
+    def test_dedup_recovery_returns_existing_id_for_empty_python_norm(self, temp_db):
+        """Title 'Class' has empty Python norm (the word 'class' is
+        stripped by `_normalize_event_title`). Two calls with the same
+        title + same date hit the Stage-A miss + Stage-B SQL-IGNORE
+        path. Recovery SELECT must return the first call's event_id and
+        the table must contain exactly one row."""
+        uid = temp_db.create_user("recov1@x.com", "g-orphan-1", "R1")
+        first_id = str(uuid.uuid4())
+        second_id = str(uuid.uuid4())
+        returned_first = temp_db.add_pending_event(
+            first_id, "Class", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        returned_second = temp_db.add_pending_event(
+            second_id, "Class", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        assert returned_first == first_id
+        assert returned_second == first_id, (
+            "Dedup recovery should return the existing row's event_id, "
+            "not the freshly-generated uuid that was IGNOREd by the index."
+        )
+        assert temp_db.get_pending_event(returned_second) is not None
+        assert self._row_count(temp_db, uid) == 1
+
+    def test_dedup_recovery_returns_existing_id_for_sql_equal_raw_distinct(self, temp_db):
+        """`Class` and `CLASS` are byte-distinct raw titles but have
+        identical SQL norms (lowercase). Both also have empty Python
+        norms (the word 'class' is stripped). Exercises the same recovery
+        path with a different-raw / same-SQL pair — the case where the
+        helper drift this fix prevents would silently re-break things."""
+        uid = temp_db.create_user("recov2@x.com", "g-orphan-2", "R2")
+        first_id = str(uuid.uuid4())
+        second_id = str(uuid.uuid4())
+        returned_first = temp_db.add_pending_event(
+            first_id, "Class", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        returned_second = temp_db.add_pending_event(
+            second_id, "CLASS", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        assert returned_first == first_id
+        assert returned_second == first_id
+        assert temp_db.get_pending_event(returned_second) is not None
+        assert self._row_count(temp_db, uid) == 1
+
+    def test_python_pre_check_handles_normal_duplicate(self, temp_db):
+        """Control case: 'Picnic' has a non-empty Python norm. Stage A
+        catches the duplicate via `_events_are_similar` before Stage B
+        even runs. Behavior is unchanged from before the recovery
+        patch — same id returned, single row in the table."""
+        uid = temp_db.create_user("recov3@x.com", "g-orphan-3", "R3")
+        first_id = str(uuid.uuid4())
+        second_id = str(uuid.uuid4())
+        returned_first = temp_db.add_pending_event(
+            first_id, "Picnic", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        returned_second = temp_db.add_pending_event(
+            second_id, "Picnic", "2025-06-01", user_id=uid, child_name="Jack"
+        )
+        assert returned_first == first_id
+        assert returned_second == first_id
+        assert temp_db.get_pending_event(returned_second) is not None
+        assert self._row_count(temp_db, uid) == 1
+
+
 class TestDigestHistory:
     """Digest logging and retrieval."""
 
