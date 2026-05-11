@@ -38,6 +38,43 @@ PLATFORM_DENYLIST = {
 }
 
 
+# Multi-tenant kid-activity platforms used by schools, sports leagues,
+# dance studios, daycares, and youth activity providers. Consumed by
+# Tier 2.5 in smart_scanner._keyword_pre_filter to auto-include any
+# email whose extracted sender domain contains one of these strings
+# as a substring — substring match is intentional so that subdomains
+# (notify.mybrightwheel.com, email.teamsnap.com, notifications.seesaw.me)
+# are caught without an exhaustive enumeration.
+#
+# Five entries below (signupgenius.com, classdojo.com, remind.com,
+# seesaw.me, hisawyer.com) also appear in PLATFORM_DENYLIST above. The
+# overlap is intentional and the two lists serve the same underlying
+# property from opposite directions: PLATFORM_DENYLIST blocks the
+# learning loop from auto-binding these multi-tenant domains to one
+# specific school/kid, while ACTIVITY_PLATFORM_DOMAINS closes the
+# resulting visibility gap by auto-including their emails through
+# Tier 2.5 instead of waiting on AUTO_INCLUDE keyword luck. Keep the
+# two lists consistent — any platform that should not be school-bound
+# but should auto-include belongs on both. Do not "fix" the overlap
+# by removing entries.
+ACTIVITY_PLATFORM_DOMAINS = [
+    "signupgenius.com",
+    "classdojo.com",
+    "remind.com",
+    "teamsnap.com",
+    "sportsengine.com",
+    "gomotionapp.com",
+    "jackrabbitclass.com",
+    "jackrabbittech.com",
+    "hisawyer.com",
+    "seesaw.me",
+    "brightwheel.com",
+    "procaresoftware.com",
+    "operoo.com",
+    "membershiptoolkit.com",
+]
+
+
 def extract_domain(sender: str) -> str:
     """
     Pull the lowercase domain out of any reasonable sender string.

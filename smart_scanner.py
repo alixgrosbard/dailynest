@@ -710,6 +710,20 @@ Return ONLY the JSON, no other text."""
                    Promoted above learned-senders so a coincidental
                    binding can't accidentally let petdesk.com through.
 
+          Tier 2.5 — ACTIVITY_PLATFORM_DOMAINS allowlist (May 11
+                   2026). Auto-include any email whose extracted
+                   sender domain contains, as substring, an entry
+                   from the multi-tenant kid-activity platform list
+                   (SUG, ClassDojo, Remind, TeamSnap, etc.). Sits
+                   above Tier 3/5 so a single bad past AI verdict
+                   can't lock these domains skip and so it triggers
+                   even when the user's school routes through one
+                   of these platforms. The constant lives in
+                   sender_utils.py alongside PLATFORM_DENYLIST —
+                   same domains appear in both lists for two
+                   different but consistent reasons (see the
+                   cross-reference comment on ACTIVITY_PLATFORM_DOMAINS).
+
           Tier 3 — School-token match (Phase 1 May 9 2026). If the
                    canonicalized sender domain (lowercase, hyphens
                    stripped) contains the compressed form of any
@@ -796,9 +810,10 @@ Return ONLY the JSON, no other text."""
                 print(f"[Scanner] Could not load blocked_senders/domains: {e}")
 
         try:
-            from sender_utils import extract_domain
+            from sender_utils import extract_domain, ACTIVITY_PLATFORM_DOMAINS
         except Exception:
             extract_domain = lambda s: ''
+            ACTIVITY_PLATFORM_DOMAINS = []
 
         import re as _re
         for email in emails:
@@ -851,6 +866,30 @@ Return ONLY the JSON, no other text."""
             # leak petdesk / classpass / real-estate-marketing through.
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
+
+            # Tier 2.5: activity-platform allowlist. Substring match
+            # against the extracted `domain` (NOT the full sender
+            # string — Tier 2 uses `sender` for its denylist case, but
+            # an allowlist matching `sender` would falsely include any
+            # email whose display name happened to contain a platform
+            # name). `domain` was extracted above for Tier 1.
+            # ACTIVITY_PLATFORM_DOMAINS lives in sender_utils.py
+            # alongside PLATFORM_DENYLIST; see the cross-reference
+            # comment there for why the two lists overlap.
+            if domain and ACTIVITY_PLATFORM_DOMAINS:
+                matched_platform = next(
+                    (p for p in ACTIVITY_PLATFORM_DOMAINS if p in domain),
+                    None,
+                )
+                if matched_platform:
+                    print(
+                        f"[Scanner] tier=activity_platform "
+                        f"user={self.user_id} "
+                        f"domain={matched_platform!r} "
+                        f"subject={(email.get('subject') or '')[:80]!r}"
+                    )
+                    auto_include_ids.append(email['id'])
+                    continue
 
             # Tier 3: school-token match. If any registered school's
             # compressed form is a substring of the canonicalized
