@@ -1985,42 +1985,78 @@ class DigestSender:
         produced: ' -- ', ' - ', ' — ' (em-dash), ' – ' (en-dash), ': '.
         Case-insensitive on the kid name. Falls back to first-token
         match (e.g. parser produced "Jack S." but registered as "Jack").
-        Skips when kid is a generic label (Family / Unknown / Both) so
-        a "Family BBQ" title doesn't get mangled.
+
+        Generic-label backstop (Family / Unknown / Both): the parser
+        prompt at claude_parser.py:975 used to instruct the model to
+        prepend the child label to every title, which produced
+        polluted titles like "Family -- Closing Assembly" for
+        Family-attributed events. The prompt was fixed, but rows
+        already in pending_events still carry the prefix. The
+        generic-label pass (pass 3 below) strips a leading
+        "Family --" / "Unknown --" / "Both --" token regardless of
+        the kid attribution. Running it unconditionally also catches
+        the case where parser output had child='Family',
+        title='Family -- X' and a downstream validator re-attributed
+        the row to a specific kid without touching the title (e.g.
+        _enforce_title_name_routing promoting Family to Bodie because
+        'Bodie' appeared as a whole-word match elsewhere in the
+        title). We do NOT mangle a legitimate "Family BBQ" title
+        because the strip pattern requires the leading
+        "Family"/"Unknown"/"Both" word to be followed by a
+        dash/colon separator — "Family BBQ" has no separator, so it
+        passes through unchanged.
         """
         if not title or not kid_name:
             return title
         kid = (kid_name or '').strip()
-        if not kid or kid.lower() in ('family', 'unknown', 'both'):
-            return title
         import re as _re
         result = title
+        is_generic = (not kid) or kid.lower() in ('family', 'unknown', 'both')
 
-        # Pass 1 — leading prefix with separator. Catches the parser's
-        # "Lucie -- Pre-K Welcome" / "Jack: practice" / "Lucie's: recital"
-        # / "Jack — game" patterns.
-        for candidate in (kid, kid.split()[0]):
-            esc = _re.escape(candidate)
-            pattern = r'^' + esc + r"['’]?s?\s*[-–—:]+\s*"
-            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
-            if stripped != result and stripped.strip():
-                result = stripped.strip()
-                break
+        # Pass 1 — named-kid leading prefix with separator. Catches the
+        # parser's "Lucie -- Pre-K Welcome" / "Jack: practice" /
+        # "Lucie's: recital" / "Jack — game" patterns. Only runs when
+        # kid is a specific name; generic labels are handled in pass 3.
+        if not is_generic:
+            for candidate in (kid, kid.split()[0]):
+                esc = _re.escape(candidate)
+                pattern = r'^' + esc + r"['’]?s?\s*[-–—:]+\s*"
+                stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
+                if stripped != result and stripped.strip():
+                    result = stripped.strip()
+                    break
 
-        # Pass 2 — mid-string possessive. Catches action-item phrasings
-        # like "RSVP for Jack's After School Practice" where the kid
-        # name sits inside a verb construction. Strip "Jack's " to get
-        # "RSVP for After School Practice." The kid pill carries the
-        # ownership signal already.
-        for candidate in (kid, kid.split()[0]):
-            esc = _re.escape(candidate)
-            # \b<name>['’]s\s+  — possessive form followed by whitespace.
-            # Only one substitution per pass to avoid over-stripping.
-            pattern = r'\b' + esc + r"['’]s\s+"
-            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
-            if stripped != result and stripped.strip():
-                result = stripped.strip()
-                break
+        # Pass 2 — named-kid mid-string possessive. Catches action-item
+        # phrasings like "RSVP for Jack's After School Practice" where
+        # the kid name sits inside a verb construction. Strip "Jack's "
+        # to get "RSVP for After School Practice." The kid pill carries
+        # the ownership signal already. Only runs for named kids.
+        if not is_generic:
+            for candidate in (kid, kid.split()[0]):
+                esc = _re.escape(candidate)
+                # \b<name>['’]s\s+  — possessive form followed by whitespace.
+                # Only one substitution per pass to avoid over-stripping.
+                pattern = r'\b' + esc + r"['’]s\s+"
+                stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
+                if stripped != result and stripped.strip():
+                    result = stripped.strip()
+                    break
+
+        # Pass 3 — generic-label backstop. Runs UNCONDITIONALLY (named
+        # kid AND generic-label cases) so a polluted title like
+        # "Family -- Grassroots Grocery volunteer" that the parser
+        # wrote for a Family event and a downstream validator
+        # re-attributed to a specific kid (e.g. _enforce_title_name_
+        # routing promoting 'Family' to 'Bodie' without touching the
+        # title) gets cleaned too. Pass 1's named-kid strip looks for
+        # the kid's name as the prefix and misses the "Family --"
+        # token, so we need this second pass even when kid is named.
+        # Requires a separator after the leading word so a legitimate
+        # "Family BBQ" / "Family Friday" title passes through.
+        generic_pattern = r'^(?:family|unknown|both)\s*[-–—:]+\s*'
+        stripped = _re.sub(generic_pattern, '', result, count=1, flags=_re.IGNORECASE)
+        if stripped != result and stripped.strip():
+            result = stripped.strip()
 
         return result
 

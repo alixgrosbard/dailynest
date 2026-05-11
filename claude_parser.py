@@ -972,7 +972,7 @@ Return your response as a JSON object with this exact structure:
 {{
     "events": [
         {{
-            "title": "Event name (include child's name, e.g. 'Jack -- dental treatment with Dr. Smith')",
+            "title": "Event name. When `child` is a specific kid name, prepend it: 'Jack -- dental treatment with Dr. Smith'. When `child` is 'Family', 'Both', or 'Unknown', use the plain event name with NO prefix: 'Closing Assembly' (NOT 'Family -- Closing Assembly').",
             "date": "YYYY-MM-DD or YYYY-MM-DD HH:MM if time specified",
             "end_date": "YYYY-MM-DD HH:MM if applicable, otherwise null",
             "all_day": true/false,
@@ -1271,7 +1271,7 @@ GUIDELINES:
 5. Payment deadlines = MEDIUM urgency
 6. Calculate actual dates from relative references (e.g., "next Tuesday") ONLY when no explicit date is anywhere in the same email — see strict rule #2.
 7. Events without specific times should have all_day: true
-8. Include child's name in event titles when relevant (format: "Child -- event description")
+8. Include child's name in event titles ONLY when `child` is a specific kid name (format: "Child -- event description"). When `child` is "Family", "Both", or "Unknown", DO NOT prepend a prefix. Write the plain title: "Closing Assembly" (NOT "Family -- Closing Assembly").
 9. For source_email_num, use the EMAIL number (1, 2, 3...) that the item came from
 10. Do NOT extract duplicate items. If the same event appears in multiple emails, include it only once.
 
