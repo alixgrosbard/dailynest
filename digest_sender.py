@@ -1206,7 +1206,13 @@ class DigestSender:
         if not self.user_id or not self.db:
             return ''
         try:
-            suggestions = self.db.list_pending_discovered_kids(self.user_id)
+            # Surface A applies the hybrid threshold (mention_count >= 5
+            # OR >= 20% of the user's total non-Family pending mentions)
+            # to keep the loud "Is this your kid?" card from getting
+            # noisy with one-off cousin / classmate mentions.
+            suggestions = self.db.list_pending_discovered_kids(
+                self.user_id, apply_threshold=True
+            )
         except Exception as e:
             print(f"[digest] Failed to fetch discovered kids: {e}")
             return ''
@@ -1402,10 +1408,13 @@ class DigestSender:
                 child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
                 lines.append(f"  {title}: {date}{child_str}")
 
-        # Surface discovered kid suggestions in plain text too
+        # Surface discovered kid suggestions in plain text too. Same
+        # hybrid threshold as the HTML render: Surface A only.
         if self.user_id and self.db:
             try:
-                suggestions = self.db.list_pending_discovered_kids(self.user_id)
+                suggestions = self.db.list_pending_discovered_kids(
+                    self.user_id, apply_threshold=True
+                )
             except Exception:
                 suggestions = []
             if suggestions:

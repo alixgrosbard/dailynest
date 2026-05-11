@@ -1854,6 +1854,12 @@ class Database:
           contribute to distinct_sender_count. The surfacing gate's OR
           clause means multi-email signals still pass through cleanly
           even when sender data is missing entirely.
+        - PDF-uploaded rows (source_sender='upload@dailynest.io') always
+          have source_email_id='' because there was no source email. We
+          count each distinct event_id as if it were a distinct email so
+          a kid with 10 PDF events can still cross the surfacing gate.
+          Without this, PDF-only kids are structurally invisible to the
+          gate.
         """
         name_clean = (name or '').strip()
         if not name_clean:
@@ -1869,14 +1875,20 @@ class Database:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT source_email_id, source_sender
+                    """SELECT event_id, source_email_id, source_sender
                        FROM pending_events
                        WHERE user_id = ? AND LOWER(child_name) = ?""",
                     (user_id, name_lower),
                 )
                 for row in cursor.fetchall():
-                    eid, sender = row[0], row[1]
-                    if eid:
+                    event_id, eid, sender = row[0], row[1], row[2]
+                    sender_lower = (sender or '').strip().lower()
+                    if sender_lower == 'upload@dailynest.io':
+                        # PDF upload: event_id stands in for source_email_id
+                        # so distinct events count as distinct emails.
+                        if event_id:
+                            email_ids.add(event_id)
+                    elif eid:
                         email_ids.add(eid)
                     if sender and extract_domain:
                         d = (extract_domain(sender) or '').strip().lower()
@@ -1889,7 +1901,8 @@ class Database:
             'distinct_sender_count': len(sender_domains),
         }
 
-    def list_pending_discovered_kids(self, user_id: str) -> List[Dict]:
+    def list_pending_discovered_kids(self, user_id: str,
+                                       apply_threshold: bool = False) -> List[Dict]:
         """Return pending suggestions sorted by mention_count descending.
 
         Filters out any suggestion whose name shares ANY word (lowercase)
@@ -1904,6 +1917,17 @@ class Database:
 
         Without this guard, parents would see kids they've already
         registered re-surface in the discovery card.
+
+        apply_threshold (default False): when True, apply the hybrid
+        Surface A threshold — a row only passes when
+            mention_count >= 5
+          OR
+            mention_count >= 20% of the user's total non-Family pending
+            kid-attributed mentions.
+        Used by the digest "Heads up" card to suppress one-off cousin /
+        classmate mentions once recall improves. Surface B (the slim
+        banner) and other callers leave this False to preserve the
+        existing surfacing gate semantics.
         """
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -1942,6 +1966,24 @@ class Database:
                     except (TypeError, ValueError):
                         d['sample_subjects'] = []
                 results.append(d)
+
+            if apply_threshold and results:
+                # Hybrid: mention_count >= 5 OR >= 20% of the user's
+                # total non-Family pending mentions. Denominator excludes
+                # Family/Both/Unknown variants and empty/null child_name.
+                per_kid = self.count_pending_events_per_child(user_id) or {}
+                total_mentions = sum(per_kid.values())
+                filtered = []
+                for d in results:
+                    mc = int(d.get('mention_count') or 0)
+                    if mc >= 5:
+                        filtered.append(d)
+                        continue
+                    if total_mentions > 0 and (mc / total_mentions) >= 0.20:
+                        filtered.append(d)
+                        continue
+                results = filtered
+
             return results
 
     def mark_discovered_kid(self, suggestion_id: str, status: str):
@@ -2149,17 +2191,19 @@ class Database:
             return count
 
     def expire_old_discovered_kids(self, user_id: str, days: int = 14) -> int:
-        """Auto-dismiss pending discovered_kid suggestions older than N days.
+        """Auto-dismiss pending discovered_kid suggestions whose last mention
+        is older than N days.
 
-        Uses first_seen as the anchor — measures from the first time we
-        surfaced this name to the user. If they haven't clicked "That's my
-        kid" or "Not my kid" within the window, treat their inaction as
-        an implicit "no" so the suggestion stops sitting at the top of
-        every digest forever.
+        Uses last_seen as the anchor — only expires names we haven't
+        seen in N days. As long as the name keeps re-appearing (Path 3
+        re-upserts on every digest run, which updates last_seen), the
+        row stays alive. This prevents the system from sealing an
+        actively-mentioned kid just because a busy parent never clicked
+        within their first 14 days of seeing the prompt.
 
-        If the name reappears later, a new row will not be created
-        (upsert respects the dismissed status). The user can still
-        manually add the kid via Settings -> Children at any time.
+        If a row is dismissed by this method, upsert_discovered_kid will
+        not reopen it (it respects the dismissed status). The user can
+        still manually add the kid via Settings -> Children at any time.
 
         Returns the number of rows expired.
         """
@@ -2170,7 +2214,7 @@ class Database:
                    SET status = 'dismissed'
                    WHERE user_id = ?
                      AND status = 'pending'
-                     AND first_seen <= datetime('now', ?)""",
+                     AND last_seen <= datetime('now', ?)""",
                 (user_id, f'-{int(days)} days'),
             )
             count = cursor.rowcount
