@@ -58,6 +58,68 @@ def _surfacing_gate_pass(distinct_email_count: int,
     return False
 
 
+def _build_known_kid_aliases(known_children, parent_first_name=None):
+    """Flat alias set used by all three discovery paths to skip names that
+    already correspond to a registered child.
+
+    Per child, the aliases are: full lowercased name, the first whitespace
+    token (catches the "Vivienne Davis" -> "Vivienne" pattern when the
+    parser pulls a multi-word name from email subjects but the child is
+    registered with just a first name), and any keywords declared on the
+    children row (JSON list post-migration, comma-separated string for
+    legacy rows). Mirrors the same-school demoter at
+    claude_parser.py:2326-2338. Parent's first name is added so "Hi Alix"
+    mentions in inbox emails don't surface as a child suggestion.
+
+    Does NOT handle nicknames whose first token differs from any child
+    name token (e.g. "Benji" against a child registered only as
+    "Benjamin Gold"). Those need either a keyword declaration on the
+    child row or a future canonical-identity layer.
+    """
+    aliases = set()
+    for child in known_children or []:
+        name = (child.get('name') or '').strip().lower()
+        if not name:
+            continue
+        aliases.add(name)
+        tokens = name.split()
+        if tokens and tokens[0] != name:
+            aliases.add(tokens[0])
+        kws = child.get('keywords') or ''
+        if isinstance(kws, list):
+            for k in kws:
+                if isinstance(k, str) and k.strip():
+                    aliases.add(k.strip().lower())
+        elif isinstance(kws, str) and kws:
+            for k in kws.split(','):
+                alias = k.strip().lower()
+                if alias:
+                    aliases.add(alias)
+    if parent_first_name:
+        pn = parent_first_name.strip().lower()
+        if pn:
+            aliases.add(pn)
+    return aliases
+
+
+def _is_known_kid_name(raw_name, aliases):
+    """True if the parser-extracted name matches a known kid alias by
+    full-string OR first-token. The first-token side catches the case
+    where the parser pulls a multi-word form like "Vivienne Davis" from
+    an email subject but the child is registered as "Vivienne". Both
+    sides are needed because aliases also contains stand-alone keywords
+    (which might themselves be multi-word, e.g. "Big J")."""
+    raw_lower = (raw_name or '').strip().lower()
+    if not raw_lower:
+        return False
+    if raw_lower in aliases:
+        return True
+    tokens = raw_lower.split()
+    if tokens and tokens[0] in aliases:
+        return True
+    return False
+
+
 def load_config():
     """Load configuration from config.yaml."""
     config_path = Path(__file__).parent / "config.yaml"
@@ -145,14 +207,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # the parser (when emails arrived) and the Discovery block (which
         # runs even on quiet email days for Path 3). Compute once, up front.
         known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
-        existing_names_lower = {(c['name'] or '').strip().lower()
-                                for c in known_children if c.get('name')}
-        # Also skip the parent's OWN first name — they're the user, not a
-        # kid. Without this, "Alix" mentions in inbox emails ("Hi Alix")
-        # surfaced as a discovery suggestion for the parent's own account.
+        # Build the alias set used by all three discovery paths to skip
+        # names that already correspond to a registered child. See
+        # _build_known_kid_aliases for the alias rules. Parent's first
+        # name is folded in so "Hi Alix" mentions don't surface as a
+        # child suggestion.
         user_first_name = (user.get('display_name') or '').strip().split()[0:1]
-        if user_first_name:
-            existing_names_lower.add(user_first_name[0].lower())
+        known_kid_aliases = _build_known_kid_aliases(
+            known_children,
+            parent_first_name=user_first_name[0] if user_first_name else None,
+        )
 
         if not emails:
             # Leave summary empty so the digest renderer's context-aware
@@ -257,7 +321,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         continue
                     if raw.lower() in ('family', 'both', 'unknown', ''):
                         continue
-                    if raw.lower() in existing_names_lower:
+                    if _is_known_kid_name(raw, known_kid_aliases):
                         continue
                     if not _source_is_institutional(item):
                         continue
@@ -310,8 +374,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             try:
                 if not promoted_counts:
                     from kid_discovery import discover_kids_from_emails
-                    skip_set = existing_names_lower
-                    discoveries = discover_kids_from_emails(emails, skip_set)
+                    raw_discoveries = discover_kids_from_emails(emails, known_kid_aliases)
+                    # Second-pass filter: discover_kids_from_emails only
+                    # checks the raw name string against the skip set;
+                    # _is_known_kid_name additionally checks the
+                    # first-token-of-raw, which catches "Vivienne Davis"
+                    # against alias set {vivienne, ...}.
+                    discoveries = [d for d in raw_discoveries
+                                   if not _is_known_kid_name(d.get('name'), known_kid_aliases)]
                     for d in discoveries:
                         db.upsert_discovered_kid(
                             user_id=user_id,
@@ -333,7 +403,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # this path reads the database, not the email batch.
         try:
             already_known = (
-                existing_names_lower
+                known_kid_aliases
                 | {n.lower() for n in promoted_counts}
                 | {(d.get('name') or '').lower() for d in discoveries if d.get('name')}
             )
@@ -346,7 +416,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             event_counts = db.count_pending_events_per_child(user_id) or {}
             historical_added = []
             for name in historical_names:
-                if name.lower() in already_known:
+                if _is_known_kid_name(name, already_known):
                     continue
                 # Pass empty sample_subjects so the settings UI doesn't
                 # render a fake "Past event: X's activities" line as if
