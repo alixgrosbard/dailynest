@@ -1667,16 +1667,137 @@ class Database:
 
     # ============ CHILDREN MANAGEMENT ============
 
+    def _resolve_to_existing_child(self, user_id: str, raw_name: str):
+        """Find the existing children row that should represent an incoming
+        kid name, or None if no row matches.
+
+        Resolution order, first match wins:
+          1. Exact case-insensitive match against children.name
+          2. First-token match against children.name (most-recently-created
+             tiebreaker, then longest name, then alphabetical)
+          3. Keyword match: raw_name (lowercased) appears in any
+             children.keywords entry for this user
+
+        Does NOT handle nicknames whose first token differs from any
+        child's first-token AND that aren't declared as keywords (e.g.
+        "Benji" against "Benjamin Gold" with no keywords). The keyword
+        path is the user-facing knob for that class until a future
+        nickname-aware layer ships. Phase 2 cleanup populates keywords
+        on each cluster's keeper to close this gap for the affected
+        users; everyone else relies on manual keyword declaration.
+        """
+        if not user_id or not raw_name:
+            return None
+        raw = raw_name.strip()
+        if not raw:
+            return None
+        raw_lower = raw.lower()
+        raw_tokens = raw_lower.split()
+        raw_first_token = raw_tokens[0] if raw_tokens else ''
+
+        children = self.get_user_children(user_id)
+        if not children:
+            return None
+
+        # 1. Exact (case-insensitive) name match.
+        for c in children:
+            if (c.get('name') or '').strip().lower() == raw_lower:
+                return c
+
+        # 2. First-token match. Multi-match tiebreaker is deterministic:
+        # most-recently-created, then longest name, then alphabetical.
+        # Multi-match arises pre-cleanup when both "Sawyer" and
+        # "Sawyer Fleck" exist for the same household — picking one
+        # deterministically beats picking nondeterministically.
+        ft_matches = []
+        for c in children:
+            n = (c.get('name') or '').strip().lower()
+            n_first = n.split()[0] if n else ''
+            if n_first and raw_first_token and n_first == raw_first_token:
+                ft_matches.append(c)
+        if ft_matches:
+            # Stable sort, applied least-significant first so the final
+            # primary key is created_at DESC. Effective ordering:
+            # (created_at DESC, len(name) DESC, name ASC).
+            ft_matches.sort(key=lambda c: (c.get('name') or '').lower())
+            ft_matches.sort(key=lambda c: -(len(c.get('name') or '')))
+            ft_matches.sort(key=lambda c: c.get('created_at') or '',
+                            reverse=True)
+            return ft_matches[0]
+
+        # 3. Keyword match. children.keywords is JSON-decoded by
+        # get_user_children into a list (legacy comma-string defensive).
+        for c in children:
+            kws = c.get('keywords') or []
+            if isinstance(kws, list):
+                for k in kws:
+                    if isinstance(k, str) and k.strip().lower() == raw_lower:
+                        return c
+            elif isinstance(kws, str):
+                for k in kws.split(','):
+                    if k.strip().lower() == raw_lower:
+                        return c
+        return None
+
+    def _resolve_canonical_kid_name(self, user_id: str, raw_name: str) -> str:
+        """Map an incoming kid name to the canonical name registered for
+        that kid in the children table. children is registration ground
+        truth; kid_profiles derives from it. Passthrough (returns
+        raw_name unchanged) when no children row matches — preserves
+        existing behavior for kids not yet registered.
+
+        Used by update_kid_profile so parser-extracted variants
+        ("Vivienne Davis") upsert the registered kid's existing profile
+        ("Vivienne") instead of forking a new row.
+
+        See _resolve_to_existing_child for match rules and the documented
+        nickname gap.
+        """
+        matched = self._resolve_to_existing_child(user_id, raw_name)
+        if matched and matched.get('name'):
+            return matched['name']
+        return raw_name
+
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None) -> str:
         """Add a child for a user.
+
+        Write-time dedup: if an existing children row already represents
+        this kid (per _resolve_to_existing_child), returns that row's id
+        without inserting. Incoming field data (school/keywords/etc.) is
+        ignored on dedup — the existing row wins. Use update_child to
+        amend.
 
         Also auto-dismisses any pending discovered_kid suggestion with the
         same name (case-insensitive). Without this, a kid who was first
         surfaced as a suggestion and then registered would keep re-appearing
         in the discovery card of every future digest.
         """
+        # Write-time dedup. Prevents the children-table fragmentation
+        # that produced Josh / Laura / Rachel's duplicate rows during
+        # the May 11 bulk-migration incident.
+        existing = self._resolve_to_existing_child(user_id, name)
+        if existing:
+            print(f"[add_child] dedup: incoming name={name!r} maps to "
+                  f"existing child id={existing['id']} "
+                  f"name={existing.get('name')!r}; returning existing id "
+                  f"without insert")
+            # Still sweep discovered_kids for the incoming raw name —
+            # user may have clicked "yes that's my kid" on a pending
+            # suggestion for "Benji" while children already has
+            # "Benjamin Gold"; the suggestion should still auto-dismiss.
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET status = 'added'
+                       WHERE user_id = ? AND status = 'pending' AND LOWER(name) = LOWER(?)""",
+                    (user_id, name),
+                )
+                conn.commit()
+            return existing['id']
+
         child_id = str(uuid.uuid4())
         keywords_json = json.dumps(keywords) if keywords else None
         allergies_json = json.dumps(allergies) if allergies else None
@@ -5030,11 +5151,25 @@ class Database:
         For activities, merges with the existing JSON list (deduped,
         case-insensitive) instead of replacing — kids' activities accrue
         over time. Other fields take the latest value provided.
+
+        Routes the incoming child_name through _resolve_canonical_kid_name
+        so parser-extracted variants ("Vivienne Davis") upsert the
+        registered kid's existing profile ("Vivienne") instead of
+        forking a new row. Passthrough when no children row matches —
+        preserves prior behavior for kids not yet registered.
         """
         import json as _json
         kid = (child_name or '').strip()
         if not kid:
             return ''
+        # Write-time dedup. Prevents kid_profiles re-fragmentation on
+        # every digest run for users where the parser keeps extracting
+        # name variants of an already-registered kid.
+        canonical = self._resolve_canonical_kid_name(user_id, kid)
+        if canonical and canonical != kid:
+            print(f"[update_kid_profile] canonicalize: raw={kid!r} -> "
+                  f"{canonical!r} (user={user_id})")
+            kid = canonical
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
