@@ -578,40 +578,50 @@ def main():
     assert_eq(bind[0]['default_kid'], 'Lucie', "default=Lucie after 1 correction")
 
     # 2nd correction → Cameron (different kid, same sender, after a delay
-    # so created_at differs)
+    # so created_at differs). Under the 2026-05-12 threshold change,
+    # 2 distinct kids on the same sender flips to mode='multi' (was
+    # single under the old 3+ threshold).
     import time as _time
     _time.sleep(1)  # ensure created_at strictly later for the 2nd row
     _correct_kid(s16_user, 'X <x@dance.com>', 'msg-d-2', 'Jack', 'Cameron', 16)
     bind = db.list_sender_kid_bindings_grouped(s16_user)
-    assert_eq(bind[0]['mode'], 'single', "mode=single after 2 corrections (still 2 kids; threshold is 3+)")
-    # Tie-break: highest count, then first-corrected (created_at ASC).
-    # Both at count=1, Lucie row was inserted first → Lucie wins.
-    assert_eq(bind[0]['default_kid'], 'Lucie', "default=Lucie wins by first-corrected tie-break")
+    assert_eq(bind[0]['mode'], 'multi', "mode=multi at 2 distinct kids (threshold is now 2+)")
+    if bind[0]['default_kid'] is not None:
+        raise AssertionError(f"default_kid must be None for multi (got {bind[0]['default_kid']!r})")
     if set(bind[0]['kids']) != {'Lucie', 'Cameron'}:
         raise AssertionError(f"kids should be Lucie+Cameron (got {bind[0]['kids']})")
-    print(f"  ✓ 2 rows tied at count=1: Lucie wins by created_at ASC tie-break")
+    print(f"  ✓ 2 distinct kids triggers multi-kid mode; no default applied")
 
-    # 3rd correction → Casey (third kid same sender = multi)
+    # 3rd correction → Casey (still multi, kids list grows to 3).
     _time.sleep(1)
     _correct_kid(s16_user, 'X <x@dance.com>', 'msg-d-3', 'Jack', 'Casey', 17)
     bind = db.list_sender_kid_bindings_grouped(s16_user)
-    assert_eq(bind[0]['mode'], 'multi', "mode=multi at 3+ kids")
+    assert_eq(bind[0]['mode'], 'multi', "mode=multi remains at 3+ kids")
     if bind[0]['default_kid'] is not None:
         raise AssertionError(f"default_kid must be None for multi (got {bind[0]['default_kid']!r})")
     if set(bind[0]['kids']) != {'Lucie', 'Cameron', 'Casey'}:
         raise AssertionError(f"all 3 kids listed (got {bind[0]['kids']})")
-    print(f"  ✓ 3+ kids triggers multi-kid mode; default cleared to None")
+    print(f"  ✓ 3rd kid extends the kids list; mode stays multi")
 
-    # Dominance overrides tie-break: 5 corrections to Cameron + 1 to Lucie.
+    # 2 distinct kids with uneven correction_count distribution: under
+    # the old 3+ threshold this exercised the count + age tiebreaker
+    # (Cameron would win 5 vs 1). Under the new 2+ threshold, 2 kids
+    # is enough to enter multi mode regardless of correction_count
+    # imbalance. The tiebreaker is no longer reachable through 2 kids
+    # but is preserved in the function as a defensive default-picker
+    # for any future threshold change.
     s16b_user = db.create_user(email='s16b@test.com', google_id='gs16b', display_name='S16b')
     for k in ('Jack', 'Lucie', 'Cameron'): db.add_child(s16b_user, k)
     for i in range(5):
         _correct_kid(s16b_user, 'Y <y@swim.com>', f'msg-s-{i}', 'Jack', 'Cameron', 10 + i)
     _correct_kid(s16b_user, 'Y <y@swim.com>', 'msg-s-99', 'Jack', 'Lucie', 20)
     bind_b = db.list_sender_kid_bindings_grouped(s16b_user)
-    assert_eq(bind_b[0]['mode'], 'single', "still single mode (only 2 distinct kids)")
-    assert_eq(bind_b[0]['default_kid'], 'Cameron', "Cameron wins by count dominance (5 vs 1)")
-    print(f"  ✓ count dominance (5 vs 1) overrides tie-break: Cameron wins")
+    assert_eq(bind_b[0]['mode'], 'multi', "mode=multi at 2 distinct kids (count imbalance does not affect mode)")
+    if bind_b[0]['default_kid'] is not None:
+        raise AssertionError(f"default_kid must be None for multi (got {bind_b[0]['default_kid']!r})")
+    if set(bind_b[0]['kids']) != {'Cameron', 'Lucie'}:
+        raise AssertionError(f"kids should be Cameron+Lucie (got {bind_b[0]['kids']})")
+    print(f"  ✓ 2 kids with uneven counts still flip to multi (count imbalance ignored)")
 
     # Render the multi-kid block in the prompt and verify shape.
     parser_multi = _make_parser(s16_user, ['Jack', 'Lucie', 'Cameron', 'Casey'])

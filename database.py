@@ -2285,21 +2285,27 @@ class Database:
         Binding strength rules:
           - 0 rows for a domain: domain not returned.
           - 1 row: mode='single', default_kid = that row's kid_name.
-          - 2 rows: mode='single'. Default kid = highest correction_count.
-                    Tie-break = FIRST-corrected (created_at ASC).
-                    Tie-break leans on user intent ordering — first
-                    correction is treated as the deliberate signal;
-                    later equal-count corrections may be accidental
-                    until proven otherwise by repeat corrections.
-                    Multi-kid threshold at 3+ rows catches the genuine
-                    multi-kid sender case.
-          - 3+ rows: mode='multi', default_kid=None. School-newsletter
-                    pattern; parser routes per email content.
+          - 2+ rows: mode='multi', default_kid=None. The kids list is
+                    surfaced to the parser as routing priors but no
+                    default is applied; the parser routes each email
+                    by its content.
+
+        Why the threshold is 2 (changed 2026-05-12): the modal
+        DailyNest customer has two kids at the same school, so a
+        single school sender naturally gets corrected to both kids
+        over time. At the previous 3+ threshold a two-kid family
+        could not reach multi mode structurally (a household with N
+        registered kids can produce at most N distinct kid_name rows
+        per domain), so the parser kept defaulting to one kid via a
+        count + age tiebreaker and silently misrouted the other
+        kid's emails. Two distinct corrected kids on one sender is
+        a strong signal that attribution should be content-driven,
+        not prior-driven.
 
         Caps returned domains at `limit`, ordered by most-recent
-        correction across any of that domain's rows. Eviction via cap is
-        what does the work of decay logic in V1 — stale bindings sit in
-        the table without polluting the prompt.
+        correction across any of that domain's rows. Eviction via cap
+        is what does the work of decay logic in V1: stale bindings
+        sit in the table without polluting the prompt.
         """
         if not user_id:
             return []
@@ -2332,13 +2338,14 @@ class Database:
             kids = [(r.get('kid_name') or '').strip() for r in group]
             most_recent = max((r.get('last_corrected_at') or '') for r in group)
 
-            if len(group) >= 3:
+            if len(group) >= 2:
                 mode = 'multi'
                 default_kid = None
             else:
-                # 1 or 2 rows: single-kid binding active.
-                # Sort: highest correction_count first; tie → earliest
-                # created_at (first-corrected).
+                # Exactly 1 row: single-kid binding. The sort below is
+                # a no-op when there is only one row, but kept as a
+                # defensive default-picker so the branch is robust to
+                # any future threshold change.
                 sorted_group = sorted(
                     group,
                     key=lambda r: (
