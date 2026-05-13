@@ -68,12 +68,12 @@ USER_CLUSTERS = {
         {'names': ['Jonah', 'Jonah Gold'],                'preferred_keeper': 'Jonah'},
     ],
     'laurajill.altman@gmail.com': [
-        {'names': ['Eleanor', 'Eleanor Fleck'],           'preferred_keeper': 'Eleanor Fleck'},
+        {'names': ['Eleanor', 'Eleanor Fleck'],           'preferred_keeper': 'Eleanor'},
         {'names': ['Sawyer', 'Sawyer Fleck'],             'preferred_keeper': 'Sawyer'},
     ],
     'rachel.senio@gmail.com': [
-        {'names': ['Emmie', 'Emmie Senio'],               'preferred_keeper': 'Emmie Senio'},
-        {'names': ['Myla', 'Myla Senio'],                 'preferred_keeper': 'Myla Senio'},
+        {'names': ['Emmie', 'Emmie Senio'],               'preferred_keeper': 'Emmie'},
+        {'names': ['Myla', 'Myla Senio'],                 'preferred_keeper': 'Myla'},
     ],
 }
 
