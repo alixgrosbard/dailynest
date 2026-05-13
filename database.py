@@ -1758,6 +1758,29 @@ class Database:
             return matched['name']
         return raw_name
 
+    def _canonicalize_for_write(self, user_id: str, raw_name: str,
+                                 log_prefix: str = 'resolver') -> str:
+        """Thin wrapper around _resolve_canonical_kid_name for batch
+        write paths. Short-circuits on sentinel attributions
+        (Family/Both/Unknown/empty) to skip the children-table query
+        for every parser-routed item — those sentinels are correct
+        routing outputs, not fragmentation.
+
+        Used by save_history_items, add_pending_event, add_action_item,
+        and the extracted_entities / class_life_history writers. Each
+        caller passes its function name as log_prefix so post-deploy
+        log greps can isolate which write path canonicalized which row.
+        """
+        if not raw_name:
+            return raw_name
+        if raw_name.strip().lower() in ('family', 'both', 'unknown', ''):
+            return raw_name
+        canonical = self._resolve_canonical_kid_name(user_id, raw_name)
+        if canonical and canonical != raw_name:
+            print(f"[{log_prefix}] canonicalize: raw={raw_name!r} -> "
+                  f"{canonical!r} (user={user_id})")
+        return canonical
+
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None) -> str:
@@ -4881,6 +4904,17 @@ class Database:
         """
         items_to_insert = []
 
+        # Canonicalize every parser-routed child name through the
+        # registered-children resolver before INSERT. Routes "Vivienne
+        # Davis" -> "Vivienne" when the registered kid is "Vivienne",
+        # preventing the kid timeline from fragmenting across name
+        # variants of the same kid. Sentinels (Family/Both/Unknown)
+        # and unregistered kids pass through unchanged.
+        def _canon(raw):
+            return self._canonicalize_for_write(
+                user_id, raw, log_prefix='save_history_items'
+            )
+
         # Events → type 'event'. Honors parser-supplied memory_type when present
         # so milestones (lost tooth, first day, graduation) get tagged at extraction.
         for event in parsed_data.get('events', []):
@@ -4888,7 +4922,7 @@ class Database:
             if mtype not in ('durable', 'milestone', 'transactional'):
                 mtype = 'durable'
             items_to_insert.append({
-                'child_name': event.get('child', 'Family'),
+                'child_name': _canon(event.get('child', 'Family')),
                 'item_type': 'event',
                 'title': event.get('title', event.get('event', '')),
                 'detail': event.get('description', ''),
@@ -4901,7 +4935,7 @@ class Database:
         # expire when complete and don't belong on the permanent timeline.
         for item in parsed_data.get('action_items', []):
             items_to_insert.append({
-                'child_name': item.get('child', 'Family'),
+                'child_name': _canon(item.get('child', 'Family')),
                 'item_type': 'action',
                 'title': item.get('task', ''),
                 'detail': item.get('details', ''),
@@ -4914,7 +4948,7 @@ class Database:
         # dismissal IS part of the kid's record (school year cadence).
         for change in parsed_data.get('schedule_changes', []):
             items_to_insert.append({
-                'child_name': change.get('child', 'Family'),
+                'child_name': _canon(change.get('child', 'Family')),
                 'item_type': 'change',
                 'title': change.get('change', ''),
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else '',
@@ -4926,7 +4960,7 @@ class Database:
         # Items to bring → type 'bring'. Always transactional.
         for item in parsed_data.get('items_to_bring', []):
             items_to_insert.append({
-                'child_name': item.get('child', 'Family'),
+                'child_name': _canon(item.get('child', 'Family')),
                 'item_type': 'bring',
                 'title': item.get('item', ''),
                 'detail': '',

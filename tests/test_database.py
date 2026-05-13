@@ -300,3 +300,107 @@ class TestCleanup:
         # After cleanup with days=0, everything should be removed
         # (the SQL uses '-0 days' which equals now, so recent records stay)
         # This mainly verifies no SQL error
+
+
+# ============================================================================
+# Phase A.1 — save_history_items canonicalizes child_name via resolver
+# ============================================================================
+# These tests document the write-time canonicalization the digest pipeline
+# now does into child_history. Without this, parser-extracted variants
+# ("Vivienne Davis", "Bodie Pennington") would fragment the kid timeline
+# across multiple child_name strings for the same kid.
+#
+# Negative coverage: sentinels (Family/Both/Unknown) pass through unchanged
+# because they're correct routing outputs, not fragmentation. Unregistered
+# kid names also pass through (Discovery's job to surface them later).
+# ============================================================================
+class TestSaveHistoryItemsCanonicalization:
+    """save_history_items routes raw child_name through the resolver."""
+
+    def _setup_user_with_child(self, temp_db, child_name, **child_kwargs):
+        temp_db.create_user("becky@example.com", "g-bk1", "Becky")
+        user = temp_db.get_user_by_email("becky@example.com")
+        temp_db.add_child(user['id'], child_name, **child_kwargs)
+        return user['id']
+
+    def _stored_child_names(self, temp_db, user_id):
+        """All distinct child_name values in child_history for this user."""
+        rows = temp_db.get_child_history(user_id)
+        return [r['child_name'] for r in rows]
+
+    def test_first_token_collapse_via_resolver(self, temp_db):
+        """Parser extracts 'Vivienne Davis' for a kid registered as 'Vivienne'.
+        save_history_items must store 'Vivienne' so the kid timeline doesn't
+        fragment."""
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        temp_db.save_history_items(uid, {
+            'events': [{
+                'child': 'Vivienne Davis',
+                'title': 'Spring concert',
+                'date': '2026-06-01',
+                'gmail_id': 'gm-1',
+            }],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+        })
+        stored = self._stored_child_names(temp_db, uid)
+        assert stored == ['Vivienne']
+
+    def test_keyword_match_via_resolver(self, temp_db):
+        """Parser extracts 'Benjamin' for a kid registered as 'Benji' with
+        keywords=['benjamin']. Phase 2 cleanup writes those keywords on the
+        keeper exactly so this path works."""
+        uid = self._setup_user_with_child(
+            temp_db, 'Benji', keywords=['benjamin', 'benjamin gold']
+        )
+        temp_db.save_history_items(uid, {
+            'events': [{
+                'child': 'Benjamin',
+                'title': 'Field trip',
+                'date': '2026-06-01',
+                'gmail_id': 'gm-2',
+            }],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+        })
+        stored = self._stored_child_names(temp_db, uid)
+        assert stored == ['Benji']
+
+    def test_sentinel_passthrough(self, temp_db):
+        """'Family' / 'Both' / 'Unknown' / empty are correct routing outputs,
+        not fragmentation. Resolver must skip them and pass through unchanged
+        so the Family-tagged row keeps its sentinel attribution."""
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.save_history_items(uid, {
+            'events': [
+                {'child': 'Family',  'title': 'Snow day',     'date': '2026-06-01', 'gmail_id': 'gm-3'},
+                {'child': 'Unknown', 'title': 'School memo',  'date': '2026-06-02', 'gmail_id': 'gm-4'},
+                {'child': 'Both',    'title': 'Picture day',  'date': '2026-06-03', 'gmail_id': 'gm-5'},
+            ],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+        })
+        stored = self._stored_child_names(temp_db, uid)
+        assert sorted(stored) == ['Both', 'Family', 'Unknown']
+
+    def test_unregistered_kid_passthrough(self, temp_db):
+        """Parser extracts a kid the parent hasn't registered. Resolver
+        passes through unchanged (Discovery surfaces the name later via
+        the discovered_kids upsert path)."""
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.save_history_items(uid, {
+            'events': [{
+                'child': 'Margot',
+                'title': 'Playdate',
+                'date': '2026-06-01',
+                'gmail_id': 'gm-6',
+            }],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+        })
+        stored = self._stored_child_names(temp_db, uid)
+        assert stored == ['Margot']
