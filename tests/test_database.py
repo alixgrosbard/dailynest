@@ -488,3 +488,209 @@ class TestUpsertExtractedEntityCanonicalization:
         uid = self._setup_user_with_child(temp_db, 'Oliver')
         temp_db.upsert_extracted_entity(uid, 'Margot', 'activity', 'soccer')
         assert self._entity_child_names(temp_db, uid) == ['Margot']
+
+
+# ============================================================================
+# Phase A.3 — add_pending_event canonicalizes child_name via resolver
+# ============================================================================
+class TestAddPendingEventCanonicalization:
+    """add_pending_event routes raw child_name through the resolver."""
+
+    def _setup_user_with_child(self, temp_db, child_name, **kwargs):
+        temp_db.create_user("becky@example.com", "g-bk3", "Becky")
+        user = temp_db.get_user_by_email("becky@example.com")
+        temp_db.add_child(user['id'], child_name, **kwargs)
+        return user['id']
+
+    def _event_child_names(self, temp_db, user_id):
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT child_name FROM pending_events "
+                "WHERE user_id = ? ORDER BY child_name",
+                (user_id,),
+            )
+            return [r[0] for r in cur.fetchall()]
+
+    def test_first_token_collapse(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Spring concert',
+            start_time='2026-06-01',
+            child_name='Vivienne Davis',
+            user_id=uid,
+        )
+        assert self._event_child_names(temp_db, uid) == ['Vivienne']
+
+    def test_keyword_match(self, temp_db):
+        uid = self._setup_user_with_child(
+            temp_db, 'Benji', keywords=['benjamin']
+        )
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Field trip',
+            start_time='2026-06-01',
+            child_name='Benjamin',
+            user_id=uid,
+        )
+        assert self._event_child_names(temp_db, uid) == ['Benji']
+
+    def test_sentinel_passthrough(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Snow day',
+            start_time='2026-06-01',
+            child_name='Family',
+            user_id=uid,
+        )
+        assert self._event_child_names(temp_db, uid) == ['Family']
+
+    def test_unregistered_passthrough(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Playdate',
+            start_time='2026-06-01',
+            child_name='Margot',
+            user_id=uid,
+        )
+        assert self._event_child_names(temp_db, uid) == ['Margot']
+
+
+# ============================================================================
+# Phase A.3 — add_action_item canonicalizes child_name via resolver
+# ============================================================================
+class TestAddActionItemCanonicalization:
+    """add_action_item routes raw child_name through the resolver."""
+
+    def _setup_user_with_child(self, temp_db, child_name, **kwargs):
+        temp_db.create_user("becky@example.com", "g-bk4", "Becky")
+        user = temp_db.get_user_by_email("becky@example.com")
+        temp_db.add_child(user['id'], child_name, **kwargs)
+        return user['id']
+
+    def _action_child_names(self, temp_db, user_id):
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT child_name FROM action_items "
+                "WHERE user_id = ? ORDER BY child_name",
+                (user_id,),
+            )
+            return [r[0] for r in cur.fetchall()]
+
+    def test_first_token_collapse(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        temp_db.add_action_item(
+            item_id=str(uuid.uuid4()),
+            task='Sign permission slip',
+            user_id=uid,
+            child_name='Vivienne Davis',
+            source_email_id='gm-a1',
+        )
+        assert self._action_child_names(temp_db, uid) == ['Vivienne']
+
+    def test_keyword_match(self, temp_db):
+        uid = self._setup_user_with_child(
+            temp_db, 'Benji', keywords=['benjamin']
+        )
+        temp_db.add_action_item(
+            item_id=str(uuid.uuid4()),
+            task='Bring snack',
+            user_id=uid,
+            child_name='Benjamin',
+            source_email_id='gm-a2',
+        )
+        assert self._action_child_names(temp_db, uid) == ['Benji']
+
+    def test_sentinel_passthrough(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.add_action_item(
+            item_id=str(uuid.uuid4()),
+            task='Read newsletter',
+            user_id=uid,
+            child_name='Family',
+            source_email_id='gm-a3',
+        )
+        assert self._action_child_names(temp_db, uid) == ['Family']
+
+    def test_unregistered_passthrough(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.add_action_item(
+            item_id=str(uuid.uuid4()),
+            task='RSVP playdate',
+            user_id=uid,
+            child_name='Margot',
+            source_email_id='gm-a4',
+        )
+        assert self._action_child_names(temp_db, uid) == ['Margot']
+
+
+# ============================================================================
+# Phase A.3 — upsert_class_life_entry canonicalizes child_name
+# ============================================================================
+class TestUpsertClassLifeCanonicalization:
+    """upsert_class_life_entry routes raw child_name through the resolver."""
+
+    def _setup_user_with_child(self, temp_db, child_name, **kwargs):
+        temp_db.create_user("becky@example.com", "g-bk5", "Becky")
+        user = temp_db.get_user_by_email("becky@example.com")
+        temp_db.add_child(user['id'], child_name, **kwargs)
+        return user['id']
+
+    def _class_life_child_names(self, temp_db, user_id):
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT child_name FROM class_life_history "
+                "WHERE user_id = ? ORDER BY child_name",
+                (user_id,),
+            )
+            return [r[0] for r in cur.fetchall()]
+
+    def test_first_token_collapse(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        temp_db.upsert_class_life_entry(
+            user_id=uid,
+            child_name='Vivienne Davis',
+            narrative='Built a volcano in class today.',
+            source_email_id='gm-c1',
+        )
+        assert self._class_life_child_names(temp_db, uid) == ['Vivienne']
+
+    def test_keyword_match(self, temp_db):
+        uid = self._setup_user_with_child(
+            temp_db, 'Benji', keywords=['benjamin']
+        )
+        temp_db.upsert_class_life_entry(
+            user_id=uid,
+            child_name='Benjamin',
+            narrative='Read aloud during morning meeting.',
+            source_email_id='gm-c2',
+        )
+        assert self._class_life_child_names(temp_db, uid) == ['Benji']
+
+    def test_sentinels_dropped_early(self, temp_db):
+        """class_life sentinel short-circuit returns empty BEFORE the
+        resolver runs. No row inserted."""
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        result = temp_db.upsert_class_life_entry(
+            user_id=uid,
+            child_name='Family',
+            narrative='Whole class did show and tell.',
+            source_email_id='gm-c3',
+        )
+        assert result == ''
+        assert self._class_life_child_names(temp_db, uid) == []
+
+    def test_unregistered_passthrough(self, temp_db):
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.upsert_class_life_entry(
+            user_id=uid,
+            child_name='Margot',
+            narrative='Visited the firehouse.',
+            source_email_id='gm-c4',
+        )
+        assert self._class_life_child_names(temp_db, uid) == ['Margot']

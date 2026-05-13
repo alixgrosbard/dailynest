@@ -2859,7 +2859,17 @@ class Database:
         Skips inserting if a similar event (same user, same date, similar title)
         already exists — prevents duplicates when the same event is mentioned
         in multiple emails.
+
+        Phase A.3: child_name is canonicalized through the resolver before
+        the INSERT so parser-extracted variants ("Vivienne Davis") land
+        under the registered kid's canonical name ("Vivienne"). Prevents
+        the Kid Timeline and On Deck picker from fragmenting across name
+        variants of the same kid.
         """
+        if user_id and child_name:
+            child_name = self._canonicalize_for_write(
+                user_id, child_name, log_prefix='add_pending_event'
+            )
         # Dedupe: check if this user already has a similar event on the same date.
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
@@ -3119,7 +3129,17 @@ class Database:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
+
+        Phase A.3: child_name canonicalized through the resolver before
+        the dedup lookup + INSERT. Prevents action_items from fragmenting
+        across name variants of the same kid (e.g., "Vivienne Davis" +
+        "Vivienne" producing two separate action rows for what's actually
+        the same task).
         """
+        if user_id and child_name:
+            child_name = self._canonicalize_for_write(
+                user_id, child_name, log_prefix='add_action_item'
+            )
         # Dedup by source email + child — same email won't create duplicates
         if source_email_id:
             with self._connection() as conn:
@@ -5333,6 +5353,13 @@ class Database:
         kid = (child_name or '').strip()
         if not kid or kid.lower() in ('family', 'unknown', 'both'):
             return ''
+        # Phase A.3: canonicalize the kid name so class_life_history rows
+        # land under the registered canonical name. The Saturday-recap
+        # magazine block groups by child_name; fragmentation here would
+        # split a single kid's class_life narrative across two surfaces.
+        kid = self._canonicalize_for_write(
+            user_id, kid, log_prefix='upsert_class_life_entry'
+        )
         gid = (source_email_id or '').strip() or ''
         with self._connection() as conn:
             cursor = conn.cursor()
