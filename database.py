@@ -1677,20 +1677,30 @@ class Database:
              tiebreaker, then longest name, then alphabetical)
           3. Keyword match: raw_name (lowercased) appears in any
              children.keywords entry for this user
+          4. Nickname dictionary (Phase B). Curated equivalence classes
+             of common nicknames in kid_nicknames.NICKNAME_CLASSES.
+             Two safety guards:
+               (a) Single-user-match: tier only fires when exactly one
+                   of the user's registered children matches the class
+                   (by name OR first-token). Naturally catches the
+                   both-halves-registered case (count >= 2 abstains).
+               (b) Pending+dismissed: abstains if any class member is
+                   in discovered_kids for this user with status pending
+                   OR dismissed. Dismissal is the parent's explicit
+                   "not the same kid" answer and must be respected.
 
-        Does NOT handle nicknames whose first token differs from any
-        child's first-token AND that aren't declared as keywords (e.g.
-        "Benji" against "Benjamin Gold" with no keywords). The keyword
-        path is the user-facing knob for that class until a future
-        nickname-aware layer ships. Phase 2 cleanup populates keywords
-        on each cluster's keeper to close this gap for the affected
-        users; everyone else relies on manual keyword declaration.
+        Tier 4 is intentionally narrow at MVP (2 classes). Anything
+        ambiguous belongs in Settings nicknames (parent's explicit
+        consent) or Discovery (system asks). See kid_nicknames.py
+        for the philosophy + exclusion list.
 
         Parallel implementation: main.py:_build_known_kid_aliases +
         main.py:_is_known_kid_name. Same children + keywords source,
-        same 3-tier match logic, different output shape (this returns
-        a row dict for write-time canonicalization; Discovery returns
-        a boolean for filter-time gate). Equivalence enforced by
+        same first 3 tiers, different output shape (this returns a
+        row dict for write-time canonicalization; Discovery returns a
+        boolean for filter-time gate). Discovery does NOT read the
+        nickname dictionary — that's a documented divergence in the
+        parity test. Equivalence for tiers 1-3 enforced by
         tests/test_resolver_discovery_parity.py — if you change either
         side, that test is your tripwire.
         """
@@ -1745,6 +1755,40 @@ class Database:
                 for k in kws.split(','):
                     if k.strip().lower() == raw_lower:
                         return c
+
+        # 4. Nickname dictionary (Phase B). Curated equivalence classes
+        # of common nicknames. See kid_nicknames.py for philosophy +
+        # exclusion list. Two guards: single-user-match and
+        # pending-or-dismissed. See method docstring for the rules.
+        try:
+            from kid_nicknames import find_class
+            equiv_class = find_class(raw_lower)
+        except Exception as e:
+            print(f"[resolver] dictionary lookup failed (continuing): {e}")
+            equiv_class = None
+        if equiv_class:
+            matched_children = []
+            for c in children:
+                n = (c.get('name') or '').strip().lower()
+                if not n:
+                    continue
+                n_first = n.split()[0] if n else ''
+                if n in equiv_class or n_first in equiv_class:
+                    matched_children.append(c)
+            # Guard 1: single-user-match. Catches both-halves-registered
+            # (count >= 2 abstains naturally).
+            if len(matched_children) == 1:
+                # Guard 2: pending+dismissed check. Set intersection on
+                # lowercased names — if any class member appears in
+                # discovered_kids for this user with status pending OR
+                # dismissed, the parent has either not decided or has
+                # explicitly rejected the equivalence. Either way the
+                # dictionary abstains.
+                pending_or_dismissed = self.get_pending_or_dismissed_discovered_kid_names(user_id)
+                pending_lower_set = set(pending_or_dismissed)
+                if not (equiv_class & pending_lower_set):
+                    return matched_children[0]
+
         return None
 
     def _resolve_canonical_kid_name(self, user_id: str, raw_name: str) -> str:
@@ -2085,6 +2129,45 @@ class Database:
             'distinct_email_count': len(email_ids),
             'distinct_sender_count': len(sender_domains),
         }
+
+    def get_pending_or_dismissed_discovered_kid_names(self, user_id: str) -> List[str]:
+        """Return lowercased names of this user's discovered_kids whose
+        status is pending OR dismissed.
+
+        Used by _resolve_to_existing_child's tier 4 (nickname dictionary)
+        as guard 2: if any equivalence-class member appears here, the
+        parent has either not yet decided about the suggestion (pending)
+        or explicitly rejected it (dismissed). Either way, the dictionary
+        must abstain — silently auto-merging after the parent dismissed
+        would erode trust in a memory product where "Not Mine" needs to
+        mean something durable.
+
+        Returns lowercased strings so the caller can do set-intersection
+        against an equivalence class (also lowercased) without per-name
+        normalization.
+        """
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT name FROM discovered_kids
+                       WHERE user_id = ?
+                         AND status IN ('pending', 'dismissed')
+                         AND name IS NOT NULL
+                         AND TRIM(name) != ''""",
+                    (user_id,),
+                )
+                return [
+                    (r[0] or '').strip().lower()
+                    for r in cursor.fetchall()
+                    if r[0] and r[0].strip()
+                ]
+        except Exception as e:
+            print(f"[DB] get_pending_or_dismissed_discovered_kid_names "
+                  f"failed for user_id={user_id!r}: {e}")
+            return []
 
     def list_pending_discovered_kids(self, user_id: str,
                                        apply_threshold: bool = False) -> List[Dict]:

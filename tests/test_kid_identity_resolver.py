@@ -241,28 +241,35 @@ def test_update_kid_profile_passthrough_for_unknown_kid(temp_db):
 # the affected users; everyone else relies on manual keyword declaration
 # until a future nickname-aware layer ships.
 # ---------------------------------------------------------------------------
-def test_negative_tripwire_benji_not_resolved_without_keyword(temp_db):
-    """Documented gap: 'Benji' against 'Benjamin Gold' (no keywords)
-    has different first-tokens. Resolver returns raw 'Benji'.
-    add_child INSERTs a fresh Benji row.
+def test_phase_b_closes_benji_gap_in_add_child(temp_db):
+    """Previously the documented nickname gap: 'Benji' against
+    'Benjamin Gold' (no keywords) had different first-tokens, so the
+    resolver couldn't match. add_child INSERTed a fresh Benji row.
 
-    When a future nickname-aware layer ships, this assertion flips."""
+    Phase B closed this gap via the dictionary tier — 'benji' and
+    'benjamin' are both in the {benjamin, benji, benny} equivalence
+    class. Single-user-match guard sees Benjamin Gold as the only
+    class member registered, so the tier fires and add_child dedups."""
     temp_db.create_user('hypothetical@example.com', 'g1', 'H')
     user = temp_db.get_user_by_email('hypothetical@example.com')
     benjamin_gold_id = temp_db.add_child(user['id'], 'Benjamin Gold')
 
     benji_id = temp_db.add_child(user['id'], 'Benji')
-    assert benji_id != benjamin_gold_id, (
-        "documented gap: pure nicknames don't resolve without keyword "
-        "declaration. If this assertion flips, the gap has been closed; "
-        "delete or invert this test."
+    assert benji_id == benjamin_gold_id, (
+        "Phase B should canonicalize 'Benji' -> 'Benjamin Gold' via the "
+        "nickname dictionary tier. If this assertion fails, either the "
+        "dictionary entry has been removed or one of the guards is "
+        "triggering when it shouldn't."
     )
-    assert len(temp_db.get_user_children(user['id'])) == 2
+    assert len(temp_db.get_user_children(user['id'])) == 1
 
 
-def test_negative_tripwire_update_kid_profile_benji_not_resolved(temp_db):
-    """Same gap for update_kid_profile: 'Benji' against 'Benjamin Gold'
-    (no keywords) creates a fresh kid_profile row, fragmenting."""
+def test_phase_b_closes_benji_gap_in_update_kid_profile(temp_db):
+    """Mirror of the add_child case for update_kid_profile. Pre-Phase-B,
+    a second update_kid_profile call for 'Benji' against a kid registered
+    as 'Benjamin Gold' would fork a new kid_profile row. Phase B's
+    dictionary tier in _resolve_to_existing_child fixes this — the
+    canonicalize call now routes 'Benji' to 'Benjamin Gold'."""
     temp_db.create_user('hypothetical@example.com', 'g1', 'H')
     user = temp_db.get_user_by_email('hypothetical@example.com')
     temp_db.add_child(user['id'], 'Benjamin Gold')
@@ -274,11 +281,225 @@ def test_negative_tripwire_update_kid_profile_benji_not_resolved(temp_db):
     )
 
     bg = temp_db.get_kid_profile(user['id'], 'Benjamin Gold')
-    benji = temp_db.get_kid_profile(user['id'], 'Benji')
+    benji_profile = temp_db.get_kid_profile(user['id'], 'Benji')
     assert bg is not None
-    assert benji is not None, (
-        "documented gap: update_kid_profile fragments without keyword "
-        "declaration. If benji is None, the gap has been closed; "
-        "delete or invert this test."
+    assert benji_profile is None, (
+        "Phase B should route the 'Benji' update onto the Benjamin Gold "
+        "profile row. A separate Benji profile means the dictionary "
+        "tier didn't fire or a guard incorrectly abstained."
     )
-    assert bg['id'] != benji['id']
+    # The latest update should have landed on Benjamin Gold's row.
+    assert (bg.get('current_school') or '').strip() == 'Y'
+
+
+# ---------------------------------------------------------------------------
+# 7. Phase B — nickname dictionary tier (tier 4)
+# ---------------------------------------------------------------------------
+# Tier 4 of _resolve_to_existing_child consults a curated dictionary of
+# nickname equivalence classes in kid_nicknames.NICKNAME_CLASSES. Two
+# safety guards:
+#   (a) Single-user-match: tier only fires when EXACTLY ONE registered
+#       child matches the class. Naturally catches both-halves-registered
+#       (count >= 2 abstains).
+#   (b) Pending+dismissed: abstains if any class member appears in
+#       discovered_kids for this user with status pending OR dismissed.
+#
+# MVP dictionary: 2 classes ({benjamin, benji, benny} for samantha-
+# srappaport's case; {julian, juju, jules} for jpkafenbaum's case).
+# Anything ambiguous belongs in Settings nicknames or Discovery.
+# ---------------------------------------------------------------------------
+def test_dictionary_resolves_benji_to_benjamin(temp_db):
+    """Register Benjamin. Resolve 'Benji' — tiers 1-3 miss, tier 4
+    finds the {benjamin, benji, benny} class, guard 1 sees Benjamin
+    as the single class match, no pending/dismissed, returns Benjamin."""
+    temp_db.create_user('sam@example.com', 'g-d1', 'Sam')
+    user = temp_db.get_user_by_email('sam@example.com')
+    temp_db.add_child(user['id'], 'Benjamin')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Benji') == 'Benjamin'
+
+
+def test_dictionary_resolves_juju_to_julian(temp_db):
+    """JP Kafenbaum's case. Julian registered, parser extracts 'Juju'."""
+    temp_db.create_user('jp@example.com', 'g-d2', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    temp_db.add_child(user['id'], 'Julian')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Juju') == 'Julian'
+
+
+def test_dictionary_resolves_benjamin_to_benji(temp_db):
+    """Reverse direction. Register Benji as canonical, resolve 'Benjamin'.
+    Proves the dictionary is bidirectional via class membership rather
+    than alias-to-canonical mapping."""
+    temp_db.create_user('josh@example.com', 'g-d3', 'Josh')
+    user = temp_db.get_user_by_email('josh@example.com')
+    temp_db.add_child(user['id'], 'Benji')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Benjamin') == 'Benji'
+
+
+def test_dictionary_resolves_benny_to_benjamin(temp_db):
+    """Second nickname in the Benjamin class. Register Benjamin, resolve
+    'Benny'. This is the samantharappaport case from the diagnostic."""
+    temp_db.create_user('sam@example.com', 'g-d4', 'Sam')
+    user = temp_db.get_user_by_email('sam@example.com')
+    temp_db.add_child(user['id'], 'Benjamin')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Benny') == 'Benjamin'
+
+
+def test_dictionary_resolves_jules_to_julian(temp_db):
+    """Second nickname in the Julian class. Register Julian, resolve 'Jules'."""
+    temp_db.create_user('jp@example.com', 'g-d5', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    temp_db.add_child(user['id'], 'Julian')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Jules') == 'Julian'
+
+
+def _insert_child_directly(temp_db, user_id, name):
+    """Bypass add_child's Phase 2A + Phase B dedup to set up test
+    scenarios where multiple children from the same nickname class
+    are registered as separate rows.
+
+    Use sparingly — only when testing the resolver's behavior given
+    a pre-existing fragmented state. Production code paths should
+    always go through add_child."""
+    import uuid as _uuid
+    child_id = str(_uuid.uuid4())
+    with temp_db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """INSERT INTO children (id, user_id, name) VALUES (?, ?, ?)""",
+            (child_id, user_id, name),
+        )
+        conn.commit()
+    return child_id
+
+
+def test_dictionary_abstains_when_both_halves_registered(temp_db):
+    """Family treats Benjamin and Benji as distinct kids (both registered).
+    Guard 1 sees count=2, abstains. Resolve 'Benny' returns the raw input
+    unchanged (which then passes through downstream).
+
+    Setup uses _insert_child_directly to bypass add_child's own dedup —
+    in production this state arises pre-Phase-A from the original
+    fragmentation that Phase 2 was built to fix, or post-Phase-A if a
+    user manually registers both forms via the admin UI."""
+    temp_db.create_user('hyp@example.com', 'g-d6', 'Hyp')
+    user = temp_db.get_user_by_email('hyp@example.com')
+    _insert_child_directly(temp_db, user['id'], 'Benjamin')
+    _insert_child_directly(temp_db, user['id'], 'Benji')
+
+    # 'Benny' doesn't exact-match either child. Tier 4 would normally
+    # fire ('benny' in {benjamin, benji, benny}), but guard 1 abstains
+    # because BOTH Benjamin and Benji are in the class. Passthrough.
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Benny') == 'Benny'
+
+
+def test_dictionary_abstains_when_alternative_in_pending(temp_db):
+    """Julian registered. Juju surfaced as a discovered_kids suggestion
+    but parent hasn't responded yet (status='pending'). Guard 2 abstains
+    so the resolver doesn't silently merge before consent."""
+    temp_db.create_user('jp@example.com', 'g-d7', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    temp_db.add_child(user['id'], 'Julian')
+    # Surface Juju as pending — upsert_discovered_kid creates with
+    # status='pending' by default.
+    temp_db.upsert_discovered_kid(
+        user_id=user['id'], name='Juju', inferred_school=None,
+        sample_subjects=[],
+    )
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Juju') == 'Juju'
+
+
+def test_dictionary_abstains_when_alternative_dismissed(temp_db):
+    """Trust-respect case. Julian registered. Juju was surfaced as a
+    suggestion, parent clicked "Not Mine" (status='dismissed'). The
+    dictionary MUST respect that dismissal — silently auto-merging
+    would erode trust in the Settings page's "Not Mine" affordance."""
+    temp_db.create_user('jp@example.com', 'g-d8', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    temp_db.add_child(user['id'], 'Julian')
+    suggestion_id = temp_db.upsert_discovered_kid(
+        user_id=user['id'], name='Juju', inferred_school=None,
+        sample_subjects=[],
+    )
+    temp_db.mark_discovered_kid(suggestion_id, 'dismissed')
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Juju') == 'Juju'
+
+
+def test_dictionary_abstains_when_multi_user_match(temp_db):
+    """Same as both-halves-registered but framed as 'two kids in same
+    class.' Single-user-match guard is the same guard regardless of how
+    the two-match scenario arose. Documenting separately because the
+    spec listed it as a separate test.
+
+    Same direct-INSERT setup as the both-halves test."""
+    temp_db.create_user('hyp@example.com', 'g-d9', 'Hyp')
+    user = temp_db.get_user_by_email('hyp@example.com')
+    _insert_child_directly(temp_db, user['id'], 'Julian')
+    _insert_child_directly(temp_db, user['id'], 'Juju')
+
+    # 'Jules' would match the class, but two kids match → abstain.
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Jules') == 'Jules'
+
+
+def test_dictionary_passthrough_for_unknown_nickname(temp_db):
+    """A name that isn't in any equivalence class falls through tier 4
+    to the final return None, then _resolve_canonical_kid_name returns
+    the raw name unchanged. Sanity check that the dictionary doesn't
+    fire on out-of-scope names."""
+    temp_db.create_user('a@example.com', 'g-d10', 'A')
+    user = temp_db.get_user_by_email('a@example.com')
+    temp_db.add_child(user['id'], 'Oliver')
+
+    # 'Maxwell' isn't in any class (Max/Maxwell excluded per the top
+    # of kid_nicknames.py because Max is commonly standalone).
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Maxwell') == 'Maxwell'
+
+
+def test_dictionary_excluded_class_does_not_fire(temp_db):
+    """Charles/Charlie/Charlotte is on the exclusion list (three-way
+    ambiguity, all common standalone). Register Charlie, resolve
+    'Charlotte' — must NOT route to Charlie. Passthrough."""
+    temp_db.create_user('lc@example.com', 'g-d11', 'LC')
+    user = temp_db.get_user_by_email('lc@example.com')
+    temp_db.add_child(user['id'], 'Charlie')
+
+    # If this test ever flips (Charlotte routes to Charlie), it means
+    # someone added the Charles/Charlie/Charlotte class to the
+    # dictionary against the exclusion list rationale. Read the
+    # top-of-file comment in kid_nicknames.py before changing this.
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Charlotte') == 'Charlotte'
+
+
+def test_dictionary_file_invariants():
+    """Sanity check on kid_nicknames.NICKNAME_CLASSES itself:
+      - Every class has >= 2 members (a 1-member class is useless).
+      - No name appears in 2+ classes (classes must be disjoint —
+        membership is the equivalence relation).
+      - Every entry is lowercase and trimmed (find_class does no
+        normalization; callers pass already-lowered names).
+    """
+    from kid_nicknames import NICKNAME_CLASSES
+
+    seen = set()
+    for cls in NICKNAME_CLASSES:
+        assert len(cls) >= 2, f"class {cls!r} has fewer than 2 members"
+        for name in cls:
+            assert isinstance(name, str), f"non-string entry in {cls!r}: {name!r}"
+            assert name == name.lower(), (
+                f"non-lowercase entry in {cls!r}: {name!r}"
+            )
+            assert name == name.strip(), (
+                f"untrimmed entry in {cls!r}: {name!r}"
+            )
+            assert name not in seen, (
+                f"name {name!r} appears in 2+ classes; classes must be "
+                f"disjoint partitions"
+            )
+            seen.add(name)

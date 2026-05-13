@@ -245,3 +245,77 @@ def test_parent_name_divergence_is_expected(temp_db):
     # commit unifies them, this xfail flips to XPASS and pytest fails
     # loudly so someone updates this test consciously.
     assert resolver_matched == discovery_known
+
+
+# ---------------------------------------------------------------------------
+# Phase B coverage — keyword-overlap case where both paths still agree
+# ---------------------------------------------------------------------------
+# When the parent declares the nickname as a keyword on the registered
+# child, BOTH paths recognize it (resolver via tier 3, Discovery via the
+# keyword expansion in _build_known_kid_aliases). The dictionary tier
+# never fires because tier 3 wins first. Parity holds.
+#
+# This case documents that the divergence below only kicks in when the
+# parent has NOT declared the nickname as a keyword. Settings nickname
+# field (the user-driven consent path) keeps both paths in sync.
+# ---------------------------------------------------------------------------
+def test_dictionary_overlap_with_keyword_keeps_parity(temp_db):
+    """Register Julian with keywords=['juju']. Resolve 'Juju'.
+    Resolver: tier 3 (keyword) matches before tier 4 fires. Discovery:
+    'juju' in aliases via keyword expansion. Both say known."""
+    temp_db.create_user('jp@example.com', 'g-parity-kw', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    uid = user['id']
+    temp_db.add_child(uid, 'Julian', keywords=['juju'])
+
+    resolver_matched = _resolver_matched(temp_db, uid, 'Juju')
+
+    aliases = _build_known_kid_aliases(temp_db.get_user_children(uid))
+    discovery_known = _is_known_kid_name('Juju', aliases)
+
+    assert resolver_matched is True
+    assert discovery_known is True
+    assert resolver_matched == discovery_known
+
+
+# ---------------------------------------------------------------------------
+# Phase B — dictionary tier divergence xfail
+# ---------------------------------------------------------------------------
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Documented divergence (Phase B): the resolver's tier 4 nickname "
+        "dictionary canonicalizes raw inputs the parent hasn't declared "
+        "as keywords (e.g. 'Juju' -> Julian via kid_nicknames.NICKNAME_"
+        "CLASSES). Discovery does NOT read the dictionary, so it returns "
+        "False for the same input. The architectural distinction is "
+        "intentional: the resolver is 'confident enough to act' (guards "
+        "ensure abstain when in doubt), Discovery is 'ask when in doubt' "
+        "(surfaces the name as a candidate). Both behaviors are correct "
+        "for their respective surfaces. Unifying would require either "
+        "duplicating the guard logic into Discovery (the exact two-"
+        "implementations problem this parity test exists to catch drift "
+        "on) OR adding per-name DB calls into Discovery's hot path "
+        "(rejected for perf). If a future commit makes Discovery read "
+        "the dictionary anyway, this xfail flips and we delete it."
+    ),
+)
+def test_dictionary_divergence_is_expected(temp_db):
+    """Resolver tier 4 fires on 'Juju' -> Julian via the dictionary.
+    Discovery returns False because it doesn't read the dictionary."""
+    temp_db.create_user('jp@example.com', 'g-parity-dict', 'JP')
+    user = temp_db.get_user_by_email('jp@example.com')
+    uid = user['id']
+    # No keywords declared — the dictionary tier is the ONLY thing that
+    # can canonicalize Juju to Julian for this user.
+    temp_db.add_child(uid, 'Julian')
+
+    resolver_matched = _resolver_matched(temp_db, uid, 'Juju')
+
+    aliases = _build_known_kid_aliases(temp_db.get_user_children(uid))
+    discovery_known = _is_known_kid_name('Juju', aliases)
+
+    # Current implementation: resolver_matched=True (dictionary fires),
+    # discovery_known=False (Discovery doesn't read the dictionary).
+    # They diverge. xfail(strict=True) expects exactly this.
+    assert resolver_matched == discovery_known
