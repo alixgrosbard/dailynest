@@ -404,3 +404,87 @@ class TestSaveHistoryItemsCanonicalization:
         })
         stored = self._stored_child_names(temp_db, uid)
         assert stored == ['Margot']
+
+
+# ============================================================================
+# Phase A.2 — upsert_extracted_entity canonicalizes child_name via resolver
+# ============================================================================
+# Layer 3 routing in claude_parser.py reads from extracted_entities to build
+# sender->kid history priors. A fragmented child_name ('Vivienne Davis' vs
+# 'Vivienne') would split the historical signal across two buckets, hurting
+# the routing accuracy of the next inbound email from the same sender.
+# Canonicalization here makes Layer 3 work better over time.
+# ============================================================================
+class TestUpsertExtractedEntityCanonicalization:
+    """upsert_extracted_entity routes raw child_name through the resolver."""
+
+    def _setup_user_with_child(self, temp_db, child_name, **child_kwargs):
+        temp_db.create_user("becky@example.com", "g-bk2", "Becky")
+        user = temp_db.get_user_by_email("becky@example.com")
+        temp_db.add_child(user['id'], child_name, **child_kwargs)
+        return user['id']
+
+    def _entity_child_names(self, temp_db, user_id):
+        """Distinct child_name values across this user's extracted_entities."""
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT child_name FROM extracted_entities "
+                "WHERE user_id = ? ORDER BY child_name",
+                (user_id,),
+            )
+            return [r[0] for r in cur.fetchall()]
+
+    def test_first_token_collapse_via_resolver(self, temp_db):
+        """Parser writes entity under 'Vivienne Davis' for a kid registered
+        as 'Vivienne'. Row must land under 'Vivienne' so Layer 3 sees one
+        bucket of historical entities for this kid, not two."""
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        temp_db.upsert_extracted_entity(
+            uid, 'Vivienne Davis', 'person', 'Ms. Lemon'
+        )
+        assert self._entity_child_names(temp_db, uid) == ['Vivienne']
+
+    def test_dedup_collapses_variants_to_single_bucket(self, temp_db):
+        """Two writes of the same entity under different name variants
+        (Vivienne Davis + Vivienne) must increment mention_count on one
+        row, not create two separate rows."""
+        uid = self._setup_user_with_child(temp_db, 'Vivienne')
+        id_1 = temp_db.upsert_extracted_entity(
+            uid, 'Vivienne Davis', 'person', 'Ms. Lemon'
+        )
+        id_2 = temp_db.upsert_extracted_entity(
+            uid, 'Vivienne', 'person', 'Ms. Lemon'
+        )
+        assert id_1 == id_2
+        # mention_count incremented from 1 to 2
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT mention_count FROM extracted_entities WHERE id = ?",
+                (id_1,),
+            )
+            assert cur.fetchone()[0] == 2
+
+    def test_keyword_match_via_resolver(self, temp_db):
+        """Parser writes entity under 'Benjamin' for a kid registered as
+        'Benji' with keywords=['benjamin']. Routes to Benji."""
+        uid = self._setup_user_with_child(
+            temp_db, 'Benji', keywords=['benjamin', 'benjamin gold']
+        )
+        temp_db.upsert_extracted_entity(
+            uid, 'Benjamin', 'place', 'Hannah Senesh School'
+        )
+        assert self._entity_child_names(temp_db, uid) == ['Benji']
+
+    def test_sentinel_passthrough(self, temp_db):
+        """'Family' sentinel passes through unchanged."""
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.upsert_extracted_entity(uid, 'Family', 'person', 'Aunt Mae')
+        assert self._entity_child_names(temp_db, uid) == ['Family']
+
+    def test_unregistered_kid_passthrough(self, temp_db):
+        """Unregistered kid name passes through; entity row keyed on raw."""
+        uid = self._setup_user_with_child(temp_db, 'Oliver')
+        temp_db.upsert_extracted_entity(uid, 'Margot', 'activity', 'soccer')
+        assert self._entity_child_names(temp_db, uid) == ['Margot']

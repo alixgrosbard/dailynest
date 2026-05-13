@@ -4057,6 +4057,17 @@ class Database:
         }
         if not user_id or not from_kid or not to_kid:
             return summary
+        # Phase A.2: canonicalize both sides before comparison so a
+        # "rebind Vivienne Davis -> Vivienne" no-op (same canonical kid,
+        # different surface string) doesn't trigger entity decrement +
+        # re-INSERT. Also ensures the to_kid INSERT below lands on the
+        # registered canonical name rather than a UI-provided variant.
+        from_kid = self._canonicalize_for_write(
+            user_id, from_kid, log_prefix='propagate_kid_correction.from'
+        )
+        to_kid = self._canonicalize_for_write(
+            user_id, to_kid, log_prefix='propagate_kid_correction.to'
+        )
         if from_kid.strip().lower() == to_kid.strip().lower():
             return summary
 
@@ -5063,6 +5074,13 @@ class Database:
 
         Dedup key: (user_id, child_name, entity_type, lowercased name).
         On duplicate: increments mention_count and bumps last_seen.
+
+        Phase A.2: child_name is canonicalized through the resolver
+        before the dedup-key lookup. Layer 3 routing reads this table
+        to build sender->kid history priors, so a fragmented child_name
+        ("Vivienne Davis" vs "Vivienne") would split the historical
+        signal across two buckets and reduce routing accuracy.
+        Canonicalization here makes the routing signal cleaner over time.
         """
         if not name or not entity_type:
             return ''
@@ -5073,6 +5091,9 @@ class Database:
             return ''
         normalized = name_clean.lower()
         kid = (child_name or 'Family').strip() or 'Family'
+        kid = self._canonicalize_for_write(
+            user_id, kid, log_prefix='upsert_extracted_entity'
+        )
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
