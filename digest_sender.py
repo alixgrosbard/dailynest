@@ -4814,6 +4814,33 @@ class DigestSender:
         Same chrome family as the schedule-changes block but a softer
         accent (the urgency is informational, not red-flag).
         """
+        # ============================================================
+        # PAUSED 2026-05-13 — block suppressed for ALL users.
+        #
+        # Why: only 2 of 31 sampled users produced notable_announcements
+        # data; the one render we could confirm (alixgrosbard@gmail.com,
+        # 2026-05-13 7am digest) classified a Fieldston Fashion Show
+        # livestream as type=archive_link and surfaced it after the
+        # event was over. Two structural problems behind that single
+        # bad render:
+        #   (1) the schema has no `livestream` type, so the parser
+        #       stretches `archive_link` to cover live broadcasts.
+        #   (2) the data model has no date field on a notable_announcement,
+        #       so the renderer can't suppress past-event entries.
+        # Continuing to ship potentially-wrong cards while the proper
+        # fix is in flight is the wrong call.
+        #
+        # Unpause condition: livestream type + past-event suppression
+        # both shipped. Tracked at:
+        #   https://www.notion.so/35f4f2f99ec581598ae2d20561302683
+        #
+        # Parser is intentionally NOT paused. claude_parser.py continues
+        # tagging notable_announcements into parsed_data so the data
+        # keeps flowing; only the renderer is dark. When the proper fix
+        # ships, no backfill gap.
+        # ============================================================
+        return ''
+
         if not announcements:
             return ''
         rows = []
