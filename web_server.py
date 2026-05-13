@@ -12454,11 +12454,12 @@ def admin_multi_kid_bindings():
         'note': (
             "Each row in 'detail' is one sender_kid_bindings row. Rows "
             "are grouped by (user_id, domain) and every group has 2+ "
-            "distinct kid_name values. The current threshold in "
-            "list_sender_kid_bindings_grouped flips a domain to "
-            "mode='multi' only at 3+ kids, so every (user, domain) pair "
-            "surfaced here is being treated as a single-kid binding by "
-            "the parser via the correction_count + age tiebreaker."
+            "distinct kid_name values. As of the 2026-05-12 threshold "
+            "change, list_sender_kid_bindings_grouped flips a domain "
+            "to mode='multi' at 2+ kids (was 3+), so every (user, "
+            "domain) pair surfaced here is now treated as multi-kid by "
+            "the parser: the bound kids are surfaced as routing priors "
+            "and the parser routes each email by its content."
         ),
     }
 
