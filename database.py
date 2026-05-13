@@ -3507,6 +3507,31 @@ class Database:
         except Exception as e:
             print(f"[affordance_click] insert failed: {e}")
 
+    def get_affordance_click_counts(self, user_id: str) -> dict:
+        """Return total Edit and Dismiss clicks for a user across all
+        sources (digest, dashboard, kid_timeline). Used by the
+        onboarding tip banner to gate visibility on user behavior.
+        Fail-soft: returns zeros on any read error so a transient DB
+        hiccup never inflates the banner trigger."""
+        counts = {'edit': 0, 'dismiss': 0}
+        if not user_id:
+            return counts
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT affordance, COUNT(*) FROM affordance_clicks
+                       WHERE user_id = ? AND affordance IN ('edit','dismiss')
+                       GROUP BY affordance""",
+                    (user_id,)
+                )
+                for aff, n in cursor.fetchall():
+                    if aff in counts:
+                        counts[aff] = n
+        except Exception as e:
+            print(f"[affordance_click counts] read failed: {e}")
+        return counts
+
     # ============ CLAUDE API SPEND TELEMETRY ============
 
     def record_claude_call(self, caller: str, model: str,

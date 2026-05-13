@@ -2636,12 +2636,11 @@ class DigestSender:
         )
 
     def _v2_render_action_row(self, action_dict: Dict) -> str:
-        """Render an action item (RSVP / signup / permission slip / etc).
+        """Render an action item (RSVP, signup, permission slip, etc).
 
-        Visual hierarchy now matches event rows: mobile collapses the
-        date cell into an eyebrow above the title; affordances split
-        into a primary tier (Mark done + assignee chip, blue 700 11px)
-        and a secondary tier (Source email + Dismiss, mute 600 10px).
+        Affordances split into two tiers:
+          Primary (blue 700, 11px): Edit, Dismiss, Who's got it? assignee chip.
+          Secondary (mute 600, 10px): See email.
         """
         kid = action_dict.get('child') or 'Family'
         raw_task = (action_dict.get('task') or '').strip()
@@ -2656,42 +2655,14 @@ class DigestSender:
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = action_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
-        done_url = action_dict.get('_done_url') or ''
         action_id = action_dict.get('_action_id') or ''
 
-        # ============ Affordance row — two visual tiers ============
-        # Primary (blue 700, 11px): Mark done + assignee chip.
-        # Secondary (mute 600, 10px): Source email + Dismiss.
+        # Primary tier (blue 700, 11px): Edit, Dismiss, assignee chip.
+        # Secondary tier (mute 600, 10px): See email.
+        # Mark done removed 2026-05-12 (zero clicks across all users in 30d).
         primary_links = []
         secondary_links = []
 
-        if done_url:
-            # Mark done in primary blue (was coral, which is the brand
-            # accent — not an action color). Action color is blue.
-            tracked_done = signed_track_url(
-                self.base_url, self.user_id, 'action', action_id,
-                'mark_done', done_url, source='digest',
-            ) if action_id else done_url
-            primary_links.append(
-                f'<a href="{tracked_done}" style="font-family:Nunito,sans-serif;'
-                f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
-                f'letter-spacing:0.3px;">Mark done</a>'
-            )
-
-        # Assignee chip / "Who's got it?" — primary tier.
-        if action_id:
-            try:
-                existing = self.db.get_item_assignment(self.user_id, 'action', action_id) if self.db and self.user_id else None
-                assign_link = self._v2_render_assignment_block('action', action_id, existing, inline=True)
-                if assign_link:
-                    primary_links.append(assign_link)
-            except Exception as e:
-                print(f"[v2 OnDeck] action row assignment render failed: {e}")
-
-        # Edit (was "Fix it") — kid-attribution corrections. Renamed
-        # 2026-05-06 to drop the apologetic framing and pattern-match
-        # the Edit page header. Reordered to lead the secondary tier
-        # so it gets first scan position.
         if action_id and self._fix_it_enabled:
             try:
                 fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
@@ -2700,13 +2671,38 @@ class DigestSender:
                         self.base_url, self.user_id, 'action', action_id,
                         'edit', fix_url, source='digest',
                     )
-                    secondary_links.append(
+                    primary_links.append(
                         f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
                         f'letter-spacing:0.3px;">Edit</a>'
                     )
             except Exception as e:
                 print(f"[Edit] action row render failed for {action_id}: {e}")
+
+        if action_id and self._dismiss_enabled() and self._dismiss_eligible(action_dict):
+            try:
+                dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
+                if dismiss_url:
+                    tracked_dismiss = signed_track_url(
+                        self.base_url, self.user_id, 'action', action_id,
+                        'dismiss', dismiss_url, source='digest',
+                    )
+                    primary_links.append(
+                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Dismiss</a>'
+                    )
+            except Exception as e:
+                print(f"[Smart Dismiss] action row render failed for {action_id}: {e}")
+
+        if action_id:
+            try:
+                existing = self.db.get_item_assignment(self.user_id, 'action', action_id) if self.db and self.user_id else None
+                assign_link = self._v2_render_assignment_block('action', action_id, existing, inline=True)
+                if assign_link:
+                    primary_links.append(assign_link)
+            except Exception as e:
+                print(f"[v2 OnDeck] action row assignment render failed: {e}")
 
         if source_url:
             tracked_src = signed_track_url(
@@ -2718,27 +2714,6 @@ class DigestSender:
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                 f'letter-spacing:0.3px;">See email</a>'
             )
-
-        # Dismiss = "I don't care" (semantically distinct from Mark done
-        # = "I did it"). For RSVPs / signups the user won't accept,
-        # dismiss is the right action — it suppresses without claiming
-        # the user actually completed anything. Anchored at the
-        # destructive-last position in the secondary tier.
-        if action_id and self._dismiss_enabled() and self._dismiss_eligible(action_dict):
-            try:
-                dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
-                if dismiss_url:
-                    tracked_dismiss = signed_track_url(
-                        self.base_url, self.user_id, 'action', action_id,
-                        'dismiss', dismiss_url, source='digest',
-                    )
-                    secondary_links.append(
-                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                        f'letter-spacing:0.3px;">Dismiss</a>'
-                    )
-            except Exception as e:
-                print(f"[Smart Dismiss] action row render failed for {action_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -2846,14 +2821,25 @@ class DigestSender:
         else:
             time_html = ''
 
-        # ============ Affordance row — two visual tiers ============
-        # Primary (blue 700, 11px): "+ Add to calendar" + assignee chip
-        # Secondary (mute 600, 10px): Source email + Dismiss
-        # Within-tier separator: small middot, ~12px gap.
-        # Between-tier gap: 18px transparent spacer (the only legal
-        # wrap point on the line).
+        # Primary tier (blue 700, 11px): + Calendar, Edit, Dismiss, assignee chip.
+        # Secondary tier (mute 600, 10px): See email.
+        # Within-tier separator: small middot, ~12px gap. Between-tier
+        # gap: 18px transparent spacer (the only legal wrap point on the line).
         primary_links = []
         secondary_links = []
+
+        # Resolve event_id first. Edit, Dismiss, and Who's got it? all
+        # need it; without an id their links can't be signed and the
+        # affordance silently drops. Fallback path covers Family /
+        # freshly-parsed events that didn't get an id attached upstream.
+        event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
+        if not event_id and self.db and self.user_id:
+            try:
+                event_id = self.db.find_pending_event_id(
+                    self.user_id, title, date_iso
+                ) or ''
+            except Exception as e:
+                print(f"[v2] event_id fallback lookup failed: {e}")
 
         if cal_url:
             primary_links.append(
@@ -2862,37 +2848,6 @@ class DigestSender:
                 f'letter-spacing:0.3px;">+ Calendar</a>'
             )
 
-        # On Deck assignee chip / "Who's got it?" — primary tier.
-        # Only renders when the event has a stable id (so the picker
-        # token can verify the link).
-        event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
-        # Fallback: when main.py:439 didn't attach an event_id (silent
-        # exception during persist, or v2 dedup pass dropped the field),
-        # reverse-look-up the pending_events row by (user_id, title,
-        # date). Mirrors add_pending_event's dedup so we land on the
-        # canonical row. Without this, Family / freshly-parsed events
-        # render WITHOUT Who's got it? / Dismiss / Fix it — the
-        # inconsistency the founder flagged 2026-05-06.
-        if not event_id and self.db and self.user_id:
-            try:
-                event_id = self.db.find_pending_event_id(
-                    self.user_id, title, date_iso
-                ) or ''
-            except Exception as e:
-                print(f"[v2] event_id fallback lookup failed: {e}")
-        if event_id:
-            try:
-                existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
-                assign_link = self._v2_render_assignment_block('event', event_id, existing, inline=True)
-                if assign_link:
-                    primary_links.append(assign_link)
-            except Exception as e:
-                print(f"[v2 OnDeck] event row assignment render failed: {e}")
-
-        # Edit (was "Fix it") — kid-attribution corrections. Renamed
-        # 2026-05-06 + reordered to lead the secondary tier so it
-        # gets first scan position. Sits alongside See email and
-        # Dismiss as a peer recovery action.
         if event_id and self._fix_it_enabled:
             try:
                 fix_url = signed_fix_url(self.base_url, self.user_id, 'event', event_id)
@@ -2901,13 +2856,38 @@ class DigestSender:
                         self.base_url, self.user_id, 'event', event_id,
                         'edit', fix_url, source='digest',
                     )
-                    secondary_links.append(
+                    primary_links.append(
                         f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
                         f'letter-spacing:0.3px;">Edit</a>'
                     )
             except Exception as e:
                 print(f"[Edit] event row render failed for {event_id}: {e}")
+
+        if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
+            try:
+                dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
+                if dismiss_url:
+                    tracked_dismiss = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'dismiss', dismiss_url, source='digest',
+                    )
+                    primary_links.append(
+                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                        f'letter-spacing:0.3px;">Dismiss</a>'
+                    )
+            except Exception as e:
+                print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
+
+        if event_id:
+            try:
+                existing = self.db.get_item_assignment(self.user_id, 'event', event_id) if self.db and self.user_id else None
+                assign_link = self._v2_render_assignment_block('event', event_id, existing, inline=True)
+                if assign_link:
+                    primary_links.append(assign_link)
+            except Exception as e:
+                print(f"[v2 OnDeck] event row assignment render failed: {e}")
 
         if source_url:
             tracked_src = signed_track_url(
@@ -2919,24 +2899,6 @@ class DigestSender:
                 f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
                 f'letter-spacing:0.3px;">See email</a>'
             )
-
-        # Dismiss anchors the destructive-last position in the
-        # secondary tier.
-        if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
-            try:
-                dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
-                if dismiss_url:
-                    tracked_dismiss = signed_track_url(
-                        self.base_url, self.user_id, 'event', event_id,
-                        'dismiss', dismiss_url, source='digest',
-                    )
-                    secondary_links.append(
-                        f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
-                        f'font-size:10px;font-weight:600;color:#8a8a94;text-decoration:none;'
-                        f'letter-spacing:0.3px;">Dismiss</a>'
-                    )
-            except Exception as e:
-                print(f"[Smart Dismiss] render failed for event {event_id}: {e}")
 
         sep = (
             '<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
@@ -5856,39 +5818,76 @@ class DigestSender:
         # left rule, "WHAT'S NEW" eyebrow, Fraunces body. Bolded
         # "Dismiss" and "Edit" so the eye lands on the affordance names
         # that match the per-row labels.
-        phase1_announcement_html_v2 = ''
+        # Onboarding tip banner. Trigger ladder, top-down (first match wins):
+        #   1. Has ever clicked Edit             -> hide forever (habit formed)
+        #   2. Age < 3 days                      -> default copy
+        #   3. Age < 4 days                      -> Edit-only if Dismiss clicked, else default
+        #   4. Age < 7 days                      -> hide (rest period)
+        #   5. Age >= 7 days, never clicked Edit -> Edit-only if Dismiss clicked, else default
+        # users.created_at is UTC (SQLite CURRENT_TIMESTAMP).
+        onboarding_tip_html = ''
         try:
             if self.user_id and self.db:
-                _u_p1 = self.db.get_user(self.user_id) or {}
-                try:
-                    import pytz as _pytz_p1
-                    _tz_p1 = _pytz_p1.timezone(_u_p1.get('timezone') or 'America/New_York')
-                except Exception:
-                    import pytz as _pytz_p1
-                    _tz_p1 = _pytz_p1.timezone('America/New_York')
-                _today_p1 = datetime.now(_tz_p1).strftime('%Y-%m-%d')
-                if '2026-05-09' <= _today_p1 <= '2026-05-11':
-                    phase1_announcement_html_v2 = (
+                _user = self.db.get_user(self.user_id) or {}
+                _created_at = _user.get('created_at')
+                _age_days = None
+                if _created_at:
+                    try:
+                        _created_dt = datetime.strptime(
+                            str(_created_at)[:19], '%Y-%m-%d %H:%M:%S'
+                        )
+                        _age_days = (
+                            datetime.utcnow() - _created_dt
+                        ).total_seconds() / 86400.0
+                    except Exception:
+                        _age_days = None
+
+                _clicks = self.db.get_affordance_click_counts(self.user_id) or {}
+                _has_edited = (_clicks.get('edit') or 0) > 0
+                _has_dismissed = (_clicks.get('dismiss') or 0) > 0
+
+                _variant = None  # 'default' | 'edit_only' | None
+                if _age_days is not None and _age_days >= 0 and not _has_edited:
+                    if _age_days < 3:
+                        _variant = 'default'
+                    elif _age_days < 4:
+                        _variant = 'edit_only' if _has_dismissed else 'default'
+                    elif _age_days < 7:
+                        _variant = None
+                    else:
+                        _variant = 'edit_only' if _has_dismissed else 'default'
+
+                if _variant == 'default':
+                    _body_html = (
+                        f'Tip: Every time you tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
+                        f'or <strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>, '
+                        f'DailyNest gets smarter. Wrong kid or wrong date/time? Tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong>. '
+                        f'Not relevant? Tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>.'
+                    )
+                elif _variant == 'edit_only':
+                    _body_html = (
+                        f'Tip: Wrong kid or wrong date? Tap '
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
+                        f'and DailyNest will learn for next time.'
+                    )
+                else:
+                    _body_html = ''
+
+                if _body_html:
+                    onboarding_tip_html = (
                         f'<div style="margin:0 0 24px 0;background:#F8F0E6;'
                         f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
                         f'border-radius:0 12px 12px 0;padding:14px 18px;">'
-                        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
-                        f'font-weight:800;color:#E8726A;letter-spacing:2px;'
-                        f'text-transform:uppercase;margin:0 0 6px 0;">What\'s new</div>'
                         f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
                         f'line-height:1.55;color:#2A2A33;margin:0;">'
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
-                        f'and <strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
-                        f'buttons. With expanded scanning, you may see items that '
-                        f'aren\'t relevant. Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong> '
-                        f'to remove it permanently. Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
-                        f'if we tagged the wrong kid. The system will learn as it goes.'
+                        f'{_body_html}'
                         f'</p></div>'
                     )
         except Exception as e:
-            print(f"[v2 phase1 announcement] render failed (non-fatal): {e}")
+            print(f"[v2 onboarding tip banner] render failed (non-fatal): {e}")
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
@@ -5973,7 +5972,7 @@ class DigestSender:
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{apology_html_v2}\n'
-            f'{phase1_announcement_html_v2}\n'
+            f'{onboarding_tip_html}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
