@@ -2574,6 +2574,7 @@ def settings_children():
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
+        nicknames = _csv_to_list(request.form.get('nicknames', ''))
         school = request.form.get('school', '').strip()
         class_identifier = request.form.get('class_identifier', '').strip()
         keywords = _csv_to_list(request.form.get('keywords', ''))
@@ -2589,6 +2590,7 @@ def settings_children():
                 keywords=keywords or None,
                 allergies=allergies or None,
                 activities=activities or None,
+                nicknames=nicknames or None,
             )
             # If this submission came from accepting a discovery suggestion,
             # mark the suggestion 'added' now that the kid is fully registered.
@@ -2684,6 +2686,7 @@ def update_child(child_id):
         return redirect(url_for('settings_children'))
 
     name = (request.form.get('name') or '').strip()
+    nicknames = _csv_to_list(request.form.get('nicknames', ''))
     school = (request.form.get('school') or '').strip()
     class_identifier = (request.form.get('class_identifier') or '').strip()
     keywords = _csv_to_list(request.form.get('keywords', ''))
@@ -2702,6 +2705,7 @@ def update_child(child_id):
         keywords=keywords,
         allergies=allergies,
         activities=activities,
+        nicknames=nicknames,
     )
     flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))

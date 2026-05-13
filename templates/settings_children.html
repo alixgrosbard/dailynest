@@ -78,6 +78,11 @@
                 <input type="text" id="name-{{ child.id }}" name="name" required value="{{ child.name }}">
             </div>
             <div class="form-group">
+                <label for="nicknames-{{ child.id }}">Other names your kid goes by</label>
+                <input type="text" id="nicknames-{{ child.id }}" name="nicknames" placeholder="Benjamin, Benji" value="{{ child.nicknames|join(', ') if child.nicknames else '' }}">
+                <small class="text-muted">If emails sometimes use a nickname or short name, add it here so we route them to the right kid.</small>
+            </div>
+            <div class="form-group">
                 <label for="school-{{ child.id }}">School</label>
                 <input type="text" id="school-{{ child.id }}" name="school" placeholder="e.g., PS 234" value="{{ clean_school }}">
             </div>
@@ -127,6 +132,11 @@
         <div class="form-group">
             <label for="name">Name</label>
             <input type="text" id="name" name="name" required placeholder="e.g., Emma" value="{{ prefill.name if prefill else '' }}">
+        </div>
+        <div class="form-group">
+            <label for="nicknames">Other names your kid goes by (optional)</label>
+            <input type="text" id="nicknames" name="nicknames" placeholder="Benjamin, Benji">
+            <small class="text-muted">If emails sometimes use a nickname or short name, add it here so we route them to the right kid.</small>
         </div>
         <div class="form-group">
             <label for="school">School (optional)</label>
