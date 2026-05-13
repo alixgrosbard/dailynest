@@ -2451,14 +2451,36 @@ class DigestSender:
         """Compact 'Share the load' callout for users with zero
         recipients. Sits at the top of the daily digest body, above the
         "Today / Coming up / Looking ahead" sections, so the share-the-
-        load prompt isn't buried under the schedule. Honors the
-        partner_nudge_dismissed_at user setting (14-day silence after
-        an explicit dismiss).
+        load prompt isn't buried under the schedule.
+
+        Gates (returns '' if any fires):
+          - Account age >= 3 days. New-user activation surface only;
+            re-nudging users who never added a recipient is handled
+            via a separate out-of-band re-engagement process (per
+            the May 13 product call), not by spamming the digest
+            indefinitely.
+          - partner_nudge_dismissed_at set within the last 14 days.
+            Kept for belt-and-suspenders even though the 3-day age
+            gate makes it mostly redundant — gives users immediate
+            stop-it control if they dismiss on day 1.
         """
         if not self.user_id or not self.db:
             return ''
         try:
             u = self.db.get_user(self.user_id) or {}
+            # Age gate: 3 days from account creation. Same created_at
+            # parsing pattern as the onboarding tip banner at ~line 5836.
+            _created_at = u.get('created_at')
+            if _created_at:
+                try:
+                    _created_dt = datetime.strptime(
+                        str(_created_at)[:19], '%Y-%m-%d %H:%M:%S'
+                    )
+                    _age_days = (datetime.utcnow() - _created_dt).total_seconds() / 86400.0
+                    if _age_days >= 3:
+                        return ''
+                except Exception:
+                    pass  # Can't compute age — fall through and let dismiss check handle it
             dismissed = u.get('partner_nudge_dismissed_at')
             if dismissed:
                 from datetime import datetime as _dt
@@ -2471,20 +2493,23 @@ class DigestSender:
         except Exception:
             pass
         add_recipient_url = f'{self.base_url.rstrip("/")}/settings/recipients'
+        # New design (May 13): coral 16px Fraunces headline as the
+        # banner identifier. SHARE THE LOAD eyebrow + 19px headline
+        # both dropped — section-level TIPS label (rendered by caller)
+        # now does the categorization work. Body tightened: "— no app."
+        # removed, closing clause rewritten around the Who's got it?
+        # affordance. Bottom margin 24px -> 16px because this banner
+        # is now adjacent to the tip banner above.
         return (
-            f'<div style="margin:0 0 24px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
+            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
             f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
-            f'color:#E8726A;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
-            f'Share the load</div>'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;font-size:19px;'
-            f'line-height:1.25;color:#1A1A1F;letter-spacing:-0.3px;margin:0 0 8px 0;">'
-            f'Share the load. <em style="font-style:italic;color:#4A7AE5;font-weight:400;">'
-            f'Add someone to your briefing.</em></div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
+            f'line-height:1.3;color:#E8726A;margin:0 0 6px 0;">'
+            f'Share the load.</div>'
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
             f'color:#2A2A33;margin:0 0 12px 0;">Co-parent, sitter, grandparent. They get the same '
-            f'briefing in their inbox &mdash; no app. Then tap <strong>Who\'s got it?</strong> '
-            f'on any event below to put a name on it.</p>'
+            f'briefing in their inbox. Tap <strong>Who\'s got it?</strong> '
+            f'to assign events or tasks, and everyone stays on the same page.</p>'
             f'<a href="{add_recipient_url}" style="display:inline-block;background:#4A7AE5;'
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
@@ -4551,7 +4576,16 @@ class DigestSender:
         Suppressed entirely when self._v2_skip_survey_card is True —
         used by marketing mock-up endpoints so the survey doesn't
         appear in screenshots / ads.
+
+        RETIRED 2026-05-13. Survey card is no longer shown in any
+        digest. Function preserved as dead-but-parked (same pattern as
+        the *_ALLOWLIST constants documented in CLAUDE.md) so the
+        survey can be revived later by removing the early return below
+        and restoring the call sites' behavior. The two call sites
+        (v1 layout at line ~1029 and v2 layout at line ~5763) still
+        invoke this function; they just get '' and skip rendering.
         """
+        return ''
         if getattr(self, '_v2_skip_survey_card', False):
             return ''
         if not self.user_id or not self.db:
@@ -5482,18 +5516,15 @@ class DigestSender:
 
         sections = []
 
-        # On Deck "Share the load" callout for users with NO recipients.
-        # Rendered at the very top of the body so the prompt to share
-        # the load isn't buried under the day's items. Compact size so
-        # the actual digest content still leads. Suppressed when the
-        # user already has a co-parent on the briefing.
-        try:
-            if not self._v2_has_recipient_co_parent():
-                share_load_html = self._v2_render_share_load_top_callout()
-                if share_load_html:
-                    sections.append(share_load_html)
-        except Exception as e:
-            print(f"[v2 OnDeck] share-load top callout failed: {e}")
+        # Share the load callout used to be appended here (inside the
+        # operational sections list). As of May 13 it moved to a
+        # TIPS block at the very top of the body — assembled alongside
+        # the onboarding "Make DailyNest smarter" banner under a
+        # shared TIPS section header. See tips_block_html assembly
+        # later in this function (near the onboarding_tip_html block).
+        # Intentionally left as a comment, not deleted, so a future
+        # search for "share-load" inside the On Deck section lands
+        # here and the move is traceable.
 
         # On Deck top strip — only renders when at least one of today's
         # items is already assigned. Self-suppresses when there are no
@@ -5859,17 +5890,15 @@ class DigestSender:
 
                 if _variant == 'default':
                     _body_html = (
-                        f'Tip: Every time you tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
-                        f'or <strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>, '
-                        f'DailyNest gets smarter. Wrong kid or wrong date/time? Tap '
+                        f'Wrong kid or wrong date/time? Tap '
                         f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong>. '
                         f'Not relevant? Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>.'
+                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>. '
+                        f'DailyNest will learn and improve.'
                     )
                 elif _variant == 'edit_only':
                     _body_html = (
-                        f'Tip: Wrong kid or wrong date? Tap '
+                        f'Wrong kid or wrong date? Tap '
                         f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
                         f'and DailyNest will learn for next time.'
                     )
@@ -5877,10 +5906,20 @@ class DigestSender:
                     _body_html = ''
 
                 if _body_html:
+                    # New design (May 13): coral 16px Fraunces headline
+                    # "Make DailyNest smarter." replaces the TIP eyebrow.
+                    # Same chrome (white bg, coral left rule, asymmetric
+                    # radius) as the Share the Load callout below.
+                    # Bottom margin 24px -> 16px because this banner is
+                    # now adjacent to share_load_html (when present),
+                    # both grouped under a TIPS section label.
                     onboarding_tip_html = (
-                        f'<div style="margin:0 0 24px 0;background:#F8F0E6;'
+                        f'<div style="margin:0 0 16px 0;background:#FFFFFF;'
                         f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
-                        f'border-radius:0 12px 12px 0;padding:14px 18px;">'
+                        f'border-radius:0 12px 12px 0;padding:16px 20px;">'
+                        f'<div style="font-family:\'Fraunces\',Georgia,serif;'
+                        f'font-weight:500;font-size:16px;line-height:1.3;'
+                        f'color:#E8726A;margin:0 0 6px 0;">Make DailyNest smarter.</div>'
                         f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
                         f'line-height:1.55;color:#2A2A33;margin:0;">'
                         f'{_body_html}'
@@ -5888,6 +5927,33 @@ class DigestSender:
                     )
         except Exception as e:
             print(f"[v2 onboarding tip banner] render failed (non-fatal): {e}")
+
+        # Compute share_load_html here (moved up from inside the On
+        # Deck sections list) so it can be grouped with the onboarding
+        # tip banner under a shared TIPS section label at the very top
+        # of the digest body. Same gates as before — 3-day age + zero
+        # recipients + 14-day dismiss silence.
+        share_load_html = ''
+        try:
+            if not self._v2_has_recipient_co_parent():
+                share_load_html = self._v2_render_share_load_top_callout()
+        except Exception as e:
+            print(f"[v2 tips block] share-load callout failed: {e}")
+
+        # Assemble the TIPS block. Renders ONLY when at least one of
+        # the two banners has content. Order: Make DailyNest smarter
+        # (tip) first, then Share the load. TIPS section label is
+        # blue Nunito 12px 800 uppercase letter-spacing 2.4px —
+        # differentiates from the coral accent inside each banner.
+        tips_block_html = ''
+        if onboarding_tip_html or share_load_html:
+            tips_block_html = (
+                f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
+                f'font-size:12px;font-weight:800;color:#4A7AE5;'
+                f'letter-spacing:2.4px;text-transform:uppercase;">Tips</div>\n'
+                f'{onboarding_tip_html}\n'
+                f'{share_load_html}\n'
+            )
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
@@ -5972,7 +6038,7 @@ class DigestSender:
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{apology_html_v2}\n'
-            f'{onboarding_tip_html}\n'
+            f'{tips_block_html}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
