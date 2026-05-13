@@ -3,7 +3,23 @@
 For each user, count how many distinct kid-name variants appear in the 5
 kid-keyed tables that currently bypass _resolve_canonical_kid_name on
 write. Compare against the user's registered_kids count to surface
-fragmentation candidates.
+real fragmentation candidates.
+
+"Real fragmentation" excludes two categories that the raw variant count
+over-flags as fragmentation when they aren't:
+
+  1. Pending discovered_kids names — Discovery is doing its job. A
+     variant that matches a pending discovered_kid is an unregistered
+     kid waiting to be registered, not a fragmented variant of an
+     existing kid.
+  2. Parser-bug strings — strings the parser shouldn't have emitted
+     in the first place (multi-kid concatenations like "Charlie,Eddie",
+     hedges like "Charlie or Charles", class-code mis-extractions like
+     "BDG917", single-char truncations like "H"). These need a parser
+     prompt fix, not a resolver fix.
+
+The delta column shows real fragmentation only. The "noise" column shows
+how many variants were excluded as Discovery / parser-bug per user.
 
 The 5 unguarded tables (writes do NOT route through the resolver):
     pending_events
@@ -91,7 +107,10 @@ if not os.path.exists(DB_PATH):
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(REPO_ROOT, 'scratch')
-OUT_PATH = os.path.join(OUT_DIR, '2026-05-12-kid-identity-fragmentation.txt')
+OUT_PATH = os.path.join(
+    OUT_DIR,
+    f'{datetime.utcnow().strftime("%Y-%m-%d")}-kid-identity-fragmentation.txt',
+)
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -166,15 +185,65 @@ def _variants_for(table: str, user_id: str) -> list[str]:
     return list(seen.values())
 
 
+def _is_parser_bug_string(name: str) -> bool:
+    """True if the string is a known parser bug pattern (not fragmentation).
+
+    Patterns covered:
+      - Single-char truncation: 'H'
+      - Comma-joined multi-kid concat: 'Charlie,Eddie,Louie',
+        'Emmie Senio,Myla Senio'
+      - Plus-joined concat: 'M+O'
+      - Parser hedge: 'Charlie or Charles'
+      - Class-code mis-extraction: short all-caps alphanumeric like
+        'BDG917' — heuristic: <=8 chars, contains a digit, no spaces,
+        no lowercase alpha. Conservative on purpose to avoid catching
+        real kid names.
+
+    These are tracked as separate parser-prompt tickets. The resolver
+    can't fix them; the parser shouldn't emit them in the first place.
+    """
+    if not name:
+        return False
+    n = name.strip()
+    if len(n) <= 1:
+        return True
+    if ',' in n or '+' in n:
+        return True
+    if ' or ' in n.lower():
+        return True
+    if (len(n) <= 8 and any(ch.isdigit() for ch in n)
+            and ' ' not in n and n == n.upper() and any(ch.isalpha() for ch in n)):
+        return True
+    return False
+
+
+def _real_variants(payload: dict, table: str) -> list[str]:
+    """Variants for a table with ignored ones filtered out.
+
+    Ignored = pending discovered_kids names (Discovery doing its job) +
+    parser-bug strings (out of scope for Ship 1). Real fragmentation =
+    everything else.
+    """
+    ignore = payload['ignore_lower']
+    return [
+        v for v in payload['variants'][table]
+        if v.strip().lower() not in ignore
+        and not _is_parser_bug_string(v)
+    ]
+
+
 # ---------------------------------------------------------------------------
 # QUERY 1 — per-user totals
 # ---------------------------------------------------------------------------
 print("=" * 78)
-print("QUERY 1 — per-user totals")
+print("QUERY 1 — per-user totals (REAL fragmentation only)")
 print("Columns: registered = children rows, pending = discovered_kids pending,")
-print("         then distinct variant count per table. Tables in order:")
+print("         then REAL variant count per table (variants minus Discovery")
+print("         candidates minus parser-bug strings). Tables in order:")
 print("         " + ' / '.join(present_tables))
-print("         delta = SUM(variants in unguarded tables) - registered")
+print("         noise = total variants excluded as Discovery / parser-bug")
+print("         delta = SUM(max(real_variants - registered, 0)) over unguarded tables")
+print("         * means real fragmentation. Phase A targets only.")
 print("=" * 78)
 print()
 
@@ -199,12 +268,14 @@ for u in all_users:
 
     if 'discovered_kids' in existing:
         cur.execute(
-            "SELECT COUNT(*) AS c FROM discovered_kids "
+            "SELECT name FROM discovered_kids "
             "WHERE user_id = ? AND status = 'pending'",
             (uid,),
         )
-        pending = cur.fetchone()['c']
+        pending_names = [r['name'] for r in cur.fetchall() if r['name']]
+        pending = len(pending_names)
     else:
+        pending_names = []
         pending = 0
 
     # Skip users with no kids registered AND no pending discovery — they
@@ -214,19 +285,27 @@ for u in all_users:
         continue
 
     variants_by_table = {t: _variants_for(t, uid) for t in present_tables}
+
+    # Build the ignore set: pending discovered_kid names (lowercase) +
+    # any variant that matches a parser-bug pattern. Used by
+    # _real_variants to filter out non-fragmentation noise.
+    ignore_lower: set[str] = {n.strip().lower() for n in pending_names if n.strip()}
+
     per_user[uid] = {
         'email': email,
         'registered': registered,
         'pending': pending,
+        'pending_names': pending_names,
         'variants': variants_by_table,
+        'ignore_lower': ignore_lower,
     }
 
 # Header row.
-header_cols = ['email', 'registered', 'pending'] + present_tables + ['delta']
 widths = {
     'email': 38,
     'registered': 10,
     'pending': 7,
+    'noise': 6,
     'delta': 6,
 }
 for t in present_tables:
@@ -237,25 +316,39 @@ def _fmt(label: str, val: object) -> str:
     return str(val).rjust(widths[label])
 
 
+def _noise_count(payload: dict) -> int:
+    """Count of variants excluded as Discovery candidates or parser bugs
+    across all unguarded tables. Per-table dedup so a variant that
+    appears in 3 tables counts once per table (matches the per-table
+    count semantics of the rest of the report)."""
+    total = 0
+    for t in present_unguarded:
+        for v in payload['variants'][t]:
+            low = v.strip().lower()
+            if low in payload['ignore_lower'] or _is_parser_bug_string(v):
+                total += 1
+    return total
+
+
 print(
     f"  {'email'.ljust(widths['email'])}  "
     f"{_fmt('registered', 'reg')}  {_fmt('pending', 'pend')}  "
     + '  '.join(_fmt(t, t) for t in present_tables)
-    + f"  {_fmt('delta', 'Δ')}"
+    + f"  {_fmt('noise', 'noise')}  {_fmt('delta', 'Δ')}"
 )
 print(
     "  " + ('-' * widths['email']) + "  "
     + ('-' * widths['registered']) + "  "
     + ('-' * widths['pending']) + "  "
     + '  '.join('-' * widths[t] for t in present_tables)
-    + "  " + ('-' * widths['delta'])
+    + "  " + ('-' * widths['noise']) + "  " + ('-' * widths['delta'])
 )
 
-# Order: largest aggregate delta first.
+# Order: largest real aggregate delta first.
 def _aggregate_delta(payload: dict) -> int:
     reg = payload['registered']
     return sum(
-        max(len(payload['variants'][t]) - reg, 0)
+        max(len(_real_variants(payload, t)) - reg, 0)
         for t in present_unguarded
     )
 
@@ -269,35 +362,36 @@ ordered = sorted(
 for uid, payload in ordered:
     reg = payload['registered']
     row_delta = _aggregate_delta(payload)
-    counts = [len(payload['variants'][t]) for t in present_tables]
+    real_counts = [len(_real_variants(payload, t)) for t in present_tables]
+    noise = _noise_count(payload)
     flag = '  *' if row_delta > 0 else ''
     print(
         f"  {payload['email'][:widths['email']].ljust(widths['email'])}  "
         f"{_fmt('registered', reg)}  {_fmt('pending', payload['pending'])}  "
-        + '  '.join(_fmt(t, c) for t, c in zip(present_tables, counts))
-        + f"  {_fmt('delta', row_delta)}{flag}"
+        + '  '.join(_fmt(t, c) for t, c in zip(present_tables, real_counts))
+        + f"  {_fmt('noise', noise)}  {_fmt('delta', row_delta)}{flag}"
     )
 
 print()
 flagged = sum(1 for _, p in per_user.items() if _aggregate_delta(p) > 0)
-print(f"  Users with positive delta in any unguarded table: {flagged} / {len(per_user)}")
+print(f"  Users with REAL fragmentation (Phase A targets): {flagged} / {len(per_user)}")
 print()
 
 # ---------------------------------------------------------------------------
 # QUERY 2 — top N worst per-table offenders
 # ---------------------------------------------------------------------------
 print("=" * 78)
-print(f"QUERY 2 — top {TOP_N} worst per-table offenders")
+print(f"QUERY 2 — top {TOP_N} worst per-table offenders (REAL fragmentation)")
 print("For each unguarded table independently: users with the largest")
-print("(variants - registered_kids) gap. Per-table view isolates which")
-print("table is the loudest contributor to a user's fragmentation.")
+print("(real_variants - registered_kids) gap. Real variants exclude")
+print("Discovery candidates and parser-bug strings.")
 print("=" * 78)
 
 for t in present_unguarded:
     print()
     print(f"  --- {t} ---")
     scored = [
-        (uid, p, len(p['variants'][t]) - p['registered'])
+        (uid, p, len(_real_variants(p, t)) - p['registered'])
         for uid, p in per_user.items()
         if p['registered'] > 0
     ]
@@ -307,7 +401,7 @@ for t in present_unguarded:
         print("    (no users with positive delta)")
         continue
     for uid, p, delta in scored[:TOP_N]:
-        variants = p['variants'][t]
+        variants = _real_variants(p, t)
         # Truncate the variant list so a 30-variant outlier doesn't blow
         # up the page width. Full list comes out in Query 3 for the top
         # aggregate offenders.
@@ -316,7 +410,7 @@ for t in present_unguarded:
         print(
             f"    delta={delta:>3}  reg={p['registered']:>2}  "
             f"{p['email']:<36}  "
-            f"variants={shown}{suffix}"
+            f"real_variants={shown}{suffix}"
         )
 
 print()
@@ -372,8 +466,9 @@ else:
             variants = p['variants'][t]
             if not variants:
                 continue
-            tag = '' if len(variants) <= p['registered'] else '  [delta>0]'
-            print(f"    {t} variants ({len(variants)}){tag}:")
+            real = _real_variants(p, t)
+            tag = '' if len(real) <= p['registered'] else '  [delta>0]'
+            print(f"    {t} variants ({len(variants)} total, {len(real)} real){tag}:")
             # Sort alphabetically — easier to eyeball "Benjamin" and
             # "Benji" sitting next to each other.
             for v in sorted(variants, key=str.lower):
@@ -386,7 +481,15 @@ else:
                     (uid, v.strip().lower()),
                 )
                 cnt = cur.fetchone()['c']
-                print(f"      {cnt:>5}  {v!r}")
+                # Tag variants we ignored for delta so the operator can
+                # see WHY a variant was excluded from the real count.
+                low = v.strip().lower()
+                ignore_reason = ''
+                if low in p['ignore_lower']:
+                    ignore_reason = '  [discovery]'
+                elif _is_parser_bug_string(v):
+                    ignore_reason = '  [parser-bug]'
+                print(f"      {cnt:>5}  {v!r}{ignore_reason}")
 
 print()
 print("=" * 78)
