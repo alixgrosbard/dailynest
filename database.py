@@ -1685,6 +1685,14 @@ class Database:
         nickname-aware layer ships. Phase 2 cleanup populates keywords
         on each cluster's keeper to close this gap for the affected
         users; everyone else relies on manual keyword declaration.
+
+        Parallel implementation: main.py:_build_known_kid_aliases +
+        main.py:_is_known_kid_name. Same children + keywords source,
+        same 3-tier match logic, different output shape (this returns
+        a row dict for write-time canonicalization; Discovery returns
+        a boolean for filter-time gate). Equivalence enforced by
+        tests/test_resolver_discovery_parity.py — if you change either
+        side, that test is your tripwire.
         """
         if not user_id or not raw_name:
             return None

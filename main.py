@@ -75,6 +75,17 @@ def _build_known_kid_aliases(known_children, parent_first_name=None):
     name token (e.g. "Benji" against a child registered only as
     "Benjamin Gold"). Those need either a keyword declaration on the
     child row or a future canonical-identity layer.
+
+    Parallel implementation: database.py:Database._resolve_to_existing_child.
+    Same children + keywords source, same 3-tier match logic, different
+    output shape (this returns an alias set for filter-time gate; the
+    resolver returns a row dict for write-time canonicalization).
+    The parent_first_name expansion here is the ONE documented divergence
+    — the resolver doesn't know about parents because parent-name
+    awareness lives in claude_parser.py:_enforce_user_name_guard at the
+    routing layer. Equivalence enforced by
+    tests/test_resolver_discovery_parity.py — if you change either
+    side, that test is your tripwire.
     """
     aliases = set()
     for child in known_children or []:
