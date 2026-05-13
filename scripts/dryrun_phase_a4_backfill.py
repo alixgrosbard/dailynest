@@ -68,6 +68,41 @@ UNGUARDED_TABLES = [
 SENTINELS = ('family', 'both', 'unknown', '')
 
 
+def _is_parser_bug_string(name: str) -> bool:
+    """Mirrors scripts/diagnose_kid_identity_fragmentation.py:
+    _is_parser_bug_string. Patterns covered:
+      - Single-char truncation: 'H'
+      - Comma-joined multi-kid concat: 'Charlie,Eddie,Louie',
+        'Emmie Senio,Myla Senio'
+      - Plus-joined concat: 'M+O'
+      - Parser hedge: 'Charlie or Charles'
+      - Class-code mis-extraction: short all-caps alphanumeric like
+        'BDG917' — heuristic: <=8 chars, contains a digit, no spaces,
+        no lowercase alpha. Conservative on purpose.
+
+    Scope-consistency rule: the backfill must skip the same string
+    patterns the diagnostic excludes from the real-fragmentation
+    count. Otherwise the resolver collapses parser-bug strings
+    (e.g., 'Emmie Senio,Myla Senio' -> 'Emmie') to single canonical
+    kids, which is silent data loss for the other kid named in the
+    bug string. Parser bugs get their own ticket; this script
+    doesn't try to fix them.
+    """
+    if not name:
+        return False
+    n = name.strip()
+    if len(n) <= 1:
+        return True
+    if ',' in n or '+' in n:
+        return True
+    if ' or ' in n.lower():
+        return True
+    if (len(n) <= 8 and any(ch.isdigit() for ch in n)
+            and ' ' not in n and n == n.upper() and any(ch.isalpha() for ch in n)):
+        return True
+    return False
+
+
 if not os.path.exists(DB_PATH):
     raise SystemExit(f"DB not found at {DB_PATH}. Set DATABASE_PATH to override.")
 
@@ -225,9 +260,19 @@ def plan_rename(table: str, col: str, unique_cols: tuple,
 def plan_user(user_id: str, email: str) -> dict:
     children = get_user_children(user_id)
     if not children:
-        return {'email': email, 'user_id': user_id, 'plans': [], 'skipped': True}
+        return {
+            'email': email, 'user_id': user_id,
+            'plans': [], 'parser_bug_skipped': {},
+        }
 
-    user_plan = {'email': email, 'user_id': user_id, 'plans': [], 'skipped': False}
+    user_plan = {
+        'email': email, 'user_id': user_id,
+        'plans': [],
+        # {table_name: count} for this user — number of variants
+        # filtered out by _is_parser_bug_string. Reported in the
+        # per-table coverage block.
+        'parser_bug_skipped': {},
+    }
     for table, col, unique_cols in UNGUARDED_TABLES:
         cur.execute(
             f"SELECT DISTINCT {col} FROM {table} "
@@ -239,6 +284,17 @@ def plan_user(user_id: str, email: str) -> dict:
         for row in cur.fetchall():
             raw = (row[col] or '').strip()
             if not raw or raw.lower() in SENTINELS:
+                continue
+            # Skip parser-bug strings BEFORE the resolver runs.
+            # Otherwise the first-token tier would collapse them to
+            # single canonical kids (e.g., 'Emmie Senio,Myla Senio'
+            # -> 'Emmie'), which is silent data loss for the other
+            # kid named in the bug string. Parser bugs are out of
+            # Ship 1 scope; tracked separately.
+            if _is_parser_bug_string(raw):
+                user_plan['parser_bug_skipped'][table] = (
+                    user_plan['parser_bug_skipped'].get(table, 0) + 1
+                )
                 continue
             matched = resolve_to_existing_child(children, raw)
             if not matched:
@@ -284,8 +340,10 @@ all_users = cur.fetchall()
 # from the coverage report.
 table_scanned: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
 table_renames: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
+table_skipped: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
 
 all_plans = []
+all_skipped = []  # users with parser_bug_skipped > 0 but no renames — surface in skip report
 for u in all_users:
     plan = plan_user(u['id'], u['email'])
     # Count distinct variants scanned per table for THIS user, even if
@@ -306,8 +364,12 @@ for u in all_users:
             table_scanned[table] += cur.fetchone()['c']
     for r in plan['plans']:
         table_renames[r['table']] += 1
+    for table, count in (plan.get('parser_bug_skipped') or {}).items():
+        table_skipped[table] = table_skipped.get(table, 0) + count
     if plan['plans']:
         all_plans.append(plan)
+    elif plan.get('parser_bug_skipped'):
+        all_skipped.append(plan)
 
 # Per-user output
 for plan in all_plans:
@@ -335,6 +397,11 @@ for plan in all_plans:
 # if zero renames resulted. Catches the "silently skipped a table"
 # regression (which is exactly what triggered the May 13 audit that
 # added sender_kid_bindings to this list).
+#
+# variants_skipped = variants matched by _is_parser_bug_string and
+# excluded from the resolver. These are NOT planned for rename;
+# tracked separately so the operator can see the parser-bug surface
+# the backfill is leaving alone.
 print('=' * 78)
 print('PER-TABLE COVERAGE')
 print('=' * 78)
@@ -344,10 +411,42 @@ for table, col, unique_cols in UNGUARDED_TABLES:
     print(
         f"  {table:24s}{present}"
         f"col={col:11s}  variants_scanned={table_scanned.get(table, 0):>4}  "
+        f"variants_skipped={table_skipped.get(table, 0):>3}  "
         f"renames_planned={table_renames.get(table, 0):>3}"
         f"{uniq_note}"
     )
 print()
+
+# Parser-bug skip report. Lists every user × table where one or more
+# variants were filtered out as parser bugs (and thus left in the data
+# as-is). Surfaces the parser-bug surface area without touching it.
+if all_skipped or any(p.get('parser_bug_skipped') for p in all_plans):
+    print('=' * 78)
+    print('PARSER-BUG STRINGS SKIPPED (left in data, not rewritten)')
+    print('=' * 78)
+    for plan in (all_plans + all_skipped):
+        skipped = plan.get('parser_bug_skipped') or {}
+        if not skipped:
+            continue
+        print(f"  {plan['email']}  (user_id={plan['user_id']})")
+        for table, count in sorted(skipped.items()):
+            # Re-fetch the actual skipped variant strings so the
+            # operator can see exactly what was filtered, not just a
+            # count.
+            col = next((c for (t, c, _u) in UNGUARDED_TABLES if t == table), 'child_name')
+            cur.execute(
+                f"SELECT DISTINCT {col} FROM {table} "
+                f"WHERE user_id = ? "
+                f"  AND {col} IS NOT NULL AND TRIM({col}) != ''",
+                (plan['user_id'],),
+            )
+            bug_variants = []
+            for row in cur.fetchall():
+                val = (row[col] or '').strip()
+                if val and val.lower() not in SENTINELS and _is_parser_bug_string(val):
+                    bug_variants.append(val)
+            print(f"    {table:24s}  count={count}  variants={bug_variants}")
+    print()
 
 # Pre-flight summary
 total_users_affected = len(all_plans)

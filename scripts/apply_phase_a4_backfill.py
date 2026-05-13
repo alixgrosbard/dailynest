@@ -68,6 +68,32 @@ UNGUARDED_TABLES = [
 SENTINELS = ('family', 'both', 'unknown', '')
 
 
+def _is_parser_bug_string(name: str) -> bool:
+    """Mirrors scripts/diagnose_kid_identity_fragmentation.py and the
+    matching helper in scripts/dryrun_phase_a4_backfill.py.
+
+    Scope-consistency rule: the backfill must skip the same string
+    patterns the diagnostic excludes from real-fragmentation. The
+    resolver would otherwise collapse parser-bug strings like
+    'Emmie Senio,Myla Senio' -> 'Emmie' via first-token, silently
+    losing the other kid's data. Parser bugs get their own ticket;
+    this script doesn't try to fix them.
+    """
+    if not name:
+        return False
+    n = name.strip()
+    if len(n) <= 1:
+        return True
+    if ',' in n or '+' in n:
+        return True
+    if ' or ' in n.lower():
+        return True
+    if (len(n) <= 8 and any(ch.isdigit() for ch in n)
+            and ' ' not in n and n == n.upper() and any(ch.isalpha() for ch in n)):
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Resolver logic mirrored from database.py:_resolve_to_existing_child
 # (kept in sync with dryrun_phase_a4_backfill.py)
@@ -175,8 +201,19 @@ def plan_rename(cur, table: str, col: str, unique_cols: tuple,
 def plan_user(cur, user_id: str, email: str) -> dict:
     children = get_user_children(cur, user_id)
     if not children:
-        return {'email': email, 'user_id': user_id, 'plans': []}
-    user_plan = {'email': email, 'user_id': user_id, 'plans': []}
+        return {
+            'email': email, 'user_id': user_id,
+            'plans': [], 'parser_bug_skipped': {},
+        }
+    user_plan = {
+        'email': email, 'user_id': user_id,
+        'plans': [],
+        # {table_name: count} for this user — variants filtered by
+        # _is_parser_bug_string. Surfaced in print_pre_flight's
+        # per-table coverage block so the operator can see how many
+        # parser-bug strings were left in the data.
+        'parser_bug_skipped': {},
+    }
     for table, col, unique_cols in UNGUARDED_TABLES:
         cur.execute(
             f"SELECT DISTINCT {col} FROM {table} "
@@ -188,6 +225,11 @@ def plan_user(cur, user_id: str, email: str) -> dict:
         for row in cur.fetchall():
             raw = (row[col] or '').strip()
             if not raw or raw.lower() in SENTINELS:
+                continue
+            if _is_parser_bug_string(raw):
+                user_plan['parser_bug_skipped'][table] = (
+                    user_plan['parser_bug_skipped'].get(table, 0) + 1
+                )
                 continue
             matched = resolve_to_existing_child(children, raw)
             if not matched:
@@ -202,19 +244,27 @@ def plan_user(cur, user_id: str, email: str) -> dict:
 
 
 def compute_full_plan(conn):
+    """Return every user whose plan has at least one rename OR at least
+    one parser-bug skip. The skip-only users contribute zero work to
+    apply_plans but show up in print_pre_flight's coverage block so the
+    operator can see what's being filtered."""
     cur = conn.cursor()
     cur.execute("SELECT id, email FROM users ORDER BY email")
     all_users = cur.fetchall()
     out = []
     for u in all_users:
         p = plan_user(cur, u['id'], u['email'])
-        if p['plans']:
+        if p['plans'] or p.get('parser_bug_skipped'):
             out.append(p)
     return out
 
 
 def summarize(plans):
-    total_users = len(plans)
+    # Count only users with at least one rename in the summary. Users
+    # who appear only because they had parser-bug skips don't count
+    # toward --expected-users; the hard-stop matches the dryrun's
+    # rename-only user count.
+    total_users = sum(1 for p in plans if p['plans'])
     total_renames = sum(1 for p in plans for r in p['plans'] if r['rows'])
     total_updates = sum(r['will_update'] for p in plans for r in p['plans'])
     total_drops = sum(r['will_drop'] for p in plans for r in p['plans'])
@@ -240,14 +290,22 @@ def print_pre_flight(plans, summary):
     # to the plan (or shows zero, intentionally). Catches the "silently
     # skipped a table" regression the 2026-05-13 audit caught for
     # sender_kid_bindings.
+    #
+    # skipped = variants matched by _is_parser_bug_string and filtered
+    # out before the resolver runs. Surfaced so the operator sees the
+    # parser-bug surface area the backfill is intentionally leaving
+    # alone.
     renames_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
     drops_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
     updates_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
+    skipped_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
     for plan in plans:
         for r in plan['plans']:
             renames_by_table[r['table']] += 1
             drops_by_table[r['table']] += r['will_drop']
             updates_by_table[r['table']] += r['will_update']
+        for t, count in (plan.get('parser_bug_skipped') or {}).items():
+            skipped_by_table[t] = skipped_by_table.get(t, 0) + count
     print('  Per-table coverage:')
     for table, col, unique_cols in UNGUARDED_TABLES:
         uniq_note = ' UNIQUE' if unique_cols else ''
@@ -255,10 +313,16 @@ def print_pre_flight(plans, summary):
             f"    {table:24s} col={col:11s} "
             f"renames={renames_by_table[table]:>3}  "
             f"updates={updates_by_table[table]:>4}  "
-            f"drops={drops_by_table[table]:>3}{uniq_note}"
+            f"drops={drops_by_table[table]:>3}  "
+            f"skipped={skipped_by_table[table]:>3}{uniq_note}"
         )
     print()
     for plan in plans:
+        # Only print users that actually contribute renames. Skip-only
+        # users are already counted in the per-table coverage above;
+        # printing them here would clutter the per-user block.
+        if not plan['plans']:
+            continue
         print(f"  {plan['email']}:")
         by_table = defaultdict(list)
         for r in plan['plans']:
