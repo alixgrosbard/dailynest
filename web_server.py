@@ -12345,6 +12345,124 @@ def admin_preview_binding_block(email):
     }
 
 
+@app.route('/admin/multi-kid-bindings')
+def admin_multi_kid_bindings():
+    """Diagnostic endpoint: surfaces every (user, domain) pair in
+    sender_kid_bindings where the same sender domain has been bound to
+    two or more distinct kid_name values for the same user.
+
+    Read-only. Returns three sections:
+      summary  : aggregate counts (users affected, domains affected,
+                 binding rows involved, detail cap, truncation flag)
+      by_user  : one entry per affected user with email (if available)
+                 and count of affected domains
+      detail   : raw sender_kid_bindings rows for spot-checking, capped
+                 at 200 for safety
+
+    Usage: /admin/multi-kid-bindings?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+
+    # Pull every binding row that belongs to a (user, domain) pair with
+    # 2+ distinct kid_name values. Ordered for deterministic output and
+    # easy scan-by-eye when pasted into a console.
+    rows = []
+    try:
+        with db._connection() as conn:
+            import sqlite3 as _sql
+            conn.row_factory = _sql.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT user_id, domain, kid_name, correction_count,
+                          created_at, last_corrected_at
+                   FROM sender_kid_bindings
+                   WHERE (user_id, domain) IN (
+                     SELECT user_id, domain
+                     FROM sender_kid_bindings
+                     GROUP BY user_id, domain
+                     HAVING COUNT(DISTINCT kid_name) > 1
+                   )
+                   ORDER BY user_id, domain, kid_name"""
+            )
+            rows = [dict(r) for r in cursor.fetchall()]
+    except Exception as e:
+        return {'error': f'multi-kid query failed: {e}'}, 500
+
+    # Aggregate counts and per-user rollup. Computed over the full row
+    # set BEFORE the detail cap is applied so summary/by_user remain
+    # accurate even when detail is truncated.
+    affected_user_ids = set()
+    affected_user_domains = set()
+    by_user_map = {}
+    for r in rows:
+        uid = r.get('user_id') or ''
+        dom = (r.get('domain') or '').strip().lower()
+        if not uid or not dom:
+            continue
+        affected_user_ids.add(uid)
+        affected_user_domains.add((uid, dom))
+        by_user_map.setdefault(uid, set()).add(dom)
+
+    # Resolve emails for affected users in a single bulk query.
+    # Non-fatal: if this fails the endpoint still returns useful data,
+    # just with email=None on each by_user entry.
+    emails_by_id = {}
+    if affected_user_ids:
+        try:
+            with db._connection() as conn:
+                import sqlite3 as _sql
+                conn.row_factory = _sql.Row
+                cursor = conn.cursor()
+                placeholders = ','.join(['?'] * len(affected_user_ids))
+                cursor.execute(
+                    f"SELECT id, email FROM users WHERE id IN ({placeholders})",
+                    tuple(affected_user_ids),
+                )
+                for row in cursor.fetchall():
+                    d = dict(row)
+                    emails_by_id[d.get('id')] = d.get('email')
+        except Exception as e:
+            print(f"[multi-kid-bindings] email lookup failed (non-fatal): {e}")
+
+    by_user = []
+    for uid in sorted(by_user_map.keys()):
+        domains = by_user_map[uid]
+        by_user.append({
+            'user_id': uid,
+            'email': emails_by_id.get(uid),
+            'affected_domain_count': len(domains),
+        })
+
+    DETAIL_CAP = 200
+    detail = rows[:DETAIL_CAP]
+
+    return {
+        'summary': {
+            'users_affected': len(affected_user_ids),
+            'domains_affected': len(affected_user_domains),
+            'binding_rows': len(rows),
+            'detail_row_cap': DETAIL_CAP,
+            'detail_truncated': len(rows) > DETAIL_CAP,
+        },
+        'by_user': by_user,
+        'detail': detail,
+        'note': (
+            "Each row in 'detail' is one sender_kid_bindings row. Rows "
+            "are grouped by (user_id, domain) and every group has 2+ "
+            "distinct kid_name values. The current threshold in "
+            "list_sender_kid_bindings_grouped flips a domain to "
+            "mode='multi' only at 3+ kids, so every (user, domain) pair "
+            "surfaced here is being treated as a single-kid binding by "
+            "the parser via the correction_count + age tiebreaker."
+        ),
+    }
+
+
 @app.route('/admin/resolve-classification')
 def admin_resolve_classification():
     """C1 nightly resolver. Closes observation windows on
