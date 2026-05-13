@@ -1572,6 +1572,7 @@ def onboard_children():
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
+        nicknames = _csv_to_list(request.form.get('nicknames', ''))
         school = request.form.get('school', '').strip()
         class_identifier = request.form.get('class_identifier', '').strip()
         keywords = _csv_to_list(request.form.get('keywords', ''))
@@ -1586,6 +1587,7 @@ def onboard_children():
                 keywords=keywords or None,
                 allergies=allergies or None,
                 activities=activities or None,
+                nicknames=nicknames or None,
             )
             flash(f'Added {name}.', 'success')
 

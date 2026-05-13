@@ -35,16 +35,23 @@
             <input type="text" id="name" name="name" required placeholder="e.g., Emma" autofocus>
         </div>
 
+        <div class="form-group">
+            <label for="nicknames">Other names your kid goes by</label>
+            <input type="text" id="nicknames" name="nicknames" placeholder="Benjamin, Benji">
+            <small class="text-muted">If emails sometimes use a nickname or short name, add it here so we route them to the right kid.</small>
+        </div>
+
+        <div class="form-group">
+            <label for="school">School</label>
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234">
+        </div>
+
         <details style="margin: 8px 0 16px; padding: 0; border: none;">
             <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: var(--blue); padding: 6px 0; user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 6px;">
                 <span style="display: inline-block; transition: transform 0.15s;">&#9656;</span>
-                Add school, class, allergies (optional)
+                Add class, activities, allergies (optional)
             </summary>
             <div style="margin-top: 12px; padding-top: 4px;">
-                <div class="form-group">
-                    <label for="school">School</label>
-                    <input type="text" id="school" name="school" placeholder="e.g., PS 234">
-                </div>
                 <div class="form-group">
                     <label for="class_identifier">Class or grade</label>
                     <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">

@@ -96,16 +96,23 @@ def _build_known_kid_aliases(known_children, parent_first_name=None):
         tokens = name.split()
         if tokens and tokens[0] != name:
             aliases.add(tokens[0])
-        kws = child.get('keywords') or ''
-        if isinstance(kws, list):
-            for k in kws:
-                if isinstance(k, str) and k.strip():
-                    aliases.add(k.strip().lower())
-        elif isinstance(kws, str) and kws:
-            for k in kws.split(','):
-                alias = k.strip().lower()
-                if alias:
-                    aliases.add(alias)
+        # Fold keywords + nicknames into the alias set. Same iteration
+        # shape across both columns. Nicknames is a post-Phase-B column
+        # capturing identity aliases (Benji for Benjamin); keywords is
+        # the older column capturing institutional context (teacher
+        # names, room codes). Both contribute aliases that should
+        # suppress promotion to discovered_kids.
+        for column in ('keywords', 'nicknames'):
+            kws = child.get(column) or ''
+            if isinstance(kws, list):
+                for k in kws:
+                    if isinstance(k, str) and k.strip():
+                        aliases.add(k.strip().lower())
+            elif isinstance(kws, str) and kws:
+                for k in kws.split(','):
+                    alias = k.strip().lower()
+                    if alias:
+                        aliases.add(alias)
     if parent_first_name:
         pn = parent_first_name.strip().lower()
         if pn:

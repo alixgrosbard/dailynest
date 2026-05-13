@@ -541,6 +541,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Add nicknames column to children (safe migration). Stored as a
+            # JSON array of strings — same shape as keywords/allergies/
+            # activities. Captured by the onboarding "Other names your kid
+            # goes by" field and the equivalent settings field. Kept distinct
+            # from `keywords` (which holds teacher names, room codes, other
+            # institutional identifiers) because nicknames are identity
+            # information that belongs visually adjacent to the kid's name
+            # in the UI. Both columns feed the resolver's tier 3 keyword
+            # match and Discovery's _build_known_kid_aliases — see those
+            # functions for the read-side coupling.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN nicknames TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             # Add source_subject + source_sender columns to pending_events.
             # Without these, the school-routing validator can't run on the
             # Coming Up section because we'd have no idea which school sent
@@ -1743,18 +1758,23 @@ class Database:
                             reverse=True)
             return ft_matches[0]
 
-        # 3. Keyword match. children.keywords is JSON-decoded by
-        # get_user_children into a list (legacy comma-string defensive).
+        # 3. Keyword + nickname match. Both children.keywords AND
+        # children.nicknames are JSON-decoded by get_user_children into
+        # lists (legacy comma-string defensive on the keywords side —
+        # nicknames was always JSON since it's a post-Phase-B column).
+        # Same iteration shape across both columns so the order of
+        # registered children determines tiebreaker (deterministic).
         for c in children:
-            kws = c.get('keywords') or []
-            if isinstance(kws, list):
-                for k in kws:
-                    if isinstance(k, str) and k.strip().lower() == raw_lower:
-                        return c
-            elif isinstance(kws, str):
-                for k in kws.split(','):
-                    if k.strip().lower() == raw_lower:
-                        return c
+            for column in ('keywords', 'nicknames'):
+                kws = c.get(column) or []
+                if isinstance(kws, list):
+                    for k in kws:
+                        if isinstance(k, str) and k.strip().lower() == raw_lower:
+                            return c
+                elif isinstance(kws, str):
+                    for k in kws.split(','):
+                        if k.strip().lower() == raw_lower:
+                            return c
 
         # 4. Nickname dictionary (Phase B). Curated equivalence classes
         # of common nicknames. See kid_nicknames.py for philosophy +
@@ -1835,7 +1855,8 @@ class Database:
 
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
-                  allergies: List[str] = None, activities: List[str] = None) -> str:
+                  allergies: List[str] = None, activities: List[str] = None,
+                  nicknames: List[str] = None) -> str:
         """Add a child for a user.
 
         Write-time dedup: if an existing children row already represents
@@ -1848,6 +1869,12 @@ class Database:
         same name (case-insensitive). Without this, a kid who was first
         surfaced as a suggestion and then registered would keep re-appearing
         in the discovery card of every future digest.
+
+        nicknames is a separate column from keywords. Nicknames are
+        identity information (Benji for Benjamin, Juju for Julian);
+        keywords are context (Mrs. Lee, Oak Room, Room 12). Both feed
+        the resolver's tier 3 keyword match — kept distinct so the
+        settings UI can edit them as visually separate fields.
         """
         # Write-time dedup. Prevents the children-table fragmentation
         # that produced Josh / Laura / Rachel's duplicate rows during
@@ -1877,14 +1904,17 @@ class Database:
         keywords_json = json.dumps(keywords) if keywords else None
         allergies_json = json.dumps(allergies) if allergies else None
         activities_json = json.dumps(activities) if activities else None
+        nicknames_json = json.dumps(nicknames) if nicknames else None
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO children
-                       (id, user_id, name, school, class_identifier, keywords, allergies, activities)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (id, user_id, name, school, class_identifier,
+                        keywords, allergies, activities, nicknames)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
-                 keywords_json, allergies_json, activities_json)
+                 keywords_json, allergies_json, activities_json,
+                 nicknames_json)
             )
             # Sweep any pending suggestion for this name so it doesn't
             # re-surface in the digest's discovery card.
@@ -1908,7 +1938,7 @@ class Database:
                 child = dict(row)
                 # Decode JSON-encoded list fields. Each is optional and may be
                 # missing on rows that pre-date the migration.
-                for json_field in ('keywords', 'allergies', 'activities'):
+                for json_field in ('keywords', 'allergies', 'activities', 'nicknames'):
                     if child.get(json_field):
                         try:
                             child[json_field] = json.loads(child[json_field])
@@ -1920,8 +1950,8 @@ class Database:
     def update_child(self, child_id: str, **kwargs):
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
-                          'allergies', 'activities']
-        list_fields = {'keywords', 'allergies', 'activities'}
+                          'allergies', 'activities', 'nicknames']
+        list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
         updates = {}
         for k, v in kwargs.items():
             if k in allowed_fields:

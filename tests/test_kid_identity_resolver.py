@@ -503,3 +503,78 @@ def test_dictionary_file_invariants():
                 f"disjoint partitions"
             )
             seen.add(name)
+
+
+# ---------------------------------------------------------------------------
+# 8. Onboarding nicknames column (children.nicknames)
+# ---------------------------------------------------------------------------
+# Phase B-adjacent change: nicknames is a separate column from keywords.
+# Captured by the /onboard/children "Other names your kid goes by" field
+# (and the equivalent settings field). Stored as JSON list. Read by the
+# resolver's tier 3 alongside keywords AND by Discovery's
+# _build_known_kid_aliases.
+#
+# These tests confirm the new column is plumbed end-to-end: persisted by
+# add_child, deserialized by get_user_children, read by the resolver
+# tier 3, and treated equivalently to keywords for the purpose of
+# canonicalization.
+# ---------------------------------------------------------------------------
+def test_add_child_persists_nicknames_as_json_list(temp_db):
+    """nicknames passed to add_child round-trips as a list through
+    get_user_children. Mirrors the existing keywords/allergies/activities
+    pattern."""
+    temp_db.create_user('sam@example.com', 'g-n1', 'Sam')
+    user = temp_db.get_user_by_email('sam@example.com')
+    temp_db.add_child(
+        user['id'], 'Benjamin', nicknames=['Benji', 'Ben']
+    )
+
+    children = temp_db.get_user_children(user['id'])
+    assert len(children) == 1
+    assert children[0]['name'] == 'Benjamin'
+    assert children[0]['nicknames'] == ['Benji', 'Ben']
+
+
+def test_resolver_matches_via_nicknames_column(temp_db):
+    """Parent declares 'Benji' as a nickname on Benjamin. Resolver's
+    tier 3 finds the match via the nicknames column the same way it
+    does for keywords."""
+    temp_db.create_user('sam@example.com', 'g-n2', 'Sam')
+    user = temp_db.get_user_by_email('sam@example.com')
+    temp_db.add_child(
+        user['id'], 'Benjamin', nicknames=['benji']
+    )
+
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Benji') == 'Benjamin'
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'benji') == 'Benjamin'
+
+
+def test_resolver_matches_via_keywords_column_unchanged(temp_db):
+    """Regression: keywords-only matches still work post-nicknames-
+    column addition. Same data shape, same tier 3, just the iteration
+    now also visits nicknames (which is None here)."""
+    temp_db.create_user('a@example.com', 'g-n3', 'A')
+    user = temp_db.get_user_by_email('a@example.com')
+    temp_db.add_child(
+        user['id'], 'Vivienne', keywords=['Mrs. Lee', 'Oak Room']
+    )
+
+    # Keyword match (teacher name) still resolves.
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Mrs. Lee') == 'Vivienne'
+
+
+def test_resolver_matches_when_both_columns_populated(temp_db):
+    """Parent has nicknames AND keywords on the same kid. Both columns
+    drive resolver matches independently."""
+    temp_db.create_user('a@example.com', 'g-n4', 'A')
+    user = temp_db.get_user_by_email('a@example.com')
+    temp_db.add_child(
+        user['id'], 'Vivienne',
+        nicknames=['Viv'],
+        keywords=['Mrs. Lee'],
+    )
+
+    # Nickname match
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Viv') == 'Vivienne'
+    # Keyword match
+    assert temp_db._resolve_canonical_kid_name(user['id'], 'Mrs. Lee') == 'Vivienne'

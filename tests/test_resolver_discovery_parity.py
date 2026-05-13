@@ -278,6 +278,31 @@ def test_dictionary_overlap_with_keyword_keeps_parity(temp_db):
     assert resolver_matched == discovery_known
 
 
+def test_nicknames_column_keeps_parity(temp_db):
+    """Onboarding-nicknames-column case. Parent registers Benjamin with
+    nicknames=['Benji'] via the onboarding form. Resolver matches via
+    tier 3 (nicknames column iterated alongside keywords). Discovery
+    folds nicknames into its alias set the same way it folds keywords.
+    Both paths recognize 'Benji' as belonging to a known kid.
+
+    This is the parity test for the post-Phase-B children.nicknames
+    column. Confirms the new column doesn't open a divergence — both
+    paths read both columns equivalently."""
+    temp_db.create_user('sam@example.com', 'g-parity-nick', 'Sam')
+    user = temp_db.get_user_by_email('sam@example.com')
+    uid = user['id']
+    temp_db.add_child(uid, 'Benjamin', nicknames=['Benji'])
+
+    resolver_matched = _resolver_matched(temp_db, uid, 'Benji')
+
+    aliases = _build_known_kid_aliases(temp_db.get_user_children(uid))
+    discovery_known = _is_known_kid_name('Benji', aliases)
+
+    assert resolver_matched is True
+    assert discovery_known is True
+    assert resolver_matched == discovery_known
+
+
 # ---------------------------------------------------------------------------
 # Phase B — dictionary tier divergence xfail
 # ---------------------------------------------------------------------------
