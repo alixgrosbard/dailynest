@@ -47,18 +47,23 @@ from datetime import datetime
 
 DB_PATH = os.environ.get('DATABASE_PATH', '/var/data/dailynest.db')
 
+# (table_name, kid_column, unique_cols_or_None). Mirrors REFERENCE_TABLES
+# in scripts/apply_phase2_consolidation.py and the matching constant in
+# scripts/dryrun_phase_a4_backfill.py. sender_kid_bindings uses kid_name
+# (not child_name); every other table here uses child_name.
+#
+# Audit on 2026-05-13 confirmed: 6 tables hold per-user kid identity by
+# string. sender_kid_bindings was missing from the original Ship 1
+# Phase A.4 scope; patched in by this commit so the backfill covers
+# every string-keyed kid identity surface in one pass.
 UNGUARDED_TABLES = [
-    'pending_events',
-    'action_items',
-    'extracted_entities',
-    'child_history',
-    'class_life_history',
+    ('pending_events',      'child_name', None),
+    ('action_items',        'child_name', None),
+    ('extracted_entities',  'child_name', ('user_id', 'child_name', 'entity_type', 'name_normalized')),
+    ('child_history',       'child_name', None),
+    ('class_life_history',  'child_name', ('user_id', 'child_name', 'source_email_id')),
+    ('sender_kid_bindings', 'kid_name',   ('user_id', 'domain', 'kid_name')),
 ]
-
-UNIQUE_CONSTRAINTS = {
-    'extracted_entities': ('user_id', 'child_name', 'entity_type', 'name_normalized'),
-    'class_life_history': ('user_id', 'child_name', 'source_email_id'),
-}
 
 SENTINELS = ('family', 'both', 'unknown', '')
 
@@ -125,26 +130,29 @@ def resolve_to_existing_child(children: list[dict], raw_name: str):
     return None
 
 
-def plan_rename(cur, table: str, user_id: str, raw: str, canonical: str) -> dict:
+def plan_rename(cur, table: str, col: str, unique_cols: tuple,
+                user_id: str, raw: str, canonical: str) -> dict:
+    """Column name varies by table (sender_kid_bindings uses kid_name; every
+    other unguarded table uses child_name). Caller passes the column name
+    explicitly so the SQL stays uniform across the per-table loop."""
     cur.execute(
         f"SELECT COUNT(*) AS c FROM {table} "
-        f"WHERE user_id = ? AND child_name = ?",
+        f"WHERE user_id = ? AND {col} = ?",
         (user_id, raw),
     )
     rows = cur.fetchone()['c']
     collisions = 0
     collision_ids: list = []
 
-    unique_cols = UNIQUE_CONSTRAINTS.get(table)
     if rows and unique_cols:
         other_cols = [c for c in unique_cols
-                      if c not in ('user_id', 'child_name')]
+                      if c not in ('user_id', col)]
         match_clause = ' AND '.join(f'b.{c} IS a.{c}' for c in other_cols)
         cur.execute(
             f"SELECT a.id FROM {table} a "
-            f"WHERE a.user_id = ? AND a.child_name = ? AND EXISTS ("
+            f"WHERE a.user_id = ? AND a.{col} = ? AND EXISTS ("
             f"  SELECT 1 FROM {table} b "
-            f"  WHERE b.user_id = a.user_id AND b.child_name = ? "
+            f"  WHERE b.user_id = a.user_id AND b.{col} = ? "
             f"    AND {match_clause})",
             (user_id, raw, canonical),
         )
@@ -153,6 +161,7 @@ def plan_rename(cur, table: str, user_id: str, raw: str, canonical: str) -> dict
 
     return {
         'table': table,
+        'col': col,
         'raw': raw,
         'canonical': canonical,
         'rows': rows,
@@ -168,16 +177,16 @@ def plan_user(cur, user_id: str, email: str) -> dict:
     if not children:
         return {'email': email, 'user_id': user_id, 'plans': []}
     user_plan = {'email': email, 'user_id': user_id, 'plans': []}
-    for table in UNGUARDED_TABLES:
+    for table, col, unique_cols in UNGUARDED_TABLES:
         cur.execute(
-            f"SELECT DISTINCT child_name FROM {table} "
+            f"SELECT DISTINCT {col} FROM {table} "
             f"WHERE user_id = ? "
-            f"  AND child_name IS NOT NULL "
-            f"  AND TRIM(child_name) != ''",
+            f"  AND {col} IS NOT NULL "
+            f"  AND TRIM({col}) != ''",
             (user_id,),
         )
         for row in cur.fetchall():
-            raw = (row['child_name'] or '').strip()
+            raw = (row[col] or '').strip()
             if not raw or raw.lower() in SENTINELS:
                 continue
             matched = resolve_to_existing_child(children, raw)
@@ -186,7 +195,9 @@ def plan_user(cur, user_id: str, email: str) -> dict:
             canonical = (matched.get('name') or '').strip()
             if canonical.lower() == raw.lower():
                 continue
-            user_plan['plans'].append(plan_rename(cur, table, user_id, raw, canonical))
+            user_plan['plans'].append(
+                plan_rename(cur, table, col, unique_cols, user_id, raw, canonical)
+            )
     return user_plan
 
 
@@ -224,12 +235,35 @@ def print_pre_flight(plans, summary):
     print(f"  Rows to UPDATE:        {summary['updates']}")
     print(f"  Rows to DROP (UNIQUE): {summary['drops']}")
     print()
+    # Per-table coverage. Mirrors the dryrun's coverage block so the
+    # operator can confirm every table in UNGUARDED_TABLES contributed
+    # to the plan (or shows zero, intentionally). Catches the "silently
+    # skipped a table" regression the 2026-05-13 audit caught for
+    # sender_kid_bindings.
+    renames_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
+    drops_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
+    updates_by_table: dict = {t: 0 for (t, _c, _u) in UNGUARDED_TABLES}
+    for plan in plans:
+        for r in plan['plans']:
+            renames_by_table[r['table']] += 1
+            drops_by_table[r['table']] += r['will_drop']
+            updates_by_table[r['table']] += r['will_update']
+    print('  Per-table coverage:')
+    for table, col, unique_cols in UNGUARDED_TABLES:
+        uniq_note = ' UNIQUE' if unique_cols else ''
+        print(
+            f"    {table:24s} col={col:11s} "
+            f"renames={renames_by_table[table]:>3}  "
+            f"updates={updates_by_table[table]:>4}  "
+            f"drops={drops_by_table[table]:>3}{uniq_note}"
+        )
+    print()
     for plan in plans:
         print(f"  {plan['email']}:")
         by_table = defaultdict(list)
         for r in plan['plans']:
             by_table[r['table']].append(r)
-        for table in UNGUARDED_TABLES:
+        for table, _col, _unique in UNGUARDED_TABLES:
             items = by_table.get(table, [])
             for r in items:
                 tag = '[ok  ]' if not r['collisions'] else '[WARN]'
@@ -269,6 +303,7 @@ def apply_plans(conn, plans):
         uid = plan['user_id']
         for r in plan['plans']:
             table = r['table']
+            col = r['col']
             raw = r['raw']
             canonical = r['canonical']
             if r['collision_ids']:
@@ -279,8 +314,8 @@ def apply_plans(conn, plans):
                 )
             if r['will_update'] > 0:
                 cur.execute(
-                    f"UPDATE {table} SET child_name = ? "
-                    f"WHERE user_id = ? AND child_name = ?",
+                    f"UPDATE {table} SET {col} = ? "
+                    f"WHERE user_id = ? AND {col} = ?",
                     (canonical, uid, raw),
                 )
 
@@ -289,7 +324,10 @@ def verify(conn, plans):
     """Returns dict of verification counters.
     After apply, no row in any unguarded table should still carry a
     loser-side raw name for the planned renames — they should all
-    have moved to canonical (or been DELETEd as collisions)."""
+    have moved to canonical (or been DELETEd as collisions).
+
+    Column name varies per row (sender_kid_bindings uses kid_name;
+    every other unguarded table uses child_name)."""
     cur = conn.cursor()
     remaining_raw = 0
     keepers_present = 0
@@ -299,7 +337,7 @@ def verify(conn, plans):
         for r in plan['plans']:
             cur.execute(
                 f"SELECT COUNT(*) AS c FROM {r['table']} "
-                f"WHERE user_id = ? AND child_name = ?",
+                f"WHERE user_id = ? AND {r['col']} = ?",
                 (uid, r['raw']),
             )
             remaining_raw += cur.fetchone()['c']
