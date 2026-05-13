@@ -2592,24 +2592,44 @@ class DigestSender:
                     'display_name': ass.get('display_name'),
                     'kind': ass.get('kind'),
                 }
-                avatar = self._v2_avatar(p, size=18)
-                pname = _esc(p.get('display_name') or '')
-                avatar_with_name = (
-                    f'<span style="display:inline-flex;align-items:center;gap:6px;">'
-                    f'{avatar}<span style="font-family:Nunito,sans-serif;font-size:11px;'
-                    f'font-weight:700;color:#1a1a1f;letter-spacing:0.2px;">{pname}</span></span>'
+                # Soft-tinted pill, matching _v2_render_assignment_block.
+                # Replaces the avatar-circle + name combo that regressed
+                # when 2ccaa93 redesigned the event-row chip but missed
+                # this top-strip caller.
+                kind = (p.get('kind') or '').strip().lower()
+                raw_name = (p.get('display_name') or '').strip()
+                if kind == 'owner':
+                    chip_text = 'You'
+                    chip_bg = '#DCE7FB'
+                    chip_fg = '#3565C7'
+                else:
+                    chip_text = raw_name
+                    chip_bg = '#FBE6E1'
+                    chip_fg = '#D55A53'
+                assignee_pill = (
+                    f'<span style="display:inline-block;background:{chip_bg};color:{chip_fg};'
+                    f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+                    f'font-size:11px;font-weight:600;letter-spacing:0;'
+                    f'padding:3px 11px;border-radius:100px;white-space:nowrap;">'
+                    f'{_esc(chip_text)}</span>'
                 )
+                # Column widths intentionally omitted — auto-sizing keeps
+                # the pill + time columns just wide enough for their
+                # content and gives long titles ("RSVP to Incoming Pre-K
+                # Roof Welcome Event") the room they need on narrow
+                # phone widths. Fixed 90px / 60px caused 5-line wraps
+                # on 375px screens before May 13.
                 assigned_rows.append(
-                    f'<tr><td style="padding:5px 14px 5px 0;width:90px;vertical-align:middle;">{avatar_with_name}</td>'
-                    f'<td style="padding:5px 10px 5px 0;width:60px;vertical-align:middle;">{time_html}</td>'
+                    f'<tr><td style="padding:5px 14px 5px 0;vertical-align:middle;white-space:nowrap;">{assignee_pill}</td>'
+                    f'<td style="padding:5px 10px 5px 0;vertical-align:middle;white-space:nowrap;">{time_html}</td>'
                     f'<td style="padding:5px 0;vertical-align:middle;">'
                     f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:13px;'
                     f'color:#1a1a1f;line-height:1.4;">{_esc(title)}</span></td></tr>'
                 )
             else:
                 open_rows.append(
-                    f'<tr><td style="padding:5px 14px 5px 0;width:90px;"></td>'
-                    f'<td style="padding:5px 10px 5px 0;width:60px;vertical-align:middle;">'
+                    f'<tr><td style="padding:5px 14px 5px 0;"></td>'
+                    f'<td style="padding:5px 10px 5px 0;vertical-align:middle;white-space:nowrap;">'
                     f'<span style="font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
                     f'color:#8a8a94;font-style:italic;letter-spacing:0.4px;">open</span></td>'
                     f'<td style="padding:5px 0;vertical-align:middle;">'
