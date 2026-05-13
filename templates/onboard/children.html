@@ -4,7 +4,7 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Optional &middot; 1 of 4</div>
+    <div class="step-indicator">Optional &middot; 1 of 3</div>
     <h1>Who are we organizing for?</h1>
     <p>Just a first name is enough. We'll route emails to the right kid as we learn more. You can always add details later.</p>
 </div>
@@ -82,9 +82,9 @@
     <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
     <div style="display: flex; gap: 10px; align-items: center;">
         {% if children %}
-        <a href="{{ url_for('onboard_priorities') }}" class="btn btn-primary">Continue &rarr;</a>
+        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Continue &rarr;</a>
         {% else %}
-        <a href="{{ url_for('onboard_priorities') }}" class="btn btn-primary">Skip for now &rarr;</a>
+        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip for now &rarr;</a>
         {% endif %}
     </div>
 </div>

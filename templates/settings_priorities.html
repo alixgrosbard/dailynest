@@ -83,7 +83,13 @@
 
 <div class="page-header">
     {% if is_onboarding %}
-    <div class="step-indicator">Optional &middot; 2 of 4</div>
+    {# Onboarding flow no longer routes here as of e931dc1+. This branch
+       only fires for in-flight users who started onboarding before the
+       priorities-removed deploy and navigate directly to /onboard/priorities.
+       Step indicator dropped because the count ("2 of 4") would not match
+       the post-deploy 1-of-3/2-of-3/3-of-3 indicators on the rest of the
+       canonical flow. #}
+    <div class="step-indicator">Optional</div>
     <h1>What should we watch for?</h1>
     <p style="color: var(--text-secondary); font-size: 15px;">Tap any chip below, or skip and add later from Settings. Your digest works either way.</p>
     {% else %}

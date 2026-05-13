@@ -4,7 +4,7 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Optional &middot; 3 of 4</div>
+    <div class="step-indicator">Optional &middot; 2 of 3</div>
     <h1>Who else should be in the loop?</h1>
     <p>Add a co-parent, nanny, or grandparent and they'll get the same digest you do. No account needed. Or skip this and add later from Settings.</p>
 </div>
@@ -62,7 +62,7 @@
 </div>
 
 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px; flex-wrap: wrap;">
-    <a href="{{ url_for('onboard_priorities') }}" class="btn btn-secondary">Back</a>
+    <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
     <div style="display: flex; gap: 10px; align-items: center;">
         {% if recipients %}
         <a href="{{ url_for('onboard_schedule') }}" class="btn btn-primary">Continue &rarr;</a>
