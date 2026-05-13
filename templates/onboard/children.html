@@ -5,8 +5,7 @@
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
     <div class="step-indicator">Optional &middot; 1 of 3</div>
-    <h1>Who are we organizing for?</h1>
-    <p>Just a first name is enough. We'll route emails to the right kid as we learn more. You can always add details later.</p>
+    <h1>Tell us about <em>your kids.</em></h1>
 </div>
 
 {% if children %}
@@ -27,8 +26,7 @@
 {% endif %}
 
 <div class="card">
-    <h3 style="margin-bottom: 4px;">Add a child</h3>
-    <p class="text-muted" style="font-size: 13px; margin-bottom: 16px;">Most parents start with just a name. The optional details help us route activity emails more precisely.</p>
+    <h3 style="margin-bottom: 16px;">Add a child</h3>
     <form action="{{ url_for('onboard_children') }}" method="POST">
         <div class="form-group">
             <label for="name">First name</label>
