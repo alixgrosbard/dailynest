@@ -15,11 +15,12 @@ Usage:
 Hash is deterministic: same user_id always gets the same variant, so
 across a 30-day measurement window the cohort is stable.
 
-Per gate-2 ruling, the dismiss_filter experiment uses a 70/30 split in
-favor of A1-on. With ~30 active users, that's ~21 on / ~9 off — small
-but workable for directional measurement on a 30-day window. Smaller
-holdout costs less learning if A1 turns out to be wrong; bigger
-treatment cohort gives better signal if A1 turns out to be right.
+Per gate-2 ruling, the dismiss_filter experiment shipped as a 70/30
+split in favor of A1-on. As of 2026-05-13 it's set to 0 — A1 is off
+for every user pending a full redesign of dismiss-as-signal logic.
+The gate-2 design intent (70/30 split, ~21 on / ~9 off with 30
+active users) is preserved as a kill-switch comment beside the
+value below.
 """
 
 import hashlib
@@ -27,7 +28,23 @@ import hashlib
 # Per-experiment split percentage (0-100, where the value is the
 # A1-on / treatment percentage).
 EXPERIMENT_SPLITS = {
-    'dismiss_filter': 70,
+    # KILL SWITCH 2026-05-13 — was 70, now 0. A1 is off for ALL users.
+    # Reason: A1 silently suppressed any sender whose domain
+    # accumulated >= 3 dismisses in 30 days, which catastrophically
+    # over-fires on school newsletters — parents legitimately dismiss
+    # irrelevant items from high-volume school senders and then lose
+    # the snow-day / permission-slip emails that follow. dismiss_signals
+    # writes continue uninterrupted; only the consumer (Tier 1 in
+    # smart_scanner._keyword_pre_filter) is dark, so we keep
+    # accumulating training data for the redesign.
+    # Recovery: A1-suppressed emails were NOT marked processed in
+    # smart_scanner.py:154, so the next normal Gmail scan that
+    # includes them in its lookback window re-classifies them with
+    # A1 off. Recent damage self-heals; older damage (outside Gmail
+    # lookback) is permanent.
+    # Unkill condition: full dismiss-as-signal redesign ships.
+    # Tracked at https://www.notion.so/3604f2f99ec581c09f1fe32c4cedd47b
+    'dismiss_filter': 0,
 }
 
 
