@@ -543,7 +543,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     if persisted_id:
                         event['event_id'] = persisted_id
                 except Exception as inner:
-                    print(f"[Digest] Could not persist event for On Deck: {inner}")
+                    import traceback as _tb
+                    print(
+                        f"[Digest persist-fail event] uid={user_id} "
+                        f"title={title!r} kid={event.get('child')!r} "
+                        f"date={e_date!r} src_email={event.get('gmail_id')!r} "
+                        f"exc_type={type(inner).__name__} exc={inner!r}"
+                    )
+                    _tb.print_exc()
         except Exception as e:
             print(f"[Digest] On Deck event persistence skipped: {e}")
 
@@ -604,7 +611,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     if persisted_id:
                         sc['event_id'] = persisted_id
                 except Exception as inner:
-                    print(f"[Digest] Could not persist schedule_change: {inner}")
+                    import traceback as _tb
+                    print(
+                        f"[Digest persist-fail schedule_change] uid={user_id} "
+                        f"title={change_text!r} kid={sc.get('child')!r} "
+                        f"date={sc_date!r} start_time={start_time!r} "
+                        f"src_email={sc.get('gmail_id')!r} "
+                        f"exc_type={type(inner).__name__} exc={inner!r}"
+                    )
+                    _tb.print_exc()
         except Exception as e:
             print(f"[Digest] Schedule-change persistence skipped: {e}")
 
@@ -959,7 +974,16 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
-                print(f"[InitialScan] Skipping event due to error: {e}")
+                import traceback as _tb
+                _title = (event.get('title') or '').strip() or 'Event'
+                _date = (event.get('date') or '').strip()
+                print(
+                    f"[InitialScan persist-fail event] uid={user_id} "
+                    f"title={_title!r} kid={event.get('child')!r} "
+                    f"date={_date!r} src_email={event.get('gmail_id')!r} "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+                _tb.print_exc()
                 continue
 
         # Persist action items so they show in the next digest
