@@ -566,13 +566,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
-            # One-time parse: backfill children.grade from existing
-            # class_identifier values like "3rd Grade", "Kindergarten",
-            # "Pre-K". Idempotent — skips rows where grade is already
-            # set, so subsequent reboots are no-ops. We DO NOT modify
-            # class_identifier here (keeps original user input intact).
-            # Users can clean up the duplicate display by re-editing the
-            # kid via /settings/children.
+            # Two-pass migration on class_identifier / grade.
+            # Pass 1: backfill children.grade from existing class_identifier
+            # values like "3rd Grade", "Kindergarten", "Pre-K", "daycare".
+            # Pass 2: clear class_identifier for rows where it's a pure
+            # grade string (so the renamed "Teacher" field doesn't
+            # pre-fill with grade text). Mixed content like
+            # "3rd grade - Mrs. Lee" keeps class_identifier intact
+            # because removing "3rd grade" leaves real teacher content.
+            # Both passes idempotent — Pass 1 skips rows where grade is
+            # already set; Pass 2 only acts on pure-grade strings, which
+            # by definition have been cleared after the first run.
             try:
                 import re as _re
                 _PRE_K_RE = _re.compile(r'pre.?k|prek\b', _re.IGNORECASE)
@@ -585,6 +589,9 @@ class Database:
                 )
                 _GRADE_NUM_RE = _re.compile(
                     r'\b(\d{1,2})(?:st|nd|rd|th)?\s*grade\b', _re.IGNORECASE
+                )
+                _PURE_GRADE_PATTERNS = (
+                    _PRE_K_RE, _NURSERY_RE, _DAYCARE_RE, _K_RE, _GRADE_NUM_RE
                 )
 
                 def _parse_grade(ci):
@@ -604,6 +611,25 @@ class Database:
                             return n
                     return None
 
+                def _is_pure_grade_string(ci):
+                    """True if ci is entirely a grade-shaped string
+                    (only whitespace / punctuation remains after
+                    removing the matched grade token)."""
+                    if not ci:
+                        return False
+                    s = ci.strip()
+                    for pat in _PURE_GRADE_PATTERNS:
+                        m = pat.search(s)
+                        if m:
+                            leftover = (s[:m.start()] + s[m.end():]).strip(
+                                ' .,-_/\t'
+                            )
+                            if not leftover:
+                                return True
+                    return False
+
+                # Pass 1 — parse class_identifier → grade for rows
+                # where grade is still NULL.
                 cursor.execute(
                     "SELECT id, class_identifier FROM children "
                     "WHERE grade IS NULL AND class_identifier IS NOT NULL"
@@ -623,6 +649,29 @@ class Database:
                     print(
                         f"[DB Migration] Parsed {_parsed} children.class_identifier "
                         "values into grade column"
+                    )
+
+                # Pass 2 — clear class_identifier for rows where it's a
+                # pure-grade string and grade is now set. Avoids the
+                # "Teacher field pre-fills with '3rd Grade'" UX bug.
+                cursor.execute(
+                    "SELECT id, class_identifier FROM children "
+                    "WHERE grade IS NOT NULL AND class_identifier IS NOT NULL"
+                )
+                _cleared = 0
+                for _row in cursor.fetchall():
+                    if _is_pure_grade_string(_row[1]):
+                        cursor.execute(
+                            "UPDATE children SET class_identifier = NULL "
+                            "WHERE id = ?",
+                            (_row[0],),
+                        )
+                        _cleared += 1
+                if _cleared > 0:
+                    conn.commit()
+                    print(
+                        f"[DB Migration] Cleared {_cleared} pure-grade "
+                        "class_identifier values"
                     )
             except Exception as e:
                 print(f"[DB Migration] class_identifier→grade parse warning: {e}")
