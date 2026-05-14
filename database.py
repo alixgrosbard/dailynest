@@ -556,6 +556,16 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # grade column on children — fuels the LUP grade-distance
+            # feature (deprioritize events whose grade is far from the
+            # user's kids' grades). Existing rows stay NULL; populated
+            # via the /settings/children inline nudge.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN grade INTEGER")
+                print("[DB Migration] Added grade column to children")
+            except sqlite3.OperationalError:
+                pass
+
             # Add source_subject + source_sender columns to pending_events.
             # Without these, the school-routing validator can't run on the
             # Coming Up section because we'd have no idea which school sent
@@ -1310,6 +1320,80 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_created ON admin_actions(created_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_admin_actions_target ON admin_actions(target_user_id, created_at DESC)")
+
+            # ============ LUP (LEARNED USER PATTERNS) ============
+            # Replacement for A1 (dismiss-count auto-suppression, killed
+            # 2026-05-13 via the dismiss_filter experiment flag). LUP
+            # learns the USER, not the SENDER. Architectural rules baked
+            # into this table:
+            #   - No sender_domain column — patterns operate on item
+            #     features only. This is the firewall against A1's
+            #     failure mode of silently blocking school senders.
+            #   - Promotion is rate-based, not count-based. A pattern
+            #     only advances when dismiss rate within the pattern is
+            #     meaningfully above the user's overall baseline.
+            #   - Default silence: sparse-engagement users get no active
+            #     patterns until they have enough click history.
+            # See memory/lup_rate_based_promotion.md for the math.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS learned_patterns (
+                    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id                  TEXT NOT NULL,
+                    feature_type             TEXT NOT NULL,
+                    feature_value            TEXT NOT NULL,
+                    state                    TEXT NOT NULL DEFAULT 'observed',
+                    exposure_count           INTEGER DEFAULT 0,
+                    dismiss_count            INTEGER DEFAULT 0,
+                    positive_count           INTEGER DEFAULT 0,
+                    baseline_dismiss_rate    REAL,
+                    net_signal               REAL,
+                    first_observed_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    became_candidate_at      TIMESTAMP,
+                    became_active_at         TIMESTAMP,
+                    revoked_at               TIMESTAMP,
+                    revoked_reason           TEXT,
+                    last_computed_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, feature_type, feature_value)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_learned_patterns_user_state "
+                "ON learned_patterns(user_id, state)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_learned_patterns_recompute "
+                "ON learned_patterns(last_computed_at)"
+            )
+
+            # learned_score on pending_events / action_items — set at
+            # parse time by learned_patterns.score_item(). Renderer uses
+            # it to choose visibility tier (≥0.5 above the fold,
+            # 0.2-0.5 collapsed, <0.2 behind "Show all today"). Default
+            # 0.5 = no pattern effect on this item, rendered normally.
+            # activity_type — fixed parser-side taxonomy
+            # (chess/sports/fundraising/commerce/medical/etc) enabling
+            # cross-user activity-type patterns. Per-user free-text
+            # activity keywords stay separate on children.activities.
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN learned_score REAL DEFAULT 0.5")
+                print("[DB Migration] Added learned_score column to pending_events")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN activity_type TEXT")
+                print("[DB Migration] Added activity_type column to pending_events")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE action_items ADD COLUMN learned_score REAL DEFAULT 0.5")
+                print("[DB Migration] Added learned_score column to action_items")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE action_items ADD COLUMN activity_type TEXT")
+                print("[DB Migration] Added activity_type column to action_items")
+            except sqlite3.OperationalError:
+                pass
 
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
