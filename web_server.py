@@ -7219,7 +7219,7 @@ def admin_preview_on_deck_digest():
             item_id=stub1, task='[PREVIEW] Buy gift for Sophia\'s party',
             user_id=user_id, deadline=today_iso, urgency='medium',
             child_name='Lily', source_email_id='', source_subject='[On Deck preview]',
-            item_type='action',
+            item_type='action', activity_type='kid_party',
         )
         first_non_owner = next((p for p in parents if p.get('kind') != 'owner'), parents[0])
         db.set_item_assignment(user_id, 'action', stub1, first_non_owner['parent_id'])
@@ -7231,7 +7231,7 @@ def admin_preview_on_deck_digest():
             item_id=stub2, task='[PREVIEW] Sign field-trip permission slip',
             user_id=user_id, deadline=today_iso, urgency='medium',
             child_name='Ethan', source_email_id='', source_subject='[On Deck preview]',
-            item_type='action',
+            item_type='action', activity_type='admin',
         )
         stub_ids.append(stub2)
     except Exception as e:
@@ -12322,6 +12322,77 @@ def admin_learning_foundation_counts():
             "is missing."
         ),
     }
+
+
+@app.route('/admin/lup/activity-type-distribution')
+def admin_lup_activity_type_distribution():
+    """LUP Phase A.3 monitoring. Counts activity_type values across
+    pending_events and action_items so we can verify the parser-side
+    taxonomy isn't overflowing into 'other'. If 'other' is more than
+    20% of classified rows ~1 week post-A.3 deploy, the taxonomy needs
+    to be revised before LUP Phase B/D ship.
+
+    Returns per-table distribution + summary health flag.
+
+    Usage: /admin/lup/activity-type-distribution?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    result = {}
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        for table in ('pending_events', 'action_items'):
+            try:
+                cursor.execute(
+                    f"SELECT COALESCE(activity_type, '(null)') AS at, "
+                    f"COUNT(*) FROM {table} GROUP BY at ORDER BY 2 DESC"
+                )
+                rows = cursor.fetchall()
+            except Exception as e:
+                result[table] = {'error': str(e)}
+                continue
+
+            total = sum(int(r[1] or 0) for r in rows)
+            other_count = next(
+                (int(r[1] or 0) for r in rows if r[0] == 'other'), 0
+            )
+            null_count = next(
+                (int(r[1] or 0) for r in rows if r[0] == '(null)'), 0
+            )
+            classified = total - null_count
+
+            distribution = [
+                {
+                    'activity_type': r[0],
+                    'count': int(r[1] or 0),
+                    'pct_of_total': (
+                        round(100 * int(r[1] or 0) / total, 1)
+                        if total else 0
+                    ),
+                }
+                for r in rows
+            ]
+
+            other_pct_classified = (
+                round(100 * other_count / classified, 1)
+                if classified else 0
+            )
+            result[table] = {
+                'distribution': distribution,
+                'total_rows': total,
+                'classified_rows': classified,
+                'null_rows': null_count,
+                'other_pct_of_classified': other_pct_classified,
+                'taxonomy_health': (
+                    'NEEDS_REVIEW' if classified and other_pct_classified > 20
+                    else 'OK'
+                ),
+            }
+    return result
 
 
 @app.route('/admin/preview-binding-block/<path:email>')

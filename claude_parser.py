@@ -1041,7 +1041,28 @@ CHILD ASSIGNMENT (this matters — the parent went out of their way to enter eac
   identifiable, otherwise "Family". Never invent a child name.
 - Do NOT guess based on stereotypes (sports = boy, dance = girl). Only use the data the parent gave you.
 
-Assign a CATEGORY to each event from: SCHOOL, MEDICAL, SOCIAL, ACTIVITY, ADMIN, OTHER
+Assign an ACTIVITY_TYPE to each event AND each action item from this fixed list:
+  - school        — generic school context (announcements, PTA, conferences, picture day, all-school events)
+  - sports        — team sports & athletics (soccer, basketball, swim, track, gym)
+  - arts          — dance, music, theater, choir, band, visual art (recitals, concerts, lessons)
+  - academic      — tutoring, library, chess, math team, science fair, debate
+  - fundraising   — galas, auctions, book fairs, sponsored runs, donation drives
+  - medical       — pediatrician, dentist, orthodontist, therapy, vaccines
+  - commerce      — order confirmations, shipping, retail, online shopping receipts
+  - kid_party     — birthday parties + kid-peer social events (invitations TO a kid)
+  - other_social  — adult/family/neighborhood social events (parent coffees, family gatherings)
+  - admin         — permission slips, forms, sign-ups, paperwork, registration
+  - camp          — camp programs (registration, deadlines, sessions). Use 'camp' even for sports/arts/academic camps.
+  - religious     — synagogue/church/temple/mosque events (Hebrew school, Sunday school, youth group, holy days)
+  - other         — anything that doesn't fit a bucket above
+
+Pick exactly one. Prefer the more specific bucket when two could apply:
+  - A chess fundraising tournament → fundraising (the underlying ask is donation, not chess).
+  - A soccer camp registration → camp (camp/no-camp is more useful than sports flavor).
+  - A Sunday-school field trip → religious.
+  - A school choir concert → arts (event nature, not source).
+
+If genuinely unclear, return "other". Do not invent new categories.
 
 Return your response as a JSON object with this exact structure:
 {{
@@ -1052,7 +1073,7 @@ Return your response as a JSON object with this exact structure:
             "end_date": "YYYY-MM-DD HH:MM if applicable, otherwise null",
             "all_day": true/false,
             "child": "Child's name or Family",
-            "category": "SCHOOL/MEDICAL/SOCIAL/ACTIVITY/ADMIN/OTHER",
+            "activity_type": "school|sports|arts|academic|fundraising|medical|commerce|kid_party|other_social|admin|camp|religious|other",
             "memory_type": "durable" or "milestone" — see MEMORY TYPE rules below,
             "location": "Location if mentioned, include full address if available",
             "description": "Brief description",
@@ -1067,6 +1088,7 @@ Return your response as a JSON object with this exact structure:
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "child": "Child's name or Family",
+            "activity_type": "school|sports|arts|academic|fundraising|medical|commerce|kid_party|other_social|admin|camp|religious|other",
             "priority": true/false (true if it matches the parent's priorities/watch keywords above),
             "source_subject": "Original email subject",
             "source_email_num": 1

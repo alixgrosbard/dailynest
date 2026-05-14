@@ -952,6 +952,15 @@ class DigestSender:
                     memory_type = (event.get('memory_type') or 'durable').strip().lower()
                     if memory_type not in ('durable', 'milestone', 'transactional'):
                         memory_type = 'durable'
+                    # activity_type passes through from the parser dict.
+                    # Already normalized upstream by main.py's
+                    # _normalize_activity_type, but we guard against
+                    # off-list values here too with a lightweight check.
+                    _at = event.get('activity_type')
+                    if _at and not isinstance(_at, str):
+                        _at = None
+                    elif _at:
+                        _at = _at.strip().lower() or None
                     self.db.add_pending_event(
                         event_id=str(uuid.uuid4()),
                         title=title,
@@ -965,6 +974,7 @@ class DigestSender:
                         source_sender=event.get('source_sender') or '',
                         user_id=self.user_id,
                         memory_type=memory_type,
+                        activity_type=_at,
                     )
                     # Direct Google Calendar link — opens pre-filled event form
                     confirm_url = _gcal_url(

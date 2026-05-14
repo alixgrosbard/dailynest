@@ -3175,7 +3175,8 @@ class Database:
                           all_day: bool = False, child_name: str = None,
                           source_email_id: str = None, user_id: str = None,
                           source_subject: str = None, source_sender: str = None,
-                          memory_type: str = 'durable') -> str:
+                          memory_type: str = 'durable',
+                          activity_type: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -3251,12 +3252,13 @@ class Database:
                 """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
-                    source_sender, memory_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_sender, memory_type, activity_type)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
-                 memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable')
+                 memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
+                 activity_type)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -3447,7 +3449,8 @@ class Database:
     def add_action_item(self, item_id: str, task: str, user_id: str,
                         deadline: str = None, urgency: str = 'low',
                         child_name: str = None, source_email_id: str = None,
-                        source_subject: str = None, item_type: str = 'action') -> str:
+                        source_subject: str = None, item_type: str = 'action',
+                        activity_type: str = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -3481,10 +3484,10 @@ class Database:
             cursor.execute(
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
-                    source_email_id, source_subject, item_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_email_id, source_subject, item_type, activity_type)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
-                 source_email_id, source_subject, item_type)
+                 source_email_id, source_subject, item_type, activity_type)
             )
             conn.commit()
             return item_id

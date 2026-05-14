@@ -30,6 +30,26 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
+# LUP activity_type taxonomy — the closed set the parser emits per item.
+# Anything off-list gets coerced to 'other' before persisting so the
+# learned_patterns aggregator sees a stable vocabulary. See
+# memory/lup_rate_based_promotion.md.
+_VALID_ACTIVITY_TYPES = frozenset({
+    'school', 'sports', 'arts', 'academic', 'fundraising', 'medical',
+    'commerce', 'kid_party', 'other_social', 'admin', 'camp',
+    'religious', 'other',
+})
+
+
+def _normalize_activity_type(raw):
+    """Coerce parser's activity_type to a valid bucket.
+    Off-list → 'other'. Empty/None → None (no signal)."""
+    if not raw:
+        return None
+    s = str(raw).strip().lower()
+    return s if s in _VALID_ACTIVITY_TYPES else 'other'
+
+
 def _surfacing_gate_pass(distinct_email_count: int,
                            distinct_sender_count: int) -> bool:
     """Gate that decides whether a discovered_kids row is strong enough
@@ -475,6 +495,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
+                    activity_type=_normalize_activity_type(item.get('activity_type')),
                 )
                 if db.is_action_done(action_id):
                     continue
@@ -500,6 +521,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject_full') or '',
                     item_type='bring',
+                    activity_type='admin',
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id
@@ -546,6 +568,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_sender=event.get('source_sender') or '',
                     user_id=user_id,
                     memory_type=memory_type,
+                    activity_type=_normalize_activity_type(event.get('activity_type')),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -629,6 +652,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_sender=sc.get('source_sender') or '',
                     user_id=user_id,
                     memory_type='schedule_change',
+                    activity_type='school',
                 )
                 if persisted_id:
                     sc['event_id'] = persisted_id
@@ -1004,6 +1028,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     source_sender=event.get('source_sender') or '',
                     user_id=user_id,
                     memory_type=memory_type,
+                    activity_type=_normalize_activity_type(event.get('activity_type')),
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
@@ -1035,6 +1060,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
+                    activity_type=_normalize_activity_type(item.get('activity_type')),
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
@@ -1241,6 +1267,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
+                    activity_type=_normalize_activity_type(item.get('activity_type')),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id
