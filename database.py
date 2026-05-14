@@ -4723,6 +4723,267 @@ class Database:
 
         return summary
 
+    # ============ LUP — learned_patterns CRUD ============
+    # Methods that the Phase B aggregator and Phase D
+    # renderer/Settings call. No business logic — pure storage
+    # primitives. See memory/lup_rate_based_promotion.md for the
+    # math and memory/lup_phase_b_reentry_checkpoint.md for the
+    # taxonomy-health gate before any aggregator work begins.
+
+    def insert_learned_pattern(
+        self,
+        user_id: str,
+        feature_type: str,
+        feature_value: str,
+        state: str = 'observed',
+        exposure_count: int = 0,
+        dismiss_count: int = 0,
+        positive_count: int = 0,
+        baseline_dismiss_rate: float = None,
+        net_signal: float = None,
+    ) -> Optional[int]:
+        """Seed-only insert for a (user_id, feature_type, feature_value)
+        bucket. Idempotent via the UNIQUE index: if a row already exists
+        for the bucket, returns its id WITHOUT touching counters or state
+        — the existing row's values are authoritative. Aggregator should
+        call update_pattern_counters / update_pattern_state to mutate an
+        existing row.
+
+        Returned dict from get_pattern includes all timestamp columns
+        (first_observed_at, became_active_at, etc.) so Settings copy
+        can derive "21 days" from first_observed_at directly.
+
+        Returns: row id (int) on success; None on unexpected failure.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT OR IGNORE INTO learned_patterns
+                       (user_id, feature_type, feature_value, state,
+                        exposure_count, dismiss_count, positive_count,
+                        baseline_dismiss_rate, net_signal)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (user_id, feature_type, feature_value, state,
+                     exposure_count, dismiss_count, positive_count,
+                     baseline_dismiss_rate, net_signal),
+                )
+                if cursor.rowcount > 0:
+                    new_id = cursor.lastrowid
+                    conn.commit()
+                    return new_id
+                # Conflict — recover existing id via the UNIQUE key.
+                cursor.execute(
+                    """SELECT id FROM learned_patterns
+                       WHERE user_id = ? AND feature_type = ?
+                         AND feature_value = ?""",
+                    (user_id, feature_type, feature_value),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return int(row[0])
+                # Should be unreachable; log and return None.
+                print(
+                    f"[insert_learned_pattern] insert ignored but "
+                    f"recovery select found no row: "
+                    f"user_id={user_id!r} feature_type={feature_type!r} "
+                    f"feature_value={feature_value!r}"
+                )
+                return None
+            except Exception as e:
+                print(f"[insert_learned_pattern] failed: {e}")
+                return None
+
+    def get_active_patterns(self, user_id: str) -> List[Dict]:
+        """Return all learned_patterns rows for the user where
+        state = 'active' AND revoked_at IS NULL. Each dict carries
+        every column (SELECT *), so callers can read timestamps
+        (became_active_at, first_observed_at) and counters directly.
+        Used by the digest renderer at item-score time.
+
+        Returns: list of dicts (may be empty).
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = ?
+                         AND state = 'active'
+                         AND revoked_at IS NULL
+                       ORDER BY became_active_at DESC""",
+                    (user_id,),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_active_patterns] failed: {e}")
+                return []
+
+    def get_candidate_patterns(self, user_id: str) -> List[Dict]:
+        """Return all learned_patterns rows for the user where
+        state = 'candidate' AND revoked_at IS NULL. Used by the
+        Settings "What DailyNest is noticing" surface to show
+        patterns we're watching but not yet acting on. Active
+        patterns are fetched separately via get_active_patterns.
+
+        Returns: list of dicts (may be empty).
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = ?
+                         AND state = 'candidate'
+                         AND revoked_at IS NULL
+                       ORDER BY became_candidate_at DESC""",
+                    (user_id,),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_candidate_patterns] failed: {e}")
+                return []
+
+    def get_pattern(self, pattern_id: int) -> Optional[Dict]:
+        """Look up a single learned_patterns row by id. Returns None
+        if not found. Used by the Settings revoke endpoint and debug
+        / admin diagnostic paths."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "SELECT * FROM learned_patterns WHERE id = ?",
+                    (pattern_id,),
+                )
+                row = cursor.fetchone()
+                return dict(row) if row else None
+            except Exception as e:
+                print(f"[get_pattern] failed: {e}")
+                return None
+
+    def update_pattern_state(self, pattern_id: int, new_state: str) -> bool:
+        """Advance a learned_patterns row's state. Refuses to mutate
+        a row whose state is already 'revoked' — that's the
+        user-controlled terminal state and the aggregator must never
+        resurrect it. On first transition to 'candidate' sets
+        became_candidate_at; on first transition to 'active' sets
+        became_active_at. Always bumps last_computed_at.
+
+        Returns: True if a row was updated. False if no row matched
+        (e.g., row is already revoked, pattern_id doesn't exist, or
+        the row was already in new_state with timestamps set).
+        """
+        if new_state not in ('observed', 'candidate', 'active'):
+            print(f"[update_pattern_state] invalid new_state={new_state!r}")
+            return False
+        # Set the matching timestamp on FIRST entry into the state.
+        # COALESCE preserves whatever's already there (idempotent
+        # for repeat-entry into the same state).
+        if new_state == 'candidate':
+            ts_clause = (
+                ", became_candidate_at = COALESCE(became_candidate_at, "
+                "CURRENT_TIMESTAMP)"
+            )
+        elif new_state == 'active':
+            ts_clause = (
+                ", became_active_at = COALESCE(became_active_at, "
+                "CURRENT_TIMESTAMP)"
+            )
+        else:
+            ts_clause = ""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    f"""UPDATE learned_patterns
+                        SET state = ?,
+                            last_computed_at = CURRENT_TIMESTAMP
+                            {ts_clause}
+                        WHERE id = ?
+                          AND state != 'revoked'""",
+                    (new_state, pattern_id),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[update_pattern_state] failed: {e}")
+                return False
+
+    def revoke_pattern(
+        self,
+        pattern_id: int,
+        reason: str = 'user_revoked',
+    ) -> bool:
+        """Set state='revoked', revoked_at=CURRENT_TIMESTAMP,
+        revoked_reason=reason. Idempotent — re-revoking an already-
+        revoked row returns False without mutation. Called by the
+        Settings revoke endpoint (route-level should verify
+        ownership before calling).
+
+        Returns: True if this call revoked the row, False if the
+        row was already revoked or doesn't exist.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET state = 'revoked',
+                           revoked_at = CURRENT_TIMESTAMP,
+                           revoked_reason = ?,
+                           last_computed_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND revoked_at IS NULL""",
+                    (reason, pattern_id),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[revoke_pattern] failed: {e}")
+                return False
+
+    def update_pattern_counters(
+        self,
+        pattern_id: int,
+        exposure_count: int,
+        dismiss_count: int,
+        positive_count: int,
+        baseline_dismiss_rate: float,
+        net_signal: float,
+    ) -> bool:
+        """Overwrite the cached rate snapshot on a learned_patterns
+        row and bump last_computed_at. Does NOT change state —
+        update_pattern_state handles that. Aggregator calls this
+        after each recompute pass over engagement signals.
+
+        Returns: True if a row was updated.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET exposure_count = ?,
+                           dismiss_count = ?,
+                           positive_count = ?,
+                           baseline_dismiss_rate = ?,
+                           net_signal = ?,
+                           last_computed_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (exposure_count, dismiss_count, positive_count,
+                     baseline_dismiss_rate, net_signal, pattern_id),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[update_pattern_counters] failed: {e}")
+                return False
+
     def stash_pending_form(self, token: str, target_url: str,
                             form_data: Dict) -> bool:
         """Save a POST body so it can be replayed after re-auth.
