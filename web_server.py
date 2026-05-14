@@ -545,6 +545,117 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
+        # ============ NIGHTLY pending_events BACKFILL ============
+        # Heals child_history → pending_events orphans created during
+        # the pre-012b328 silent-persistence-failure window. Reuses
+        # find_orphans from scripts/backfill_pending_events_from_child_history.py
+        # so the script and this cron stay in lockstep on the matching logic.
+        #
+        # Scheduling: 3am America/New_York keeps a 5-minute buffer ahead
+        # of the dailynest-briefing Render cron (hourly :05 UTC). The
+        # other two Render crons don't overlap. CronTrigger with
+        # timezone= handles the DST flip automatically — no November
+        # adjustment needed.
+        #
+        # Idempotency: add_pending_event's fuzzy dedup + INSERT OR
+        # IGNORE recovery makes re-runs a safe no-op. We can also
+        # distinguish inserts from dedup hits by comparing the input
+        # event_id (a fresh uuid4) to the returned event_id — they
+        # differ when add_pending_event found and returned an existing
+        # row instead of creating a new one. That's where the
+        # skipped_duplicates metric comes from.
+        def _backfill_pending_events_tick():
+            import sys as _sys
+            import uuid as _uuid
+            from datetime import datetime as _dt
+            # Make scripts/ importable without forcing it to be a
+            # Python package (no __init__.py shenanigans).
+            _scripts_dir = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), 'scripts'
+            )
+            if _scripts_dir not in _sys.path:
+                _sys.path.insert(0, _scripts_dir)
+            from backfill_pending_events_from_child_history import find_orphans
+
+            started = _dt.now()
+            stats = {
+                'orphans_found': 0,
+                'inserted': 0,
+                'skipped_duplicates': 0,
+                'errors': 0,
+            }
+            try:
+                db = Database()
+                orphans = find_orphans(
+                    db, since_date='2026-05-01', only_user_id=None
+                )
+                stats['orphans_found'] = len(orphans)
+                for o in orphans:
+                    mtype = (o.get('memory_type') or 'durable').strip().lower()
+                    if mtype not in ('durable', 'milestone', 'transactional', 'schedule_change'):
+                        mtype = 'durable'
+                    item_date = (o.get('item_date') or '').strip()
+                    title = (o.get('title') or '').strip() or 'Event'
+                    if not item_date:
+                        continue
+                    new_id = str(_uuid.uuid4())
+                    try:
+                        returned_id = db.add_pending_event(
+                            event_id=new_id,
+                            title=title,
+                            start_time=item_date,
+                            end_time=None,
+                            description=(o.get('detail') or '').strip(),
+                            all_day=True,
+                            child_name=o.get('child_name'),
+                            source_email_id=(o.get('source_email_id') or ''),
+                            source_subject=None,
+                            source_sender=None,
+                            user_id=o['user_id'],
+                            memory_type=mtype,
+                        )
+                        if returned_id == new_id:
+                            stats['inserted'] += 1
+                        else:
+                            stats['skipped_duplicates'] += 1
+                    except Exception as inner:
+                        stats['errors'] += 1
+                        print(
+                            f"[lup-backfill] add_pending_event raised for "
+                            f"uid={o['user_id'][:8]} title={title!r}: "
+                            f"exc_type={type(inner).__name__} exc={inner!r}"
+                        )
+            except Exception as outer:
+                import traceback as _tb
+                print(
+                    f"[lup-backfill] FATAL: "
+                    f"exc_type={type(outer).__name__} exc={outer!r}"
+                )
+                _tb.print_exc()
+                stats['errors'] += 1
+
+            run_seconds = (_dt.now() - started).total_seconds()
+            print(
+                f"[lup-backfill] orphans_found={stats['orphans_found']} "
+                f"inserted={stats['inserted']} "
+                f"skipped_duplicates={stats['skipped_duplicates']} "
+                f"errors={stats['errors']} "
+                f"run_seconds={run_seconds:.2f}"
+            )
+
+        from apscheduler.triggers.cron import CronTrigger
+        scheduler.scheduler.add_job(
+            func=_threaded(_backfill_pending_events_tick, 'pending_events_backfill'),
+            trigger=CronTrigger(
+                hour=3, minute=0,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='pending_events_backfill',
+            name='Nightly pending_events backfill from child_history',
+            replace_existing=True,
+        )
+        print("[Scheduler] Pending_events backfill started (daily 3am America/New_York)")
+
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
