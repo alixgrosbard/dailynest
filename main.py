@@ -1005,7 +1005,16 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
-                print(f"[InitialScan] Skipping action item due to error: {e}")
+                import traceback as _tb
+                _task = (item.get('task') or '').strip() or '(empty)'
+                print(
+                    f"[InitialScan persist-fail action] uid={user_id} "
+                    f"task={_task!r} kid={item.get('child')!r} "
+                    f"deadline={item.get('deadline')!r} "
+                    f"src_email={item.get('gmail_id')!r} "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+                _tb.print_exc()
                 continue
 
         # Save to child history timeline for permanent record
