@@ -44,15 +44,27 @@
             <input type="text" id="school" name="school" placeholder="e.g., PS 234">
         </div>
 
+        <div class="form-group">
+            <label for="grade">Grade (optional)</label>
+            <select id="grade" name="grade">
+                <option value="">Select a grade…</option>
+                {% for value, label in grade_labels %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+            </select>
+            <small class="text-muted">Helps DailyNest filter out events meant for other grades — like a 5th-grade chess tournament that doesn't apply to your kindergartener.</small>
+        </div>
+
         <details style="margin: 8px 0 16px; padding: 0; border: none;">
             <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: var(--blue); padding: 6px 0; user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 6px;">
                 <span style="display: inline-block; transition: transform 0.15s;">&#9656;</span>
-                Add class, activities, allergies (optional)
+                Add class name, activities, allergies (optional)
             </summary>
             <div style="margin-top: 12px; padding-top: 4px;">
                 <div class="form-group">
-                    <label for="class_identifier">Class or grade</label>
-                    <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
+                    <label for="class_identifier">Class name (optional)</label>
+                    <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee, Room 12, Oak Room">
+                    <small class="text-muted">Teacher or room name. Leave grade in the dropdown above.</small>
                 </div>
                 <div class="form-group">
                     <label for="activities">Activities</label>

@@ -566,6 +566,67 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # One-time parse: backfill children.grade from existing
+            # class_identifier values like "3rd Grade", "Kindergarten",
+            # "Pre-K". Idempotent — skips rows where grade is already
+            # set, so subsequent reboots are no-ops. We DO NOT modify
+            # class_identifier here (keeps original user input intact).
+            # Users can clean up the duplicate display by re-editing the
+            # kid via /settings/children.
+            try:
+                import re as _re
+                _PRE_K_RE = _re.compile(r'pre.?k|prek\b', _re.IGNORECASE)
+                _NURSERY_RE = _re.compile(r'\bnursery\b', _re.IGNORECASE)
+                _DAYCARE_RE = _re.compile(
+                    r'\b(daycare|pre.?school|preschool)\b', _re.IGNORECASE
+                )
+                _K_RE = _re.compile(
+                    r'\bkindergarten\b|^\s*k\s*$', _re.IGNORECASE
+                )
+                _GRADE_NUM_RE = _re.compile(
+                    r'\b(\d{1,2})(?:st|nd|rd|th)?\s*grade\b', _re.IGNORECASE
+                )
+
+                def _parse_grade(ci):
+                    if not ci:
+                        return None
+                    s = ci.strip()
+                    if _PRE_K_RE.search(s):
+                        return -1
+                    if _NURSERY_RE.search(s) or _DAYCARE_RE.search(s):
+                        return -2
+                    if _K_RE.search(s):
+                        return 0
+                    m = _GRADE_NUM_RE.search(s)
+                    if m:
+                        n = int(m.group(1))
+                        if 1 <= n <= 12:
+                            return n
+                    return None
+
+                cursor.execute(
+                    "SELECT id, class_identifier FROM children "
+                    "WHERE grade IS NULL AND class_identifier IS NOT NULL"
+                )
+                _parsed = 0
+                for _row in cursor.fetchall():
+                    _g = _parse_grade(_row[1])
+                    if _g is not None:
+                        cursor.execute(
+                            "UPDATE children SET grade = ? "
+                            "WHERE id = ? AND grade IS NULL",
+                            (_g, _row[0]),
+                        )
+                        _parsed += 1
+                if _parsed > 0:
+                    conn.commit()
+                    print(
+                        f"[DB Migration] Parsed {_parsed} children.class_identifier "
+                        "values into grade column"
+                    )
+            except Exception as e:
+                print(f"[DB Migration] class_identifier→grade parse warning: {e}")
+
             # Add source_subject + source_sender columns to pending_events.
             # Without these, the school-routing validator can't run on the
             # Coming Up section because we'd have no idea which school sent
@@ -1940,7 +2001,7 @@ class Database:
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None,
-                  nicknames: List[str] = None) -> str:
+                  nicknames: List[str] = None, grade: int = None) -> str:
         """Add a child for a user.
 
         Write-time dedup: if an existing children row already represents
@@ -1994,11 +2055,11 @@ class Database:
             cursor.execute(
                 """INSERT INTO children
                        (id, user_id, name, school, class_identifier,
-                        keywords, allergies, activities, nicknames)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        keywords, allergies, activities, nicknames, grade)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
                  keywords_json, allergies_json, activities_json,
-                 nicknames_json)
+                 nicknames_json, grade)
             )
             # Sweep any pending suggestion for this name so it doesn't
             # re-surface in the digest's discovery card.
@@ -2034,7 +2095,7 @@ class Database:
     def update_child(self, child_id: str, **kwargs):
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
-                          'allergies', 'activities', 'nicknames']
+                          'allergies', 'activities', 'nicknames', 'grade']
         list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
         updates = {}
         for k, v in kwargs.items():

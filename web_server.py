@@ -1106,6 +1106,36 @@ def _waitlist_cors_headers():
 
 EMAIL_RE = re.compile(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$')
 
+
+# Grade dropdown options for the children settings + onboarding forms.
+# Stored as INTEGER on children.grade; negative values represent
+# pre-school stages so the grade-distance math for LUP works uniformly
+# across baby → 12th grade. See memory/lup_rate_based_promotion.md.
+GRADE_LABELS = [
+    (-3, "Not in school yet"),
+    (-2, "Daycare or preschool"),
+    (-1, "Pre-K"),
+    ( 0, "Kindergarten"),
+    ( 1, "1st grade"),  ( 2, "2nd grade"),  ( 3, "3rd grade"),
+    ( 4, "4th grade"),  ( 5, "5th grade"),  ( 6, "6th grade"),
+    ( 7, "7th grade"),  ( 8, "8th grade"),  ( 9, "9th grade"),
+    (10, "10th grade"), (11, "11th grade"), (12, "12th grade"),
+]
+GRADE_LABEL_BY_INT = dict(GRADE_LABELS)
+
+
+def _parse_grade_field(raw: str):
+    """Parse a grade form value. Empty string → None. Out-of-range → None."""
+    s = (raw or '').strip()
+    if not s:
+        return None
+    try:
+        n = int(s)
+    except ValueError:
+        return None
+    return n if -3 <= n <= 12 else None
+
+
 def _is_valid_email(email: str) -> bool:
     """Strict email check. Rejects scanner payloads (SQLi, XSS) that contain quotes, spaces, semicolons, etc."""
     if not email or len(email) > 254:
@@ -1578,6 +1608,7 @@ def onboard_children():
         keywords = _csv_to_list(request.form.get('keywords', ''))
         allergies = _csv_to_list(request.form.get('allergies', ''))
         activities = _csv_to_list(request.form.get('activities', ''))
+        grade = _parse_grade_field(request.form.get('grade'))
 
         if name:
             db.add_child(
@@ -1588,13 +1619,18 @@ def onboard_children():
                 allergies=allergies or None,
                 activities=activities or None,
                 nicknames=nicknames or None,
+                grade=grade,
             )
             flash(f'Added {name}.', 'success')
 
         return redirect(url_for('onboard_children'))
 
     children = db.get_user_children(user_id)
-    return render_template('onboard/children.html', children=children)
+    return render_template(
+        'onboard/children.html',
+        children=children,
+        grade_labels=GRADE_LABELS,
+    )
 
 
 @app.route('/onboard/priorities', methods=['GET', 'POST'])
@@ -2580,6 +2616,7 @@ def settings_children():
         keywords = _csv_to_list(request.form.get('keywords', ''))
         allergies = _csv_to_list(request.form.get('allergies', ''))
         activities = _csv_to_list(request.form.get('activities', ''))
+        grade = _parse_grade_field(request.form.get('grade'))
         suggestion_id = (request.form.get('accept_suggestion') or '').strip()
 
         if name:
@@ -2591,6 +2628,7 @@ def settings_children():
                 allergies=allergies or None,
                 activities=activities or None,
                 nicknames=nicknames or None,
+                grade=grade,
             )
             # If this submission came from accepting a discovery suggestion,
             # mark the suggestion 'added' now that the kid is fully registered.
@@ -2643,11 +2681,18 @@ def settings_children():
             s['inferred_school'] = None
         suggestions.append(s)
 
+    show_grade_nudge = bool(children) and any(
+        c.get('grade') is None for c in children
+    )
+
     return render_template(
         'settings_children.html',
         children=children,
         suggestions=suggestions,
         prefill=prefill,
+        grade_labels=GRADE_LABELS,
+        grade_label_by_int=GRADE_LABEL_BY_INT,
+        show_grade_nudge=show_grade_nudge,
     )
 
 
@@ -2692,6 +2737,7 @@ def update_child(child_id):
     keywords = _csv_to_list(request.form.get('keywords', ''))
     allergies = _csv_to_list(request.form.get('allergies', ''))
     activities = _csv_to_list(request.form.get('activities', ''))
+    grade = _parse_grade_field(request.form.get('grade'))
 
     if not name:
         flash("Name can't be blank.", 'error')
@@ -2706,6 +2752,7 @@ def update_child(child_id):
         allergies=allergies,
         activities=activities,
         nicknames=nicknames,
+        grade=grade,
     )
     flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))

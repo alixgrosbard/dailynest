@@ -9,6 +9,15 @@
     <p>Add or remove children so DailyNest can organize emails by child.</p>
 </div>
 
+{% if show_grade_nudge %}
+<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF;">
+    <h3 style="margin-top: 0;">One quick add: your kids' grades.</h3>
+    <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
+        Telling us what stage each kid is at — daycare, Pre-K, kindergarten, 5th grade — helps DailyNest filter out events meant for other ages. So a 5th-grade chess tournament from your daughter's school doesn't show up in the digest for your 1st grader. Tap <strong>Edit</strong> on any kid below to set their grade.
+    </p>
+</div>
+{% endif %}
+
 {% if suggestions %}
 <div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF;">
     <h3 style="margin-top: 0;">Suggested children from your inbox</h3>
@@ -52,7 +61,8 @@
     <div class="list-item" style="align-items: flex-start;">
         <div style="flex: 1;">
             <strong>{{ child.name }}</strong>
-            {% if clean_school %}<span class="text-muted"> - {{ clean_school }}</span>{% endif %}
+            {% if child.grade is not none and grade_label_by_int %}<span class="text-muted"> · {{ grade_label_by_int[child.grade] }}</span>{% endif %}
+            {% if clean_school %}<span class="text-muted"> · {{ clean_school }}</span>{% endif %}
             {% if child.class_identifier %}<span class="text-muted"> ({{ child.class_identifier }})</span>{% endif %}
             {% if child.activities %}
               <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Activities: {{ child.activities|join(', ') }}</div>
@@ -87,8 +97,19 @@
                 <input type="text" id="school-{{ child.id }}" name="school" placeholder="e.g., PS 234" value="{{ clean_school }}">
             </div>
             <div class="form-group">
-                <label for="class-{{ child.id }}">Class or grade</label>
-                <input type="text" id="class-{{ child.id }}" name="class_identifier" placeholder="e.g., 3rd Grade" value="{{ child.class_identifier or '' }}">
+                <label for="grade-{{ child.id }}">Grade (optional){% if child.grade is none %}<span class="text-muted" style="margin-left: 8px; font-size: 12px; color: var(--coral-deep);">Not set yet</span>{% endif %}</label>
+                <select id="grade-{{ child.id }}" name="grade">
+                    <option value="">Select a grade…</option>
+                    {% for value, label in grade_labels %}
+                    <option value="{{ value }}" {% if child.grade is not none and child.grade == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
+            </div>
+            <div class="form-group">
+                <label for="class-{{ child.id }}">Class name (optional)</label>
+                <input type="text" id="class-{{ child.id }}" name="class_identifier" placeholder="e.g., Mrs. Lee, Room 12, Oak Room" value="{{ child.class_identifier or '' }}">
+                <small class="text-muted">Teacher or room name. Leave grade in the dropdown above.</small>
             </div>
             <div class="form-group">
                 <label for="activities-{{ child.id }}">Activities</label>
@@ -143,8 +164,19 @@
             <input type="text" id="school" name="school" placeholder="e.g., PS 234" value="{{ prefill.school if prefill else '' }}"{% if prefill %} autofocus{% endif %}>
         </div>
         <div class="form-group">
-            <label for="class_identifier">Class or grade (optional)</label>
-            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., 3rd Grade">
+            <label for="grade">Grade (optional)</label>
+            <select id="grade" name="grade">
+                <option value="">Select a grade…</option>
+                {% for value, label in grade_labels %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+            </select>
+            <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
+        </div>
+        <div class="form-group">
+            <label for="class_identifier">Class name (optional)</label>
+            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee, Room 12, Oak Room">
+            <small class="text-muted">Teacher or room name. Leave grade in the dropdown above.</small>
         </div>
         <div class="form-group">
             <label for="activities">Activities (optional)</label>
