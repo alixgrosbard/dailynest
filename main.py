@@ -515,9 +515,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # returns the existing event_id when a duplicate is found, so
         # this is safe to run on every digest without growing the table
         # or splitting assignments across re-parses.
-        try:
-            today_str_persist = datetime.now().strftime('%Y-%m-%d')
-            for event in parsed_data.get('events', []) or []:
+        #
+        # Per-event try/except: a malformed event (e.g., a non-string
+        # value that breaks .strip() in the prep block) must not kill
+        # the rest of the loop. Previous shape used an outer try/except
+        # that ate any prep-time exception and silently skipped every
+        # subsequent event — they still landed in child_history via
+        # save_history_items below, leaving pending_events orphans
+        # whose affordance buttons silently dropped at render time.
+        today_str_persist = datetime.now().strftime('%Y-%m-%d')
+        for event in parsed_data.get('events', []) or []:
+            try:
                 e_date = (event.get('date') or '').strip()
                 if not e_date or e_date[:10] < today_str_persist:
                     continue
@@ -525,34 +533,44 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 memory_type = (event.get('memory_type') or 'durable').strip().lower()
                 if memory_type not in ('durable', 'milestone', 'transactional'):
                     memory_type = 'durable'
+                persisted_id = db.add_pending_event(
+                    event_id=str(uuid.uuid4()),
+                    title=title,
+                    start_time=e_date,
+                    end_time=event.get('end_date'),
+                    description=event.get('description') or '',
+                    all_day=event.get('all_day', True),
+                    child_name=event.get('child'),
+                    source_email_id=event.get('gmail_id') or '',
+                    source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                    source_sender=event.get('source_sender') or '',
+                    user_id=user_id,
+                    memory_type=memory_type,
+                )
+                if persisted_id:
+                    event['event_id'] = persisted_id
+            except Exception as inner:
+                import traceback as _tb
+                _title = ''
+                _date = ''
+                _src = ''
+                _kid = None
                 try:
-                    persisted_id = db.add_pending_event(
-                        event_id=str(uuid.uuid4()),
-                        title=title,
-                        start_time=e_date,
-                        end_time=event.get('end_date'),
-                        description=event.get('description') or '',
-                        all_day=event.get('all_day', True),
-                        child_name=event.get('child'),
-                        source_email_id=event.get('gmail_id') or '',
-                        source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
-                        source_sender=event.get('source_sender') or '',
-                        user_id=user_id,
-                        memory_type=memory_type,
-                    )
-                    if persisted_id:
-                        event['event_id'] = persisted_id
-                except Exception as inner:
-                    import traceback as _tb
-                    print(
-                        f"[Digest persist-fail event] uid={user_id} "
-                        f"title={title!r} kid={event.get('child')!r} "
-                        f"date={e_date!r} src_email={event.get('gmail_id')!r} "
-                        f"exc_type={type(inner).__name__} exc={inner!r}"
-                    )
-                    _tb.print_exc()
-        except Exception as e:
-            print(f"[Digest] On Deck event persistence skipped: {e}")
+                    if isinstance(event, dict):
+                        _title = (event.get('title') or '').strip() or 'Event'
+                        _date = (event.get('date') or '').strip()
+                        _src = event.get('gmail_id') or ''
+                        _kid = event.get('child')
+                except Exception:
+                    pass
+                print(
+                    f"[Digest persist-fail event] uid={user_id} "
+                    f"title={_title!r} kid={_kid!r} "
+                    f"date={_date!r} src_email={_src!r} "
+                    f"exc_type={type(inner).__name__} exc={inner!r}"
+                )
+                _tb.print_exc()
+                continue
 
         # Persist schedule_changes to pending_events with memory_type
         # 'schedule_change' so each row in the red-flag schedule-change
@@ -562,10 +580,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # events. The renderer reads memory_type and filters
         # schedule_change rows out of the regular event list so they
         # appear only in the schedule-change block at the top.
-        try:
-            from datetime import datetime as _dt_sc
-            today_str_sc = _dt_sc.now().strftime('%Y-%m-%d')
-            for sc in parsed_data.get('schedule_changes', []) or []:
+        # Per-event try/except for the same reason as the events block
+        # above: one malformed row must not silently skip the rest of
+        # the loop. Defense in depth — the schedule_changes path didn't
+        # show outer-try hits in 48h of prod logs, but the failure mode
+        # is structurally identical so the fix shape matches.
+        from datetime import datetime as _dt_sc
+        today_str_sc = _dt_sc.now().strftime('%Y-%m-%d')
+        for sc in parsed_data.get('schedule_changes', []) or []:
+            try:
                 change_text = (sc.get('change') or '').strip()
                 if not change_text:
                     continue
@@ -593,35 +616,45 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             start_time = f"{sc_date[:10]} {hh:02d}:{mm:02d}"
                     except Exception:
                         pass
+                persisted_id = db.add_pending_event(
+                    event_id=str(uuid.uuid4()),
+                    title=change_text,
+                    start_time=start_time,
+                    end_time=None,
+                    description=change_text,
+                    all_day=(' ' not in start_time and 'T' not in start_time),
+                    child_name=sc.get('child'),
+                    source_email_id=sc.get('gmail_id') or '',
+                    source_subject=sc.get('source_subject_full') or sc.get('source_subject') or '',
+                    source_sender=sc.get('source_sender') or '',
+                    user_id=user_id,
+                    memory_type='schedule_change',
+                )
+                if persisted_id:
+                    sc['event_id'] = persisted_id
+            except Exception as inner:
+                import traceback as _tb
+                _change = ''
+                _date = ''
+                _src = ''
+                _kid = None
                 try:
-                    persisted_id = db.add_pending_event(
-                        event_id=str(uuid.uuid4()),
-                        title=change_text,
-                        start_time=start_time,
-                        end_time=None,
-                        description=change_text,
-                        all_day=(' ' not in start_time and 'T' not in start_time),
-                        child_name=sc.get('child'),
-                        source_email_id=sc.get('gmail_id') or '',
-                        source_subject=sc.get('source_subject_full') or sc.get('source_subject') or '',
-                        source_sender=sc.get('source_sender') or '',
-                        user_id=user_id,
-                        memory_type='schedule_change',
-                    )
-                    if persisted_id:
-                        sc['event_id'] = persisted_id
-                except Exception as inner:
-                    import traceback as _tb
-                    print(
-                        f"[Digest persist-fail schedule_change] uid={user_id} "
-                        f"title={change_text!r} kid={sc.get('child')!r} "
-                        f"date={sc_date!r} start_time={start_time!r} "
-                        f"src_email={sc.get('gmail_id')!r} "
-                        f"exc_type={type(inner).__name__} exc={inner!r}"
-                    )
-                    _tb.print_exc()
-        except Exception as e:
-            print(f"[Digest] Schedule-change persistence skipped: {e}")
+                    if isinstance(sc, dict):
+                        _change = (sc.get('change') or '').strip()
+                        _date = (sc.get('date') or '').strip()
+                        _src = sc.get('gmail_id') or ''
+                        _kid = sc.get('child')
+                except Exception:
+                    pass
+                print(
+                    f"[Digest persist-fail schedule_change] uid={user_id} "
+                    f"title={_change!r} kid={_kid!r} "
+                    f"date={_date!r} "
+                    f"src_email={_src!r} "
+                    f"exc_type={type(inner).__name__} exc={inner!r}"
+                )
+                _tb.print_exc()
+                continue
 
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
