@@ -3717,6 +3717,19 @@ class DigestSender:
         except Exception as e:
             print(f"[today_safety] re-injection failed: {e}")
 
+        # Re-run action dedup AFTER the today_safety re-injection.
+        # The first pass at line ~3406 only saw items extracted in
+        # this morning's parse. Anything pulled in by the safety net
+        # from the action_items table bypassed that pass, so two
+        # similar tasks (one fresh, one from a prior day's parse)
+        # would both render. This second pass closes the gap.
+        _before_pass2 = len(actions)
+        actions = self._v2_dedup_actions(actions)
+        _pass2_dropped = _before_pass2 - len(actions)
+        if _pass2_dropped:
+            print(f"[v2 dedup pass 2] dropped {_pass2_dropped} dup action(s) "
+                  f"for user {self.user_id} after today_safety re-injection")
+
         # ============================================================
         # Two-state framing (Grace fix). Compute strict sub-buckets +
         # state name and stash on self for the renderer + subject builder
