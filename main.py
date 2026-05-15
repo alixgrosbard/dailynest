@@ -545,7 +545,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # subsequent event — they still landed in child_history via
         # save_history_items below, leaving pending_events orphans
         # whose affordance buttons silently dropped at render time.
-        today_str_persist = datetime.now().strftime('%Y-%m-%d')
+        from datetime import datetime as _dt_persist
+        today_str_persist = _dt_persist.now().strftime('%Y-%m-%d')
         for event in parsed_data.get('events', []) or []:
             try:
                 e_date = (event.get('date') or '').strip()
