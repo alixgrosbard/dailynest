@@ -2533,9 +2533,13 @@ class DigestSender:
         suppresses the strip entirely so solo-recipient digests stay clean.
 
         Layout:
-          eyebrow: WHO'S GOT WHAT (or WHO'S ON DECK?)
-          rows: [avatar] [time] [item title]
-          (open items shown as a muted final row if any)
+          eyebrow: WHO'S GOT WHAT
+          rows: [assignee pill] [time] [item title]
+
+        Strip shows ASSIGNED items only. Open items render in their
+        normal place further down in the digest and are intentionally
+        excluded here so the strip stays a tight "who's got what today"
+        glance instead of restating the full day.
         """
         if not self._v2_on_deck_enabled() or not self.user_id or not self.db:
             return ''
@@ -2579,9 +2583,12 @@ class DigestSender:
             # User-spec'd: only show the strip when at least one item is assigned
             return ''
 
-        # Render rows: assigned items grouped by parent, then open items
+        # Render rows: assigned items only. Unassigned ("open") items
+        # are intentionally skipped — they render in their natural place
+        # further down in the digest, and surfacing them up here was
+        # restating the full day instead of focusing the eye on the
+        # actually-claimed items.
         assigned_rows = []
-        open_rows = []
         parents = self._v2_load_parents()
         parent_by_id = {p['parent_id']: p for p in parents}
         for spec in item_specs:
@@ -2636,16 +2643,8 @@ class DigestSender:
                     f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:13px;'
                     f'color:#1a1a1f;line-height:1.4;">{_esc(title)}</span></td></tr>'
                 )
-            else:
-                open_rows.append(
-                    f'<tr><td style="padding:5px 14px 5px 0;"></td>'
-                    f'<td style="padding:5px 10px 5px 0;vertical-align:middle;white-space:nowrap;">'
-                    f'<span style="font-family:Nunito,sans-serif;font-size:10px;font-weight:700;'
-                    f'color:#8a8a94;font-style:italic;letter-spacing:0.4px;">open</span></td>'
-                    f'<td style="padding:5px 0;vertical-align:middle;">'
-                    f'<span style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-                    f'font-size:13px;color:#8a8a94;line-height:1.4;">{_esc(title)}</span></td></tr>'
-                )
+            # No else: unassigned items are skipped from the top strip
+            # so it stays focused on "who's got what today" only.
 
         # Top-strip partner nudge: if no co-parent recipient AND nudge wasn't
         # dismissed in the last 14 days, append a small line. Otherwise skip.
@@ -2687,7 +2686,7 @@ class DigestSender:
             f'border-radius:10px;padding:14px 16px;margin:6px 0 22px 0;">'
             f'{eyebrow}'
             f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">'
-            f'{"".join(assigned_rows)}{"".join(open_rows)}{nudge_html}</table></div>'
+            f'{"".join(assigned_rows)}{nudge_html}</table></div>'
         )
 
     def _v2_render_action_row(self, action_dict: Dict) -> str:
