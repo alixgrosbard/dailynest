@@ -6765,6 +6765,85 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/lup/send-heads-up')
+def admin_lup_send_heads_up():
+    """One-off branded send for the LUP feature heads-up announcement.
+
+    Sent to friendly early users (Becky, Jordan) BEFORE the LUP allowlist
+    is re-enabled, so the new "Heads up - we noticed you skip X..." line
+    in their digest doesn't surprise them.
+
+    Default is dry-run (returns rendered HTML directly so you can preview
+    it in the browser). Pass &execute=1 to actually send via Resend.
+
+    Usage:
+      Preview in browser:
+        /admin/lup/send-heads-up?key=...&email=alixgrosbard@gmail.com&name=Alix
+      Send for real:
+        /admin/lup/send-heads-up?key=...&email=beckykatzdavis@gmail.com&name=Becky&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = request.args.get('email', '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    name_param = request.args.get('name', '').strip()
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+
+    # If name wasn't passed but the user exists, use their display_name.
+    first_name = name_param
+    if not first_name:
+        try:
+            db = Database()
+            existing = db.get_user_by_email(email_target)
+            if existing and existing.get('display_name'):
+                first_name = existing['display_name'].split()[0]
+        except Exception as e:
+            print(f"[lup-heads-up] name lookup failed: {e}")
+
+    from email_service import (
+        send_email,
+        _build_lup_announcement_v2_html,
+        _build_lup_announcement_v2_text,
+    )
+
+    subject = "Heads up before this lands in your inbox"
+    html_body = _build_lup_announcement_v2_html(first_name)
+    text_body = _build_lup_announcement_v2_text(first_name)
+
+    if not execute:
+        # Dry-run: return the rendered HTML so it previews in the browser.
+        # No send happens. Add &execute=1 to actually send.
+        from flask import make_response
+        resp = make_response(html_body)
+        resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+        return resp
+
+    try:
+        send_email(
+            to=email_target,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            extra_headers={
+                'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+            },
+        )
+        return {
+            'status': 'sent',
+            'target': email_target,
+            'name_used': first_name or 'there',
+            'subject': subject,
+        }
+    except Exception as e:
+        return {'status': 'error', 'target': email_target, 'error': str(e)}, 500
+
+
 @app.route('/admin/send-mothers-day-referral')
 def admin_send_mothers_day_referral():
     """Send the Mother's Day referral email to one address.

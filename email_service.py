@@ -573,3 +573,159 @@ def send_mothers_day_referral_email(to_email: str, user_name: str, referral_url:
         }
     )
     print(f"[MothersDayReferral] Sent to {to_email} with link {referral_url}")
+
+
+def _build_lup_announcement_v2_html(first_name: str) -> str:
+    """v2 brand-styled heads-up announcement for the LUP (Learned User
+    Patterns) feature ramp. Sent ONLY to the small allowlist of friendly
+    early users (Becky, Jordan) before LUP filtering kicks in for them.
+
+    Mirrors the rescue/referral shell: cream bg, Fraunces serif headline
+    with coral upright + blue italic, blue pill CTA. The 'preview card'
+    slot shows what the actual in-digest activation footer will look like
+    so they recognize it when it appears."""
+    base_url = 'https://dailynest.io'
+    safe_first = first_name or 'there'
+    settings_url = f"{base_url}/settings/learning"
+
+    # Mock the real activation footer. Style mirrors
+    # DigestSender._lup_render_activation_footer exactly (linear-gradient
+    # bg, same border, same copy) so the recipient sees an accurate
+    # preview of the line that will appear in their digest.
+    footer_preview = (
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+        'style="width:100%;background:linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%);'
+        'border:1px solid #D6DFFF;border-radius:12px;padding:6px 18px 14px;">\n'
+        '<tr><td style="font-family:Nunito,sans-serif;font-size:13.5px;'
+        'color:#4A4A52;line-height:1.6;padding-top:18px;">\n'
+        '  <span style="color:#E8726A;font-weight:700;">Heads up &mdash;</span> '
+        'we noticed you skip <strong>Fundraising events</strong>. Starting today, '
+        "we'll leave those out of your morning. "
+        '<span style="color:#4A7AE5;font-weight:600;">Undo anytime in Settings</span>.\n'
+        '</td></tr>\n'
+        '</table>'
+    )
+    # Note: mdash here is part of the live in-digest footer rendering. The
+    # brand "no em-dashes" rule applies to body copy, not to the literal
+    # rendering of the product's own UI element being previewed.
+
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          Early access
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          DailyNest just learned something. <em style="font-style:italic;font-weight:400;color:#4A7AE5;">Heads up before you see it.</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Hey {safe_first},
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Small note before this lands. I'm turning on a new behavior in your digest first, before opening it up more broadly. It's just you, me, and one other friend right now.
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
+          DailyNest has been quietly watching which items you've been dismissing. Once it sees enough of a pattern, it'll start leaving those types of items out of your morning digest automatically. The first time that happens for any pattern, you'll see one line at the bottom of the digest:
+        </p>
+
+        <div style="margin:0 0 26px 0;">
+          {footer_preview}
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 14px 0;font-weight:500;">
+          Two promises built in:
+        </p>
+        <ol style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 26px 22px;padding:0;font-weight:400;">
+          <li style="margin-bottom:8px;">Permission slips, deadlines, and anything time-sensitive are never filtered.</li>
+          <li>Everything DailyNest has learned about your patterns is visible in Settings, and you can revoke any pattern with one tap.</li>
+        </ol>
+
+        <div style="margin:8px 0 26px 0;">
+          <a href="{settings_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            Open Settings &rarr;
+          </a>
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          If anything feels wrong once it kicks in, just reply and let me know. Otherwise it should just quietly make your mornings cleaner.
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 6px 0;font-weight:400;">
+          Thanks for being an early user.
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:17px;line-height:1.6;color:#4A7AE5;margin:0 0 6px 0;font-weight:400;">
+          Alix
+        </p>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+
+def _build_lup_announcement_v2_text(first_name: str) -> str:
+    """Plain-text fallback for the LUP heads-up announcement."""
+    safe_first = first_name or 'there'
+    return (
+        f"Hey {safe_first},\n\n"
+        "Small note before this lands. I'm turning on a new behavior in "
+        "your digest first, before opening it up more broadly. It's just "
+        "you, me, and one other friend right now.\n\n"
+        "DailyNest has been quietly watching which items you've been "
+        "dismissing. Once it sees enough of a pattern, it'll start leaving "
+        "those types of items out of your morning digest automatically. "
+        "The first time that happens for any pattern, you'll see one line "
+        "at the bottom of the digest:\n\n"
+        "  Heads up: we noticed you skip [pattern label]. Starting today, "
+        "we'll leave those out of your morning. Undo anytime in Settings.\n\n"
+        "Two promises built in:\n"
+        "  1. Permission slips, deadlines, and anything time-sensitive "
+        "are never filtered.\n"
+        "  2. Everything DailyNest has learned about your patterns is "
+        "visible at https://dailynest.io/settings/learning, and you can "
+        "revoke any pattern with one tap.\n\n"
+        "If anything feels wrong once it kicks in, just reply and let me "
+        "know. Otherwise it should just quietly make your mornings cleaner.\n\n"
+        "Thanks for being an early user.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
+    )
