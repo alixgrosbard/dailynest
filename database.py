@@ -1505,6 +1505,81 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # ============ LUP Phase B.0 — aggregator schema prep ============
+            # Six columns added to learned_patterns so Phase B can persist
+            # frozen human-readable labels + the evidence triplet that
+            # Phase D's Settings copy reads verbatim ("6 dismisses out of
+            # 8 events over 21 days") and the two activation timestamps
+            # that gate the one-time digest footer.
+            #
+            # Phase B is capped at Candidate state per the 2026-05-16
+            # 3-agent panel review — Active promotion waits for Phase C
+            # to land the positive signals (assign, +Calendar). So
+            # activated_at + activation_footer_sent_at stay NULL through
+            # Phase B; they wire up in Phase C/D.
+            #
+            # See memory/lup_phase_b_reentry_checkpoint.md.
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN display_label TEXT")
+                print("[DB Migration] Added display_label column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN evidence_dismisses INTEGER")
+                print("[DB Migration] Added evidence_dismisses column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN evidence_exposures INTEGER")
+                print("[DB Migration] Added evidence_exposures column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN evidence_window_days INTEGER")
+                print("[DB Migration] Added evidence_window_days column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN activated_at TIMESTAMP")
+                print("[DB Migration] Added activated_at column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE learned_patterns ADD COLUMN activation_footer_sent_at TIMESTAMP")
+                print("[DB Migration] Added activation_footer_sent_at column to learned_patterns")
+            except sqlite3.OperationalError:
+                pass
+
+            # Indexes the Phase B aggregator needs. The exposure JOIN
+            # spans pending_events + action_items + dismiss_signals +
+            # attribution_corrections per user over a 180-day window.
+            # Without these, a power user with thousands of items takes
+            # seconds per feature bucket. Engineer panel review flagged.
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pending_events_user_created "
+                "ON pending_events(user_id, created_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_action_items_user_created "
+                "ON action_items(user_id, created_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pending_events_user_activity "
+                "ON pending_events(user_id, activity_type)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_action_items_user_activity "
+                "ON action_items(user_id, activity_type)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_dismiss_signals_item "
+                "ON dismiss_signals(item_kind, item_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_attribution_corrections_item "
+                "ON attribution_corrections(item_kind, item_id)"
+            )
+
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
             # rates can later be sliced by state ("did Tomorrow-focused
