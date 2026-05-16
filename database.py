@@ -988,13 +988,13 @@ class Database:
             )
 
             # Affordance click telemetry — every Dismiss / Edit / Who's
-            # got it? / See email / Mark done click on a digest row,
+            # got it? / See email / + Calendar click on a digest row,
             # dashboard On Deck row, or kid timeline row writes a
             # record here. Powers the "what's actually noise vs signal
             # to this user?" learning loop the Dismiss + Edit links
-            # were shipped to feed. + Calendar is NOT tracked — that
-            # link goes straight to calendar.google.com (Google's URL,
-            # we can't intercept).
+            # were shipped to feed. + Calendar now wraps through /track
+            # as 'add_to_calendar' before redirecting to calendar.google.com,
+            # so the click is logged before the user leaves to Google.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS affordance_clicks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4204,6 +4204,89 @@ class Database:
                     })
         except Exception as e:
             print(f"[open_rate] aggregate failed: {e}")
+        return out
+
+    def get_affordance_click_rates(self, days_back: int = 7) -> Dict:
+        """Aggregate per-button click usage over the last N days. Returns:
+          {
+            'total_sent': int,        # digests sent in window (denominator)
+            'total_clicks': int,
+            'unique_clickers': int,
+            'by_affordance': [
+              {affordance, label, clicks, unique_users, per_send_pct}, ...
+            ]
+          }
+        Mirrors the style of get_open_rate_metrics — single connection,
+        f-string for whitelisted-int days_back, try/except + print fallback.
+        """
+        out = {
+            'total_sent': 0, 'total_clicks': 0, 'unique_clickers': 0,
+            'by_affordance': [],
+        }
+        # Display labels for the affordance keys recorded by /track.
+        # Centralized here so the admin template doesn't have to know
+        # them. Order = display order in the drilldown table.
+        AFFORDANCE_LABELS = [
+            ('add_to_calendar', '+ Calendar'),
+            ('edit',            'Edit'),
+            ('dismiss',         'Dismiss'),
+            ('whos_got_it',     "Who's got it?"),
+            ('see_email',       'See email'),
+        ]
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    f"""SELECT COUNT(*) AS sent
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days_back)} days')""",
+                )
+                row = cur.fetchone()
+                if row:
+                    out['total_sent'] = row['sent'] or 0
+
+                cur.execute(
+                    f"""SELECT affordance,
+                              COUNT(*) AS clicks,
+                              COUNT(DISTINCT user_id) AS unique_users
+                       FROM affordance_clicks
+                       WHERE clicked_at >= datetime('now', '-{int(days_back)} days')
+                         AND source = 'digest'
+                       GROUP BY affordance""",
+                )
+                by_aff = {r['affordance']: (r['clicks'] or 0, r['unique_users'] or 0)
+                          for r in cur.fetchall()}
+
+                cur.execute(
+                    f"""SELECT COUNT(*) AS clicks,
+                              COUNT(DISTINCT user_id) AS unique_users
+                       FROM affordance_clicks
+                       WHERE clicked_at >= datetime('now', '-{int(days_back)} days')
+                         AND source = 'digest'""",
+                )
+                row = cur.fetchone()
+                if row:
+                    out['total_clicks'] = row['clicks'] or 0
+                    out['unique_clickers'] = row['unique_users'] or 0
+
+                sent = out['total_sent']
+                clickers = out['unique_clickers']
+                for key, label in AFFORDANCE_LABELS:
+                    clicks, unique_users = by_aff.get(key, (0, 0))
+                    out['by_affordance'].append({
+                        'affordance': key,
+                        'label': label,
+                        'clicks': clicks,
+                        'unique_users': unique_users,
+                        'per_send_pct': round(100.0 * clicks / sent, 1) if sent else 0.0,
+                        # Share of people who clicked anything in the window
+                        # — answers "of users who engaged at all, what did
+                        # they reach for?"
+                        'pct_of_clickers': round(100.0 * unique_users / clickers, 1) if clickers else 0.0,
+                    })
+        except Exception as e:
+            print(f"[click_rate] aggregate failed: {e}")
         return out
 
     def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:

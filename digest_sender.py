@@ -350,8 +350,8 @@ def signed_track_url(base_url: str, user_id: str, item_kind: str,
     click for ONE specific user/item/affordance (same HMAC pattern as
     every other signed URL in this file).
 
-    + Calendar is NOT wrapped — that destination is calendar.google.com
-    which we can't intercept. We accept the loss.
+    + Calendar (affordance 'add_to_calendar') wraps through here too
+    so the click is logged before we 302 the user to calendar.google.com.
 
     Falls back to dest_url unchanged if any required arg is missing
     so a render-time bug never breaks the underlying link.
@@ -3150,8 +3150,12 @@ class DigestSender:
                 print(f"[v2] event_id fallback lookup failed: {e}")
 
         if cal_url:
+            tracked_cal = signed_track_url(
+                self.base_url, self.user_id, 'event', event_id,
+                'add_to_calendar', cal_url, source='digest',
+            ) if event_id else cal_url
             primary_links.append(
-                f'<a href="{cal_url}" style="font-family:Nunito,sans-serif;'
+                f'<a href="{tracked_cal}" style="font-family:Nunito,sans-serif;'
                 f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
                 f'letter-spacing:0.3px;">+ Calendar</a>'
             )
@@ -5315,8 +5319,12 @@ class DigestSender:
                     child_name=kid if kid not in ('Family', '', 'Unknown') else None,
                 )
                 if cal_url:
+                    tracked_cal = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'add_to_calendar', cal_url, source='digest',
+                    ) if event_id else cal_url
                     primary_links.append(
-                        f'<a href="{cal_url}" style="font-family:Nunito,sans-serif;'
+                        f'<a href="{tracked_cal}" style="font-family:Nunito,sans-serif;'
                         f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
                         f'letter-spacing:0.3px;">+ Calendar</a>'
                     )

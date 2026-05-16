@@ -5559,7 +5559,14 @@ def track_click_route():
     next_url = (request.args.get('next') or '').strip()
     token = (request.args.get('t') or '').strip()
 
-    # Sanitize next: dailynest.io (any subdomain) OR relative path.
+    # Sanitize next: relative path, any dailynest.io subdomain, or one
+    # of a tight allowlist of trusted external destinations. The external
+    # allowlist exists because + Calendar clicks (affordance
+    # 'add_to_calendar') redirect to calendar.google.com — Google's URL,
+    # which we can't host. Anything outside the allowlist falls through
+    # to /dashboard so a leaked /track link can't be repurposed as an
+    # open redirector to attacker-controlled hosts.
+    TRACK_EXTERNAL_HOSTS = ('calendar.google.com',)
     safe_next = '/dashboard'
     if next_url:
         from urllib.parse import urlparse
@@ -5569,6 +5576,8 @@ def track_click_route():
                 # Relative path — keep as-is
                 safe_next = next_url
             elif parsed.netloc.endswith('dailynest.io'):
+                safe_next = next_url
+            elif parsed.netloc in TRACK_EXTERNAL_HOSTS:
                 safe_next = next_url
             # else: external URL, fall through to /dashboard
         except Exception:
@@ -10316,6 +10325,20 @@ def admin_dashboard():
     except Exception as e:
         engagement = {'error': str(e), 'total_sent': 0, 'total_opened': 0,
                       'open_rate_pct': 0.0, 'by_state': [], 'by_time_bucket': []}
+
+    # Per-button click rates — affordance_clicks aggregated over the
+    # same 7-day window as opens. Merged into the engagement payload
+    # so the template only sees one object.
+    try:
+        click_rates = db.get_affordance_click_rates(days_back=7)
+        engagement['total_clicks'] = click_rates.get('total_clicks', 0)
+        engagement['unique_clickers'] = click_rates.get('unique_clickers', 0)
+        engagement['by_affordance'] = click_rates.get('by_affordance', [])
+    except Exception as e:
+        engagement['by_affordance_error'] = str(e)
+        engagement['total_clicks'] = 0
+        engagement['unique_clickers'] = 0
+        engagement['by_affordance'] = []
 
     # Anthropic API spend rollup — last 7 days. Cost is computed at
     # read-time from the published per-token price for each model so a

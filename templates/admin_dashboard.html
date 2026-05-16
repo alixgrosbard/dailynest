@@ -437,13 +437,14 @@
             {% endif %}
         </div>
 
-        {# ============ DIGEST ENGAGEMENT (open rate) ============ #}
-        {# Powered by Resend email.opened webhook events flowing into
-           email_events + denormalized onto digest_history.opened_at.
-           Empty/zero state when RESEND_WEBHOOK_SECRET isn't configured
-           or no opens have been recorded yet. Sliced by digest_state
-           (today_focused vs tomorrow_focused) and by send-time bucket
-           (morning / midday / evening / night). #}
+        {# ============ DIGEST ENGAGEMENT (opens + per-button clicks) ============ #}
+        {# Open rate is powered by Resend email.opened webhook events. Per-button
+           click rates come from affordance_clicks (our /track endpoint wraps
+           every Edit / Dismiss / Who's got it / See email / + Calendar link
+           in the digest with HMAC, logs the click, then redirects). One card,
+           three tiers: hero metric, supporting strip, per-button drilldown.
+           Existing time-bucket / digest-state breakdowns moved to a <details>
+           so they don't compete with the daily-glance numbers. #}
         <div class="briefing-card" id="engagement" style="margin-top: 16px;">
             <div class="briefing-label">Digest Engagement · Last 7 days</div>
 
@@ -454,60 +455,83 @@
             {% elif engagement.total_sent == 0 %}
                 <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;
                             font-size:14px;color:#8E8E93;padding:12px 0;">
-                    No digests sent in the last 7 days. (Or webhook not yet wired —
-                    check <code>RESEND_WEBHOOK_SECRET</code> on Render.)
+                    No digests sent in the last 7 days.
                 </div>
             {% else %}
-                <div class="briefing-metrics">
-                    <div class="briefing-metric">
-                        <div class="m-label">Open rate</div>
-                        <div class="m-value">{{ engagement.open_rate_pct }}%</div>
-                        <div style="font-size:11px;color:#8E8E93;margin-top:4px;">
-                            {{ engagement.total_opened }} of {{ engagement.total_sent }} opened
-                        </div>
+                {# Hero metric — print-magazine pullstat treatment. #}
+                <div style="padding:14px 0 8px;">
+                    <div style="font-family:'Fraunces',Georgia,serif;font-weight:600;
+                                font-size:56px;line-height:1;color:#4A7AE5;
+                                font-variant-numeric:tabular-nums;">
+                        {{ engagement.open_rate_pct }}%
                     </div>
+                    <div style="font-size:12px;font-weight:600;color:#8E8E93;
+                                margin-top:6px;letter-spacing:0.2px;">
+                        7-day open rate &middot; {{ engagement.total_opened }} of {{ engagement.total_sent }} opened
+                    </div>
+                </div>
+
+                {# Supporting strip — 4 small tiles. #}
+                <div class="briefing-metrics" style="margin-top:18px;padding-top:14px;border-top:1px solid #F0F0F0;">
                     <div class="briefing-metric">
                         <div class="m-label">Sent</div>
                         <div class="m-value">{{ engagement.total_sent }}</div>
                     </div>
                     <div class="briefing-metric">
-                        <div class="m-label">Opens recorded</div>
+                        <div class="m-label">Opened</div>
                         <div class="m-value">{{ engagement.total_opened }}</div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Total clicks</div>
+                        <div class="m-value">{{ engagement.total_clicks }}</div>
+                    </div>
+                    <div class="briefing-metric">
+                        <div class="m-label">Unique clickers</div>
+                        <div class="m-value">{{ engagement.unique_clickers }}</div>
                     </div>
                 </div>
 
-                {% if engagement.by_time_bucket %}
+                {# Per-button drilldown — rows = affordance, cols = clicks /
+                   unique users / clicks per send. Label is "Clicks per send"
+                   until Resend open-tracking is enabled and we can switch
+                   the denominator to opens. #}
+                {% if engagement.by_affordance %}
                 <div style="margin-top:18px;padding-top:14px;border-top:1px solid #F0F0F0;">
                     <div style="font-size:11px;font-weight:800;color:#4a4a52;
                                 text-transform:uppercase;letter-spacing:1.2px;
-                                margin-bottom:10px;">By send-time bucket</div>
+                                margin-bottom:10px;">By button</div>
                     <table style="width:100%;border-collapse:collapse;background:white;
                                   border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
                         <thead><tr>
                             <th style="text-align:left;padding:8px 12px;font-size:11px;
                                        font-weight:800;color:#4a4a52;text-transform:uppercase;
                                        letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Bucket</th>
+                                       border-bottom:1px solid #E4DCD0;">Button</th>
                             <th style="text-align:right;padding:8px 12px;font-size:11px;
                                        font-weight:800;color:#4a4a52;text-transform:uppercase;
                                        letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Sent</th>
+                                       border-bottom:1px solid #E4DCD0;">Clicks</th>
                             <th style="text-align:right;padding:8px 12px;font-size:11px;
                                        font-weight:800;color:#4a4a52;text-transform:uppercase;
                                        letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Opened</th>
+                                       border-bottom:1px solid #E4DCD0;">Unique users</th>
                             <th style="text-align:right;padding:8px 12px;font-size:11px;
                                        font-weight:800;color:#4a4a52;text-transform:uppercase;
                                        letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Open rate</th>
+                                       border-bottom:1px solid #E4DCD0;">% of clickers</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;
+                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
+                                       letter-spacing:1px;background:#F8F0E6;
+                                       border-bottom:1px solid #E4DCD0;">Clicks per send</th>
                         </tr></thead>
                         <tbody>
-                            {% for b in engagement.by_time_bucket %}
+                            {% for a in engagement.by_affordance %}
                             <tr style="border-bottom:1px solid #F4EFE7;">
-                                <td style="padding:8px 12px;font-size:13px;text-transform:capitalize;">{{ b.bucket }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.sent }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.opened }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ b.open_rate_pct }}%</td>
+                                <td style="padding:8px 12px;font-size:13px;font-weight:600;color:#1a1a1f;">{{ a.label }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ a.clicks }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ a.unique_users }}</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:#4a4a52;">{{ a.pct_of_clickers }}%</td>
+                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;font-variant-numeric:tabular-nums;">{{ a.per_send_pct }}%</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -515,42 +539,79 @@
                 </div>
                 {% endif %}
 
-                {% if engagement.by_state %}
-                <div style="margin-top:14px;">
-                    <div style="font-size:11px;font-weight:800;color:#4a4a52;
-                                text-transform:uppercase;letter-spacing:1.2px;
-                                margin-bottom:10px;">By digest state</div>
-                    <table style="width:100%;border-collapse:collapse;background:white;
-                                  border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
-                        <thead><tr>
-                            <th style="text-align:left;padding:8px 12px;font-size:11px;
-                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
-                                       letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">State</th>
-                            <th style="text-align:right;padding:8px 12px;font-size:11px;
-                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
-                                       letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Sent</th>
-                            <th style="text-align:right;padding:8px 12px;font-size:11px;
-                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
-                                       letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Opened</th>
-                            <th style="text-align:right;padding:8px 12px;font-size:11px;
-                                       font-weight:800;color:#4a4a52;text-transform:uppercase;
-                                       letter-spacing:1px;background:#F8F0E6;
-                                       border-bottom:1px solid #E4DCD0;">Open rate</th>
-                        </tr></thead>
-                        <tbody>
-                            {% for s in engagement.by_state %}
-                            <tr style="border-bottom:1px solid #F4EFE7;">
-                                <td style="padding:8px 12px;font-size:13px;font-family:ui-monospace,Menlo,monospace;color:#4a4a52;">{{ s.state }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.sent }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.opened }}</td>
-                                <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ s.open_rate_pct }}%</td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
+                {# Diagnostic breakdowns — hidden by default. Open them when
+                   the headline numbers look off and you want to know why. #}
+                {% if engagement.by_time_bucket or engagement.by_state %}
+                <details style="margin-top:14px;border:1px solid #E4DCD0;border-radius:10px;background:white;">
+                    <summary style="padding:10px 14px;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;font-family:'Nunito',sans-serif;font-size:12px;font-weight:700;color:#1a1a1f;">
+                        <span style="display:inline-flex;align-items:center;gap:8px;"><span style="font-size:10px;color:#8a8a94;">▶</span> Breakdowns (by send time, by digest state)</span>
+                    </summary>
+                    <div style="padding:0 14px 14px;">
+                        {% if engagement.by_time_bucket %}
+                        <div style="margin-top:8px;">
+                            <div style="font-size:11px;font-weight:800;color:#4a4a52;
+                                        text-transform:uppercase;letter-spacing:1.2px;
+                                        margin-bottom:10px;">By send-time bucket</div>
+                            <table style="width:100%;border-collapse:collapse;background:white;
+                                          border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                                <thead><tr>
+                                    <th style="text-align:left;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Bucket</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Sent</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Opened</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Open rate</th>
+                                </tr></thead>
+                                <tbody>
+                                    {% for b in engagement.by_time_bucket %}
+                                    <tr style="border-bottom:1px solid #F4EFE7;">
+                                        <td style="padding:8px 12px;font-size:13px;text-transform:capitalize;">{{ b.bucket }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.sent }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ b.opened }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ b.open_rate_pct }}%</td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                        {% endif %}
+
+                        {% if engagement.by_state %}
+                        <div style="margin-top:14px;">
+                            <div style="font-size:11px;font-weight:800;color:#4a4a52;
+                                        text-transform:uppercase;letter-spacing:1.2px;
+                                        margin-bottom:10px;">By digest state</div>
+                            <table style="width:100%;border-collapse:collapse;background:white;
+                                          border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                                <thead><tr>
+                                    <th style="text-align:left;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">State</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Sent</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Opened</th>
+                                    <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Open rate</th>
+                                </tr></thead>
+                                <tbody>
+                                    {% for s in engagement.by_state %}
+                                    <tr style="border-bottom:1px solid #F4EFE7;">
+                                        <td style="padding:8px 12px;font-size:13px;font-family:ui-monospace,Menlo,monospace;color:#4a4a52;">{{ s.state }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.sent }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;">{{ s.opened }}</td>
+                                        <td style="padding:8px 12px;font-size:13px;text-align:right;font-weight:700;color:#4A7AE5;">{{ s.open_rate_pct }}%</td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                        {% endif %}
+                    </div>
+                </details>
+                {% endif %}
+
+                {# Honesty disclosure: until Resend open-tracking is toggled on
+                   in the Resend dashboard, opened_at never gets stamped and
+                   the open rate stays at zero even when users are actually
+                   opening. Tells the founder NOT to interpret 0% as a real
+                   engagement crisis. Hidden once any opens have flowed in. #}
+                {% if engagement.total_opened == 0 and engagement.total_sent > 0 %}
+                <div style="margin-top:14px;padding:10px 12px;background:#FFF7E6;border:1px solid #F0D78A;border-radius:8px;font-size:12px;color:#6E4F1A;">
+                    <strong>Heads up:</strong> open rate shows 0% because Resend open tracking is not yet enabled. Click rates above still work (those come from our own <code>/track</code> redirect). Toggle "Open tracking" on your domain in the Resend dashboard to start collecting opens.
                 </div>
                 {% endif %}
             {% endif %}
