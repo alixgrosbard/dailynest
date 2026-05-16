@@ -2884,6 +2884,125 @@ def dismiss_discovered_kid(suggestion_id):
     return redirect(url_for('settings_children'))
 
 
+@app.route('/settings/learning')
+@onboarding_required
+def settings_learning():
+    """Phase D.2 — "What DailyNest has learned" surface.
+
+    Renders three sections for the signed-in user:
+      1. Active patterns ("we're filtering"). What's currently
+         being silently hidden from the digest by the LUP renderer.
+      2. Recently filtered items (last 7 days), pulled from the
+         filtered_items audit log. Each row carries the snapshot
+         title + source so we can render what was hidden even if
+         the original pending_events/action_items row has changed.
+      3. Candidate patterns ("we're watching"). Things the aggregator
+         is noticing but hasn't started filtering yet.
+
+    Reachable by direct URL during the pre-D.4 staging period.
+    No link from /settings until D.4 + allowlist re-enable.
+    """
+    db = Database()
+    user_id = session['user_id']
+
+    active = db.get_active_patterns(user_id) or []
+    candidate = db.get_candidate_patterns(user_id) or []
+
+    # Last 7 days of filtered_items, newest first
+    recent_filtered = []
+    try:
+        import sqlite3 as _sqlite3
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT id, item_kind, item_id, item_title_snapshot,
+                          source_sender_snapshot, matched_patterns,
+                          final_score, filtered_at
+                   FROM filtered_items
+                   WHERE user_id = ?
+                     AND filtered_at >= datetime('now', '-7 days')
+                   ORDER BY filtered_at DESC
+                   LIMIT 50""",
+                (user_id,),
+            )
+            recent_filtered = [dict(r) for r in cur.fetchall()]
+    except Exception as e:
+        print(f"[/settings/learning] filtered_items load failed: {e}")
+
+    # Decorate each pattern with the rendered evidence string + a
+    # human time-span. Done server-side so Jinja stays declarative.
+    for p in active:
+        p['_evidence'] = _lup_format_evidence(p, mode='active')
+    for p in candidate:
+        p['_evidence'] = _lup_format_evidence(p, mode='candidate')
+
+    return render_template(
+        'settings_learning.html',
+        active_patterns=active,
+        candidate_patterns=candidate,
+        recent_filtered=recent_filtered,
+    )
+
+
+def _lup_format_time_span(days: int) -> str:
+    """Plain-English time span. Used in the evidence copy.
+    <14 days → 'the past N days', <60 → 'the past N weeks',
+    otherwise 'the past N months'."""
+    if days is None or days < 0:
+        return 'recently'
+    if days < 14:
+        return f"the past {max(days, 1)} day{'s' if days != 1 else ''}"
+    if days < 60:
+        weeks = max(1, round(days / 7))
+        return f"the past {weeks} week{'s' if weeks != 1 else ''}"
+    months = max(1, round(days / 30))
+    return f"the past {months} month{'s' if months != 1 else ''}"
+
+
+def _lup_format_evidence(pattern: dict, mode: str) -> str:
+    """Build the plain-English evidence line for a learned_patterns
+    row. Designer-locked copy: subject = "You", verb = "skipped".
+
+    mode='active' → "You skipped 9 of the last 10 fifth-grade events over the past 21 days."
+    mode='candidate' → "We've noticed you skip fifth-grade events. 6 of the last 10 over the past 14 days."
+    """
+    label = (pattern.get('display_label') or '').strip()
+    dismisses = pattern.get('evidence_dismisses')
+    exposures = pattern.get('evidence_exposures')
+    # Span: prefer days since first_observed_at over evidence_window_days
+    # (the aggregator's window — usually 180d — overstates the timeline).
+    from datetime import datetime as _dt
+    first_observed = pattern.get('first_observed_at')
+    span_days = None
+    if first_observed:
+        try:
+            t = _dt.strptime(str(first_observed)[:19], '%Y-%m-%d %H:%M:%S')
+            span_days = max(0, (_dt.utcnow() - t).days)
+        except (ValueError, TypeError):
+            pass
+    if span_days is None:
+        span_days = pattern.get('evidence_window_days') or 0
+    span_text = _lup_format_time_span(span_days)
+
+    if dismisses is None or exposures is None or not exposures:
+        # Fall back to a softer line when counters are missing
+        if mode == 'active':
+            return f'We\'re filtering "{label}" over {span_text}.'
+        return f'We\'re noticing "{label}" over {span_text}.'
+
+    if mode == 'active':
+        return (
+            f"You skipped {dismisses} of the last {exposures} "
+            f"\"{label}\" over {span_text}."
+        )
+    # candidate
+    return (
+        f"You\'ve skipped {dismisses} of the last {exposures} "
+        f"\"{label}\" over {span_text}."
+    )
+
+
 @app.route('/settings/priorities', methods=['GET', 'POST'])
 @onboarding_required
 def settings_priorities():

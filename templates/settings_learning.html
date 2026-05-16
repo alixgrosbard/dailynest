@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+
+{% block title %}What DailyNest has learned · Settings{% endblock %}
+{% block container_class %}container-wide{% endblock %}
+
+{% block content %}
+<div class="page-header" style="padding-top: 8px;">
+    <h1>What DailyNest has <em>learned.</em></h1>
+    <p>Patterns from your Dismiss, Edit, and Assign clicks. You can stop any of these at any time.</p>
+</div>
+
+
+{# === Section 1: Active patterns ("filtering") === #}
+{% if active_patterns %}
+<div class="card">
+    <h3 style="margin-top: 0;">What we're filtering</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 16px;">
+        These no longer appear in your daily digest. Tap <strong>keep these visible</strong> on any row to stop filtering it.
+    </p>
+    {% for p in active_patterns %}
+    <div class="list-item" style="align-items: flex-start; gap: 16px;">
+        <div style="flex: 1;">
+            <div style="font-family: 'Fraunces', serif; font-size: 17px; font-weight: 400; color: var(--text); line-height: 1.3; margin-bottom: 4px;">
+                {{ p.display_label }}
+            </div>
+            <div class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                {{ p['_evidence'] }}
+            </div>
+        </div>
+        <form action="{{ url_for('settings_learning_revoke', pattern_id=p.id) if 'settings_learning_revoke' in url_for.__globals__.get('app').view_functions else '#' }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary" disabled title="Available after the next update.">Keep these visible</button>
+        </form>
+    </div>
+    {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 8px 0;">{% endif %}
+    {% endfor %}
+</div>
+{% endif %}
+
+
+{# === Section 2: Recently filtered === #}
+{% if recent_filtered %}
+<div class="card">
+    <h3 style="margin-top: 0;">Recently filtered</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 16px;">
+        Items DailyNest hid from your last 7 days of digests. Always visible on your kid timelines.
+    </p>
+    {% for f in recent_filtered %}
+    <div class="list-item" style="align-items: flex-start;">
+        <div style="flex: 1;">
+            <div style="font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.3;">
+                {{ f.item_title_snapshot or '(item no longer available)' }}
+            </div>
+            {% if f.source_sender_snapshot %}
+            <div class="text-muted" style="font-size: 13px; margin-top: 2px;">
+                from {{ f.source_sender_snapshot }}
+            </div>
+            {% endif %}
+        </div>
+        <div class="text-muted" style="font-size: 12px; white-space: nowrap; margin-left: 16px;">
+            {{ f.filtered_at[:10] if f.filtered_at else '' }}
+        </div>
+    </div>
+    {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 8px 0;">{% endif %}
+    {% endfor %}
+</div>
+{% endif %}
+
+
+{# === Section 3: Candidate patterns ("watching") === #}
+{% if candidate_patterns %}
+<div class="card">
+    <h3 style="margin-top: 0;">What we're watching</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 16px;">
+        These could turn into filters if the pattern continues. We're not filtering them yet.
+    </p>
+    {% for p in candidate_patterns %}
+    <div class="list-item" style="align-items: flex-start; gap: 16px;">
+        <div style="flex: 1;">
+            <div style="font-family: 'Fraunces', serif; font-size: 17px; font-weight: 400; color: var(--text); line-height: 1.3; margin-bottom: 4px;">
+                {{ p.display_label }}
+            </div>
+            <div class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                {{ p['_evidence'] }}
+            </div>
+        </div>
+        <form action="#" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary" disabled title="Available after the next update.">Don't filter this</button>
+        </form>
+    </div>
+    {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 8px 0;">{% endif %}
+    {% endfor %}
+</div>
+{% endif %}
+
+
+{# === Empty state === #}
+{% if not active_patterns and not candidate_patterns and not recent_filtered %}
+<div class="card">
+    <h3 style="margin-top: 0;">Nothing yet.</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 0;">
+        DailyNest is still learning what you skip. As you click <strong>Dismiss</strong> on items that don't belong in your digest, patterns will show up here. You can stop or undo any of them.
+    </p>
+</div>
+{% endif %}
+
+
+<a href="{{ url_for('settings') }}" class="btn btn-secondary">Back to Settings</a>
+{% endblock %}
