@@ -144,6 +144,16 @@ DIGEST_V3_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# LUP Phase D.1 allowlist — silent-hide pattern-filtered items in the
+# digest body for these users only. The rest of the user base stays
+# on dormant Phase B/C signal collection. Confirmed by Alix
+# 2026-05-14. See memory/lup_allowlist_phase_d.md.
+LUP_DIGEST_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+}
+
 # 7 state values that get persisted to digest_history.digest_state for
 # later open-rate slicing. NULL means rendered before the feature flag
 # landed (legacy single-state path).
@@ -2168,7 +2178,16 @@ class DigestSender:
         render each row via the appropriate renderer. Fixes the bug
         where May 15 actions could appear above May 8 events because
         the previous code concatenated ALL actions then ALL events
-        instead of interleaving by date."""
+        instead of interleaving by date.
+
+        Phase D.1: for users on LUP_DIGEST_ALLOWLIST, items whose
+        learned_score falls below the hide threshold get silently
+        dropped here + logged to filtered_items for the Settings
+        audit surface. Math-protected items (priority=True,
+        kid_match=registered) are floored above the threshold by
+        construction in score_item() — they can never be silently
+        hidden regardless of which patterns are active."""
+        actions, events = self._lup_filter_for_render(actions or [], events or [])
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -2184,6 +2203,86 @@ class DigestSender:
             else:
                 out.append(self._v2_render_event_row(it))
         return ''.join(out)
+
+    def _lup_filter_for_render(self, actions: list, events: list) -> tuple:
+        """Phase D.1 — silent-hide pattern-filtered items. Returns
+        (filtered_actions, filtered_events). For users NOT on the
+        LUP_DIGEST_ALLOWLIST this is a no-op pass-through. For
+        users ON the allowlist:
+          1. Load active patterns + user context once.
+          2. For each item, call learned_patterns.should_hide_item.
+          3. Items with score < HIDE_THRESHOLD are dropped from the
+             returned lists AND logged to filtered_items so the
+             Settings audit surface can show what got hidden.
+          4. Failures must NOT block the digest — degrade to
+             pass-through.
+        """
+        if not self.db or not self.user_id:
+            return actions, events
+        try:
+            user = self.db.get_user(self.user_id) or {}
+            email = (user.get('email') or '').lower().strip()
+            if email not in LUP_DIGEST_ALLOWLIST:
+                return actions, events
+        except Exception as e:
+            print(f"[LUP filter] user-lookup failed (passthrough): {e}")
+            return actions, events
+        try:
+            import learned_patterns as _lp
+            import json as _json
+            active_patterns = self.db.get_active_patterns(self.user_id) or []
+            if not active_patterns:
+                # Nothing to filter against — fast path.
+                return actions, events
+            children = self.db.get_user_children(self.user_id) or []
+            user_context = {'user_id': self.user_id, 'children': children}
+
+            kept_actions, kept_events = [], []
+            for it in actions:
+                hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
+                if hide:
+                    self._lup_log_filtered_item(
+                        'action', it, score, matched,
+                    )
+                else:
+                    kept_actions.append(it)
+            for it in events:
+                hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
+                if hide:
+                    self._lup_log_filtered_item(
+                        'event', it, score, matched,
+                    )
+                else:
+                    kept_events.append(it)
+            return kept_actions, kept_events
+        except Exception as e:
+            print(f"[LUP filter] failed (passthrough): {e}")
+            return actions, events
+
+    def _lup_log_filtered_item(self, item_kind: str, item: dict,
+                                score: float, matched: list) -> None:
+        """Audit-log one filtered item to filtered_items.
+        Best-effort — failure must not block the digest."""
+        try:
+            import json as _json
+            item_id = (
+                item.get('event_id') or item.get('item_id')
+                or item.get('_action_id') or ''
+            )
+            if not item_id:
+                return
+            matched_json = _json.dumps([
+                {'feature_type': ft, 'feature_value': fv} for (ft, fv) in matched
+            ])
+            self.db.log_filtered_item(
+                user_id=self.user_id,
+                item_kind=item_kind,
+                item_id=item_id,
+                matched_patterns=matched_json,
+                final_score=score,
+            )
+        except Exception as e:
+            print(f"[LUP filter] log_filtered_item failed: {e}")
 
     def _v2_format_date(self, iso_date: str) -> str:
         """Format a deadline/date string for display.

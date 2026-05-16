@@ -1648,6 +1648,33 @@ class Database:
                 "ON engagement_events(user_id, created_at DESC)"
             )
 
+            # filtered_items — Phase D.1 audit log. One row per item the
+            # LUP renderer dropped from a digest. Phase D.2's Settings
+            # "What DailyNest filtered for you this week" surface reads
+            # this table. Without it, silent hiding is genuinely silent
+            # — which violates the design principle that the user must
+            # ALWAYS be able to see what was filtered.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS filtered_items (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id           TEXT NOT NULL,
+                    item_kind         TEXT NOT NULL,
+                    item_id           TEXT NOT NULL,
+                    matched_patterns  TEXT,
+                    final_score       REAL,
+                    digest_send_id    INTEGER,
+                    filtered_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_filtered_items_user "
+                "ON filtered_items(user_id, filtered_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_filtered_items_item "
+                "ON filtered_items(item_kind, item_id)"
+            )
+
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
             # rates can later be sliced by state ("did Tomorrow-focused
@@ -5243,6 +5270,39 @@ class Database:
             except Exception as e:
                 print(f"[complete_aggregator_run] failed: {e}")
                 return False
+
+    def log_filtered_item(
+        self,
+        user_id: str,
+        item_kind: str,
+        item_id: str,
+        matched_patterns: str,
+        final_score: float,
+        digest_send_id: int = None,
+    ) -> Optional[int]:
+        """Append a row to filtered_items when Phase D.1's renderer
+        silently hides an item from a digest. matched_patterns is a
+        JSON string of (feature_type, feature_value) tuples that
+        triggered the filter — Phase D.2's Settings audit page renders
+        these in plain English. Best-effort: failure here MUST NOT
+        block the digest send."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO filtered_items
+                       (user_id, item_kind, item_id, matched_patterns,
+                        final_score, digest_send_id)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (user_id, item_kind, item_id, matched_patterns,
+                     final_score, digest_send_id),
+                )
+                row_id = cursor.lastrowid
+                conn.commit()
+                return row_id
+            except Exception as e:
+                print(f"[log_filtered_item] failed: {e}")
+                return None
 
     def log_engagement_event(
         self,
