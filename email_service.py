@@ -649,7 +649,7 @@ def _build_lup_announcement_v2_html(first_name: str) -> str:
           Hey {safe_first},
         </p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
-          Small note before this lands. I'm turning on a new behavior in your digest first, before opening it up more broadly. It's just you, me, and one other friend right now.
+          Small note before this lands. I'm turning on a new behavior in your digest first, before opening it up more broadly. It's just a small testing group right now.
         </p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
           DailyNest has been quietly watching which items you've been dismissing. Once it sees enough of a pattern, it'll start leaving those types of items out of your morning digest automatically. The first time that happens for any pattern, you'll see one line at the bottom of the digest:
@@ -707,7 +707,7 @@ def _build_lup_announcement_v2_text(first_name: str) -> str:
         f"Hey {safe_first},\n\n"
         "Small note before this lands. I'm turning on a new behavior in "
         "your digest first, before opening it up more broadly. It's just "
-        "you, me, and one other friend right now.\n\n"
+        "a small testing group right now.\n\n"
         "DailyNest has been quietly watching which items you've been "
         "dismissing. Once it sees enough of a pattern, it'll start leaving "
         "those types of items out of your morning digest automatically. "

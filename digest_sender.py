@@ -169,6 +169,7 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
     'alixgrosbard@gmail.com',
     'beckykatzdavis@gmail.com',
     'jpkafenbaum@gmail.com',
+    'rachel.senio@gmail.com',
 })
 LUP_DIGEST_ALLOWLIST = frozenset()  # empty during safety pause
 
