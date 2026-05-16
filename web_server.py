@@ -10340,6 +10340,16 @@ def admin_dashboard():
         engagement['unique_clickers'] = 0
         engagement['by_affordance'] = []
 
+    # Per-user engagement — one row per active user for the customer-list
+    # pill row in admin_dashboard.html. Built as a dict keyed by user_id
+    # so the template's customer loop is O(1) lookup per row.
+    try:
+        per_user_rows = db.get_per_user_engagement(days_back=7, limit=200)
+        per_user_engagement = {r['user_id']: r for r in per_user_rows}
+    except Exception as e:
+        print(f"[admin] per_user_engagement load failed: {e}")
+        per_user_engagement = {}
+
     # Anthropic API spend rollup — last 7 days. Cost is computed at
     # read-time from the published per-token price for each model so a
     # price-list change is a one-line update here, not a migration over
@@ -10404,6 +10414,7 @@ def admin_dashboard():
         health=health,
         acquisition=acquisition,
         engagement=engagement,
+        per_user_engagement=per_user_engagement,
         claude_spend=spend,
     )
 

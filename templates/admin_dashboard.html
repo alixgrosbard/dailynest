@@ -1077,6 +1077,37 @@
             </div>
 
             <div class="card-details">
+                {# Engagement pill row — 7-day open + per-button clicks for
+                   THIS user. Lives above the detail-grid so it reads at a
+                   glance when the card expands. Zero-click pills render
+                   at 40% opacity so engaged users visually pop. Data from
+                   per_user_engagement[user.id]; absent keys (truly new
+                   users) render an empty muted line instead of a row of
+                   zeros to avoid implying "nothing has happened" when
+                   really "no data yet". #}
+                {% set ue = per_user_engagement.get(user.id) %}
+                <div class="engagement-pills" style="margin-bottom:14px;padding:10px 12px;background:#FAF5EE;border:1px solid #E4DCD0;border-radius:8px;">
+                    <div style="font-size:10px;font-weight:800;color:#8a8a94;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:6px;">Engagement &middot; Last 7 days</div>
+                    {% if ue and (ue.sent or ue.total_clicks) %}
+                        <div style="display:flex;flex-wrap:wrap;gap:6px;font-family:'Nunito',sans-serif;font-size:12px;">
+                            {# Open pill — full opacity when at least one open, muted when zero opens recorded #}
+                            <span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#E8F0FF;color:#1F3F8A;font-weight:700;{% if ue.opened == 0 %}opacity:0.4;{% endif %}">Opens {{ ue.opened }}/{{ ue.sent }}{% if ue.sent %} &middot; {{ ue.open_rate_pct }}%{% endif %}</span>
+                            {% set pills = [
+                                ('+ Cal',         ue.calendar_clicks),
+                                ('Edit',          ue.edit_clicks),
+                                ('Dismiss',       ue.dismiss_clicks),
+                                ("Who's got it?", ue.whos_clicks),
+                                ('See email',     ue.see_email_clicks),
+                            ] %}
+                            {% for label, n in pills %}
+                                <span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#F4EFE7;color:#4a4a52;font-weight:700;{% if n == 0 %}opacity:0.4;{% endif %}">{{ label }} {{ n }}</span>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div style="font-size:12px;color:#8a8a94;font-style:italic;">Not enough data yet &mdash; check back after a few sends.</div>
+                    {% endif %}
+                </div>
+
                 <div class="detail-grid">
                     <div class="detail-box">
                         <h3>Signed Up</h3>

@@ -4289,6 +4289,87 @@ class Database:
             print(f"[click_rate] aggregate failed: {e}")
         return out
 
+    def get_per_user_engagement(self, days_back: int = 7,
+                                  limit: int = 200) -> List[Dict]:
+        """Per-user open + per-button click rollup over the last N days.
+        Returns one dict per active user with sent, opened, open_rate_pct,
+        and click counts for each of the five tracked affordances:
+        edit, dismiss, whos_got_it, see_email, add_to_calendar.
+
+        Designed for the /admin customer list: returns every active user
+        (including those with zero sends, so the pill row still renders),
+        ordered by sent DESC so the most-engaged customers surface first
+        when /admin is scrolled.
+
+        Single query — two LEFT JOIN subqueries against digest_history +
+        affordance_clicks, pivoted via SUM(CASE WHEN affordance=...).
+        Indexed by (user_id, sent_at) and (user_id, clicked_at).
+        """
+        rows = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    f"""SELECT u.id AS user_id, u.email AS email,
+                              COALESCE(d.sent, 0)            AS sent,
+                              COALESCE(d.opened, 0)          AS opened,
+                              COALESCE(a.edit_clicks, 0)     AS edit_clicks,
+                              COALESCE(a.dismiss_clicks, 0)  AS dismiss_clicks,
+                              COALESCE(a.whos_clicks, 0)     AS whos_clicks,
+                              COALESCE(a.see_email_clicks, 0) AS see_email_clicks,
+                              COALESCE(a.calendar_clicks, 0) AS calendar_clicks
+                       FROM users u
+                       LEFT JOIN (
+                         SELECT user_id,
+                                COUNT(*) AS sent,
+                                SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                         FROM digest_history
+                         WHERE sent_at >= datetime('now', '-{int(days_back)} days')
+                         GROUP BY user_id
+                       ) d ON d.user_id = u.id
+                       LEFT JOIN (
+                         SELECT user_id,
+                                SUM(CASE WHEN affordance='edit'            THEN 1 ELSE 0 END) AS edit_clicks,
+                                SUM(CASE WHEN affordance='dismiss'         THEN 1 ELSE 0 END) AS dismiss_clicks,
+                                SUM(CASE WHEN affordance='whos_got_it'     THEN 1 ELSE 0 END) AS whos_clicks,
+                                SUM(CASE WHEN affordance='see_email'       THEN 1 ELSE 0 END) AS see_email_clicks,
+                                SUM(CASE WHEN affordance='add_to_calendar' THEN 1 ELSE 0 END) AS calendar_clicks
+                         FROM affordance_clicks
+                         WHERE clicked_at >= datetime('now', '-{int(days_back)} days')
+                           AND source = 'digest'
+                         GROUP BY user_id
+                       ) a ON a.user_id = u.id
+                       WHERE u.is_active = 1
+                       ORDER BY sent DESC
+                       LIMIT {int(limit)}""",
+                )
+                for r in cur.fetchall():
+                    sent = r['sent'] or 0
+                    opened = r['opened'] or 0
+                    rows.append({
+                        'user_id':          r['user_id'],
+                        'email':            r['email'],
+                        'sent':             sent,
+                        'opened':           opened,
+                        'open_rate_pct':    round(100.0 * opened / sent, 1) if sent else 0.0,
+                        'edit_clicks':      r['edit_clicks'] or 0,
+                        'dismiss_clicks':   r['dismiss_clicks'] or 0,
+                        'whos_clicks':      r['whos_clicks'] or 0,
+                        'see_email_clicks': r['see_email_clicks'] or 0,
+                        'calendar_clicks':  r['calendar_clicks'] or 0,
+                        'total_clicks': (
+                            (r['edit_clicks'] or 0)
+                            + (r['dismiss_clicks'] or 0)
+                            + (r['whos_clicks'] or 0)
+                            + (r['see_email_clicks'] or 0)
+                            + (r['calendar_clicks'] or 0)
+                        ),
+                    })
+        except Exception as e:
+            print(f"[per_user_engagement] aggregate failed: {e}")
+        return rows
+
     def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Get recent digest history for a user."""
         with self._connection() as conn:
