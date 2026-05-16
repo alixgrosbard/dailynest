@@ -12506,6 +12506,212 @@ def admin_lup_activity_type_distribution():
     return result
 
 
+@app.route('/admin/lup/run-aggregator')
+def admin_lup_run_aggregator():
+    """LUP Phase B.5 — paginated aggregator runner. The Render cron
+    service (Phase B.6) polls this endpoint with batch+offset until
+    done=True. Each call processes one batch of users so any single
+    request stays well under the gunicorn 240s timeout the engineer
+    panel flagged.
+
+    Query params:
+      key       — ADMIN_KEY (required)
+      run_id    — UUID identifying the current cron batch. Cron MUST
+                  pass the same run_id across all paginated calls so
+                  partial completions resume cleanly. If omitted on
+                  offset=0, a fresh UUID is generated and returned.
+      batch     — users to process this call. Default 25, max 100.
+      offset    — starting index into the user list. Cron increments
+                  by `batch` each call.
+
+    Returns JSON:
+      {
+        run_id, batch, offset, processed, skipped_already_done,
+        total_users, done (bool — true when offset+batch >= total),
+        per_user: [
+          { user_id, status, patterns_observed, patterns_candidate, ... },
+          ...
+        ]
+      }
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import uuid as _uuid
+    run_id = (request.args.get('run_id') or '').strip() or _uuid.uuid4().hex
+    try:
+        batch = max(1, min(100, int(request.args.get('batch') or 25)))
+        offset = max(0, int(request.args.get('offset') or 0))
+    except ValueError:
+        return {'error': 'invalid batch or offset'}, 400
+
+    db = Database()
+    import lup_aggregator as _agg
+    import sqlite3 as _sqlite3
+
+    # Find users for this slice. Source-of-truth = users table;
+    # users with zero items just return total_items=0 quickly.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM users")
+        total_users = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            "SELECT id FROM users ORDER BY id LIMIT ? OFFSET ?",
+            (batch, offset),
+        )
+        user_ids = [row['id'] for row in cur.fetchall()]
+
+    per_user = []
+    skipped_already_done = 0
+    processed = 0
+
+    for user_id in user_ids:
+        # Resume gate — skip users already completed in THIS run_id.
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT 1 FROM lup_aggregator_runs
+                   WHERE run_id = ? AND user_id = ? AND status = 'completed'
+                   LIMIT 1""",
+                (run_id, user_id),
+            )
+            already_done = cur.fetchone() is not None
+        if already_done:
+            skipped_already_done += 1
+            continue
+
+        result = _agg.recompute_user_patterns(db, user_id, run_id=run_id)
+        per_user.append({
+            'user_id': user_id,
+            'status': result.get('status'),
+            'items_in_window': result.get('items_in_window', 0),
+            'patterns_observed': result.get('patterns_observed', 0),
+            'patterns_candidate': result.get('patterns_candidate', 0),
+            'patterns_active': result.get('patterns_active', 0),
+            'duration_ms': result.get('duration_ms', 0),
+            'error': result.get('error'),
+        })
+        processed += 1
+
+    next_offset = offset + batch
+    done = next_offset >= total_users
+
+    return {
+        'run_id': run_id,
+        'batch': batch,
+        'offset': offset,
+        'next_offset': None if done else next_offset,
+        'processed': processed,
+        'skipped_already_done': skipped_already_done,
+        'total_users': total_users,
+        'done': done,
+        'per_user': per_user,
+    }
+
+
+@app.route('/admin/lup/status')
+def admin_lup_status():
+    """LUP Phase B.5 — observability endpoint for the aggregator.
+    Returns last-run summary + per-state pattern totals + duration
+    percentiles so we can see at a glance whether the nightly cron
+    is healthy and how fast it's running.
+
+    Usage: /admin/lup/status?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    out = {}
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+
+        # Last run summary
+        try:
+            cur.execute(
+                """SELECT run_id,
+                          COUNT(*) AS user_count,
+                          SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,
+                          SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                          SUM(CASE WHEN status='in_progress' THEN 1 ELSE 0 END) AS in_progress,
+                          MIN(started_at) AS started_at,
+                          MAX(completed_at) AS completed_at,
+                          SUM(items_in_window) AS items_in_window,
+                          SUM(patterns_observed) AS patterns_observed,
+                          SUM(patterns_candidate) AS patterns_candidate,
+                          SUM(patterns_active) AS patterns_active
+                   FROM lup_aggregator_runs
+                   WHERE run_id = (
+                       SELECT run_id FROM lup_aggregator_runs
+                       ORDER BY started_at DESC LIMIT 1
+                   )
+                   GROUP BY run_id"""
+            )
+            row = cur.fetchone()
+            out['last_run'] = dict(row) if row else None
+        except Exception as e:
+            out['last_run'] = {'error': str(e)}
+
+        # Per-state pattern totals across all users
+        try:
+            cur.execute(
+                """SELECT state, COUNT(*) AS c
+                   FROM learned_patterns
+                   WHERE revoked_at IS NULL
+                   GROUP BY state"""
+            )
+            states = {row['state']: int(row['c'] or 0) for row in cur.fetchall()}
+            out['patterns_by_state'] = states
+        except Exception as e:
+            out['patterns_by_state'] = {'error': str(e)}
+
+        # Duration percentiles over the last 7 days of completed runs
+        try:
+            cur.execute(
+                """SELECT duration_ms FROM lup_aggregator_runs
+                   WHERE status = 'completed'
+                     AND completed_at >= datetime('now', '-7 days')
+                     AND duration_ms IS NOT NULL
+                   ORDER BY duration_ms"""
+            )
+            durations = [int(r[0]) for r in cur.fetchall()]
+        except Exception:
+            durations = []
+
+        if durations:
+            n = len(durations)
+            out['duration_ms_7d'] = {
+                'sample_size': n,
+                'p50': durations[n // 2],
+                'p95': durations[min(int(n * 0.95), n - 1)],
+                'max': durations[-1],
+            }
+        else:
+            out['duration_ms_7d'] = {'sample_size': 0}
+
+        # Active in-progress runs (potentially stuck — should be 0
+        # outside an in-flight cron call)
+        try:
+            cur.execute(
+                """SELECT COUNT(*) FROM lup_aggregator_runs
+                   WHERE status = 'in_progress'
+                     AND started_at < datetime('now', '-1 hour')"""
+            )
+            out['stuck_in_progress'] = int(cur.fetchone()[0] or 0)
+        except Exception as e:
+            out['stuck_in_progress'] = {'error': str(e)}
+
+    return out
+
+
 @app.route('/admin/preview-binding-block/<path:email>')
 def admin_preview_binding_block(email):
     """Ship 1 verification endpoint. Returns the rendered SENDER-KID
