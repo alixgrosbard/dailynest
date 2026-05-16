@@ -28,6 +28,8 @@ Math conventions (locked by 2026-05-16 3-agent panel review):
 from __future__ import annotations
 import math
 import sqlite3
+import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Set, Tuple
@@ -592,3 +594,209 @@ def decide_user_pattern_transitions(
         })
 
     return decisions
+
+
+# === Phase B.4 — Orchestration + resumability =============================
+#
+# Applies the B.3 decisions via the database CRUD layer. Wraps each
+# per-user sweep in a lup_aggregator_runs row so partial cron runs
+# don't redo work, and so the admin status endpoint (B.5) has data
+# to surface.
+#
+# Phase B does NOT update learned_score on items — only patterns
+# that reach Active state should affect scores, and Phase B is
+# capped at Candidate. So the engineer-flagged "5000 UPDATEs per
+# user" risk doesn't materialize here. Phase D wires that in.
+
+def apply_pattern_decision(
+    db,
+    user_id: str,
+    decision: Dict,
+    now: datetime,
+) -> Optional[int]:
+    """Persist one B.3 decision via the right CRUD path.
+
+    Returns the pattern_id touched, or None if the decision was a no-op
+    or failed.
+    """
+    action = decision['action']
+    snap = decision['snapshot']
+    feature_type = decision['feature_type']
+    feature_value = decision['feature_value']
+    display_label = decision['display_label']
+    target_state = decision['target_state']
+
+    if action == 'no_op':
+        return None
+
+    if action == 'insert':
+        pid = db.insert_learned_pattern(
+            user_id=user_id,
+            feature_type=feature_type,
+            feature_value=feature_value,
+            state=target_state,
+            exposure_count=snap['exposure_count'],
+            dismiss_count=snap['dismiss_count'],
+            positive_count=snap['positive_count'],
+            baseline_dismiss_rate=snap['baseline_dismiss_rate'],
+            net_signal=snap['net_signal'],
+        )
+        if pid:
+            db.update_pattern_evidence(
+                pid,
+                display_label=display_label,
+                evidence_dismisses=snap['dismiss_count'],
+                evidence_exposures=snap['exposure_count'],
+                evidence_window_days=DEFAULT_WINDOW_DAYS,
+            )
+        return pid
+
+    pid = decision.get('existing_pattern_id')
+    if pid is None:
+        return None  # nothing to update
+
+    if action in ('promote', 'demote'):
+        db.update_pattern_state(pid, target_state)
+
+    # Always refresh the rate snapshot + evidence triplet when we
+    # touched the pattern (promote / demote / update_counters all
+    # share this).
+    db.update_pattern_counters(
+        pid,
+        exposure_count=snap['exposure_count'],
+        dismiss_count=snap['dismiss_count'],
+        positive_count=snap['positive_count'],
+        baseline_dismiss_rate=snap['baseline_dismiss_rate'],
+        net_signal=snap['net_signal'],
+    )
+    db.update_pattern_evidence(
+        pid,
+        display_label=display_label,
+        evidence_dismisses=snap['dismiss_count'],
+        evidence_exposures=snap['exposure_count'],
+        evidence_window_days=DEFAULT_WINDOW_DAYS,
+    )
+    return pid
+
+
+def _tally_user_pattern_states(db, user_id: str) -> Dict[str, int]:
+    """Count learned_patterns rows by state for one user. Output
+    keys: patterns_observed / patterns_candidate / patterns_active /
+    patterns_revoked. Used to populate the lup_aggregator_runs row."""
+    out = {
+        'patterns_observed': 0,
+        'patterns_candidate': 0,
+        'patterns_active': 0,
+        'patterns_revoked': 0,
+    }
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """SELECT state, COUNT(*) AS c
+                   FROM learned_patterns
+                   WHERE user_id = ?
+                   GROUP BY state""",
+                (user_id,),
+            )
+            for row in cur.fetchall():
+                key = f'patterns_{row["state"]}'
+                if key in out:
+                    out[key] = int(row['c'] or 0)
+        except Exception as e:
+            print(f"[_tally_user_pattern_states] failed: {e}")
+    return out
+
+
+def recompute_user_patterns(
+    db,
+    user_id: str,
+    run_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Dict:
+    """End-to-end Phase B pipeline for one user.
+
+    1. Open a lup_aggregator_runs row (in_progress).
+    2. Compute the snapshot (B.2).
+    3. Decide transitions (B.3).
+    4. Apply decisions via CRUD (this layer).
+    5. Tally final states + close the run row.
+
+    Returns a stats dict suitable for logging + B.5's admin status:
+      {
+        'user_id': str,
+        'run_id': str,
+        'status': 'completed' | 'failed',
+        'patterns_observed': int,
+        'patterns_candidate': int,
+        'patterns_active': int,
+        'patterns_revoked': int,
+        'items_in_window': int,
+        'duration_ms': int,
+        'error': str | None,
+      }
+
+    Partial-update tolerance: individual CRUD writes are idempotent
+    and the aggregator is convergent. A crash mid-user leaves some
+    patterns updated and others stale; the next nightly run
+    reconciles. This is by-design — wrapping all writes in one big
+    transaction would block other writers (digest sends, dismiss
+    handlers) for an unacceptably long time."""
+    if now is None:
+        now = datetime.utcnow()
+    if run_id is None:
+        run_id = uuid.uuid4().hex
+
+    start_time = time.time()
+    run_row_id = db.start_aggregator_run(run_id, user_id)
+
+    stats: Dict = {
+        'patterns_observed': 0,
+        'patterns_candidate': 0,
+        'patterns_active': 0,
+        'patterns_revoked': 0,
+        'items_in_window': 0,
+        'duration_ms': 0,
+    }
+
+    try:
+        snapshot = compute_user_pattern_snapshot(db, user_id, now=now)
+        stats['items_in_window'] = snapshot['total_items']
+
+        decisions = decide_user_pattern_transitions(
+            db, user_id, snapshot, now=now,
+        )
+        for decision in decisions:
+            apply_pattern_decision(db, user_id, decision, now)
+
+        # Tally end-state counts after all writes have landed
+        state_counts = _tally_user_pattern_states(db, user_id)
+        stats.update(state_counts)
+
+        stats['duration_ms'] = int((time.time() - start_time) * 1000)
+        if run_row_id is not None:
+            db.complete_aggregator_run(
+                run_row_id, 'completed', stats, error=None,
+            )
+
+        return {
+            'user_id': user_id,
+            'run_id': run_id,
+            'status': 'completed',
+            **stats,
+        }
+
+    except Exception as e:
+        stats['duration_ms'] = int((time.time() - start_time) * 1000)
+        if run_row_id is not None:
+            db.complete_aggregator_run(
+                run_row_id, 'failed', stats, error=str(e),
+            )
+        return {
+            'user_id': user_id,
+            'run_id': run_id,
+            'status': 'failed',
+            'error': str(e),
+            **stats,
+        }

@@ -1580,6 +1580,39 @@ class Database:
                 "ON attribution_corrections(item_kind, item_id)"
             )
 
+            # lup_aggregator_runs — Phase B.4 resumability + observability.
+            # One row per (run_id, user_id) the nightly aggregator touches.
+            # Engineer panel review: without this, partial cron runs either
+            # redo work or silently skip the tail. The (user_id,
+            # completed_at DESC) index supports the "did this user already
+            # complete today?" gate that the paginated B.5 endpoint uses.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS lup_aggregator_runs (
+                    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id               TEXT NOT NULL,
+                    user_id              TEXT NOT NULL,
+                    started_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    completed_at         TIMESTAMP,
+                    status               TEXT NOT NULL DEFAULT 'in_progress',
+                    patterns_observed    INTEGER DEFAULT 0,
+                    patterns_candidate   INTEGER DEFAULT 0,
+                    patterns_active      INTEGER DEFAULT 0,
+                    patterns_revoked     INTEGER DEFAULT 0,
+                    items_in_window      INTEGER DEFAULT 0,
+                    duration_ms          INTEGER,
+                    error                TEXT,
+                    UNIQUE(run_id, user_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_lup_runs_user_completed "
+                "ON lup_aggregator_runs(user_id, completed_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_lup_runs_run_id "
+                "ON lup_aggregator_runs(run_id)"
+            )
+
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
             # rates can later be sliced by state ("did Tomorrow-focused
@@ -5057,6 +5090,148 @@ class Database:
                 return affected > 0
             except Exception as e:
                 print(f"[update_pattern_counters] failed: {e}")
+                return False
+
+    def update_pattern_evidence(
+        self,
+        pattern_id: int,
+        display_label: str = None,
+        evidence_dismisses: int = None,
+        evidence_exposures: int = None,
+        evidence_window_days: int = None,
+    ) -> bool:
+        """Update the B.0 evidence columns on a learned_patterns row.
+        Persists the frozen display_label + the numerator/denominator/
+        window triplet that Phase D's Settings copy reads verbatim
+        ("6 dismisses out of 8 events over 180 days").
+
+        Separate from update_pattern_counters so callers can refresh
+        the rate snapshot without touching the persisted display_label
+        (which should NOT drift — designer panel review locked this)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET display_label        = COALESCE(?, display_label),
+                           evidence_dismisses   = COALESCE(?, evidence_dismisses),
+                           evidence_exposures   = COALESCE(?, evidence_exposures),
+                           evidence_window_days = COALESCE(?, evidence_window_days),
+                           last_computed_at     = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (display_label, evidence_dismisses, evidence_exposures,
+                     evidence_window_days, pattern_id),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[update_pattern_evidence] failed: {e}")
+                return False
+
+    def start_aggregator_run(self, run_id: str, user_id: str) -> Optional[int]:
+        """Insert an 'in_progress' lup_aggregator_runs row for one
+        (run_id, user_id) pair. Returns the row id, or the existing
+        row's id if (run_id, user_id) conflicts (idempotent).
+
+        Used by Phase B.4's recompute_user_patterns at the top of the
+        per-user sweep."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT OR IGNORE INTO lup_aggregator_runs
+                       (run_id, user_id, status)
+                       VALUES (?, ?, 'in_progress')""",
+                    (run_id, user_id),
+                )
+                if cursor.rowcount > 0:
+                    row_id = cursor.lastrowid
+                    conn.commit()
+                    return row_id
+                # Conflict — find existing id
+                cursor.execute(
+                    """SELECT id FROM lup_aggregator_runs
+                       WHERE run_id = ? AND user_id = ?""",
+                    (run_id, user_id),
+                )
+                row = cursor.fetchone()
+                return int(row[0]) if row else None
+            except Exception as e:
+                print(f"[start_aggregator_run] failed: {e}")
+                return None
+
+    def complete_aggregator_run(
+        self,
+        row_id: int,
+        status: str,
+        stats: Dict = None,
+        error: str = None,
+    ) -> bool:
+        """Mark a lup_aggregator_runs row complete with final stats.
+        status ∈ {'completed', 'failed', 'skipped'}.
+
+        stats dict optional keys: patterns_observed, patterns_candidate,
+        patterns_active, patterns_revoked, items_in_window, duration_ms."""
+        if stats is None:
+            stats = {}
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE lup_aggregator_runs
+                       SET completed_at        = CURRENT_TIMESTAMP,
+                           status              = ?,
+                           patterns_observed   = ?,
+                           patterns_candidate  = ?,
+                           patterns_active     = ?,
+                           patterns_revoked    = ?,
+                           items_in_window     = ?,
+                           duration_ms         = ?,
+                           error               = ?
+                       WHERE id = ?""",
+                    (
+                        status,
+                        stats.get('patterns_observed', 0),
+                        stats.get('patterns_candidate', 0),
+                        stats.get('patterns_active', 0),
+                        stats.get('patterns_revoked', 0),
+                        stats.get('items_in_window', 0),
+                        stats.get('duration_ms'),
+                        error,
+                        row_id,
+                    ),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[complete_aggregator_run] failed: {e}")
+                return False
+
+    def aggregator_user_completed_since(
+        self,
+        user_id: str,
+        cutoff_iso: str,
+    ) -> bool:
+        """Return True if the user has a 'completed' aggregator run
+        since `cutoff_iso`. Used by the paginated B.5 endpoint to
+        skip users already processed in the current cron cycle —
+        the engineer panel review's resumable-run requirement."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """SELECT 1 FROM lup_aggregator_runs
+                       WHERE user_id = ?
+                         AND status = 'completed'
+                         AND completed_at >= ?
+                       LIMIT 1""",
+                    (user_id, cutoff_iso),
+                )
+                return cursor.fetchone() is not None
+            except Exception as e:
+                print(f"[aggregator_user_completed_since] failed: {e}")
                 return False
 
     def stash_pending_form(self, token: str, target_url: str,
