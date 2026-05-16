@@ -3397,6 +3397,44 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_pending_event'
             )
+
+        # Source stitcher: when source_email_id is present but the caller
+        # didn't pass subject/sender (e.g. the child_history -> pending_events
+        # backfill, which reads from a table that doesn't store those
+        # columns), fill them from processed_emails. Makes downstream
+        # source-aware logic (dedup, "See email" links, school routing
+        # validator) work uniformly regardless of which caller path
+        # produced the row.
+        if user_id and source_email_id and (not source_subject or not source_sender):
+            try:
+                with self._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT subject, sender FROM processed_emails "
+                        "WHERE email_id = ? AND user_id = ? LIMIT 1",
+                        (source_email_id, user_id)
+                    )
+                    row = cur.fetchone()
+                if row:
+                    fetched_subject, fetched_sender = row[0], row[1]
+                    if not source_subject and fetched_subject:
+                        source_subject = fetched_subject
+                    if not source_sender and fetched_sender:
+                        source_sender = fetched_sender
+            except sqlite3.Error as e:
+                # Graceful degradation on SQLite-level errors only
+                # (table missing, column drift, locked DB, etc.) — the
+                # stitcher must not block the INSERT. Anything outside
+                # sqlite3.Error (TypeError, KeyError on bad arg shape,
+                # etc.) is a real bug and should propagate so we notice
+                # fast instead of silently masking. Logged so a sudden
+                # spike in stitcher failures is greppable in Render.
+                print(
+                    f"[add_pending_event source-stitcher] lookup failed "
+                    f"for email_id={source_email_id!r} user={user_id!r}: "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+
         # Dedupe: check if this user already has a similar event on the same date.
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
