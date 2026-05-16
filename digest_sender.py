@@ -2292,6 +2292,102 @@ class DigestSender:
             print(f"[LUP filter] failed (passthrough): {e}")
             return actions, events
 
+    def _lup_render_activation_footer(self) -> str:
+        """Phase D.4 — one-time activation footer per pattern.
+
+        Returns HTML for ANY patterns this user has that just went
+        Active but haven't had their footer fired yet (state='active'
+        AND activation_footer_sent_at IS NULL). One line per pattern.
+        Marks each pattern as footer-sent so this never re-fires.
+
+        Allowlist-gated + kill-switch-gated like the filter pass.
+        Returns empty string for non-allowlisted users, when the
+        kill switch is off, or when no eligible patterns exist."""
+        if not self.db or not self.user_id:
+            return ''
+        if not _lup_filtering_globally_enabled():
+            return ''
+        try:
+            user = self.db.get_user(self.user_id) or {}
+            email = (user.get('email') or '').lower().strip()
+            if email not in LUP_DIGEST_ALLOWLIST:
+                return ''
+        except Exception as e:
+            print(f"[LUP footer] user-lookup failed: {e}")
+            return ''
+
+        try:
+            import sqlite3 as _sqlite3
+            with self.db._connection() as conn:
+                conn.row_factory = _sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT id, display_label, became_active_at
+                       FROM learned_patterns
+                       WHERE user_id = ?
+                         AND state = 'active'
+                         AND activation_footer_sent_at IS NULL
+                       ORDER BY became_active_at ASC""",
+                    (self.user_id,),
+                )
+                pending = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            print(f"[LUP footer] load failed: {e}")
+            return ''
+
+        if not pending:
+            return ''
+
+        # Render one line per pattern. Multiple-pattern case is rare
+        # — Active promotion requires 14 days of evidence, so it's
+        # uncommon for two patterns to flip Active in the same week.
+        # If it does happen, multiple footers is honest about what
+        # changed (per designer panel: "one line per pattern, ever").
+        lines = []
+        settings_url = f"{self.base_url}/settings/learning"
+        for p in pending:
+            label = (p.get('display_label') or 'something').strip()
+            lines.append(
+                '<tr><td style="font-family:Nunito,sans-serif;font-size:13.5px;'
+                'color:#4A4A52;line-height:1.6;padding-top:18px;">\n'
+                '  <span style="color:#E8726A;font-weight:700;">Heads up —</span> '
+                f"we noticed you skip {self._html_escape(label)}. Starting today, "
+                f"we'll leave those out of your morning. "
+                f'<a href="{settings_url}" style="color:#4A7AE5;font-weight:600;'
+                'text-decoration:none;">Undo anytime in Settings</a>.\n'
+                '</td></tr>'
+            )
+            # Best-effort mark — if the mark fails, the footer might
+            # re-fire on retry. Acceptable: better to repeat a footer
+            # once than to suppress it forever on a transient error.
+            try:
+                self.db.mark_activation_footer_sent(p['id'])
+            except Exception as e:
+                print(f"[LUP footer] mark_sent failed for pattern {p['id']}: {e}")
+
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            'style="width:100%;margin-top:24px;background:linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%);'
+            'border:1px solid #D6DFFF;border-radius:12px;padding:6px 18px 14px;">\n'
+            + ''.join(lines) +
+            '\n</table>'
+        )
+
+    @staticmethod
+    def _html_escape(s: str) -> str:
+        """Minimal HTML escape for the LUP footer label (the only
+        free-form data we render unescaped). Pattern display_labels
+        are author-controlled today but defense-in-depth never hurts."""
+        if not s:
+            return ''
+        return (
+            s.replace('&', '&amp;')
+             .replace('<', '&lt;')
+             .replace('>', '&gt;')
+             .replace('"', '&quot;')
+             .replace("'", '&#39;')
+        )
+
     def _lup_log_filtered_item(self, item_kind: str, item: dict,
                                 score: float, matched: list) -> None:
         """Audit-log one filtered item to filtered_items. Snapshots
@@ -6191,6 +6287,12 @@ class DigestSender:
         # Memory hook footer (per-kid timeline links)
         memory_hook_html = self._v2_render_memory_hook_footer(this_week, coming_up)
 
+        # LUP activation footer — fires ONCE per pattern, ever, on the
+        # next digest after Candidate→Active promotion. Allowlist-gated.
+        # Returns empty string for non-allowlisted users + when no
+        # patterns are pending. See Phase D.4.
+        activation_footer_html = self._lup_render_activation_footer()
+
         # The magazine recap (when present) renders inline above the
         # operational sections, not in place of them. Saturday-only
         # extras (first-recap banner, closing paragraph, kid-name
@@ -6280,6 +6382,7 @@ class DigestSender:
             f'{sections_html}\n'
             f'{sat_closing_html}\n'
             f'{memory_hook_html}\n'
+            f'{activation_footer_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:40px 0 22px;">&nbsp;</div>\n'
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">\n'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">\n'

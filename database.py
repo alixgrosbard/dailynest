@@ -5120,6 +5120,29 @@ class Database:
                 print(f"[update_pattern_state] failed: {e}")
                 return False
 
+    def mark_activation_footer_sent(self, pattern_id: int) -> bool:
+        """Phase D.4 — set activation_footer_sent_at = CURRENT_TIMESTAMP
+        on a learned_patterns row, but only if currently NULL. This
+        is the "fire once per pattern, ever" guard: the renderer
+        loads patterns where activation_footer_sent_at IS NULL, fires
+        their footers, then calls this to mark each one sent. Even
+        if the digest send is retried, the footer won't re-fire."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET activation_footer_sent_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND activation_footer_sent_at IS NULL""",
+                    (pattern_id,),
+                )
+                affected = cursor.rowcount
+                conn.commit()
+                return affected > 0
+            except Exception as e:
+                print(f"[mark_activation_footer_sent] failed: {e}")
+                return False
+
     def revoke_pattern(
         self,
         pattern_id: int,
