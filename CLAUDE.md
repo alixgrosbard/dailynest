@@ -86,8 +86,8 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `cron_blog_drafter.py` | Render cron entry point for the weekly blog drafter. |
 | `cron_publish_reminder.py` | Render cron entry point for the daily publish reminder. |
 | `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
-| `templates/dashboard.html` | Customer dashboard (v2 layout — kid cards, family-setup grid, Recent digests, Completed). Live for everyone NOT in the v3 allowlist. |
-| `templates/dashboard_v3.html` | Customer dashboard v3 (cleaner layout, action pills row, "On Deck this week" section). Live for `alixgrosbard@gmail.com`, `beckykatzdavis@gmail.com`, `jpkafenbaum@gmail.com` only. The `dashboard()` route in `web_server.py` selects between v2 and v3 via the `DASHBOARD_V3_ALLOWLIST` set. See `memory/dashboard_v3_allowlist.md`. |
+| `templates/dashboard.html` | Customer dashboard (v2 layout). No longer rendered to anyone — kept on disk only as a rollback artifact. The `dashboard()` route in `web_server.py` hardcodes `use_v3=True` for everyone. |
+| `templates/dashboard_v3.html` | Customer dashboard v3 (cleaner layout, action pills row, "On Deck this week" section). Live for ALL users as of May 9, 2026. The `DASHBOARD_V3_ALLOWLIST` constant still exists in `web_server.py:2069-2073` but is dead-but-parked — the gate at line 2074 is hardcoded to `True`. See "Dead-but-parked allowlists" below. |
 | `render.yaml` | Documents all Render services (web + 3 cron). |
 
 ## Database tables (SQLite)
@@ -123,6 +123,7 @@ Both live in the `DailyNest` project on dashboard.render.com.
 | Cron | `cron` | `dailynest-briefing` (Ungrouped Services) | `python cron_briefing.py`, hourly at :05 UTC | Hits `/admin/briefing/regenerate`. No disk. |
 | Cron | `cron` | `dailynest-blog-drafter` (manual create after Phase 3 push) | `python cron_blog_drafter.py`, weekly Sunday 18:00 UTC | Hits `/admin/blog/draft-next`. No disk. |
 | Cron | `cron` | `dailynest-publish-reminder` (manual create after Phase 3 push) | `python cron_publish_reminder.py`, daily 12:00 UTC | Hits `/admin/blog/publish-reminders`. No disk. |
+| Cron | `cron` | `dailynest-lup-aggregator` (manual create after LUP Phase B push) | `python cron_lup_aggregator.py`, daily 03:00 UTC | Polls `/admin/lup/run-aggregator` paginated until done. Phase B = Candidate-only; no rendering effects yet. No disk. |
 
 **Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
 
@@ -145,8 +146,9 @@ Cron services (each is a separate service in Render and gets its own env-var sco
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-blog-drafter`: `BLOG_DRAFTER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-publish-reminder`: `PUBLISH_REMINDER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
+- `dailynest-lup-aggregator`: `LUP_AGGREGATOR_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 
-If the admin key is rotated, update it in **all four** services (web + 3 crons).
+If the admin key is rotated, update it in **all five** services (web + 4 crons).
 
 ## Key URLs
 
@@ -173,13 +175,38 @@ If the admin key is rotated, update it in **all four** services (web + 3 crons).
 - **Render disks are 1:1 with a service.** Two services cannot share a disk. The Chief of Staff cron deliberately avoids this constraint by calling the web service over HTTP instead of touching the SQLite file directly.
 - **Don't reformat unrelated code.** The web_server.py file is long but flat — keep it that way unless asked.
 
+## Dead-but-parked allowlists
+
+Several `*_ALLOWLIST` constants and email lists still live in the code but are no longer consulted at runtime. The features they used to gate are now on for every user. The constants are kept only so we can flip back fast if a feature has to be rolled back. Don't add new users to them, don't grow them, and don't treat them as load-bearing.
+
+For each one below, the gate function returns `True` for all users.
+
+- **`DIGEST_V3_ALLOWLIST`** — `digest_sender.py:143-145`. Gate function `_v2_is_v3_user` at `digest_sender.py:3748-3759` returns `True` for everyone. Digest v3 layout ships to all users.
+- **`EXPERIMENTAL_DIGEST_EMAILS`** — `digest_sender.py:67`. The v2 layout flag is hardcoded `use_v2_layout=True` at `digest_sender.py:628`. Every digest uses v2.
+- **`DASHBOARD_V3_ALLOWLIST`** — `web_server.py:2069-2073`. The `dashboard()` route hardcodes `use_v3=True` at `web_server.py:2074`. All users see `templates/dashboard_v3.html`. The v2 template `templates/dashboard.html` is no longer rendered.
+- **`FIX_IT_ALLOWLIST`** — `digest_sender.py:575-579`. `_compute_fix_it_enabled` at `digest_sender.py:602-613` returns `True` for everyone. Fix-it surface is on for all users.
+- **`ON_DECK_ALLOWLIST`** — `digest_sender.py:2134-2138`. `_v2_on_deck_enabled` at `digest_sender.py:2140-2142` returns `True` for everyone. On Deck assignment links are in every digest.
+- **`SMART_DISMISS_ALLOWLIST`** — `digest_sender.py:2152-2156`. `_dismiss_enabled` at `digest_sender.py:2166-2181` returns `True` for everyone. Smart dismiss is on for all users.
+- **`EXPERIMENTAL_VERIFIER_EMAILS`** — `claude_parser.py:24`. The verifier pass runs for every user regardless of this list.
+
+If you actually want to retire one, delete both the constant and the gate function in the same change. Don't half-retire.
+
 ## Recent work
+
+**May 9, 2026 — Phase 1 classification overhaul, scheduler double-send fix, signup-stalled revert, subject empty-state fix, Phase 1 backfill.** Six commits shipped today, plus a memory-hygiene pass on the dead-but-parked allowlists above.
+
+- `bd40750` — `smart_scanner.py` Phase 1 classification overhaul. Broader keyword set, reordered tier checks, 90-day skip TTL on negatives, new school-token tier, and per-user AI prompt context. Big precision/recall improvement, especially on Lyla's coverage.
+- `97fc666` — `scripts/seed_school_bindings.py`. One-shot script that seeds 19 manual `school:` bindings for 6 users (the 7 AM cohort) to backfill correct kid-to-school links.
+- `86f9e35` — Scheduler double-send fix. Catch-up logic now skips the user when today's regular cron hasn't fired yet, so a missed-window catch-up plus the on-time send no longer collide.
+- `80cb69b` — Revert of `c8ea5a7`. Signup-stalled users no longer get scheduled digests; the 24-hr rescue email funnel handles them instead.
+- `f009b17` — Subject line empty-state fix. Forward-looking subjects now name the next upcoming item instead of falling back to the flat "DailyNest" string.
+- `6691edb` — `scripts/backfill_phase1_scans.py`. 30-user, 30-day backfill script for the Phase 1 classifier with `--start-from` resumability.
 
 **May 2–3, 2026 — Launch night cleanup batch.** Long session covering five interconnected workstreams. Full backstory + design rationale in the per-topic memory files; one-paragraph each below.
 
 - **24-hr rescue email funnel.** Two parallel auto-emails 24h after signup that catch users who bail at different stages. Case 1 (Dani): completed `/onboard/schedule` but never paid → `send_abandoned_billing_email`, gated on `users.abandoned_billing_email_sent_at`. Case 2 (Julie): Google-signed-in but never submitted the schedule form → `send_incomplete_onboarding_email`, gated on `users.incomplete_onboarding_email_sent_at` (NEW column). Both use the v2 brand template `_build_rescue_v2_html` in `email_service.py` with the headline "You started signing up yesterday but didn't finish. *Your first digest is waiting.*" Hourly processors in `drip_scheduler.py`. Eligibility queries in `database.py`. **`memory/rescue_email_funnel.md`**.
 - **APScheduler resilience.** A wedge incident on launch night (hung Anthropic/Gmail call inside `_catch_up_missed_digests` locked APScheduler's `max_instances=1` slot, freezing all four interval jobs for hours). Fix: every interval job in `web_server.py:_start_scheduler` is now wrapped with `_threaded(func, label)` which dispatches the work into a daemon thread so the slot returns immediately. Adjacent fixes: `/billing/success` now calls `app._scheduler.update_user_schedule(user_id)` immediately so paid signups don't depend on the 30-min reload, and a manual safety valve `GET /admin/scheduler/reload?key=$ADMIN_KEY` runs `_load_user_jobs()` on demand. **`memory/scheduler_resilience_pattern.md`**.
-- **Dashboard v3 allowlisted rollout.** New `templates/dashboard_v3.html` ships to `alixgrosbard@gmail.com`, `beckykatzdavis@gmail.com`, `jpkafenbaum@gmail.com` only. Heavy de-carding (7 cards → 2), action pills row at top (Upload schedule PDF, Add a recipient, Send a test digest, Settings), new "On Deck this week" section pulling real data from `pending_events`/`action_items` joined to `item_assignments`+`digest_parents` via `_build_on_deck_items()`, "Recent digests" → "Recent days" rename, "Recently completed" cut entirely. Smart `{kid}'s week.` headline preserved with `Welcome` fallbacks. Allowlist gate in `dashboard()` route. **`memory/dashboard_v3_allowlist.md`**.
+- **Dashboard v3 allowlisted rollout (now fully ramped).** New `templates/dashboard_v3.html` initially shipped to `alixgrosbard@gmail.com`, `beckykatzdavis@gmail.com`, `jpkafenbaum@gmail.com` only. Heavy de-carding (7 cards → 2), action pills row at top (Upload schedule PDF, Add a recipient, Send a test digest, Settings), new "On Deck this week" section pulling real data from `pending_events`/`action_items` joined to `item_assignments`+`digest_parents` via `_build_on_deck_items()`, "Recent digests" → "Recent days" rename, "Recently completed" cut entirely. Smart `{kid}'s week.` headline preserved with `Welcome` fallbacks. **As of May 9, 2026 the allowlist is dead-but-parked and v3 ships to all users — see "Dead-but-parked allowlists" above. The `memory/dashboard_v3_allowlist.md` memory file is obsolete.**
 - **Drip 2 retired + em-dash sweep.** Drip 2 was rebuilt to be state-aware mid-day, then retired entirely; its bullets (kids' names, time-change nudge) folded into drip 8. Drip 4 lost its alt variant — now returns `None` for users with recipients, scheduler short-circuits. Helpers `_is_pm_only`/`_is_am_only`/`_format_time_label` kept in `drip_emails.py` for drip 8. Em-dashes (— and `&mdash;`) stripped from all customer-facing email copy across `digest_sender.py`, `email_service.py`, `drip_emails.py` — they read as AI-generated to the suburban-mom audience. **`memory/drip_campaign_restructure.md`**.
 - **Onboarding default time 7 PM → 7 AM.** Form was pre-selecting `7:00 PM (recommended)` since launch; founder noticed customer list was 7-PM-heavy and the path of least resistance was driving it. Edits in `templates/onboard/schedule.html`, `web_server.py` form fallbacks, and `database.py` column DEFAULT. Existing 7-PM users not migrated — drip 8's state-aware bullet nudges them toward morning. **`memory/onboarding_default_time_7am.md`**.
 - **Container width pattern.** Dashboard, kid timeline, and settings pages now use `{% block container_class %}container-wide{% endblock %}` (1100px); marketing/blog/onboarding pages keep the default 720px reading column. CSS rule `.container.container-wide` in `templates/base.html`.

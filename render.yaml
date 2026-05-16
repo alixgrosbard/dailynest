@@ -110,6 +110,32 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
+  # LUP (Learned User Patterns) nightly aggregator — runs at 03:00 UTC
+  # (11 PM ET summer, 10 PM ET winter). Polls the paginated
+  # /admin/lup/run-aggregator endpoint, batching users so each HTTP
+  # call stays well under the gunicorn 240s timeout. Phase B is
+  # capped at Candidate state — no rendering effects ship until
+  # Phase D, so this cron is observation-only for users at first.
+  # See memory/lup_phase_b_reentry_checkpoint.md.
+  #
+  # Render gotcha: this is a NEW cron service. Adding the block here
+  # does not auto-create it on a Blueprint sync — go to the Render
+  # dashboard and add it via "+ New service" → Cron Job, pointing at
+  # the same repo + branch. Set the env vars below.
+  - type: cron
+    name: dailynest-lup-aggregator
+    runtime: python
+    schedule: "0 3 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_lup_aggregator.py
+    envVars:
+      - key: LUP_AGGREGATOR_TRIGGER_URL
+        value: https://dailynest.io/admin/lup/run-aggregator
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
   # Watchdog — fires the stale-digest sweep every 10 minutes from a
   # separate process. The web service ALSO runs the same sweep
   # in-process via APScheduler; this cron is the belt-and-suspenders
