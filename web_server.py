@@ -2960,6 +2960,38 @@ def _lup_format_time_span(days: int) -> str:
     return f"the past {months} month{'s' if months != 1 else ''}"
 
 
+@app.route('/settings/learning/<int:pattern_id>/revoke', methods=['POST'])
+@onboarding_required
+def settings_learning_revoke(pattern_id):
+    """Phase D.3 — user-triggered pattern revoke. Marks a
+    learned_patterns row as state='revoked' with revoked_at +
+    revoked_reason. Terminal state — the aggregator's state machine
+    refuses to mutate revoked rows on future runs (see
+    lup_aggregator.decide_pattern_transition).
+
+    Ownership-gated: a leaked / bookmarked URL can only revoke
+    patterns that belong to the signed-in user.
+    """
+    db = Database()
+    user_id = session['user_id']
+
+    # Ownership check — read first, abort if it's not theirs.
+    pattern = db.get_pattern(pattern_id)
+    if not pattern or pattern.get('user_id') != user_id:
+        flash("That pattern wasn't found.", 'error')
+        return redirect(url_for('settings_learning'))
+
+    label = pattern.get('display_label') or 'that pattern'
+    ok = db.revoke_pattern(pattern_id, reason='user_clicked_keep_visible')
+    if ok:
+        flash(f"Got it. We'll keep showing {label!s}.", 'success')
+    else:
+        # Already-revoked rows return False from revoke_pattern. Soft
+        # acknowledge — user clicked again so confirm the state.
+        flash(f"{label} was already off your filter.", 'info')
+    return redirect(url_for('settings_learning'))
+
+
 def _lup_format_evidence(pattern: dict, mode: str) -> str:
     """Build the plain-English evidence line for a learned_patterns
     row. Designer-locked copy: subject = "You", verb = "skipped".

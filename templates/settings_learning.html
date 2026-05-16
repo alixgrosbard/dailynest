@@ -27,8 +27,8 @@
                 {{ p['_evidence'] }}
             </div>
         </div>
-        <form action="{{ url_for('settings_learning_revoke', pattern_id=p.id) if 'settings_learning_revoke' in url_for.__globals__.get('app').view_functions else '#' }}" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-secondary" disabled title="Available after the next update.">Keep these visible</button>
+        <form action="{{ url_for('settings_learning_revoke', pattern_id=p.id) }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary">Keep these visible</button>
         </form>
     </div>
     {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 8px 0;">{% endif %}
@@ -83,8 +83,8 @@
                 {{ p['_evidence'] }}
             </div>
         </div>
-        <form action="#" method="POST" style="display: inline;">
-            <button type="submit" class="btn btn-secondary" disabled title="Available after the next update.">Don't filter this</button>
+        <form action="{{ url_for('settings_learning_revoke', pattern_id=p.id) }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary">Don't filter this</button>
         </form>
     </div>
     {% if not loop.last %}<hr style="border: none; border-top: 1px solid var(--line); margin: 8px 0;">{% endif %}
