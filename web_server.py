@@ -13092,6 +13092,414 @@ def admin_lup_status():
     return out
 
 
+@app.route('/admin/lup/backfill-taxonomy')
+def admin_lup_backfill_taxonomy():
+    """One-time backfill of activity_type on NULL rows for the 4 LUP
+    friendlies. Lets historical dismisses count toward pattern formation
+    so the aggregator can promote Observed -> Candidate -> Active in
+    days instead of weeks.
+
+    Scope is hard-bound to LUP_DIGEST_ALLOWLIST_INTENDED (imported from
+    digest_sender) so this can never drift from the live allowlist.
+
+    Modes:
+      dry-run (default):  returns target row counts + 20-row sample
+                          classifications for spot-check.
+      execute (&execute=1): classifies up to &limit=N rows per HTTP call
+                          (default 80, sized to fit gunicorn's 240s
+                          timeout). Idempotent: only touches rows where
+                          activity_type IS NULL right now. Safe to
+                          re-run; resumes from where it left off.
+
+    Usage:
+      Spot-check sample:
+        /admin/lup/backfill-taxonomy?key=...
+      Run full backfill (call repeatedly until remaining=0):
+        /admin/lup/backfill-taxonomy?key=...&execute=1&limit=80
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    try:
+        limit = max(1, min(int(request.args.get('limit', '80')), 200))
+    except ValueError:
+        limit = 80
+    # Sample size is fixed at 20 per the design contract — not caller
+    # configurable so the spot-check surface stays consistent.
+    sample_size = 20
+
+    # Scope: pull from LUP allowlist constant so we can never drift.
+    from digest_sender import LUP_DIGEST_ALLOWLIST_INTENDED
+    scope_emails = sorted(LUP_DIGEST_ALLOWLIST_INTENDED)
+    if not scope_emails:
+        return {'error': 'LUP_DIGEST_ALLOWLIST_INTENDED is empty'}, 500
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    import random as _random
+    import time as _time
+
+    def _safe_err(e):
+        """Strip raw exception body before returning to admin response.
+        Anthropic SDK errors can serialize bearer-token fragments in
+        their __str__; the API-only admin surface mitigates leak risk
+        but defense in depth is cheap. Class name + first 100 chars
+        sans 'Bearer ...' is enough to debug from the response."""
+        msg = str(e)[:200]
+        import re as _re
+        msg = _re.sub(
+            r'(?i)(authorization|bearer)[^\s,;]*', '<scrubbed>', msg
+        )
+        return f"{type(e).__name__}: {msg[:100]}"
+
+    # Resolve emails to user_ids.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        placeholders = ','.join(['?'] * len(scope_emails))
+        cur.execute(
+            f"SELECT id, email FROM users WHERE LOWER(email) IN ({placeholders})",
+            [e.lower() for e in scope_emails],
+        )
+        scope_users = [dict(r) for r in cur.fetchall()]
+
+    if not scope_users:
+        return {
+            'error': 'no users matched scope emails',
+            'scope_emails': scope_emails,
+        }, 500
+
+    user_ids = [u['id'] for u in scope_users]
+    user_id_placeholders = ','.join(['?'] * len(user_ids))
+
+    # Count NULL rows per table.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items "
+            f"WHERE user_id IN ({user_id_placeholders}) "
+            f"AND activity_type IS NULL",
+            user_ids,
+        )
+        action_null_count = int(cur.fetchone()['c'] or 0)
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM pending_events "
+            f"WHERE user_id IN ({user_id_placeholders}) "
+            f"AND activity_type IS NULL",
+            user_ids,
+        )
+        event_null_count = int(cur.fetchone()['c'] or 0)
+
+    total_remaining = action_null_count + event_null_count
+
+    # === Dry-run: pull a sample and classify it for spot-check ===
+    if not execute:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            # Random sample across both tables.
+            sample_rows = []
+            cur.execute(
+                f"SELECT 'action_items' AS kind, item_id AS row_id, task AS title, "
+                f"source_subject, NULL AS source_sender, user_id "
+                f"FROM action_items "
+                f"WHERE user_id IN ({user_id_placeholders}) "
+                f"AND activity_type IS NULL "
+                f"ORDER BY RANDOM() LIMIT ?",
+                user_ids + [sample_size // 2 + 1],
+            )
+            sample_rows.extend([dict(r) for r in cur.fetchall()])
+            cur.execute(
+                f"SELECT 'pending_events' AS kind, event_id AS row_id, title, "
+                f"source_subject, source_sender, user_id "
+                f"FROM pending_events "
+                f"WHERE user_id IN ({user_id_placeholders}) "
+                f"AND activity_type IS NULL "
+                f"ORDER BY RANDOM() LIMIT ?",
+                user_ids + [sample_size // 2 + 1],
+            )
+            sample_rows.extend([dict(r) for r in cur.fetchall()])
+
+        _random.shuffle(sample_rows)
+        sample_rows = sample_rows[:sample_size]
+
+        # Classify the sample. If Claude errors, return the rows
+        # unclassified so the caller still gets to spot-check inputs.
+        classifications = []
+        if sample_rows:
+            try:
+                classifications = _lup_backfill_classify_batch(sample_rows)
+            except Exception as e:
+                classifications = [f'(classifier error: {_safe_err(e)})'] * len(sample_rows)
+
+        spot_check = []
+        for row, cls in zip(sample_rows, classifications):
+            spot_check.append({
+                'kind': row['kind'],
+                'row_id': row['row_id'],
+                'title': row['title'],
+                'source_subject': row.get('source_subject'),
+                'source_sender': row.get('source_sender'),
+                'classified_as': cls,
+            })
+
+        return {
+            'mode': 'dry_run',
+            'scope': {
+                'emails': scope_emails,
+                'user_ids': user_ids,
+                'matched_users': len(scope_users),
+            },
+            'remaining': {
+                'action_items': action_null_count,
+                'pending_events': event_null_count,
+                'total': total_remaining,
+            },
+            'sample_classifications': spot_check,
+            'note': (
+                'Eyeball the sample_classifications above. If the categories '
+                'look right, call again with &execute=1&limit=80 (repeat '
+                'until remaining=0).'
+            ),
+        }
+
+    # === Execute mode: classify up to `limit` rows ===
+    started = _time.time()
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        # Pull next batch from action_items first, then pending_events.
+        rows_to_process = []
+        cur.execute(
+            f"SELECT 'action_items' AS kind, item_id AS row_id, task AS title, "
+            f"source_subject, NULL AS source_sender, user_id "
+            f"FROM action_items "
+            f"WHERE user_id IN ({user_id_placeholders}) "
+            f"AND activity_type IS NULL "
+            f"ORDER BY created_at ASC LIMIT ?",
+            user_ids + [limit],
+        )
+        rows_to_process.extend([dict(r) for r in cur.fetchall()])
+        if len(rows_to_process) < limit:
+            cur.execute(
+                f"SELECT 'pending_events' AS kind, event_id AS row_id, title, "
+                f"source_subject, source_sender, user_id "
+                f"FROM pending_events "
+                f"WHERE user_id IN ({user_id_placeholders}) "
+                f"AND activity_type IS NULL "
+                f"ORDER BY created_at ASC LIMIT ?",
+                user_ids + [limit - len(rows_to_process)],
+            )
+            rows_to_process.extend([dict(r) for r in cur.fetchall()])
+
+    if not rows_to_process:
+        return {
+            'mode': 'execute',
+            'processed': 0,
+            'failed': 0,
+            'remaining': total_remaining,
+            'duration_s': round(_time.time() - started, 2),
+            'note': 'nothing to do',
+        }
+
+    # Process in batches of 10.
+    BATCH_SIZE = 10
+    processed = 0
+    failed = 0
+    batch_errors = []
+    for i in range(0, len(rows_to_process), BATCH_SIZE):
+        batch = rows_to_process[i:i + BATCH_SIZE]
+        try:
+            classifications = _lup_backfill_classify_batch(batch)
+        except Exception as e:
+            batch_errors.append({
+                'batch_index': i // BATCH_SIZE,
+                'size': len(batch),
+                'error': _safe_err(e),
+            })
+            failed += len(batch)
+            continue
+
+        # Enforce shape: must be same length, all strings.
+        if (not isinstance(classifications, list)
+                or len(classifications) != len(batch)):
+            batch_errors.append({
+                'batch_index': i // BATCH_SIZE,
+                'size': len(batch),
+                'error': f'shape mismatch (got {len(classifications) if isinstance(classifications, list) else type(classifications).__name__})',
+            })
+            failed += len(batch)
+            continue
+
+        # Per-row commit so a crash mid-batch leaves earlier rows
+        # committed and later rows untouched. Slower than a batched
+        # commit but matters more here since this is a one-shot write.
+        from main import _VALID_ACTIVITY_TYPES
+        for row, cls in zip(batch, classifications):
+            norm = (str(cls or '').strip().lower())
+            if norm not in _VALID_ACTIVITY_TYPES:
+                norm = 'other'
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    if row['kind'] == 'action_items':
+                        cur.execute(
+                            "UPDATE action_items SET activity_type = ? "
+                            "WHERE item_id = ? AND activity_type IS NULL",
+                            (norm, row['row_id']),
+                        )
+                    else:
+                        cur.execute(
+                            "UPDATE pending_events SET activity_type = ? "
+                            "WHERE event_id = ? AND activity_type IS NULL",
+                            (norm, row['row_id']),
+                        )
+                    if cur.rowcount > 0:
+                        processed += 1
+                    conn.commit()
+            except Exception as e:
+                failed += 1
+                batch_errors.append({
+                    'row_id': row['row_id'],
+                    'error': _safe_err(e),
+                })
+
+    # Recompute remaining for caller.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items "
+            f"WHERE user_id IN ({user_id_placeholders}) "
+            f"AND activity_type IS NULL",
+            user_ids,
+        )
+        new_action_null = int(cur.fetchone()['c'] or 0)
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM pending_events "
+            f"WHERE user_id IN ({user_id_placeholders}) "
+            f"AND activity_type IS NULL",
+            user_ids,
+        )
+        new_event_null = int(cur.fetchone()['c'] or 0)
+
+    return {
+        'mode': 'execute',
+        'processed': processed,
+        'failed': failed,
+        'remaining': {
+            'action_items': new_action_null,
+            'pending_events': new_event_null,
+            'total': new_action_null + new_event_null,
+        },
+        'duration_s': round(_time.time() - started, 2),
+        'batch_errors': batch_errors[:10],
+        'note': (
+            'Done.' if (new_action_null + new_event_null) == 0
+            else f'Call again to continue. {new_action_null + new_event_null} rows left.'
+        ),
+    }
+
+
+def _lup_backfill_classify_batch(rows):
+    """Send a batch of rows to Claude and return a list of activity_type
+    strings, one per row in the same order.
+
+    Each row is a dict with keys: kind, title, source_subject, source_sender.
+    Returns a list of strings. Caller is responsible for normalization
+    against _VALID_ACTIVITY_TYPES.
+
+    Raises on Anthropic API failure or JSON-parse failure. The caller
+    decides batch-skip vs row-skip based on the exception.
+    """
+    import anthropic as _anthropic
+    import json as _json
+    import os as _os
+
+    api_key = _os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        raise RuntimeError('ANTHROPIC_API_KEY not set')
+
+    # Build the per-row input lines.
+    item_lines = []
+    for idx, r in enumerate(rows, start=1):
+        title = (r.get('title') or '').strip()[:200]
+        subj = (r.get('source_subject') or '').strip()[:200]
+        sender = (r.get('source_sender') or '').strip()[:120]
+        item_lines.append(
+            f"{idx}. title={title!r} | subject={subj!r} | sender={sender!r}"
+        )
+
+    prompt = (
+        "You are classifying parent-relevant kid items into a fixed taxonomy.\n\n"
+        "Categories (use EXACTLY one of these strings):\n"
+        "- school: school operations, schedule changes, classroom news, school-wide emails\n"
+        "- sports: sports leagues, teams, practices, games, youth athletics\n"
+        "- arts: music, dance, theater, choir, art classes, performances\n"
+        "- academic: tutoring, enrichment, learning programs, test prep\n"
+        "- fundraising: PTA fundraisers, donation asks, galas, auctions\n"
+        "- medical: doctor appointments, dental, vaccinations, health forms\n"
+        "- commerce: shopping receipts, orders, marketplace, e-commerce\n"
+        "- kid_party: birthday parties, playdates, kid-attended celebrations\n"
+        "- other_social: family gatherings, adult-organized social events\n"
+        "- admin: forms, registrations, paperwork, deadlines, account stuff\n"
+        "- camp: day camp, summer camp, vacation camps\n"
+        "- religious: church, temple, religious school\n"
+        "- other: doesn't fit a clear category\n\n"
+        "Rules:\n"
+        "- The underlying activity matters more than the source. "
+        "A chess fundraiser is fundraising, not academic. A school choir "
+        "concert is arts. A soccer camp registration is camp.\n"
+        "- If genuinely unclear, return 'other'. Do not invent categories.\n\n"
+        f"Classify these {len(rows)} items:\n"
+        + "\n".join(item_lines)
+        + f"\n\nReturn ONLY a JSON array of exactly {len(rows)} category "
+        "strings, in the same order as the input. No prose, no keys, no "
+        "explanation. Example for 3 items: [\"school\",\"sports\",\"other\"]"
+    )
+
+    # Retry on 429 with exponential backoff.
+    client = _anthropic.Anthropic(api_key=api_key)
+    last_err = None
+    for attempt in range(4):
+        try:
+            resp = client.messages.create(
+                model='claude-sonnet-4-20250514',
+                max_tokens=512,
+                messages=[{'role': 'user', 'content': prompt}],
+            )
+            text = ''.join(
+                block.text for block in resp.content
+                if getattr(block, 'type', '') == 'text'
+            ).strip()
+            # Trim possible code-fence wrapping. Strip fences first, then
+            # the literal "json" prefix if Claude added it. Using
+            # startswith() rather than lstrip('json') which would eat
+            # any combo of j/s/o/n chars.
+            if text.startswith('```'):
+                text = text.strip('`').strip()
+                if text.lower().startswith('json'):
+                    text = text[4:].strip()
+            parsed = _json.loads(text)
+            if not isinstance(parsed, list):
+                raise ValueError(f'expected JSON array, got {type(parsed).__name__}')
+            return [str(x).strip().lower() for x in parsed]
+        except _anthropic.RateLimitError as e:
+            last_err = e
+            _time_module_import = __import__('time')
+            _time_module_import.sleep(2 ** attempt)
+            continue
+        except Exception as e:
+            last_err = e
+            break
+
+    raise RuntimeError(f'Classify failed after retries: {last_err}')
+
+
 @app.route('/admin/preview-binding-block/<path:email>')
 def admin_preview_binding_block(email):
     """Ship 1 verification endpoint. Returns the rendered SENDER-KID
