@@ -9629,7 +9629,10 @@ def _stripe_billing_detail(stripe_subscription_id):
 def _last_blog_post(db):
     """Most recent published blog post from draft_events, with date.
 
-    Returns dict with title + posted_at, or None if none yet.
+    Returns dict with title + posted_at + days_since + is_stale (older
+    than 14 days), or None if none yet. The collapsed Marketing card on
+    /admin uses is_stale to flag a date the founder should act on
+    without having to expand the section.
     """
     try:
         import sqlite3
@@ -9642,7 +9645,20 @@ def _last_blog_post(db):
             )
             row = c.fetchone()
             if row:
-                return dict(row)
+                out = dict(row)
+                # Annotate freshness for the at-a-glance collapsed summary.
+                event_date = (out.get('event_date') or '')[:10]
+                if event_date:
+                    try:
+                        from datetime import datetime as _dt, date as _date
+                        d = _dt.strptime(event_date, '%Y-%m-%d').date()
+                        days = (_date.today() - d).days
+                        out['days_since'] = days
+                        out['is_stale'] = days > 14
+                    except Exception:
+                        out['days_since'] = None
+                        out['is_stale'] = False
+                return out
     except Exception:
         pass
     return None

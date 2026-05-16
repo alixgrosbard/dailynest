@@ -621,9 +621,21 @@
         {# Per-(caller, model) rollup over the last 7 days, with cost
            computed at read-time from the published per-token price for
            each model. Helps spot cost regressions when a new caller
-           is added or an existing one starts running hotter. #}
+           is added or an existing one starts running hotter.
+           Collapsed by default: financial hygiene check, not a daily
+           decision surface. Summary line shows total + call count. #}
         <div class="briefing-card" id="claude-spend" style="margin-top: 16px;">
-            <div class="briefing-label">Claude API Spend · Last 7 days</div>
+        <details>
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+                <span style="display:inline-flex; align-items:center; gap:8px;">
+                    <span style="font-size:10px; color:#8a8a94;">▶</span>
+                    <span class="briefing-label" style="margin:0;">Claude API Spend · Last 7 days</span>
+                </span>
+                <span style="font-size:12px; font-weight:700; color:#4a4a52; font-variant-numeric:tabular-nums;">
+                    {% if claude_spend and claude_spend.rows %}${{ '%.2f' % claude_spend.total_usd }} &middot; {{ claude_spend.total_calls }} calls{% else %}No calls logged{% endif %}
+                </span>
+            </summary>
+            <div style="margin-top:12px;">
             {% if not claude_spend or not claude_spend.rows %}
                 <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;
                             font-size:14px;color:#8E8E93;padding:12px 0;">
@@ -695,6 +707,8 @@
                     </table>
                 </div>
             {% endif %}
+            </div>
+        </details>
         </div>
 
         {# ============ ACQUISITION SOURCES ============ #}
@@ -912,24 +926,54 @@
         </div>
 
         {# ============ EMAIL TEMPLATES ============ #}
+        {# Collapsed by default: utility surface, only touched when shipping
+           copy changes. Summary shows the template count. #}
         <div class="pipeline-card" id="email-templates" style="margin-bottom: 24px;">
-            <div class="pipeline-label">Email Templates</div>
-            <p style="color:#8E8E93; font-size:12px; margin:0 0 12px;">Click to preview any template in browser. No emails are sent.</p>
-            <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px;">
-                {% for tk, label, blurb in email_templates %}
-                <a href="/admin/preview-email/{{ tk }}?key={{ admin_key }}" target="_blank" rel="noopener"
-                   style="display:block; padding:10px 12px; border:1px solid #E4DCD0; border-radius:6px; background:#FFFFFF; text-decoration:none; color:#1A1A1F; transition: background 0.1s;"
-                   onmouseover="this.style.background='#F8F0E6'" onmouseout="this.style.background='#FFFFFF'">
-                    <div style="font-size:13px; font-weight:700; color:#4A7AE5;">{{ label }}</div>
-                    <div style="font-size:11px; color:#8E8E93; margin-top:2px; line-height:1.35;">{{ blurb }}</div>
-                </a>
-                {% endfor %}
+        <details>
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+                <span style="display:inline-flex; align-items:center; gap:8px;">
+                    <span style="font-size:10px; color:#8a8a94;">▶</span>
+                    <span class="pipeline-label" style="margin:0;">Email Templates</span>
+                </span>
+                <span style="font-size:12px; font-weight:700; color:#4a4a52;">
+                    {{ email_templates|length }} preview-send templates
+                </span>
+            </summary>
+            <div style="margin-top:12px;">
+                <p style="color:#8E8E93; font-size:12px; margin:0 0 12px;">Click to preview any template in browser. No emails are sent.</p>
+                <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px;">
+                    {% for tk, label, blurb in email_templates %}
+                    <a href="/admin/preview-email/{{ tk }}?key={{ admin_key }}" target="_blank" rel="noopener"
+                       style="display:block; padding:10px 12px; border:1px solid #E4DCD0; border-radius:6px; background:#FFFFFF; text-decoration:none; color:#1A1A1F; transition: background 0.1s;"
+                       onmouseover="this.style.background='#F8F0E6'" onmouseout="this.style.background='#FFFFFF'">
+                        <div style="font-size:13px; font-weight:700; color:#4A7AE5;">{{ label }}</div>
+                        <div style="font-size:11px; color:#8E8E93; margin-top:2px; line-height:1.35;">{{ blurb }}</div>
+                    </a>
+                    {% endfor %}
+                </div>
             </div>
+        </details>
         </div>
 
         {# ============ MARKETING — LAST BLOG + SOCIAL ============ #}
+        {# Collapsed by default: lower-frequency reference data.
+           Summary shows the most recent blog title + date so the
+           founder can see at a glance what's most recently shipped. #}
         <div class="pipeline-card" id="social" style="margin-bottom: 24px;">
-            <div class="pipeline-label">Marketing &middot; Last Posts</div>
+        <details>
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+                <span style="display:inline-flex; align-items:center; gap:8px;">
+                    <span style="font-size:10px; color:#8a8a94;">▶</span>
+                    <span class="pipeline-label" style="margin:0;">Marketing &middot; Last Posts</span>
+                </span>
+                <span style="font-size:12px; font-weight:600; color:#4a4a52; max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                    {% if last_blog %}
+                        Blog: {{ last_blog.blog_title or '(untitled)' }} &middot;
+                        <span {% if last_blog.is_stale %}style="color:#C62828;font-weight:700;"{% endif %}>{{ last_blog.event_date[:10] if last_blog.event_date else '' }}{% if last_blog.is_stale %} &middot; stale{% endif %}</span>
+                    {% else %}No posts logged yet{% endif %}
+                </span>
+            </summary>
+            <div style="margin-top:12px;">
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
                 <div>
                     <div style="font-size:11px; font-weight:800; color:#8E8E93; letter-spacing:1.6px; text-transform:uppercase; margin-bottom:6px;">Last Blog Post</div>
@@ -989,6 +1033,8 @@
                     <button type="submit" class="btn btn-coral" style="padding:8px 16px; justify-self:start;">Log Post</button>
                 </form>
             </details>
+            </div>
+        </details>
         </div>
 
         {# ============ CUSTOMERS ============ #}
