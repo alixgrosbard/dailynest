@@ -141,15 +141,6 @@ def process_pending_drips(db: Database = None):
     """
     Check for and send all pending drip emails. Called periodically by the scheduler.
     """
-    # PAUSED 2026-05-14 — Alix is editing the drip email copy.
-    # Do NOT remove this early return without first running the
-    # skip-overdue SQL (UPDATE user_drips SET status='skipped'
-    # WHERE status='pending' AND scheduled_at <= datetime('now'))
-    # so the backlog of pending-and-overdue rows doesn't flood out
-    # the moment the processor wakes back up.
-    print("[Drip] Processor PAUSED — no drips will be sent")
-    return
-
     db = db or Database()
     pending = get_pending_drips(db=db)
 
