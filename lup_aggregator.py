@@ -158,22 +158,40 @@ def _load_positive_item_keys(
     now: datetime,
 ) -> Set[Tuple[str, str]]:
     """Return the set of (item_kind, item_id) where the user took a
-    POSITIVE engagement action — a Fix-It edit that re-attributed,
-    re-dated, or otherwise modified the item (not a 'removed' field
-    change, which is a dismiss alias).
+    POSITIVE engagement action. UNION of two sources:
 
-    NOTE: Phase B's positive signal is edit-only. Assign and
-    +Calendar are deferred to Phase C per the panel-review decision
-    to cap Phase B at Candidate state."""
+    1. attribution_corrections WHERE field_changed != 'removed'
+       — Fix-It edits that re-attributed, re-dated, or otherwise
+       modified the item. (Phase B positive signal.)
+    2. engagement_events WHERE event_type IN ('assigned',
+       'calendar_added') — Phase C positive signals. Assign is wired
+       at the on-deck handlers; calendar_added is wired when the
+       +Calendar URL wrapper ships.
+
+    The UNION semantics: an item is positive if ANY of these signals
+    fired. The aggregator uses positive_count to gate pattern
+    promotion (no Active promotion if positive_count > 0 in window).
+    """
     cutoff = (now - timedelta(days=window_days)).isoformat(sep=' ', timespec='seconds')
     keys: Set[Tuple[str, str]] = set()
     with db._connection() as conn:
         cur = conn.cursor()
+        # Source 1 — Fix-It edits (existing).
         cur.execute(
             """SELECT DISTINCT item_kind, item_id FROM attribution_corrections
                WHERE user_id = ?
                  AND created_at >= ?
                  AND field_changed != 'removed'""",
+            (user_id, cutoff),
+        )
+        for row in cur.fetchall():
+            keys.add((row[0], row[1]))
+        # Source 2 — Phase C Assign + Calendar engagement events.
+        cur.execute(
+            """SELECT DISTINCT item_kind, item_id FROM engagement_events
+               WHERE user_id = ?
+                 AND created_at >= ?
+                 AND event_type IN ('assigned', 'calendar_added')""",
             (user_id, cutoff),
         )
         for row in cur.fetchall():
@@ -340,8 +358,10 @@ def compute_user_pattern_snapshot(
 MIN_EXPOSURE_FLOOR = 8       # ≥8 raw items matching the feature
 MIN_RAW_RATE = 0.50          # ≥50% raw within-pattern dismiss rate
 BASELINE_MULTIPLIER = 2.0    # ≥2× control-group baseline
-COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 7  # min days since first observation
-HYSTERESIS_RATE = 0.70       # demote Candidate→Observed only at <70%
+COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 7   # min days since first observation
+COOLDOWN_DAYS_OBSERVED_TO_ACTIVE = 14     # stricter for Active promotion
+ACTIVE_RAW_RATE = 0.80       # ≥80% raw rate required for Active (vs 50% Candidate)
+HYSTERESIS_RATE = 0.70       # demote Candidate/Active→Observed only at <70%
 SPARSE_USER_DISMISS_FLOOR = 10  # below this, no promotion ever
 
 
@@ -493,9 +513,8 @@ def decide_pattern_transition(
         }
 
     if current_state == 'candidate':
-        # Hysteresis: only demote if the rate falls clearly below 70%,
-        # OR positive engagement appears, OR exposure drops below the
-        # floor (window slid past the supporting evidence).
+        # First check demotion: rate collapsed, positive engagement
+        # appeared, or exposure dropped below the floor.
         rate_collapsed = within_rate < HYSTERESIS_RATE
         positive_appeared = positive_count > 0
         exposure_dropped = exposure_count < MIN_EXPOSURE_FLOOR
@@ -513,20 +532,57 @@ def decide_pattern_transition(
                 'action': 'demote',
                 'reason': 'demoted: ' + ', '.join(reasons),
             }
+
+        # Then check Active promotion (Phase C onward — Candidate cap
+        # is lifted now that positive signals are wired).
+        meets_active_rate = within_rate >= ACTIVE_RAW_RATE
+        meets_active_cooldown = (
+            days_since_first_observed >= COOLDOWN_DAYS_OBSERVED_TO_ACTIVE
+        )
+        if (meets_exposure and meets_active_rate and meets_baseline
+                and meets_no_positive and meets_active_cooldown):
+            return {
+                'target_state': 'active',
+                'action': 'promote',
+                'reason': (
+                    f'Candidate→Active: exp={exposure_count}, '
+                    f'rate={within_rate:.2f}≥0.80, '
+                    f'baseline={baseline_rate:.2f}, '
+                    f'days={days_since_first_observed}/{COOLDOWN_DAYS_OBSERVED_TO_ACTIVE}'
+                ),
+            }
         return {
             'target_state': 'candidate',
             'action': 'update_counters',
-            'reason': 'candidate state maintained (hysteresis floor not breached)',
+            'reason': 'candidate state maintained (hysteresis floor not breached, Active not yet eligible)',
         }
 
     if current_state == 'active':
-        # Phase B never promotes to active — but if a row is already
-        # active from a future Phase C run, refresh its counters
-        # without touching state.
+        # Active demotion uses the same 70% hysteresis floor + any
+        # positive engagement → straight back to Observed. No mid-state
+        # demotion to Candidate; the goal is "stop hiding immediately
+        # if the signal weakens." Re-entering Active requires earning
+        # it again through Candidate.
+        rate_collapsed = within_rate < HYSTERESIS_RATE
+        positive_appeared = positive_count > 0
+        exposure_dropped = exposure_count < MIN_EXPOSURE_FLOOR
+        if rate_collapsed or positive_appeared or exposure_dropped:
+            reasons = []
+            if rate_collapsed:
+                reasons.append(f'within rate {within_rate:.2f}<0.70')
+            if positive_appeared:
+                reasons.append(f'positive engagement appeared ({positive_count})')
+            if exposure_dropped:
+                reasons.append(f'exposure {exposure_count}<8')
+            return {
+                'target_state': 'observed',
+                'action': 'demote',
+                'reason': 'Active→Observed: ' + ', '.join(reasons),
+            }
         return {
             'target_state': 'active',
             'action': 'update_counters',
-            'reason': 'active state — counters refreshed, state untouched in Phase B',
+            'reason': 'active state maintained (still filtering)',
         }
 
     # Unknown state — log and skip.

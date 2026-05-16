@@ -1613,6 +1613,41 @@ class Database:
                 "ON lup_aggregator_runs(run_id)"
             )
 
+            # engagement_events — Phase C positive-signal log. Separate
+            # from attribution_corrections (which is parser-correction
+            # events) because Assign and +Calendar are deliberate user
+            # engagement actions, not corrections of parser output. The
+            # B.2 aggregator UNIONs this table into the positive-signal
+            # set so the same row supports the state machine's "no
+            # positive counter-signal" rule.
+            #
+            # event_type ∈ {'assigned', 'calendar_added'}.
+            # 'assigned': user handed an item to a co-parent / caretaker
+            #   / grandparent / etc via /on-deck/.../assign. target_value
+            #   is the parent_id of the recipient.
+            # 'calendar_added': deferred to a future phase (requires
+            #   wrapping the +Calendar URL through a server-side redirect).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS engagement_events (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id      TEXT NOT NULL,
+                    item_kind    TEXT NOT NULL,
+                    item_id      TEXT NOT NULL,
+                    event_type   TEXT NOT NULL,
+                    target_value TEXT,
+                    source       TEXT,
+                    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_engagement_events_item "
+                "ON engagement_events(item_kind, item_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_engagement_events_user "
+                "ON engagement_events(user_id, created_at DESC)"
+            )
+
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
             # rates can later be sliced by state ("did Tomorrow-focused
@@ -5208,6 +5243,44 @@ class Database:
             except Exception as e:
                 print(f"[complete_aggregator_run] failed: {e}")
                 return False
+
+    def log_engagement_event(
+        self,
+        user_id: str,
+        item_kind: str,
+        item_id: str,
+        event_type: str,
+        target_value: str = None,
+        source: str = None,
+    ) -> Optional[int]:
+        """Append a row to engagement_events. Used by the Assign
+        handlers (Phase C) and eventually the +Calendar URL wrapper
+        (deferred). The B.2 aggregator reads this table as a positive
+        counter-signal alongside attribution_corrections.
+
+        Returns the row id on success, None on failure. Logging
+        engagement is best-effort — a failure here MUST NOT block
+        the user-facing assignment / calendar-add flow."""
+        if event_type not in ('assigned', 'calendar_added'):
+            print(f"[log_engagement_event] unknown event_type={event_type!r}")
+            return None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO engagement_events
+                       (user_id, item_kind, item_id, event_type,
+                        target_value, source)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (user_id, item_kind, item_id, event_type,
+                     target_value, source),
+                )
+                row_id = cursor.lastrowid
+                conn.commit()
+                return row_id
+            except Exception as e:
+                print(f"[log_engagement_event] failed: {e}")
+                return None
 
     def aggregator_user_completed_since(
         self,

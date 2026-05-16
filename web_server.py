@@ -4805,6 +4805,19 @@ def on_deck_add_someone(item_kind, item_id):
     except Exception as e:
         print(f"[picker add-someone] set_item_assignment failed: {e}")
 
+    # LUP positive signal — log the assign as engagement evidence so
+    # the aggregator can use it as a counter-signal against negative
+    # patterns. Best-effort: failure must not block the user flow.
+    try:
+        db.log_engagement_event(
+            user_id, item_kind, item_id,
+            event_type='assigned',
+            target_value=parent_id,
+            source='on_deck_add_someone',
+        )
+    except Exception as e:
+        print(f"[picker add-someone] log_engagement_event failed: {e}")
+
     # Bounce to the assign confirmation page using the same flow as
     # one-tap assign — signed assign URL → confirmation render.
     from digest_sender import signed_assign_url
@@ -5654,6 +5667,19 @@ def assign_item(item_kind, item_id, parent_id):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     db.set_item_assignment(user_id, item_kind, item_id, parent_id, assigned_by=parent_id)
+
+    # LUP positive signal — log the assign as engagement evidence so
+    # the aggregator can use it as a counter-signal against negative
+    # patterns. Best-effort: failure must not break the assign flow.
+    try:
+        db.log_engagement_event(
+            user_id, item_kind, item_id,
+            event_type='assigned',
+            target_value=parent_id,
+            source='one_tap_assign',
+        )
+    except Exception as e:
+        print(f"[assign] log_engagement_event failed: {e}")
 
     name = parent.get('display_name') or 'them'
     initial = (name[:1] or '?').upper()
