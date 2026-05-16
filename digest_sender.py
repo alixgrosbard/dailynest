@@ -2019,6 +2019,39 @@ class DigestSender:
                 return prefix
         return title
 
+    def _roster_prefix_cache(self) -> list:
+        """Return all registered kid name variants for this user
+        (full name + first token) as a flat list. Cached on the
+        renderer instance — called once per render's first strip,
+        re-used on every subsequent strip. Used by
+        _v2_strip_kid_prefix to clean a leading "Name -- " prefix
+        even when the row is wrongly attributed to a different kid
+        (kid pill carries the row's stored attribution; the prefix
+        is always render noise regardless).
+        """
+        if hasattr(self, '_roster_prefix_list'):
+            return self._roster_prefix_list
+        out: list = []
+        seen: set = set()
+        try:
+            children = (self.db.get_user_children(self.user_id)
+                        if (self.db and self.user_id) else []) or []
+            for c in children:
+                cname = (c.get('name') or '').strip()
+                if not cname:
+                    continue
+                if cname.lower() not in seen:
+                    seen.add(cname.lower())
+                    out.append(cname)
+                first = cname.split()[0]
+                if first and first.lower() not in seen:
+                    seen.add(first.lower())
+                    out.append(first)
+        except Exception as e:
+            print(f"[_roster_prefix_cache] lookup failed: {e}")
+        self._roster_prefix_list = out
+        return out
+
     def _v2_strip_kid_prefix(self, title: str, kid_name: str) -> str:
         """Strip a redundant leading kid-name prefix from an event title.
 
@@ -2061,18 +2094,57 @@ class DigestSender:
         result = title
         is_generic = (not kid) or kid.lower() in ('family', 'unknown', 'both')
 
-        # Pass 1 — named-kid leading prefix with separator. Catches the
-        # parser's "Lucie -- Pre-K Welcome" / "Jack: practice" /
-        # "Lucie's: recital" / "Jack — game" patterns. Only runs when
-        # kid is a specific name; generic labels are handled in pass 3.
+        # Pass 1 — leading "Name -- " prefix strip. Two broadenings vs
+        # the original:
+        #   (a) The candidate set now includes EVERY registered kid in
+        #       this user's roster, not just the row's kid_name. Catches
+        #       "Myla -- Field Day & Family Picnic" rendered on a row
+        #       wrongly stored under kid=Emmie (the kid-attribution bug)
+        #       — the kid pill shows whatever the row stored, but the
+        #       title prefix gets cleaned regardless.
+        #   (b) The regex allows extra name-like tokens between the
+        #       candidate name and the separator, so "Emmie Senio --"
+        #       and "Jack M. --" no longer survive untouched.
+        # Generic labels still go through Pass 3, not here.
+        candidates: list = []
+        seen: set = set()
+        def _add(name: str):
+            n = (name or '').strip()
+            if not n:
+                return
+            low = n.lower()
+            if low in seen or low in ('family', 'unknown', 'both'):
+                return
+            seen.add(low)
+            candidates.append(n)
         if not is_generic:
-            for candidate in (kid, kid.split()[0]):
-                esc = _re.escape(candidate)
-                pattern = r'^' + esc + r"['’]?s?\s*[-–—:]+\s*"
-                stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
-                if stripped != result and stripped.strip():
-                    result = stripped.strip()
-                    break
+            _add(kid)
+            _add(kid.split()[0])
+        # Always try every registered kid, even when the row's kid is
+        # generic — covers wrongly-attributed rows like "Myla -- ..."
+        # filed under kid=Family.
+        for known in self._roster_prefix_cache():
+            _add(known)
+
+        for candidate in candidates:
+            esc = _re.escape(candidate)
+            # \b after the optional possessive so "Emmietta -- " isn't
+            # mis-stripped as if it started with "Emmie". The middle
+            # group (?:\s+(?-i:[A-Z])\S*){0,4} allows up to 4 extra
+            # NAME tokens (capital-leading: "Senio", "M.", "Smith-Jones",
+            # "Jr.") between the kid name and the separator. The inline
+            # case-sensitivity (?-i:[A-Z]) is critical — without it the
+            # IGNORECASE flag on the whole pattern lets the {0,N} group
+            # consume lowercase content words too, which causes "Emmie
+            # -- Pre-K Picnic" to wrongly strip down to "K Picnic"
+            # (the hyphen in "Pre-K" gets backtrack-treated as the
+            # separator). Test coverage for this exact case lives in
+            # tests/test_digest.py::TestStripKidPrefix.
+            pattern = r'^' + esc + r"(?:['’]?s)?\b(?:\s+(?-i:[A-Z])\S*){0,4}\s*[-–—:]+\s*"
+            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
+            if stripped != result and stripped.strip():
+                result = stripped.strip()
+                break
 
         # Pass 2 — named-kid mid-string possessive. Catches action-item
         # phrasings like "RSVP for Jack's After School Practice" where

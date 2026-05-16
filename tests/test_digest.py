@@ -143,6 +143,94 @@ class TestChildTagCSS:
         assert sender._get_child_class(None) == ""
 
 
+class TestStripKidPrefix:
+    """Regression coverage for _v2_strip_kid_prefix. Each case is a real
+    or near-real title we've seen in prod. Don't tighten the regex
+    without first adding a test that justifies the tightening."""
+
+    @pytest.fixture
+    def two_kid_sender(self, digest_db):
+        """Sender wired to a user with two registered kids (Emmie + Myla)
+        — mirrors Rachel Senio's roster, which is where every case
+        below was sourced from."""
+        db, uid = digest_db
+        db.add_child(user_id=uid, name="Emmie")
+        db.add_child(user_id=uid, name="Myla")
+        mock_gmail = MagicMock()
+        return DigestSender(
+            gmail_client=mock_gmail,
+            base_url="http://localhost:5000",
+            database=db,
+            user_id=uid,
+        )
+
+    def test_strips_simple_name_prefix(self, two_kid_sender):
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Emmie -- Pre-K Picnic", "Emmie"
+        )
+        assert out == "Pre-K Picnic"
+
+    def test_strips_multi_word_name_prefix(self, two_kid_sender):
+        # Real case: parser produced "Emmie Senio -- ..." which the old
+        # regex couldn't catch because "Senio" sits between the kid
+        # name and the separator. Triggered Rachel's 2026-05-22 digest
+        # showing "Emmie Senio -- Field Day Dismissal and Cafeteria
+        # Experience" untouched.
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Emmie Senio -- Field Day Dismissal", "Emmie"
+        )
+        assert out == "Field Day Dismissal"
+
+    def test_strips_wrong_attribution_prefix_via_roster(self, two_kid_sender):
+        # Real case: "Myla -- Field Day & Family Picnic" stored with
+        # kid_name=Emmie (upstream attribution bug — see Bug 4). The
+        # strip must consult the user's full roster, not just the row's
+        # kid_name, so a misfiled "Myla --" still gets cleaned even
+        # while the kid pill incorrectly shows Emmie.
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Myla -- Field Day & Family Picnic", "Emmie"
+        )
+        assert out == "Field Day & Family Picnic"
+
+    def test_does_not_strip_similar_but_distinct_name(self, two_kid_sender):
+        # "Emmietta" shares "Emmie" as a substring. Word-boundary in
+        # the regex must prevent the false positive.
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Emmietta -- Birthday", "Emmie"
+        )
+        assert out == "Emmietta -- Birthday"
+
+    def test_strips_possessive_form(self, two_kid_sender):
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Emmie's -- recital", "Emmie"
+        )
+        assert out == "recital"
+
+    def test_passthrough_when_no_separator(self, two_kid_sender):
+        # "Family BBQ" has no dash/colon — must NOT mangle to "BBQ".
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Family BBQ", "Family"
+        )
+        assert out == "Family BBQ"
+
+    def test_token_cap_prevents_runaway_strip(self, two_kid_sender):
+        # The (?:\s+\S+){0,3} cap stops a pathological match against a
+        # sentence containing a lone dash mid-content from eating
+        # legitimate title prefix words. Three extra name tokens is
+        # generous; four+ should NOT strip.
+        long_prefix = "Emmie one two three four - playground"
+        out = two_kid_sender._v2_strip_kid_prefix(long_prefix, "Emmie")
+        assert out == long_prefix  # untouched
+
+    def test_strips_generic_family_label(self, two_kid_sender):
+        # Pass 3 generic backstop — unchanged by this commit, but
+        # covered here to lock the behavior in alongside Pass 1.
+        out = two_kid_sender._v2_strip_kid_prefix(
+            "Family -- Closing Assembly", "Family"
+        )
+        assert out == "Closing Assembly"
+
+
 class TestGenerateAndSend:
     def test_send_calls_gmail(self, sender, sample_parsed_data):
         result = sender.generate_and_send("parent@example.com", sample_parsed_data, 3)
