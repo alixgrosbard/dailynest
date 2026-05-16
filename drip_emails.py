@@ -11,23 +11,24 @@ are no longer needed — both are folded into this main sequence.
 
 
 DRIP_SCHEDULE = {
+    # Campaign v2 (May 16 2026). Five recurring drips + one one-shot
+    # (drip 10) that's NOT on the schedule and gets queued manually
+    # via /admin/refresher/queue.
+    #
+    # Drip 1 — Welcome, 2h after first digest. Frames the 30-day catch-up
+    # scan and points to settings.
     1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
-    # Drip 8 — Day-2 tour. Time change first, then recipients, kid
-    # details, dashboard, PDF upload. Drip 2 was retired May 2026
-    # (its surviving "fill in details about your kids" bullet already
-    # lives in drip 8, and the time-change nudge moved here too).
+    # Drip 8 — Day 2. How to use your digest: three affordances (Edit,
+    # Who's got it?, + Calendar) + settings education with hyperlinks.
     8: {'day_offset': 2, 'hour_offset': 0},
-    # Drip 9 — Day-5 share-the-load. The friend-texted-me story drip,
-    # gated to users who still have zero co-parent recipients. If
-    # they've already added someone, get_drip_email returns None and
-    # the scheduler skips.
+    # Drip 9 — Day 5. Share-the-load. Gated to users with no recipients.
     9: {'day_offset': 5, 'hour_offset': 0},
-    # Drip 7 — PDF upload feature announcement (added May 1, 2026).
-    # Slotted at day 10. Only fires for new signups going forward.
-    7: {'day_offset': 10, 'hour_offset': 0},
+    # Drip 7 — Day 11. Forward a PDF. (Was day 10 in v1.)
+    7: {'day_offset': 11, 'hour_offset': 0},
+    # Drip 4 — Day 14. Your first two weeks. Receipt-of-value moment.
     4: {'day_offset': 14, 'hour_offset': 0},
-    5: {'day_offset': 22, 'hour_offset': 0},
-    6: {'day_offset': 28, 'hour_offset': 0},
+    # Drips 5 and 6 retired May 16 2026. Campaign now ends at day 14.
+    # Drip 10 is a one-shot to existing users, not on the day-offset schedule.
 }
 
 
@@ -58,48 +59,40 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
     if drip_number is unrecognized.
     """
     stats = user_stats or {}
-    first_name = (user_name or '').split()[0] if user_name else ''
-    greeting = f"Hi {first_name}," if first_name else "Hi there,"
 
     if drip_number == 1:
-        emails_processed = stats.get('emails_processed', 0)
-        if emails_processed > 0:
-            count_line = (
-                f"It pulled {emails_processed} emails out of your inbox "
-                "so you didn't have to."
-            )
-        else:
-            count_line = (
-                "More will come as your school and activity senders "
-                "start emailing this week."
-            )
-        return _drip_1(greeting, count_line)
+        # Day 0 + 2h welcome. Uses digest_time to render the user's
+        # scheduled delivery time in the body.
+        return _drip_1(digest_time=digest_time)
 
     if drip_number == 4:
-        # Day-14 conversion ask, gated to solo users. If they've already
-        # added a recipient, skip cleanly — no separate reflective email.
-        if has_recipients:
-            return None
-        return _drip_4(greeting)
+        # Day 14 receipt of value. Uses real user_stats — digests_sent,
+        # emails_processed, action_items. No longer gated by recipients.
+        return _drip_4(user_stats=stats)
 
-    if drip_number == 5:
-        return _drip_5(greeting)
-
-    if drip_number == 6:
-        return _drip_6(greeting)
+    if drip_number == 5 or drip_number == 6:
+        # Retired May 16 2026. Any straggler user_drips rows resolve to
+        # None here; the scheduler skips cleanly.
+        return None
 
     if drip_number == 7:
-        return _drip_7(greeting)
+        # Day 11 (was day 10). Forward a PDF.
+        return _drip_7()
 
     if drip_number == 8:
-        return _drip_8(greeting, time_label=_format_time_label(digest_time))
+        # Day 2. How to use your digest. No longer takes time_label.
+        return _drip_8()
 
     if drip_number == 9:
-        # Skip if user already added a recipient. Returning None makes
-        # the scheduler short-circuit cleanly and mark the drip sent.
+        # Day 5 share-the-load. Still gated on no-recipients.
         if has_recipients:
             return None
-        return _drip_9(greeting)
+        return _drip_9()
+
+    if drip_number == 10:
+        # One-shot refresher for existing users. Not in DRIP_SCHEDULE;
+        # queued manually via /admin/refresher/queue.
+        return _drip_10()
 
     return None
 
@@ -252,409 +245,469 @@ def _cta_button(href: str, label: str) -> str:
 """
 
 
+# ============ V2 HELPERS (campaign rebuild May 2026) ============
+
+
+def _brand_headline(text_html: str) -> str:
+    """Big brand-style headline. Coral upright by default. Wrap any
+    portion in <em>...</em> to render as blue italic — the signature
+    DailyNest pattern.
+
+    Example: _brand_headline("Your morning briefing. <em>Built to be tapped.</em>")
+    """
+    return (
+        f'<h1 style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+        f'font-size:30px;line-height:1.15;letter-spacing:-0.5px;'
+        f'color:#E8726A;margin:0 0 18px 0;">{text_html}'
+        f'<style>.dn-h em{{color:#4A7AE5;font-style:italic;}}</style></h1>'
+    )
+
+
+def _eyebrow(text: str) -> str:
+    """Small uppercase coral label that sits above the headline."""
+    return (
+        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+        f'font-weight:800;letter-spacing:2px;text-transform:uppercase;'
+        f'color:#8A8A94;margin:0 0 12px 0;">{text}</div>'
+    )
+
+
+def _body_para(text_html: str, margin: str = '14px') -> str:
+    """Nunito body paragraph for the v2 drips. Replaces _para's
+    Fraunces body — v2 drips are informational, not narrative, so
+    Nunito reads correctly."""
+    return (
+        f'<p style="font-family:Nunito,sans-serif;font-size:14px;'
+        f'line-height:1.6;color:#2A2A33;margin:0 0 {margin} 0;">'
+        f'{text_html}</p>'
+    )
+
+
+def _sublist_block(items: list) -> str:
+    """Affordance sublist for drip 8 and 10. Each item is a dict with
+    'label' (e.g., 'Edit') and 'desc' (the sentence explaining it).
+
+    Rendered as a vertical list with a coral-bold label and a body
+    description underneath each entry.
+    """
+    rows = []
+    for it in items:
+        label = it.get('label', '')
+        desc = it.get('desc', '')
+        rows.append(
+            f'<div style="padding:14px 0;border-bottom:1px solid rgba(228,220,208,0.55);">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+            f'font-weight:800;letter-spacing:1px;text-transform:uppercase;'
+            f'color:#4A7AE5;margin:0 0 4px 0;">{label}</div>'
+            f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
+            f'line-height:1.55;color:#2A2A33;">{desc}</div></div>'
+        )
+    # Drop the bottom border on the last row by overriding inline
+    rows_html = ''.join(rows)
+    if rows_html:
+        rows_html = rows_html.rsplit(
+            'border-bottom:1px solid rgba(228,220,208,0.55);', 1
+        )
+        rows_html = 'border-bottom:1px solid rgba(228,220,208,0.55);'.join(rows_html[:-1] + ['border-bottom:0;' + rows_html[-1] if len(rows_html) > 1 else rows_html[0]])
+    return f'<div style="margin:8px 0 18px 0;">{rows_html}</div>'
+
+
+def _settings_list_block(items: list) -> str:
+    """Settings education list. Each item is a dict with 'href' and 'text'.
+    Renders as hyperlinked sentences separated by thin lines."""
+    rows = []
+    for i, it in enumerate(items):
+        is_last = i == len(items) - 1
+        border = '' if is_last else 'border-bottom:1px solid rgba(228,220,208,0.4);'
+        rows.append(
+            f'<a href="{it["href"]}" style="display:block;padding:11px 0;'
+            f'{border}font-family:Nunito,sans-serif;font-size:14px;'
+            f'font-weight:600;color:#4A7AE5;text-decoration:none;'
+            f'line-height:1.5;">{it["text"]}</a>'
+        )
+    return (
+        f'<div style="background:#FFFFFF;border:1px solid #EFE8DD;'
+        f'border-radius:10px;padding:4px 16px;margin:6px 0 20px 0;">'
+        f'{"".join(rows)}</div>'
+    )
+
+
+def _stat_grid(stats: list, cols: int = 3) -> str:
+    """Receipt-style stat grid for drip 4. Each stat is a dict with
+    'num' (the number) and 'label' (caption underneath).
+
+    Renders as an email-safe table grid with the given number of columns
+    per row. Defaults to 3 (the day-14 receipt has 3 real stats from
+    the database)."""
+    width_pct = 100 // cols
+    cells = []
+    for s in stats:
+        cells.append(
+            f'<td style="width:{width_pct}%;padding:6px;" valign="top">'
+            f'<div style="background:#FFFFFF;border:1px solid #EFE8DD;'
+            f'border-radius:10px;padding:16px 12px;text-align:center;">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+            f'font-size:34px;line-height:1;color:#E8726A;">{s["num"]}</div>'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:800;letter-spacing:1.2px;text-transform:uppercase;'
+            f'color:#8A8A94;margin-top:6px;line-height:1.3;">{s["label"]}</div>'
+            f'</div></td>'
+        )
+    rows = []
+    for i in range(0, len(cells), cols):
+        rows.append(f'<tr>{"".join(cells[i:i+cols])}</tr>')
+    return (
+        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+        f'style="width:100%;border-collapse:separate;border-spacing:0;'
+        f'margin:8px 0 16px 0;">{"".join(rows)}</table>'
+    )
+
+
 # ============ DRIP TEMPLATES ============
 
 
-def _drip_1(greeting: str, count_line: str) -> dict:
-    """Day 0 + 2h. First digest follow-up."""
+def _drip_1(digest_time: str = None) -> dict:
+    """Day 0 + 2h. Welcome email. Frames the 30-day initial scan and
+    points to settings. No size claims, no temporal assumptions about
+    the next digest beyond 'at your scheduled time.'"""
+    time_label = _format_time_label(digest_time) if digest_time else '7 AM'
+    fallback = '7 AM if you haven\'t changed it' if digest_time else 'your scheduled time'
+    time_phrase = f"{time_label} if you haven't changed it" if digest_time else "your scheduled time"
+
     text_body = (
-        f"{greeting}\n\n"
-        f"Your first DailyNest digest just went out. {count_line}\n\n"
-        "If something looked off, or there's a sender DailyNest missed, "
-        "reply to this email.\n\n"
+        "Welcome to DailyNest.\n\n"
+        "We just sent your first digest. Your first scan covered the last 30 "
+        "days of your inbox.\n\n"
+        f"After this, you'll get a new digest each day at your scheduled time "
+        f"({time_phrase}).\n\n"
+        "You can change the delivery time, add your kids' names, school or "
+        "grade, or anything else in settings: https://dailynest.io/settings\n\n"
         "Alix\n\n"
         "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
     )
 
     content = (
-        _greeting_block(greeting)
-        + _para(f"Your first DailyNest digest just went out. {count_line}")
-        + _para(
-            "If something looked off, or there's a sender DailyNest missed, "
-            "reply to this email.",
+        _brand_headline("Welcome to DailyNest.")
+        + _body_para("We just sent your first digest. Your first scan covered "
+                     "the last 30 days of your inbox.")
+        + _body_para(
+            f"After this, you'll get a new digest each day at your scheduled "
+            f"time (<strong>{time_phrase}</strong>)."
+        )
+        + _body_para(
+            'You can change the delivery time, add your kids\' names, school '
+            'or grade, or anything else in '
+            '<a href="https://dailynest.io/settings" '
+            'style="color:#4A7AE5;font-weight:600;text-decoration:none;">settings</a>.',
             margin='24px',
         )
         + _signoff_alix()
     )
 
     return {
-        'subject': 'Your first digest is in',
+        'subject': 'Welcome to DailyNest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }
 
 
-def _drip_4(greeting: str) -> dict:
-    """Day 14. The conversion email. Sent only when user has 0 active
-    digest recipients. Replaces the old standalone Day-5 co-parent reminder."""
+def _drip_4(user_stats: dict = None) -> dict:
+    """Day 14. Receipt of value. Real numbers from the user's first two
+    weeks. No conversion ask, no trial framing — just 'here's what we
+    did together.'"""
+    stats = user_stats or {}
+    digests = int(stats.get('digests_sent') or 0)
+    emails = int(stats.get('emails_processed') or 0)
+    items = int(stats.get('action_items') or 0)
+
     text_body = (
-        f"{greeting}\n\n"
-        "Two weeks in, the question I get most is: \"How do I get my "
-        "husband (or wife, or mom, or sitter) to stop asking me what's "
-        "happening this week?\"\n\n"
-        "Add them as a recipient. They get the same digest you do. Same "
-        "time, same information, no forwarding.\n\n"
-        "It's the difference between being the household's calendar and "
-        "being a person who happens to also have a calendar.\n\n"
+        "Two weeks of DailyNest.\n\n"
+        "You've been on DailyNest for two weeks. Here's what we did together.\n\n"
+        f"  - {digests} digests delivered\n"
+        f"  - {emails} emails scanned\n"
+        f"  - {items} items pulled out for you\n\n"
+        "Every time you correct something we got wrong, the digest gets "
+        "sharper.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+    grid_stats = [
+        {'num': digests, 'label': 'Digests<br>delivered'},
+        {'num': emails,  'label': 'Emails<br>scanned'},
+        {'num': items,   'label': 'Items pulled<br>out for you'},
+    ]
+
+    content = (
+        _brand_headline('Two weeks of DailyNest. <em>Here\'s what happened.</em>')
+        + _body_para("You've been on DailyNest for two weeks. "
+                     "Here's what we did together.")
+        + _stat_grid(grid_stats, cols=3)
+        + _body_para(
+            "Every time you correct something we got wrong, the digest "
+            "gets sharper.",
+            margin='24px',
+        )
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': 'Your first two weeks',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+# _drip_5 and _drip_6 retired May 16 2026. Campaign v2 ends at day 14.
+# Any user_drips rows still pointing at drip_number=5 or 6 will resolve
+# to None via get_drip_email and the scheduler will skip them.
+
+
+def _drip_7(greeting: str = '') -> dict:
+    """Day 11. Forward a PDF. Anchors on a real moment (school calendar,
+    camp schedule, spring season PDF) and gives the forward-to address."""
+    text_body = (
+        "Got a PDF schedule? Forward it to us.\n\n"
+        "School calendars. Camp schedules. Spring season practice times. "
+        "If a school or activity sends you a PDF, you don't have to type "
+        "it in yourself.\n\n"
+        "Forward the email to upload@dailynest.io and we'll parse it, tag "
+        "the right kid, and add the dates to your digest.\n\n"
+        "Anyone on your digest can forward to that address. Co-parent, "
+        "sitter, anyone you've added.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+    content = (
+        _brand_headline('Got a PDF schedule? <em>Forward it to us.</em>')
+        + _body_para(
+            "School calendars. Camp schedules. Spring season practice times. "
+            "If a school or activity sends you a PDF, you don't have to "
+            "type it in yourself."
+        )
+        + _body_para(
+            'Forward the email to <strong>upload@dailynest.io</strong> and '
+            "we'll parse it, tag the right kid, and add the dates to your "
+            "digest."
+        )
+        + _body_para(
+            "Anyone on your digest can forward to that address. Co-parent, "
+            "sitter, anyone you've added.",
+            margin='24px',
+        )
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': 'Forward a PDF',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_8(greeting: str = '', time_label: str = '') -> dict:
+    """Day 2 — how to use your digest. Three affordances + settings
+    education. Replaces the old 5-bullet quick tour with a focused
+    Edit / Who's got it? / + Calendar walkthrough plus a hyperlinked
+    settings list. Rewrite May 16 2026."""
+
+    text_body = (
+        "How to use your digest.\n\n"
+        "You've gotten a couple now. Each item in your digest has buttons "
+        "under it. Three are worth knowing about.\n\n"
+        "EDIT - When we tag the wrong kid or wrong date. DailyNest gets "
+        "smarter every time you tap it.\n\n"
+        "WHO'S GOT IT? - Hand the item to a co-parent, sitter, or "
+        "grandparent. Once it's assigned, everyone knows who's covering "
+        "pickup.\n\n"
+        "+ CALENDAR - One tap, the event goes to Google Calendar. No "
+        "copying, no typing.\n\n"
+        "Try tapping one on your next digest.\n\n"
+        "MORE YOU CAN DO IN SETTINGS\n"
+        "Edit your kids' names, schools, grades, classes, and nicknames: "
+        "https://dailynest.io/settings/children\n"
+        "Tell us which senders to watch, block ones you don't want: "
+        "https://dailynest.io/settings/senders\n"
+        "Add a co-parent, sitter, or grandparent: "
+        "https://dailynest.io/settings/recipients\n"
+        "Change your digest time, timezone, or pause: "
+        "https://dailynest.io/settings\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+    affordances = [
+        {'label': 'Edit', 'desc': 'When we tag the wrong kid or wrong date. '
+         'DailyNest gets smarter every time you tap it.'},
+        {'label': "Who's got it?", 'desc': 'Hand the item to a co-parent, '
+         'sitter, or grandparent. Once it\'s assigned, everyone knows who\'s '
+         'covering pickup.'},
+        {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
+         'Calendar. No copying, no typing.'},
+    ]
+
+    settings_items = [
+        {'href': 'https://dailynest.io/settings/children',
+         'text': "Edit your kids' names, schools, grades, classes, and nicknames."},
+        {'href': 'https://dailynest.io/settings/senders',
+         'text': "Tell us which senders to watch. Block senders you don't want surfaced."},
+        {'href': 'https://dailynest.io/settings/recipients',
+         'text': "Add a co-parent, sitter, or grandparent to your digest."},
+        {'href': 'https://dailynest.io/settings',
+         'text': "Change your digest time, timezone, or pause your digest."},
+    ]
+
+    content = (
+        _brand_headline("You've gotten a couple now. <em>Here's how to use them.</em>")
+        + _body_para("Each item in your digest has buttons under it. "
+                     "Three are worth knowing about.")
+        + _sublist_block(affordances)
+        + _body_para("Try tapping one on your next digest.", margin='26px')
+        + _body_para('<strong>More you can do in settings.</strong>', margin='6px')
+        + _settings_list_block(settings_items)
+        + _signoff_alix()
+    )
+
+    return {
+        'subject': 'How to use your digest',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_9(greeting: str = '') -> dict:
+    """Day 5 — share-the-load. Gated to users with zero co-parent
+    recipients (get_drip_email returns None when has_recipients=True).
+    Rewritten May 16 2026 to drop the narrative story and lead with
+    the value proposition directly."""
+    text_body = (
+        "Sharing the load. It's the easiest fix.\n\n"
+        "If you've got a co-parent, sitter, or grandparent who helps with "
+        "kid logistics, add them to your digest.\n\n"
+        "They'll get the same morning email you do. When something needs "
+        "covering, like a dentist pickup or a permission slip, you tap "
+        "\"Who's got it?\" and assign it to them. Everyone stays on the "
+        "same page.\n\n"
+        "You can add as many people as you want. They don't need a "
+        "DailyNest account.\n\n"
         "Add a recipient: https://dailynest.io/settings/recipients\n\n"
         "Alix\n\n"
         "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
     )
 
     content = (
-        _greeting_block(greeting)
-        + _para(
-            "Two weeks in, the question I get most is: "
-            "&ldquo;How do I get my husband (or wife, or mom, or sitter) "
-            "to stop asking me what's happening this week?&rdquo;"
+        _brand_headline("Sharing the load. <em>It's the easiest fix.</em>")
+        + _body_para(
+            "If you've got a co-parent, sitter, or grandparent who helps "
+            "with kid logistics, add them to your digest."
         )
-        + _para(
-            "Add them as a recipient. They get the same digest you do. "
-            "Same time, same information, no forwarding."
+        + _body_para(
+            "They'll get the same morning email you do. When something "
+            "needs covering, like a dentist pickup or a permission slip, "
+            'you tap "Who\'s got it?" and assign it to them. Everyone '
+            "stays on the same page."
         )
-        + _para(
-            "It's the difference between being the household's calendar "
-            "and being a person who happens to also have a calendar."
-        )
-        + _cta_button("https://dailynest.io/settings/recipients", "Add a recipient")
-        + _signoff_alix(margin_top='8px')
-    )
-
-    return {
-        'subject': 'The thing that makes DailyNest actually work',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_5(greeting: str) -> dict:
-    """Day 22. Soft check-in that names the cancel button. Counter-intuitive
-    move that paradoxically reduces churn."""
-    text_body = (
-        f"{greeting}\n\n"
-        "You've had DailyNest for three weeks. It's either become part "
-        "of your morning or it hasn't.\n\n"
-        "If it has, no action needed. The digests will keep coming.\n\n"
-        "If it hasn't, reply and tell me what's missing. If it isn't "
-        "right for you, settings has a cancel button.\n\n"
-        "Either way, no hard feelings.\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para(
-            "You've had DailyNest for three weeks. It's either become "
-            "part of your morning or it hasn't."
-        )
-        + _para(
-            "If it has, no action needed. The digests will keep coming."
-        )
-        + _para(
-            "If it hasn't, reply and tell me what's missing. If it isn't "
-            "right for you, settings has a cancel button."
-        )
-        + _para("Either way, no hard feelings.", margin='24px')
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'Still finding it useful?',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_6(greeting: str) -> dict:
-    """Day 28. Light retention email teaching the watched-senders feature."""
-    text_body = (
-        f"{greeting}\n\n"
-        "You can add a sender DailyNest doesn't recognize as a watched "
-        "sender, and the next digest will include them.\n\n"
-        "Coaches who email from personal Gmail. The class parent "
-        "organizing the teacher gift. The pediatrician's office that "
-        "sends from a different address than the portal. All add-able.\n\n"
-        "Watched senders live here: https://dailynest.io/settings\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para(
-            "You can add a sender DailyNest doesn't recognize as a "
-            "watched sender, and the next digest will include them."
-        )
-        + _para(
-            "Coaches who email from personal Gmail. The class parent "
-            "organizing the teacher gift. The pediatrician's office that "
-            "sends from a different address than the portal. All add-able."
-        )
-        + _cta_button("https://dailynest.io/settings", "Open Settings")
-        + _signoff_alix(margin_top='8px')
-    )
-
-    return {
-        'subject': 'One more thing DailyNest does',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_7(greeting: str) -> dict:
-    """Day 10. PDF upload feature announcement. Added May 1, 2026 when
-    we shipped /upload. Slotted between drip 3 (one week in) and drip 4
-    (day 14 conversion ask) — far enough into the trial that the user
-    has seen the digest cadence and is ready to think about adding their
-    own data."""
-    text_body = (
-        f"{greeting}\n\n"
-        "You probably have a school year calendar (or a camp schedule, "
-        "or an activity flyer) sitting in a PDF somewhere. Now you can "
-        "drop it into DailyNest.\n\n"
-        "We use AI to read the file and pull every dated event out. You "
-        "review the list. Uncheck what you don't need, edit titles "
-        "inline if you want. The ones you keep land in your "
-        "DailyNest timeline. They'll show up in your daily digests "
-        "under \"Coming up this week\" and \"Looking ahead\" so you "
-        "stop having to look them up.\n\n"
-        "Try it: https://dailynest.io/upload\n\n"
-        "Free for all users. PDFs only for now. Photo support is "
-        "coming.\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para(
-            "You probably have a school year calendar (or a camp schedule, "
-            "or an activity flyer) sitting in a PDF somewhere. Now you "
-            "can drop it into DailyNest."
-        )
-        + _para(
-            "We use AI to read the file and pull every dated event out. "
-            "You review the list. Uncheck what you don't need, edit "
-            "titles inline if you want. The ones you keep land in "
-            "your DailyNest timeline. They'll show up in your daily "
-            "digests under <strong>Coming up this week</strong> and "
-            "<strong>Looking ahead</strong>, so you stop having to look "
-            "them up."
-        )
-        + _cta_button("https://dailynest.io/upload", "Upload a PDF")
-        + _para(
-            "Free for all users. PDFs only for now. Photo support is coming.",
-            margin='24px',
-        )
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'Drop a PDF, skip the typing',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_8(greeting: str, time_label: str = '') -> dict:
-    """Day 2 — quick tour of DailyNest. Five numbered asks: digest time
-    change, recipients, kid info, dashboard timeline, edit/fix
-    corrections. The first bullet is dynamic — pulls the user's current
-    digest time when available, falls back to a generic line otherwise.
-
-    Drip 2 was retired May 2026; its time-change nudge and "fill in
-    details about your kids" bullet both moved here. The PDF upload
-    bullet (formerly #5) was retired May 6, 2026 in favor of an
-    edit/correct bullet that closes the trust loop on routing misses."""
-
-    if time_label:
-        time_text = (
-            f"1. Change your digest time. You're set for {time_label} ET "
-            "right now. You can always change it to a time that works "
-            "better.\n"
-            "    https://dailynest.io/settings\n\n"
-        )
-        time_html = _para(
-            f"<strong>1. Change your digest time.</strong> You're set for "
-            f"{time_label} ET right now. You can always change it to a "
-            "time that works better. "
-            "<a href=\"https://dailynest.io/settings\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Change time &rarr;</a>"
-        )
-    else:
-        time_text = (
-            "1. Change your digest time. Pick the moment in your day that "
-            "actually works for you.\n"
-            "    https://dailynest.io/settings\n\n"
-        )
-        time_html = _para(
-            "<strong>1. Change your digest time.</strong> Pick the moment "
-            "in your day that actually works for you. "
-            "<a href=\"https://dailynest.io/settings\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Change time &rarr;</a>"
-        )
-
-    text_body = (
-        f"{greeting}\n\n"
-        "You've gotten a couple of digests now. A few things that make "
-        "DailyNest work better for your family:\n\n"
-        + time_text
-        + "2. Add a co-parent, caregiver, or grandparent. They'll get the "
-        "same daily digest you do, no setup on their end.\n"
-        "    https://dailynest.io/settings/recipients\n\n"
-        "3. Fill in details about your kids. School name, class, "
-        "activities, allergies. The more we know, the more accurately "
-        "we route emails to the right kid.\n"
-        "    https://dailynest.io/settings/children\n\n"
-        "4. Open your dashboard. Each kid has their own running timeline "
-        "of moments. Field trips, teachers, friends mentioned. The "
-        "longer DailyNest runs, the richer their record gets.\n"
-        "    https://dailynest.io/dashboard\n\n"
-        "5. Edit and fix anything that's wrong. Wrong kid on an event? "
-        "Click Edit and pick the right one. Wrong date? Same. DailyNest "
-        "noticed a kid name it doesn't know? Accept or reject the "
-        "suggestion. Sender we missed? Add it. The dashboard is where "
-        "you teach DailyNest.\n"
-        "    https://dailynest.io/dashboard\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para(
-            "You've gotten a couple of digests now. A few things that "
-            "make DailyNest work better for your family:"
-        )
-        + time_html
-        + _para(
-            "<strong>2. Add a co-parent, caregiver, or grandparent.</strong> "
-            "They'll get the same daily digest you do, no setup on their end. "
-            "<a href=\"https://dailynest.io/settings/recipients\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Add a recipient &rarr;</a>"
-        )
-        + _para(
-            "<strong>3. Fill in details about your kids.</strong> "
-            "School name, class, activities, allergies. The more we know, "
-            "the more accurately we route emails to the right kid. "
-            "<a href=\"https://dailynest.io/settings/children\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Open Family settings &rarr;</a>"
-        )
-        + _para(
-            "<strong>4. Open your dashboard.</strong> Each kid has their "
-            "own running timeline of moments. Field trips, teachers, "
-            "friends mentioned. The longer DailyNest runs, the richer "
-            "their record gets. "
-            "<a href=\"https://dailynest.io/dashboard\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Open dashboard &rarr;</a>"
-        )
-        + _para(
-            "<strong>5. Edit and fix anything that's wrong.</strong> "
-            "Wrong kid on an event? Click Edit and pick the right one. "
-            "Wrong date? Same. DailyNest noticed a kid name it doesn't "
-            "know? Accept or reject the suggestion. Sender we missed? "
-            "Add it. The dashboard is where you teach DailyNest. "
-            "<a href=\"https://dailynest.io/dashboard\" "
-            "style=\"color:#4A7AE5;text-decoration:none;font-weight:700;\">"
-            "Open dashboard &rarr;</a>"
-        )
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'A quick tour of DailyNest',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
-
-
-def _drip_9(greeting: str) -> dict:
-    """Day 5 — share-the-load story drip. Gated to users with zero
-    co-parent recipients (get_drip_email returns None when
-    has_recipients=True). Anonymized story drawn from a real customer
-    incident.
-    """
-    text_body = (
-        f"{greeting}\n\n"
-        "Quick story.\n\n"
-        "My friend texted me: her husband forgot he was supposed to take "
-        "their son to a birthday party. He'd made other plans. They both "
-        "have access to the family calendar. They'd both seen the invite. "
-        "But somehow the remembering still landed on her.\n\n"
-        "That's the part of parenting we don't talk about enough. The "
-        "mental load of being the one who keeps track of everything. "
-        "Sharing the calendar isn't the same as sharing the weight.\n\n"
-        "DailyNest can help with that.\n\n"
-        "Add a co-parent, a sitter, a grandparent. Anyone who helps run "
-        "your week. They'll get the same briefing in their own inbox. "
-        "No app. No account. Then tap \"Who's got it?\" next to any "
-        "event in your briefing and put a name on it. Tomorrow's briefing "
-        "shows the plan to both of you, with names attached.\n\n"
-        "A quiet end to \"I thought you had it.\"\n\n"
-        "Add someone to your briefing: https://dailynest.io/settings/recipients\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest\n"
-        "Manage preferences: https://dailynest.io/settings"
-    )
-
-    content = (
-        _greeting_block(greeting)
-        + _para("Quick story.")
-        + _para(
-            "My friend texted me: her husband forgot he was supposed to "
-            "take their son to a birthday party. He'd made other plans. "
-            "They both have access to the family calendar. They'd both seen the invite. "
-            "<em style=\"color:#4A7AE5;font-style:italic;\">"
-            "But somehow the remembering still landed on her.</em>"
-        )
-        + _para(
-            "That's the part of parenting we don't talk about enough. "
-            "The mental load of being the one who keeps track of "
-            "everything. Sharing the calendar isn't the same as sharing "
-            "the weight."
-        )
-        + _para("DailyNest can help with that.")
-        + _para(
-            "Add a co-parent, a sitter, a grandparent. Anyone who helps "
-            "run your week. They'll get the same briefing in their own "
-            "inbox. Then tap <em style=\"color:#4A7AE5;font-style:italic;\">"
-            "\"Who's got it?\"</em> next to any event and put a name on "
-            "it. Tomorrow's briefing shows the plan to both of you, with "
-            "names attached."
+        + _body_para(
+            "You can add as many people as you want. They don't need a "
+            "DailyNest account.",
+            margin='20px',
         )
         + _cta_button(
             "https://dailynest.io/settings/recipients",
-            "Add someone to your briefing"
+            "Add a recipient"
         )
-        + _para(
-            "<em style=\"color:#7C7C8A;\">A quiet end to \"I thought you "
-            "had it.\"</em>",
-            margin='8px',
+        + _signoff_alix(margin_top='8px')
+    )
+
+    return {
+        'subject': 'Share your digest with someone',
+        'text_body': text_body,
+        'html_body': _branded_shell(content),
+    }
+
+
+def _drip_10(greeting: str = '') -> dict:
+    """One-shot refresher for existing users who joined before the
+    campaign v2 rewrite. Sends the affordance education and settings
+    list that the new drip 8 covers, but with an opener that
+    acknowledges they've been on DailyNest a while.
+
+    NOT in DRIP_SCHEDULE — queued manually via /admin/refresher/queue.
+    """
+    text_body = (
+        "A quick refresher.\n\n"
+        "You've been on DailyNest for a while. Here are a few things in "
+        "your digest you might not be using yet.\n\n"
+        "Each item has three buttons under it.\n\n"
+        "EDIT - When we tag the wrong kid or wrong date. DailyNest gets "
+        "smarter every time you tap it.\n\n"
+        "WHO'S GOT IT? - Hand the item to a co-parent, sitter, or "
+        "grandparent. Once it's assigned, everyone knows who's covering "
+        "pickup.\n\n"
+        "+ CALENDAR - One tap, the event goes to Google Calendar. No "
+        "copying, no typing.\n\n"
+        "MORE YOU CAN DO IN SETTINGS\n"
+        "Edit your kids' names, schools, grades, classes, and nicknames: "
+        "https://dailynest.io/settings/children\n"
+        "Tell us which senders to watch, block ones you don't want: "
+        "https://dailynest.io/settings/senders\n"
+        "Add a co-parent, sitter, or grandparent: "
+        "https://dailynest.io/settings/recipients\n"
+        "Change your digest time, timezone, or pause: "
+        "https://dailynest.io/settings\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest · dailynest.io\n"
+        "Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+    affordances = [
+        {'label': 'Edit', 'desc': 'When we tag the wrong kid or wrong date. '
+         'DailyNest gets smarter every time you tap it.'},
+        {'label': "Who's got it?", 'desc': 'Hand the item to a co-parent, '
+         'sitter, or grandparent. Once it\'s assigned, everyone knows who\'s '
+         'covering pickup.'},
+        {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
+         'Calendar. No copying, no typing.'},
+    ]
+
+    settings_items = [
+        {'href': 'https://dailynest.io/settings/children',
+         'text': "Edit your kids' names, schools, grades, classes, and nicknames."},
+        {'href': 'https://dailynest.io/settings/senders',
+         'text': "Tell us which senders to watch. Block senders you don't want surfaced."},
+        {'href': 'https://dailynest.io/settings/recipients',
+         'text': "Add a co-parent, sitter, or grandparent to your digest."},
+        {'href': 'https://dailynest.io/settings',
+         'text': "Change your digest time, timezone, or pause your digest."},
+    ]
+
+    content = (
+        _brand_headline("A quick refresher.")
+        + _body_para(
+            "You've been on DailyNest for a while. Here are a few things "
+            "in your digest you might not be using yet."
         )
+        + _body_para("Each item has three buttons under it.")
+        + _sublist_block(affordances)
+        + _body_para('<strong>More you can do in settings.</strong>', margin='6px')
+        + _settings_list_block(settings_items)
         + _signoff_alix()
     )
 
     return {
-        'subject': "For the parent who's tired of being the planner.",
+        'subject': 'A refresher on your digest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

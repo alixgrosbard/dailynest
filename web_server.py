@@ -6667,13 +6667,12 @@ def admin_send_mothers_day_referral():
 
 
 EMAIL_PREVIEW_TEMPLATES = [
-    ('drip-1',  'Drip 1 (day 0)', 'After-first-digest welcome'),
-    ('drip-8',  'Drip 8 (day 2)', 'Quick tour: digest time, recipients, kids, dashboard, PDF'),
-    ('drip-9',  'Drip 9 (day 5)', 'Share-the-load story (no-recipients only)'),
-    ('drip-7',  'Drip 7 (day 10)', 'PDF upload feature'),
-    ('drip-4',  'Drip 4 (day 14)', 'Conversion ask (no-recipients only)'),
-    ('drip-5',  'Drip 5 (day 22)', 'Late retention'),
-    ('drip-6',  'Drip 6 (day 28)', 'Final nudge'),
+    ('drip-1',  'Drip 1 (day 0+2h)', 'Welcome to DailyNest'),
+    ('drip-8',  'Drip 8 (day 2)', 'How to use your digest'),
+    ('drip-9',  'Drip 9 (day 5)', 'Share your digest with someone (no-recipients only)'),
+    ('drip-7',  'Drip 7 (day 11)', 'Forward a PDF'),
+    ('drip-4',  'Drip 4 (day 14)', 'Your first two weeks'),
+    ('drip-10', 'Drip 10 (one-shot)', 'Refresher for existing users'),
     ('partner-invite',     'Partner invite',     'Sent when a co-parent is added as a recipient'),
     ('rescue-abandoned',   'Rescue: abandoned billing', 'Sent if user exits Stripe Checkout'),
     ('rescue-incomplete',  'Rescue: incomplete onboarding', 'Sent if user signs up but doesn\'t pick a digest time'),
@@ -8985,6 +8984,131 @@ def admin_set_frequency():
     return {
         'email': email_target,
         'updated': {'digest_frequency': digest_frequency, 'digest_days': digest_days},
+    }
+
+
+@app.route('/admin/drips/skip-overdue')
+def admin_drips_skip_overdue():
+    """Mark all overdue pending drip rows as 'skipped' so they don't flood
+    out when the processor is unpaused.
+
+    Use this immediately BEFORE reverting the pause in drip_scheduler.py.
+    Without it, every pending drip whose scheduled_at fell during the
+    pause window would fire at once on the next 15-min tick.
+
+    Usage: GET /admin/drips/skip-overdue?key=$ADMIN_KEY
+    Returns the count of rows updated.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """UPDATE user_drips
+               SET status = 'skipped'
+               WHERE status = 'pending'
+                 AND scheduled_at <= datetime('now')"""
+        )
+        skipped = cursor.rowcount
+        conn.commit()
+
+    print(f"[skip-overdue] Marked {skipped} overdue pending drip(s) as skipped")
+    return {'skipped': skipped}
+
+
+@app.route('/admin/refresher/queue')
+def admin_refresher_queue():
+    """Queue drip 10 (the one-shot refresher) for all eligible existing
+    users, scheduled to fire on the next Monday at 10:00 local time in
+    each user's timezone.
+
+    Eligibility: active, onboarding-complete users who joined more than
+    3 days ago. The user_drips PK on (user_id, drip_number=10) makes
+    this idempotent — re-running the endpoint is safe and won't
+    double-queue.
+
+    Grandfathered users get queued too; the send_drip path will mark
+    them sent without delivering, per the existing grandfather rule.
+
+    Usage: GET /admin/refresher/queue?key=$ADMIN_KEY
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    # Target send: next Monday 10:00 in each user's local TZ.
+    # If today is already Monday past 10 AM, this slides to next Monday.
+    from datetime import datetime, timedelta
+    import pytz
+
+    now_utc = datetime.now(pytz.utc)
+    today = now_utc.date()
+    # weekday(): Monday = 0
+    days_until_monday = (7 - today.weekday()) % 7
+    if days_until_monday == 0:
+        # Today is Monday. If it's past 10 AM UTC, slide a week.
+        days_until_monday = 7
+    target_date = today + timedelta(days=days_until_monday)
+    target_hour = 10
+
+    db = Database()
+    queued = 0
+    skipped_existing = 0
+    errors = []
+
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT id, email, timezone FROM users
+               WHERE is_active = 1
+                 AND onboarding_complete = 1
+                 AND created_at < datetime('now', '-3 days')"""
+        )
+        eligible = cursor.fetchall()
+
+        for row in eligible:
+            user_id = row[0]
+            user_email = row[1]
+            user_tz = row[2] or 'America/New_York'
+            try:
+                tz = pytz.timezone(user_tz)
+                local_dt = tz.localize(
+                    datetime(target_date.year, target_date.month,
+                             target_date.day, target_hour, 0, 0)
+                )
+                utc_dt = local_dt.astimezone(pytz.utc)
+                scheduled_at = utc_dt.strftime('%Y-%m-%d %H:%M:%S')
+
+                cursor.execute(
+                    """INSERT OR IGNORE INTO user_drips
+                       (user_id, drip_number, scheduled_at, status)
+                       VALUES (?, 10, ?, 'pending')""",
+                    (user_id, scheduled_at)
+                )
+                if cursor.rowcount == 1:
+                    queued += 1
+                else:
+                    skipped_existing += 1
+            except Exception as e:
+                errors.append(f"{user_email}: {e}")
+
+        conn.commit()
+
+    print(f"[refresher/queue] target={target_date.isoformat()} 10:00 local "
+          f"queued={queued} skipped_existing={skipped_existing} "
+          f"errors={len(errors)}")
+    return {
+        'target_date': target_date.isoformat(),
+        'target_hour_local': target_hour,
+        'eligible_users': len(eligible),
+        'queued': queued,
+        'skipped_existing': skipped_existing,
+        'errors': errors,
     }
 
 
