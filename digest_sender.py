@@ -171,7 +171,7 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
     'jpkafenbaum@gmail.com',
     'rachel.senio@gmail.com',
 })
-LUP_DIGEST_ALLOWLIST = frozenset()  # empty during safety pause
+LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
 
 
 def _lup_filtering_globally_enabled() -> bool:
