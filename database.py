@@ -1505,6 +1505,24 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # priority column on pending_events / action_items — mirrors
+            # the parser-emitted `priority: true/false` flag through
+            # persistence so the LUP renderer's math protection #1 reads
+            # a reliable value on items pulled from pending_events
+            # (week-ahead view) where parser dicts were lost. Triple-
+            # source protection in score_item already covers urgency=high
+            # and deadline-imminent; this is the third path.
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN priority INTEGER DEFAULT 0")
+                print("[DB Migration] Added priority column to pending_events")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE action_items ADD COLUMN priority INTEGER DEFAULT 0")
+                print("[DB Migration] Added priority column to action_items")
+            except sqlite3.OperationalError:
+                pass
+
             # ============ LUP Phase B.0 — aggregator schema prep ============
             # Six columns added to learned_patterns so Phase B can persist
             # frozen human-readable labels + the evidence triplet that
@@ -3346,7 +3364,8 @@ class Database:
                           source_email_id: str = None, user_id: str = None,
                           source_subject: str = None, source_sender: str = None,
                           memory_type: str = 'durable',
-                          activity_type: str = None) -> str:
+                          activity_type: str = None,
+                          priority: bool = False) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -3422,13 +3441,13 @@ class Database:
                 """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
-                    source_sender, memory_type, activity_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_sender, memory_type, activity_type, priority)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
-                 activity_type)
+                 activity_type, 1 if priority else 0)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -3620,7 +3639,8 @@ class Database:
                         deadline: str = None, urgency: str = 'low',
                         child_name: str = None, source_email_id: str = None,
                         source_subject: str = None, item_type: str = 'action',
-                        activity_type: str = None) -> str:
+                        activity_type: str = None,
+                        priority: bool = False) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -3654,10 +3674,12 @@ class Database:
             cursor.execute(
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
-                    source_email_id, source_subject, item_type, activity_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_email_id, source_subject, item_type, activity_type,
+                    priority)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
-                 source_email_id, source_subject, item_type, activity_type)
+                 source_email_id, source_subject, item_type, activity_type,
+                 1 if priority else 0)
             )
             conn.commit()
             return item_id

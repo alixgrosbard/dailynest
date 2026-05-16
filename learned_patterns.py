@@ -20,6 +20,7 @@ the A1 incident (killed 2026-05-13).
 
 from __future__ import annotations
 import re
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 
@@ -277,8 +278,56 @@ DEFAULT_SCORE = 0.5
 HIDE_THRESHOLD = 0.25
 NEGATIVE_PATTERN_WEIGHT = 0.30
 
-PRIORITY_FLOOR = 0.5   # parser-flagged priority items — always rendered
-KID_MATCH_FLOOR = 0.3  # items attributed to a registered kid — almost never hidden
+PRIORITY_FLOOR = 0.5      # parser-flagged priority or urgency=high or deadline-imminent
+KID_MATCH_FLOOR = 0.3     # items attributed to a registered kid — almost never hidden
+
+# Items with a deadline / date within this many days are treated as
+# priority-floor protected. Closes the gap where the parser's
+# `priority` flag isn't reliably present on dicts pulled from the DB
+# pending_events table (column wasn't persisted in earlier phases).
+PROTECTED_DEADLINE_WINDOW_DAYS = 7
+
+
+def _item_is_high_priority(item: Dict, now: Optional[datetime] = None) -> bool:
+    """Multi-source priority check. Returns True if ANY of:
+      - item.get('priority') is truthy (parser-emitted flag)
+      - item.get('urgency') == 'high' (action_items.urgency)
+      - the item has a date/deadline within
+        PROTECTED_DEADLINE_WINDOW_DAYS from now
+
+    All three pathways floor the LUP score at PRIORITY_FLOOR (0.5)
+    in score_item — well above HIDE_THRESHOLD (0.25). This is the
+    structural guarantee that permission slips, time-sensitive
+    items, and parser-flagged priorities can NEVER be silently
+    hidden, regardless of how many Active patterns match."""
+    if item.get('priority'):
+        return True
+    urgency = (item.get('urgency') or '').strip().lower()
+    if urgency == 'high':
+        return True
+    # Deadline / date check — pending_events uses 'date' (parser)
+    # or 'start_time' (DB column); action_items uses 'deadline'.
+    raw = (
+        item.get('deadline')
+        or item.get('date')
+        or item.get('start_time')
+        or ''
+    )
+    if not raw:
+        return False
+    raw = str(raw).strip()[:10]  # 'YYYY-MM-DD' prefix
+    if len(raw) < 10:
+        return False
+    try:
+        d = datetime.strptime(raw, '%Y-%m-%d')
+    except ValueError:
+        return False
+    if now is None:
+        now = datetime.utcnow()
+    # Past or today counts as imminent (it might still need action).
+    # Future items: protect if within the configured window.
+    delta_days = (d - now).days
+    return delta_days <= PROTECTED_DEADLINE_WINDOW_DAYS
 
 
 def score_item(
@@ -324,10 +373,15 @@ def score_item(
     )
     score = base - NEGATIVE_PATTERN_WEIGHT * min(1, matching_count)
 
-    # Math protections — floor wins over pattern downscore.
-    if item.get('priority'):
+    # Math protection #1 — high-priority items (3 pathways: parser
+    # priority flag, urgency='high', or deadline-imminent within
+    # PROTECTED_DEADLINE_WINDOW_DAYS). Any one of these triggers the
+    # PRIORITY_FLOOR. Multi-source so that schema/dict-shape changes
+    # in any one upstream path can't take down the protection.
+    if _item_is_high_priority(item):
         score = max(score, PRIORITY_FLOOR)
 
+    # Math protection #2 — registered-kid attribution.
     km_value, _ = kid_match_for(item, user_context)
     if km_value.startswith('kid:'):
         score = max(score, KID_MATCH_FLOOR)

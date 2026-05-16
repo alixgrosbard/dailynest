@@ -497,6 +497,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
                     activity_type=_normalize_activity_type(item.get('activity_type')),
+                    priority=bool(item.get('priority')),
                 )
                 if db.is_action_done(action_id):
                     continue
@@ -523,6 +524,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     source_subject=item.get('source_subject_full') or '',
                     item_type='bring',
                     activity_type='admin',
+                    priority=bool(item.get('priority')),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id
@@ -570,6 +572,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     user_id=user_id,
                     memory_type=memory_type,
                     activity_type=_normalize_activity_type(event.get('activity_type')),
+                    priority=bool(event.get('priority')),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -653,6 +656,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     user_id=user_id,
                     memory_type='schedule_change',
                     activity_type='school',
+                    priority=bool(sc.get('priority')),
                 )
                 if persisted_id:
                     sc['event_id'] = persisted_id
@@ -1027,6 +1031,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     user_id=user_id,
                     memory_type=memory_type,
                     activity_type=_normalize_activity_type(event.get('activity_type')),
+                    priority=bool(event.get('priority')),
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
@@ -1059,6 +1064,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
                     activity_type=_normalize_activity_type(item.get('activity_type')),
+                    priority=bool(item.get('priority')),
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
@@ -1266,6 +1272,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     source_subject=item.get('source_subject_full') or '',
                     item_type='action',
                     activity_type=_normalize_activity_type(item.get('activity_type')),
+                    priority=bool(item.get('priority')),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id

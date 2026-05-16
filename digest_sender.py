@@ -5690,8 +5690,18 @@ class DigestSender:
         rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
         rest_overflow_count = rest_actions_overflow + rest_events_overflow
 
-        # Section: looking ahead (events beyond this week)
-        coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+        # Section: looking ahead (events beyond this week).
+        # Critically: route coming_up through _lup_filter_for_render
+        # so the same hide-rules apply across every section of the
+        # digest. Without this, an item filtered from the today/rest
+        # sections would still leak through coming_up — inconsistent
+        # state that reads as a bug. Panel review caught this at
+        # 2026-05-16. Items below HIDE_THRESHOLD with no math
+        # protection get dropped + logged to filtered_items.
+        _, filtered_coming_up = self._lup_filter_for_render([], coming_up_capped)
+        coming_up_html = ''.join(
+            self._v2_render_event_row(e) for e in filtered_coming_up
+        )
 
         # Pull low-confidence items out of the regular sections so they
         # render in their own "Flagged for you to confirm" bucket at
