@@ -144,15 +144,42 @@ DIGEST_V3_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
-# LUP Phase D.1 allowlist — silent-hide pattern-filtered items in the
-# digest body for these users only. The rest of the user base stays
-# on dormant Phase B/C signal collection. Confirmed by Alix
-# 2026-05-14. See memory/lup_allowlist_phase_d.md.
-LUP_DIGEST_ALLOWLIST = {
+# LUP Phase D.1 — silent-hide pattern-filtered items in the digest
+# body. Three layers of safety:
+#
+#   1. ACTIVE_ALLOWLIST below — the per-user gate. Currently EMPTY
+#      (safety pause) while D.2/D.3/D.4 + the priority-floor fix +
+#      the coming-up filter scope decision land. INTENDED_ALLOWLIST
+#      is the 3-user set we'll restore once those land AND Becky +
+#      Jordan have been told.
+#
+#   2. LUP_FILTERING_ENABLED env var — the global circuit breaker.
+#      Set to 'false'/'0'/'off' in Render env to stop ALL filtering
+#      regardless of allowlist. Defense-in-depth on top of the
+#      per-user gate. Default is enabled.
+#
+#   3. _lup_filter_for_render is wrapped in try/except — any
+#      unexpected failure degrades to pass-through (existing).
+#
+# Why both 1 and 2: allowlist mistakes happen (typos, copy-paste
+# refactors). Env var kill is an independent gate the founder can
+# flip from the Render dashboard without a redeploy.
+# See memory/lup_allowlist_phase_d.md.
+LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
     'alixgrosbard@gmail.com',
     'beckykatzdavis@gmail.com',
     'jpkafenbaum@gmail.com',
-}
+})
+LUP_DIGEST_ALLOWLIST = frozenset()  # empty during safety pause
+
+
+def _lup_filtering_globally_enabled() -> bool:
+    """Returns False if LUP_FILTERING_ENABLED env var is set to a
+    falsy string. Used by _lup_filter_for_render as the global
+    circuit breaker. Default is True (filtering enabled when on
+    allowlist)."""
+    v = (os.environ.get('LUP_FILTERING_ENABLED') or '').strip().lower()
+    return v not in ('false', '0', 'no', 'off')
 
 # 7 state values that get persisted to digest_history.digest_state for
 # later open-rate slicing. NULL means rendered before the feature flag
@@ -2218,6 +2245,12 @@ class DigestSender:
              pass-through.
         """
         if not self.db or not self.user_id:
+            return actions, events
+        # Global circuit breaker — env-var kill switch. Lets the
+        # founder pause all LUP filtering from the Render dashboard
+        # without a redeploy. Checked BEFORE the allowlist so an
+        # allowlist mistake can't override the kill.
+        if not _lup_filtering_globally_enabled():
             return actions, events
         try:
             user = self.db.get_user(self.user_id) or {}

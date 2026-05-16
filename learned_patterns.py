@@ -149,7 +149,12 @@ def _match_registered_kid(name: str, children: List[Dict]) -> Optional[Dict]:
 
 def _validate_feature_type(feature_type: str) -> None:
     """Architectural firewall. `sender_domain` is NEVER a pattern
-    feature. If a contributor adds one, this assert fires loudly.
+    feature.
+
+    Uses `raise ValueError` (not `assert`) so the firewall holds
+    even when Python is run with `-O` (which strips asserts). The
+    panel review of Phase D explicitly called this out as a single
+    flag-flip away from disabling the A1-recurrence guard.
 
     Killed-feature reference: A1 silently blocked school senders
     when dismiss-count crossed a threshold; mothers missed
@@ -157,16 +162,19 @@ def _validate_feature_type(feature_type: str) -> None:
     only. The firewall lives at the schema level
     (learned_patterns has no sender_domain column) AND here
     (feature-extraction code path)."""
-    assert feature_type != 'sender_domain', (
-        "Architectural firewall: sender_domain cannot be a pattern "
-        "feature. LUP learns item features, not senders. See "
-        "memory/lup_rate_based_promotion.md and the A1 incident."
-    )
-    assert feature_type in VALID_FEATURE_TYPES, (
-        f"Unknown feature_type {feature_type!r}. Add to "
-        f"VALID_FEATURE_TYPES and extend the corresponding *_for() "
-        f"helper before emitting it."
-    )
+    if feature_type == 'sender_domain':
+        raise ValueError(
+            "Architectural firewall: sender_domain cannot be a "
+            "pattern feature. LUP learns item features, not senders. "
+            "See memory/lup_rate_based_promotion.md and the A1 "
+            "incident."
+        )
+    if feature_type not in VALID_FEATURE_TYPES:
+        raise ValueError(
+            f"Unknown feature_type {feature_type!r}. Add to "
+            f"VALID_FEATURE_TYPES and extend the corresponding "
+            f"*_for() helper before emitting it."
+        )
 
 
 # === Public API: per-feature extractors =====================
