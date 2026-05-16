@@ -17,6 +17,7 @@ are scheduled via APScheduler inside web_server.py.
 
 import sys
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -545,8 +546,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # subsequent event — they still landed in child_history via
         # save_history_items below, leaving pending_events orphans
         # whose affordance buttons silently dropped at render time.
-        from datetime import datetime as _dt_persist
-        today_str_persist = _dt_persist.now().strftime('%Y-%m-%d')
+        today_str_persist = datetime.now().strftime('%Y-%m-%d')
         for event in parsed_data.get('events', []) or []:
             try:
                 e_date = (event.get('date') or '').strip()
@@ -609,8 +609,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # the loop. Defense in depth — the schedule_changes path didn't
         # show outer-try hits in 48h of prod logs, but the failure mode
         # is structurally identical so the fix shape matches.
-        from datetime import datetime as _dt_sc
-        today_str_sc = _dt_sc.now().strftime('%Y-%m-%d')
+        today_str_sc = datetime.now().strftime('%Y-%m-%d')
         for sc in parsed_data.get('schedule_changes', []) or []:
             try:
                 change_text = (sc.get('change') or '').strip()
@@ -756,8 +755,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # keeps stale pending discoveries from re-surfacing every day.
         # Failure is non-fatal.
         try:
-            from datetime import datetime as _dt2, timedelta as _td2
-            cutoff = (_dt2.now() - _td2(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
+            cutoff = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
             pending_kids = db.list_pending_discovered_kids(user_id) or []
             new_names = []
             for k in pending_kids:
@@ -1002,8 +1000,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
         parsed_data = parser.parse_emails(emails)
 
         # Persist events directly — no digest_sender, no email
-        from datetime import datetime as _dt
-        today_str = _dt.now().strftime('%Y-%m-%d')
+        today_str = datetime.now().strftime('%Y-%m-%d')
         for event in parsed_data.get('events', []):
             try:
                 event_date = (event.get('date') or '').strip()
