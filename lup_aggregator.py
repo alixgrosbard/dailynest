@@ -319,3 +319,276 @@ def compute_user_pattern_snapshot(
         'user_baseline_rate': user_baseline_rate,
         'pattern_snapshots': pattern_snapshots,
     }
+
+
+# === Phase B.3 — State machine ============================================
+#
+# The state-machine layer. Pure decision logic: given a pattern's
+# computed snapshot + its existing DB row + user-level signals, emit
+# the persistence action B.4 should take.
+#
+# Phase B is capped at Candidate state. No promotion to Active until
+# Phase C lands the missing positive signals (assign + +Calendar) —
+# the 2026-05-16 panel review caught that promoting past Candidate
+# without those signals would cause exactly the trust-damaging churn
+# that killed A1.
+
+# Promotion thresholds — locked by memory/lup_rate_based_promotion.md
+# and the 2026-05-16 panel review.
+MIN_EXPOSURE_FLOOR = 8       # ≥8 raw items matching the feature
+MIN_RAW_RATE = 0.50          # ≥50% raw within-pattern dismiss rate
+BASELINE_MULTIPLIER = 2.0    # ≥2× control-group baseline
+COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 7  # min days since first observation
+HYSTERESIS_RATE = 0.70       # demote Candidate→Observed only at <70%
+SPARSE_USER_DISMISS_FLOOR = 10  # below this, no promotion ever
+
+
+def _explain_no_promotion(
+    exp_ok: bool, rate_ok: bool, baseline_ok: bool,
+    no_pos_ok: bool, cooldown_ok: bool,
+) -> str:
+    """Build a plain-English reason string for the persisted reason
+    field. Useful in the admin status endpoint."""
+    if exp_ok and rate_ok and baseline_ok and no_pos_ok and cooldown_ok:
+        return 'observed (promotable next cycle)'
+    blocked_by = []
+    if not exp_ok: blocked_by.append('exposure<8')
+    if not rate_ok: blocked_by.append('within rate<50%')
+    if not baseline_ok: blocked_by.append('not 2× baseline')
+    if not no_pos_ok: blocked_by.append('positive engagement present')
+    if not cooldown_ok: blocked_by.append('7-day cool-down not met')
+    return 'observed (' + ', '.join(blocked_by) + ')'
+
+
+def decide_pattern_transition(
+    snapshot_row: Dict,
+    existing_pattern: Optional[Dict],
+    user_total_dismisses: int,
+    now: datetime,
+) -> Dict:
+    """Pure function. Given a pattern's current snapshot + its DB row
+    (if any) + the user's total dismiss count, decide what to do.
+
+    Returns:
+      {
+        'target_state': 'observed' | 'candidate' | 'active' | 'revoked',
+        'action': 'insert' | 'update_counters' | 'promote' | 'demote' | 'no_op',
+        'reason': str,
+      }
+
+    Phase B never returns 'active' as a target_state — that's a Phase C
+    promotion. If an existing row is already 'active' (would have been
+    set externally), this returns action='update_counters' to refresh
+    its evidence without touching state.
+
+    'revoked' is terminal — once a user revokes a pattern, this
+    function returns action='no_op'. (The CRUD layer's
+    update_pattern_state also guards against accidental resurrection.)
+    """
+    feature_type = snapshot_row['feature_type']
+
+    # Architectural firewall — would have been caught earlier by
+    # learned_patterns._validate_feature_type, but defense-in-depth
+    # at the state-machine layer too.
+    if feature_type == 'sender_domain':
+        return {
+            'target_state': 'observed',
+            'action': 'no_op',
+            'reason': 'sender_domain firewall — pattern dropped',
+        }
+
+    current_state = existing_pattern.get('state') if existing_pattern else None
+
+    # Revoked is terminal. Never resurrect, regardless of new evidence.
+    if current_state == 'revoked':
+        return {
+            'target_state': 'revoked',
+            'action': 'no_op',
+            'reason': 'pattern revoked by user — terminal state',
+        }
+
+    exposure_count = snapshot_row['exposure_count']
+    within_rate = snapshot_row['within_pattern_rate']
+    weighted_within_rate = snapshot_row['weighted_within_rate']
+    baseline_rate = snapshot_row['baseline_dismiss_rate']
+    positive_count = snapshot_row['positive_count']
+
+    # Sparse-user gate — default silence below the dismiss floor.
+    # Observed rows still get written (so we have evidence when the
+    # user crosses the floor) but no promotion.
+    if user_total_dismisses < SPARSE_USER_DISMISS_FLOOR:
+        if existing_pattern is None:
+            return {
+                'target_state': 'observed',
+                'action': 'insert',
+                'reason': f'sparse user ({user_total_dismisses} total dismisses) — observed only',
+            }
+        if current_state == 'observed':
+            return {
+                'target_state': 'observed',
+                'action': 'update_counters',
+                'reason': f'sparse user ({user_total_dismisses} total dismisses) — no promotion',
+            }
+        # Already candidate (or active from a prior non-sparse period).
+        # Hold state, refresh counters.
+        return {
+            'target_state': current_state,
+            'action': 'update_counters',
+            'reason': f'sparse user — holding {current_state} state',
+        }
+
+    # Engaged user — evaluate promotion math.
+    days_since_first_observed = 0
+    if existing_pattern and existing_pattern.get('first_observed_at'):
+        first_ts = _parse_ts(existing_pattern['first_observed_at'])
+        days_since_first_observed = max(0, (now - first_ts).days)
+
+    meets_exposure = exposure_count >= MIN_EXPOSURE_FLOOR
+    meets_raw_rate = within_rate >= MIN_RAW_RATE
+    # Baseline test: when baseline is 0 (silent background), fall back
+    # to the raw-rate floor — the 10× net_signal multiplier already
+    # reflects "this is the only dismiss pattern this user has."
+    if baseline_rate > 0:
+        meets_baseline = weighted_within_rate >= BASELINE_MULTIPLIER * baseline_rate
+    else:
+        meets_baseline = within_rate >= MIN_RAW_RATE
+    meets_no_positive = positive_count == 0
+    meets_cooldown = days_since_first_observed >= COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE
+
+    meets_promotion = (
+        meets_exposure and meets_raw_rate and meets_baseline
+        and meets_no_positive and meets_cooldown
+    )
+
+    if current_state is None:
+        # Brand-new bucket — always create as observed regardless of
+        # current evidence strength. The cool-down can only start
+        # counting once the row exists.
+        return {
+            'target_state': 'observed',
+            'action': 'insert',
+            'reason': 'new pattern bucket — created as observed',
+        }
+
+    if current_state == 'observed':
+        if meets_promotion:
+            return {
+                'target_state': 'candidate',
+                'action': 'promote',
+                'reason': (
+                    f'all thresholds met: exp={exposure_count}/{MIN_EXPOSURE_FLOOR}, '
+                    f'rate={within_rate:.2f}, baseline={baseline_rate:.2f}, '
+                    f'cool-down {days_since_first_observed}d/{COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE}d'
+                ),
+            }
+        return {
+            'target_state': 'observed',
+            'action': 'update_counters',
+            'reason': _explain_no_promotion(
+                meets_exposure, meets_raw_rate, meets_baseline,
+                meets_no_positive, meets_cooldown,
+            ),
+        }
+
+    if current_state == 'candidate':
+        # Hysteresis: only demote if the rate falls clearly below 70%,
+        # OR positive engagement appears, OR exposure drops below the
+        # floor (window slid past the supporting evidence).
+        rate_collapsed = within_rate < HYSTERESIS_RATE
+        positive_appeared = positive_count > 0
+        exposure_dropped = exposure_count < MIN_EXPOSURE_FLOOR
+
+        if rate_collapsed or positive_appeared or exposure_dropped:
+            reasons = []
+            if rate_collapsed:
+                reasons.append(f'within rate {within_rate:.2f}<0.70')
+            if positive_appeared:
+                reasons.append(f'positive engagement appeared ({positive_count})')
+            if exposure_dropped:
+                reasons.append(f'exposure {exposure_count}<8')
+            return {
+                'target_state': 'observed',
+                'action': 'demote',
+                'reason': 'demoted: ' + ', '.join(reasons),
+            }
+        return {
+            'target_state': 'candidate',
+            'action': 'update_counters',
+            'reason': 'candidate state maintained (hysteresis floor not breached)',
+        }
+
+    if current_state == 'active':
+        # Phase B never promotes to active — but if a row is already
+        # active from a future Phase C run, refresh its counters
+        # without touching state.
+        return {
+            'target_state': 'active',
+            'action': 'update_counters',
+            'reason': 'active state — counters refreshed, state untouched in Phase B',
+        }
+
+    # Unknown state — log and skip.
+    return {
+        'target_state': current_state or 'observed',
+        'action': 'no_op',
+        'reason': f'unknown state {current_state!r} — skipped',
+    }
+
+
+def decide_user_pattern_transitions(
+    db,
+    user_id: str,
+    snapshot: Dict,
+    now: Optional[datetime] = None,
+) -> List[Dict]:
+    """For a user-level snapshot, fetch existing learned_patterns rows
+    and emit per-pattern transition decisions that B.4 will persist.
+
+    Each returned dict carries enough context for B.4 to call the
+    right CRUD method:
+      {
+        'feature_type': str,
+        'feature_value': str,
+        'display_label': str,
+        'snapshot': dict,                  # the snapshot stats from B.2
+        'existing_pattern_id': int | None, # for update / promote / demote
+        'target_state': 'observed' | 'candidate' | 'active' | 'revoked',
+        'action': 'insert' | 'update_counters' | 'promote' | 'demote' | 'no_op',
+        'reason': str,
+      }
+    """
+    if now is None:
+        now = datetime.utcnow()
+
+    existing: Dict[Tuple[str, str], Dict] = {}
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            'SELECT * FROM learned_patterns WHERE user_id = ?',
+            (user_id,),
+        )
+        for row in cur.fetchall():
+            d = dict(row)
+            existing[(d['feature_type'], d['feature_value'])] = d
+
+    decisions: List[Dict] = []
+    user_total_dismisses = snapshot['total_dismisses']
+
+    for (ft, fv), snap_row in snapshot['pattern_snapshots'].items():
+        existing_row = existing.get((ft, fv))
+        decision = decide_pattern_transition(
+            snap_row, existing_row, user_total_dismisses, now,
+        )
+        decisions.append({
+            'feature_type': ft,
+            'feature_value': fv,
+            'display_label': snap_row['display_label'],
+            'snapshot': snap_row,
+            'existing_pattern_id': existing_row['id'] if existing_row else None,
+            'target_state': decision['target_state'],
+            'action': decision['action'],
+            'reason': decision['reason'],
+        })
+
+    return decisions
