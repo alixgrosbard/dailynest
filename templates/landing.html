@@ -71,24 +71,6 @@
         letter-spacing: 2.4px; text-transform: uppercase;
         padding: 8px 16px; border-radius: 100px; margin-bottom: 22px;
     }
-    .lp-hero-plan-toggle {
-        display: inline-flex; background: var(--cream-deep); border: 1px solid var(--line);
-        border-radius: 100px; padding: 4px; margin: 0 0 16px 0;
-    }
-    .lp-hero-plan-toggle button {
-        background: transparent; border: none; border-radius: 100px;
-        padding: 8px 18px; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700;
-        color: var(--text-mute); cursor: pointer;
-        transition: background 0.15s, color 0.15s;
-    }
-    .lp-hero-plan-toggle button.active {
-        background: var(--paper); color: var(--ink);
-        box-shadow: 0 1px 3px rgba(26,26,31,0.08);
-    }
-    .lp-hero-plan-toggle button .save {
-        font-size: 11px; color: var(--coral-deep); font-weight: 800;
-        margin-left: 4px; letter-spacing: 0.2px;
-    }
     .lp-trust {
         margin-top: 18px; font-size: 13px; color: var(--text-mute);
         display: flex; gap: 6px; align-items: center; max-width: 460px;
@@ -422,10 +404,6 @@
         <h1>Every kid email. <em>One daily briefing.</em></h1>
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
-        <div class="lp-hero-plan-toggle" role="tablist" aria-label="Pick your plan">
-            <button type="button" id="lp-hero-toggle-annual" class="active" role="tab" aria-selected="true">Annual <span class="save">SAVE $48</span></button>
-            <button type="button" id="lp-hero-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
-        </div>
         <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
         <div class="lp-trust">
             <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -827,30 +805,6 @@
     if (btnA && btnM) {
         btnA.addEventListener('click', setAnnual);
         btnM.addEventListener('click', setMonthly);
-    }
-
-    // Hero plan toggle (all variants — homepage, mothers-day, picture-day, launch)
-    var heroBtnA = document.getElementById('lp-hero-toggle-annual');
-    var heroBtnM = document.getElementById('lp-hero-toggle-monthly');
-    var heroCta  = document.querySelector('.lp-hero .lp-cta-btn');
-    if (heroBtnA && heroBtnM && heroCta) {
-        // Initial href is the "annual default" state. May or may not include
-        // ?cohort=mothersday or other params from the variant. Monthly just
-        // appends plan=monthly while preserving existing params.
-        var heroCtaAnnualHref = heroCta.getAttribute('href');
-        function setHeroAnnual() {
-            heroBtnA.classList.add('active'); heroBtnA.setAttribute('aria-selected', 'true');
-            heroBtnM.classList.remove('active'); heroBtnM.setAttribute('aria-selected', 'false');
-            heroCta.setAttribute('href', heroCtaAnnualHref);
-        }
-        function setHeroMonthly() {
-            heroBtnM.classList.add('active'); heroBtnM.setAttribute('aria-selected', 'true');
-            heroBtnA.classList.remove('active'); heroBtnA.setAttribute('aria-selected', 'false');
-            var sep = heroCtaAnnualHref.indexOf('?') === -1 ? '?' : '&';
-            heroCta.setAttribute('href', heroCtaAnnualHref + sep + 'plan=monthly');
-        }
-        heroBtnA.addEventListener('click', setHeroAnnual);
-        heroBtnM.addEventListener('click', setHeroMonthly);
     }
 })();
 </script>
