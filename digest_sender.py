@@ -2294,8 +2294,12 @@ class DigestSender:
 
     def _lup_log_filtered_item(self, item_kind: str, item: dict,
                                 score: float, matched: list) -> None:
-        """Audit-log one filtered item to filtered_items.
-        Best-effort — failure must not block the digest."""
+        """Audit-log one filtered item to filtered_items. Snapshots
+        the item's title + source sender at filter time so the
+        Settings audit surface (Phase D.2) can render what was hidden
+        even if the underlying pending_events/action_items row gets
+        edited or deleted later. Best-effort — failure must not block
+        the digest."""
         try:
             import json as _json
             item_id = (
@@ -2307,12 +2311,23 @@ class DigestSender:
             matched_json = _json.dumps([
                 {'feature_type': ft, 'feature_value': fv} for (ft, fv) in matched
             ])
+            # Snapshot: title for events lives in 'title'; for
+            # action_items in 'task'. Source lives in 'source_sender'
+            # (DB column) or 'source_subject' as a fallback.
+            title_snap = (
+                item.get('title') or item.get('task') or ''
+            ).strip()[:500]
+            source_snap = (
+                item.get('source_sender') or item.get('source_subject') or ''
+            ).strip()[:500]
             self.db.log_filtered_item(
                 user_id=self.user_id,
                 item_kind=item_kind,
                 item_id=item_id,
                 matched_patterns=matched_json,
                 final_score=score,
+                item_title_snapshot=title_snap or None,
+                source_sender_snapshot=source_snap or None,
             )
         except Exception as e:
             print(f"[LUP filter] log_filtered_item failed: {e}")

@@ -202,7 +202,13 @@ def kid_match_for(
     children = user_context.get('children') or []
 
     if not child_name or child_name.lower() in _FAMILY_TOKENS:
-        return ('family', 'Family events')
+        # "Events not tied to a specific kid" is honest about what this
+        # bucket captures: items the parser tagged with Family/Both/
+        # Unknown OR couldn't attribute to a registered kid. Designer
+        # panel review caught that the prior label "Family events"
+        # read as "we're filtering events for the whole family"
+        # — wrong framing and revoke-bait.
+        return ('family', "Events not tied to a specific kid")
 
     matched = _match_registered_kid(child_name, children)
     if matched:

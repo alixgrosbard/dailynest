@@ -1692,6 +1692,21 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_filtered_items_item "
                 "ON filtered_items(item_kind, item_id)"
             )
+            # Snapshot columns on filtered_items — capture the item's
+            # title + source sender at filter time so D.2's Settings
+            # audit page can render "we hid X from Y" even if the
+            # underlying pending_events/action_items row is later
+            # edited or deleted. PM panel review flagged this gap.
+            try:
+                cursor.execute("ALTER TABLE filtered_items ADD COLUMN item_title_snapshot TEXT")
+                print("[DB Migration] Added item_title_snapshot column to filtered_items")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE filtered_items ADD COLUMN source_sender_snapshot TEXT")
+                print("[DB Migration] Added source_sender_snapshot column to filtered_items")
+            except sqlite3.OperationalError:
+                pass
 
             # digest_state column on digest_history — records WHICH of
             # the 7 framing states a digest was rendered in, so open
@@ -5301,23 +5316,35 @@ class Database:
         matched_patterns: str,
         final_score: float,
         digest_send_id: int = None,
+        item_title_snapshot: str = None,
+        source_sender_snapshot: str = None,
     ) -> Optional[int]:
         """Append a row to filtered_items when Phase D.1's renderer
-        silently hides an item from a digest. matched_patterns is a
-        JSON string of (feature_type, feature_value) tuples that
-        triggered the filter — Phase D.2's Settings audit page renders
-        these in plain English. Best-effort: failure here MUST NOT
-        block the digest send."""
+        silently hides an item from a digest.
+
+        Args:
+          matched_patterns: JSON string of (feature_type, feature_value)
+            tuples that triggered the filter. Phase D.2's Settings
+            audit page renders these in plain English.
+          item_title_snapshot: the item's title at filter time. Frozen
+            here so Settings can show what was hidden even if the
+            underlying pending_events/action_items row later changes.
+          source_sender_snapshot: the source (e.g. school name) at
+            filter time. Same freeze rationale.
+
+        Best-effort: failure here MUST NOT block the digest send."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """INSERT INTO filtered_items
                        (user_id, item_kind, item_id, matched_patterns,
-                        final_score, digest_send_id)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                        final_score, digest_send_id,
+                        item_title_snapshot, source_sender_snapshot)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                     (user_id, item_kind, item_id, matched_patterns,
-                     final_score, digest_send_id),
+                     final_score, digest_send_id,
+                     item_title_snapshot, source_sender_snapshot),
                 )
                 row_id = cursor.lastrowid
                 conn.commit()
