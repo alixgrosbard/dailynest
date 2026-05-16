@@ -2216,6 +2216,16 @@ class DigestSender:
         construction in score_item() — they can never be silently
         hidden regardless of which patterns are active."""
         actions, events = self._lup_filter_for_render(actions or [], events or [])
+        # Cross-table dedup: drop "Bring:" actions whose normalized text
+        # overlaps with an event for the same kid on the same date. The
+        # event row already carries the bring info in its description /
+        # gcal payload / See-email link; rendering the bring as its own
+        # date-headered card next to the event reads as a duplicate.
+        # Triggered by Rachel Senio's 2026-05-17 digest: "Bring: Blanket/
+        # mat and snacks for Pre-K Picnic" rendered as a sibling card
+        # next to "Pre-K Picnic in Sheep Meadow, 11am". Proper inline
+        # nesting waits for canonical_key infra (Bug 2 / week 3).
+        actions = self._v2_drop_brings_covered_by_event(actions, events)
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -4078,6 +4088,85 @@ class DigestSender:
         t = re.sub(r'[^a-z0-9 ]', ' ', t)
         t = re.sub(r'\s+', ' ', t).strip()
         return t
+
+    def _v2_drop_brings_covered_by_event(self, actions: list, events: list) -> list:
+        """Drop "Bring: ..." actions whose normalized text overlaps with
+        an event for the same kid on the same date. The event row already
+        carries the bring info; surfacing the bring as its own date-
+        headered card next to the event reads as a duplicate to the
+        parent. Non-bring actions pass through unchanged.
+
+        Matching rule: shared word count >= max(2, 50% of shorter set)
+        after stripping stop words AND a small list of generic "bring"
+        nouns (blanket, snacks, water, etc.) that would otherwise match
+        across unrelated events. A Family-tagged bring is allowed to
+        match against a kid-specific event on the same date — the bring
+        belongs nested under any of that day's events for the household.
+        """
+        if not actions or not events:
+            return actions
+        STOP = {
+            'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+            'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+            # Generic "what to bring" nouns: too common to drive a
+            # match on their own. Real signal comes from the event-
+            # specific words (picnic, field, trip, etc.).
+            'blanket', 'mat', 'snacks', 'snack', 'lunch', 'water',
+            'bottle', 'cup', 'bag', 'jacket',
+        }
+        by_date_kid = {}
+        for e in events:
+            date = (e.get('date') or '')[:10]
+            if not date:
+                continue
+            kid = self._v2_effective_kid(e)
+            words = set(self._v2_normalize_text(e.get('title') or '').split()) - STOP
+            if not words:
+                continue
+            by_date_kid.setdefault((date, kid), []).append(words)
+        if not by_date_kid:
+            return actions
+
+        out = []
+        for a in actions:
+            task = (a.get('task') or '').strip()
+            if not task.lower().startswith('bring:'):
+                out.append(a)
+                continue
+            date = (a.get('deadline') or '')[:10]
+            if not date:
+                out.append(a)
+                continue
+            kid = ((a.get('child') or '') or 'family').lower()
+            candidate_keys = [(date, kid)]
+            if kid == 'family':
+                for d_kid in by_date_kid.keys():
+                    if d_kid[0] == date and d_kid not in candidate_keys:
+                        candidate_keys.append(d_kid)
+            words = set(self._v2_normalize_text(task).split()) - STOP
+            if not words:
+                out.append(a)
+                continue
+            covered = False
+            for key in candidate_keys:
+                for ev_words in by_date_kid.get(key, []):
+                    shorter = min(len(words), len(ev_words))
+                    if shorter < 2:
+                        continue
+                    overlap = len(words & ev_words)
+                    if overlap >= max(2, int(shorter * 0.5)):
+                        covered = True
+                        print(
+                            f"[v2 cross-dedup] dropping bring task "
+                            f"{task!r} on {date} kid={kid!r} — covered by "
+                            f"event words {sorted(ev_words & words)}"
+                        )
+                        break
+                if covered:
+                    break
+            if not covered:
+                out.append(a)
+        return out
 
     def _v2_dedup_actions(self, actions: list) -> list:
         """Drop later actions whose word-set overlaps ≥60% with an earlier
