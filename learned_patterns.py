@@ -256,6 +256,102 @@ def item_type_for(item: Dict) -> Tuple[Optional[str], Optional[str]]:
 
 # === Public API: aggregate extractor ========================
 
+# === Phase D scoring constants ==============================
+#
+# A score in [0, 1] is computed per item against the user's active
+# patterns. Items below HIDE_THRESHOLD get silently filtered out of
+# the digest by Phase D.1's renderer pass. Math-protected items
+# (priority, kid_match=registered kid) get floor scores that keep
+# them above the threshold by construction — they CANNOT be hidden
+# regardless of how many patterns match.
+
+DEFAULT_SCORE = 0.5
+HIDE_THRESHOLD = 0.25
+NEGATIVE_PATTERN_WEIGHT = 0.30
+
+PRIORITY_FLOOR = 0.5   # parser-flagged priority items — always rendered
+KID_MATCH_FLOOR = 0.3  # items attributed to a registered kid — almost never hidden
+
+
+def score_item(
+    item: Dict,
+    user_context: Dict,
+    active_patterns: List[Dict],
+) -> float:
+    """Compute a 0-1 learned_score for one item against the user's
+    active patterns. Pure function — no DB reads.
+
+    `active_patterns` is a list of dicts (typically the output of
+    db.get_active_patterns(user_id)). Each must carry 'feature_type'
+    and 'feature_value' at minimum; other columns are ignored here.
+
+    Score formula:
+      base = 0.5
+      score = base - 0.30 × min(1, matching_pattern_count)
+      Floors applied last:
+        - if item.get('priority'): floor 0.5
+        - if kid_match=registered kid: floor 0.3
+      Clamped to [0, 1].
+
+    The min(1, ...) cap on matching patterns means multi-pattern
+    matches don't compound — a single Active pattern is enough to
+    drag a non-protected item to 0.20, below the HIDE_THRESHOLD of
+    0.25. Adding more matches doesn't make the item "more hidden"
+    because hiding is binary.
+
+    The math-protection floors are the structural guarantee that
+    Phase D's silent-hiding can NEVER drop:
+      - a permission slip (priority=True)
+      - an item attributed to a registered kid
+    Even if every pattern in the user's account matches the item.
+    """
+    base = DEFAULT_SCORE
+
+    features = extract_features(item, user_context)
+    feature_set = {(ft, fv) for (ft, fv, _) in features}
+
+    matching_count = sum(
+        1 for p in active_patterns
+        if (p.get('feature_type'), p.get('feature_value')) in feature_set
+    )
+    score = base - NEGATIVE_PATTERN_WEIGHT * min(1, matching_count)
+
+    # Math protections — floor wins over pattern downscore.
+    if item.get('priority'):
+        score = max(score, PRIORITY_FLOOR)
+
+    km_value, _ = kid_match_for(item, user_context)
+    if km_value.startswith('kid:'):
+        score = max(score, KID_MATCH_FLOOR)
+
+    return max(0.0, min(1.0, score))
+
+
+def should_hide_item(
+    item: Dict,
+    user_context: Dict,
+    active_patterns: List[Dict],
+) -> Tuple[bool, float, List[Tuple[str, str]]]:
+    """Convenience wrapper around score_item that also returns:
+      - the score
+      - the list of (feature_type, feature_value) tuples that matched
+
+    Returns (should_hide: bool, score: float, matched_patterns: list).
+
+    Phase D.1's renderer uses this to log filtered items + the
+    patterns that triggered the filter (for the Settings audit page).
+    """
+    features = extract_features(item, user_context)
+    feature_set = {(ft, fv) for (ft, fv, _) in features}
+    matched = [
+        (p.get('feature_type'), p.get('feature_value'))
+        for p in active_patterns
+        if (p.get('feature_type'), p.get('feature_value')) in feature_set
+    ]
+    s = score_item(item, user_context, active_patterns)
+    return (s < HIDE_THRESHOLD, s, matched)
+
+
 def extract_features(
     item: Dict,
     user_context: Dict,
