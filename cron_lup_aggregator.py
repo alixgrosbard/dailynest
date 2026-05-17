@@ -18,12 +18,24 @@ import os
 import sys
 import traceback
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 # Match the server's clamping defaults (B.5 enforces 1-100 anyway).
 DEFAULT_BATCH_SIZE = 25
 HTTP_TIMEOUT_SECONDS = 120
+# Cross-cron resume window: if a previous run crashed and got partway
+# through the user list, today's run should skip users completed in
+# that window. Tuned below 24h so consecutive nightly cron firings
+# pick up where the last one left off, without re-processing users
+# whose results are already fresh. Wider than typical crash recovery
+# would need so brief schedule drift / clock skew is forgiven.
+#
+# DEPENDENCY: this value is tied to the cron schedule in render.yaml
+# (`0 3 * * *` — daily at 03:00 UTC, 24h cadence). If the cron is ever
+# changed to twice-daily or a different cadence, revisit this constant
+# so the resume window is between (cadence - some margin) and 24h.
+RESUME_WINDOW_HOURS = 22
 
 
 def _run_via_http(base_url: str, admin_key: str) -> int:
@@ -33,6 +45,9 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
     import requests
 
     run_id = uuid.uuid4().hex
+    resume_after = (
+        datetime.utcnow() - timedelta(hours=RESUME_WINDOW_HOURS)
+    ).isoformat(sep=' ', timespec='seconds')
     offset = 0
     total_processed = 0
     total_skipped = 0
@@ -49,6 +64,7 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
             'run_id': run_id,
             'batch': DEFAULT_BATCH_SIZE,
             'offset': offset,
+            'resume_after': resume_after,
         }
         r = requests.get(base_url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
         if r.status_code != 200:

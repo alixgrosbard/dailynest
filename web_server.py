@@ -12977,6 +12977,33 @@ def admin_lup_run_aggregator():
     except ValueError:
         return {'error': 'invalid batch or offset'}, 400
 
+    # Cross-run resume — if cron passes `resume_after`, also skip users
+    # whose most recent completion is within that window. Handles the
+    # "yesterday's run crashed half-way; today's run should pick up
+    # where it left off" case without re-processing. ISO-8601 string.
+    # Ignored if missing, unparseable, or timezone-aware (lex compare
+    # against naive UTC CURRENT_TIMESTAMP would break on tz suffixes).
+    #
+    # &force=1 bypasses the resume gate entirely — use this when
+    # manually re-triggering the cron mid-day to re-process users
+    # whose data just changed.
+    force = request.args.get('force', '').strip() in ('1', 'true', 'yes')
+    resume_after_raw = (request.args.get('resume_after') or '').strip()
+    resume_after_iso = None
+    if resume_after_raw and not force:
+        try:
+            from datetime import datetime as _dt
+            parsed = _dt.fromisoformat(resume_after_raw)
+            if parsed.tzinfo is not None:
+                # Timezone-aware string would lex-compare incorrectly
+                # against the naive UTC values written by CURRENT_TIMESTAMP.
+                # Reject rather than silently produce wrong skip behavior.
+                resume_after_iso = None
+            else:
+                resume_after_iso = resume_after_raw
+        except ValueError:
+            resume_after_iso = None
+
     db = Database()
     import lup_aggregator as _agg
     import sqlite3 as _sqlite3
@@ -12999,15 +13026,26 @@ def admin_lup_run_aggregator():
     processed = 0
 
     for user_id in user_ids:
-        # Resume gate — skip users already completed in THIS run_id.
+        # Resume gate — skip users already completed in THIS run_id
+        # (within-cron pagination), OR completed in any run within the
+        # resume_after window (cross-cron resume after a crash).
         with db._connection() as conn:
             cur = conn.cursor()
-            cur.execute(
-                """SELECT 1 FROM lup_aggregator_runs
-                   WHERE run_id = ? AND user_id = ? AND status = 'completed'
-                   LIMIT 1""",
-                (run_id, user_id),
-            )
+            if resume_after_iso:
+                cur.execute(
+                    """SELECT 1 FROM lup_aggregator_runs
+                       WHERE user_id = ? AND status = 'completed'
+                         AND (run_id = ? OR completed_at >= ?)
+                       LIMIT 1""",
+                    (user_id, run_id, resume_after_iso),
+                )
+            else:
+                cur.execute(
+                    """SELECT 1 FROM lup_aggregator_runs
+                       WHERE run_id = ? AND user_id = ? AND status = 'completed'
+                       LIMIT 1""",
+                    (run_id, user_id),
+                )
             already_done = cur.fetchone() is not None
         if already_done:
             skipped_already_done += 1
