@@ -231,6 +231,189 @@ class TestStripKidPrefix:
         assert out == "Closing Assembly"
 
 
+class TestEventClusteringIntegration:
+    """End-to-end coverage for Bug 2 step 2 — clustering wired into
+    _v2_render_sorted_rows. Verifies the allowlist gate, the synthetic
+    canonical event shape, and the rendered "from N source emails"
+    badge. Logic-level tests for the clustering algorithm itself live
+    in tests/test_event_clustering.py."""
+
+    @pytest.fixture
+    def allowlisted_sender(self, digest_db):
+        """Sender wired to rachel.senio@gmail.com (on EVENT_CLUSTER_
+        ALLOWLIST as of step 2) with kids Emmie + Myla."""
+        db, _existing_uid = digest_db
+        # Replace the default user with an allowlisted email.
+        uid = db.create_user("rachel.senio@gmail.com", "g-rachel-cluster", "Rachel")
+        db.add_child(uid, "Emmie")
+        db.add_child(uid, "Myla")
+        mock_gmail = MagicMock()
+        return DigestSender(
+            gmail_client=mock_gmail,
+            base_url="http://localhost:5000",
+            database=db,
+            user_id=uid,
+        )
+
+    @pytest.fixture
+    def non_allowlisted_sender(self, digest_db):
+        """Sender wired to a user NOT on the allowlist — clustering
+        must no-op for this caller even when input events would
+        otherwise merge."""
+        db, _existing_uid = digest_db
+        uid = db.create_user("other@example.com", "g-other-cluster", "Other")
+        db.add_child(uid, "Emmie")
+        db.add_child(uid, "Myla")
+        mock_gmail = MagicMock()
+        return DigestSender(
+            gmail_client=mock_gmail,
+            base_url="http://localhost:5000",
+            database=db,
+            user_id=uid,
+        )
+
+    def _two_field_day_events_same_school(self):
+        return [
+            {
+                'title': 'Myla -- Field Day & Family Picnic',
+                'date': '2026-05-22',
+                'child': 'Myla',
+                'source_sender': 'Erik Landgren <elandgren@ecfs.org>',
+                'gmail_id': 'gid-field-1',
+                'event_id': 'evt-1',
+            },
+            {
+                'title': 'Field day and Picnics (Grades K-5)',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Joey Koch <joey.koch@ecfs.org>',
+                'gmail_id': 'gid-field-2',
+                'event_id': 'evt-2',
+            },
+        ]
+
+    def test_apply_clustering_merges_for_allowlisted_user(self, allowlisted_sender):
+        events = self._two_field_day_events_same_school()
+        out = allowlisted_sender._v2_apply_event_clustering(events)
+        assert len(out) == 1
+        synthetic = out[0]
+        assert synthetic.get('_cluster_member_count') == 2
+        # Canonical title is the longest. "Field day and Picnics
+        # (Grades K-5)" (34 chars) is longer than "Myla -- Field Day
+        # & Family Picnic" (33 chars), so the K-5 title wins — which
+        # is also the better choice (grade-band info, no kid prefix).
+        assert synthetic.get('title') == 'Field day and Picnics (Grades K-5)'
+        # Both original titles preserved in the member list for
+        # step 3's dismiss propagation work.
+        assert 'Myla -- Field Day & Family Picnic' in synthetic.get('_cluster_member_titles') or []
+        # Both kid names unioned into the comma-separated child field.
+        kids = synthetic.get('child', '')
+        assert 'Myla' in kids and 'Emmie' in kids
+        # Member event_ids preserved for step 3's dismiss propagation.
+        assert set(synthetic.get('_cluster_member_event_ids') or []) == {'evt-1', 'evt-2'}
+
+    def test_apply_clustering_no_op_for_non_allowlisted_user(self, non_allowlisted_sender):
+        events = self._two_field_day_events_same_school()
+        out = non_allowlisted_sender._v2_apply_event_clustering(events)
+        # Allowlist gate fails → events returned unchanged, no synthetic.
+        assert len(out) == 2
+        for ev in out:
+            assert '_cluster_member_count' not in ev
+
+    def test_apply_clustering_no_op_when_global_kill_switch_off(
+        self, allowlisted_sender, monkeypatch
+    ):
+        # Env-var kill switch overrides allowlist. Lets the founder
+        # pause clustering from Render without a redeploy.
+        monkeypatch.setenv('EVENT_CLUSTERING_ENABLED', 'false')
+        events = self._two_field_day_events_same_school()
+        out = allowlisted_sender._v2_apply_event_clustering(events)
+        assert len(out) == 2
+        for ev in out:
+            assert '_cluster_member_count' not in ev
+
+    def test_singleton_clusters_pass_through_without_count(self, allowlisted_sender):
+        events = [{
+            'title': 'Pre-K Welcome',  # no theme match → singleton
+            'date': '2026-05-22',
+            'child': 'Emmie',
+            'source_sender': 'admin@ecfs.org',
+            'event_id': 'solo-1',
+        }]
+        out = allowlisted_sender._v2_apply_event_clustering(events)
+        assert len(out) == 1
+        # Singletons must NOT carry _cluster_member_count — the
+        # renderer would otherwise show a "from 1 source emails"
+        # badge on every untouched row.
+        assert '_cluster_member_count' not in out[0]
+
+    def test_render_event_row_shows_cluster_badge_for_synthetic(self, allowlisted_sender):
+        synthetic = {
+            'title': 'Field Day & Family Picnic',
+            'date': '2026-05-22',
+            'child': 'Emmie,Myla',
+            'gmail_id': 'gid-canonical',
+            'event_id': 'evt-canonical',
+            '_cluster_member_count': 2,
+            '_cluster_member_titles': ['Field Day & Family Picnic', 'Field day and Picnics (Grades K-5)'],
+            '_cluster_member_event_ids': ['evt-1', 'evt-2'],
+        }
+        html = allowlisted_sender._v2_render_event_row(synthetic)
+        assert 'from 2 source emails' in html
+        # Canonical title rendered exactly once (no duplication).
+        assert html.count('Field Day &amp; Family Picnic') == 1
+
+    def test_render_event_row_no_badge_for_singleton(self, allowlisted_sender):
+        plain = {
+            'title': 'Pre-K Welcome',
+            'date': '2026-05-22',
+            'child': 'Emmie',
+            'gmail_id': 'gid-solo',
+            'event_id': 'solo-evt',
+        }
+        html = allowlisted_sender._v2_render_event_row(plain)
+        assert 'source emails' not in html
+
+    def test_render_event_row_caps_cluster_badge_at_9(self, allowlisted_sender):
+        # Belt-and-suspenders: if the clustering algorithm ever
+        # degenerates and merges 47 events together, the badge must
+        # display "from 9+ source emails" instead of an alarmist
+        # "from 47" — UX cliff insurance for an algorithm we don't
+        # fully trust yet at the tails.
+        big = {
+            'title': 'Spring Concert',
+            'date': '2026-05-22',
+            'child': 'Emmie',
+            'gmail_id': 'gid-big',
+            'event_id': 'evt-big',
+            '_cluster_member_count': 47,
+        }
+        html = allowlisted_sender._v2_render_event_row(big)
+        assert 'from 9+ source emails' in html
+        assert '47' not in html or 'from 47' not in html
+
+    def test_render_event_row_cluster_suppresses_kid_in_gcal_link(self, allowlisted_sender):
+        # The synthetic event's child field is a comma-joined string
+        # like "Emmie,Myla" — an internal renderer convention for
+        # multi-pill output. It MUST NOT leak into the Google Calendar
+        # add-event URL as a kid label; cluster events get added as
+        # family-level cal entries (child_name=None).
+        synthetic = {
+            'title': 'Field Day & Family Picnic',
+            'date': '2026-05-22',
+            'child': 'Emmie,Myla',
+            'gmail_id': 'gid-cluster',
+            'event_id': 'evt-cluster',
+            '_cluster_member_count': 2,
+        }
+        html = allowlisted_sender._v2_render_event_row(synthetic)
+        # The comma-joined string would land in the gcal URL's text=
+        # or description= param as "Emmie,Myla" if we leaked it.
+        # Calendar URLs are URL-encoded, so check both raw and encoded.
+        assert 'Emmie%2CMyla' not in html
+        assert 'Emmie,Myla' not in html
+
+
 class TestGenerateAndSend:
     def test_send_calls_gmail(self, sender, sample_parsed_data):
         result = sender.generate_and_send("parent@example.com", sample_parsed_data, 3)

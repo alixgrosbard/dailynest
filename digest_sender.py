@@ -174,6 +174,27 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
 LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
 
 
+# Bug 2 — event clustering allowlist. First-ship is Rachel (the
+# triggering customer report) + Alix (founder eat-the-dog-food). When
+# clustering proves stable in prod for both, widen by editing this
+# set. The behavior change is renderer-visible: 2+ same-day events
+# matching the same theme phrase at the same school collapse into one
+# row with multiple kid pills + a "from N source emails" badge.
+EVENT_CLUSTER_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'rachel.senio@gmail.com',
+})
+
+
+def _event_clustering_globally_enabled() -> bool:
+    """Returns False if EVENT_CLUSTERING_ENABLED env var is set to a
+    falsy string. Independent kill switch — flip from Render dashboard
+    without a redeploy if clustering produces a false-merge in the
+    wild. Default is True (clustering enabled when on allowlist)."""
+    v = (os.environ.get('EVENT_CLUSTERING_ENABLED') or '').strip().lower()
+    return v not in ('false', '0', 'no', 'off')
+
+
 def _lup_filtering_globally_enabled() -> bool:
     """Returns False if LUP_FILTERING_ENABLED env var is set to a
     falsy string. Used by _lup_filter_for_render as the global
@@ -2272,6 +2293,13 @@ class DigestSender:
         # next to "Pre-K Picnic in Sheep Meadow, 11am". Proper inline
         # nesting waits for canonical_key infra (Bug 2 / week 3).
         actions = self._v2_drop_brings_covered_by_event(actions, events)
+        # Event clustering (Bug 2). For users on
+        # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
+        # same-school events into a single virtual event with a "from
+        # N source emails" badge. The cluster only runs WITHIN this
+        # section's events (today / rest-of-week / coming-up), not
+        # across sections — different action contexts.
+        events = self._v2_apply_event_clustering(events or [])
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -3138,21 +3166,57 @@ class DigestSender:
                 pass
 
         date_label = self._v2_format_date(date_iso)
+        # Bug 2 — detect synthetic cluster rows EARLY so we can avoid
+        # leaking the internal comma-joined kid string ("Emmie,Myla")
+        # into the gcal payload below. Cluster events get child_name=
+        # None on the calendar add, which surfaces as a family-level
+        # cal entry — accurate for a multi-kid same-household event.
+        is_cluster = bool(event_dict.get('_cluster_member_count') and
+                          int(event_dict.get('_cluster_member_count') or 0) > 1)
         cal_url = ''
         try:
+            cal_kid = None if is_cluster else (
+                kid if kid not in ('Family', '', 'Unknown') else None
+            )
             cal_url = _gcal_url(
                 title=title,
                 start=full_date,
                 end=event_dict.get('end_date'),
                 description=event_dict.get('description', ''),
                 all_day=all_day,
-                child_name=kid if kid not in ('Family', '', 'Unknown') else None,
+                child_name=cal_kid,
             )
         except Exception as e:
             print(f"[v2] gcal URL error for {title!r}: {e}")
 
         gmail_id = event_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
+        # Bug 2 — event clustering. When the event is a synthetic
+        # canonical row produced by _v2_apply_event_clustering,
+        # _cluster_member_count > 1 means we collapsed N source emails
+        # about the same happening into one row. Append a small badge
+        # below the time so the parent sees the merge happened (calm
+        # confirmation, not loud) and the kid pills above already show
+        # the multi-kid union. Step 3 will wire Dismiss to propagate
+        # across all member event_ids; step 2 leaves Dismiss operating
+        # on the canonical row only (logged as a known limitation).
+        cluster_count = int(event_dict.get('_cluster_member_count') or 0)
+        cluster_badge_html = ''
+        if cluster_count > 1:
+            # Cap the displayed count at 9. If the clustering algorithm
+            # ever degenerates and groups 40+ events together, "from 47
+            # source emails" is a UX cliff that would scream bug at the
+            # parent before we'd catch it in telemetry. 9+ is a quiet
+            # ceiling that still tells the truth.
+            badge_count_label = (
+                str(cluster_count) if cluster_count <= 9 else '9+'
+            )
+            cluster_badge_html = (
+                f'<div style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                f'font-size:11px;font-weight:600;margin-top:4px;'
+                f'letter-spacing:0.2px;">'
+                f'from {badge_count_label} source emails</div>'
+            )
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
@@ -3303,6 +3367,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
+            f'{cluster_badge_html}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -4218,6 +4283,121 @@ class DigestSender:
                     break
             if not covered:
                 out.append(a)
+        return out
+
+    def _v2_clustering_enabled(self) -> bool:
+        """Bug 2 — event clustering allowlist gate. Returns True only
+        when the user is on EVENT_CLUSTER_ALLOWLIST AND the global
+        env-var kill switch is not flipped. Two independent gates
+        because allowlist mistakes happen and the env var lets the
+        founder pause clustering from the Render dashboard without a
+        redeploy. Same shape as the LUP gate."""
+        if not self.user_id or not self.db:
+            return False
+        if not _event_clustering_globally_enabled():
+            return False
+        try:
+            user = self.db.get_user(self.user_id) or {}
+            email = (user.get('email') or '').lower().strip()
+            return email in EVENT_CLUSTER_ALLOWLIST
+        except Exception as e:
+            print(f"[event-clustering gate] user lookup failed: {e}")
+            return False
+
+    def _v2_apply_event_clustering(self, events: list) -> list:
+        """Cluster same-day same-theme same-school events into one
+        synthetic event with a 'from N source emails' badge. Returns
+        a new events list of the same shape as the input. When
+        clustering is disabled or no merges happen, returns events
+        unchanged.
+
+        The synthetic event picks:
+          - title: the LONGEST title in the cluster (most descriptive)
+          - date / start_time / end_date: from the canonical event
+          - child: comma-separated union of all distinct child names
+            in the cluster (renders as multiple kid pills via the
+            existing _v2_kid_pill comma-split behavior)
+          - gmail_id / source_subject / source_sender: from the
+            canonical event (longest-title proxy; step 3 will switch
+            to most-recent-received_at when we wire dismiss)
+          - _cluster_member_count: len(cluster) — read by
+            _v2_render_event_row to append the source-count badge
+          - _cluster_member_titles: list of all titles (one per
+            source) — kept for step 3's dismiss-propagation work and
+            optional future expander UI
+
+        Singletons pass through with _cluster_member_count == 1
+        (renderer treats this identically to a non-clustered row).
+
+        Failure mode: any exception falls back to the unclustered
+        events list. Logged so we can spot persistent failures.
+        """
+        if not events or not self._v2_clustering_enabled():
+            return events
+        try:
+            from event_clustering import cluster_events
+            clusters = cluster_events(events)
+        except Exception as e:
+            print(
+                f"[event-clustering] cluster_events failed (passthrough): "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            return events
+
+        if not clusters:
+            return events
+
+        out: list = []
+        for cluster in clusters:
+            if len(cluster) <= 1:
+                # Singleton — pass through untouched. Don't add
+                # _cluster_member_count so existing renderer logic
+                # behaves identically for non-clustered rows.
+                out.extend(cluster)
+                continue
+            # Multi-event cluster — build the synthetic canonical event.
+            canonical = max(
+                cluster,
+                key=lambda e: len((e.get('title') or '').strip()),
+            )
+            # TODO (Bug 2 step 3): the synthetic event reuses the
+            # canonical's event_id, which means Edit / Dismiss / Who's
+            # got it? affordances only act on that single row. Other
+            # cluster members survive until step 3 extends the signed
+            # dismiss URL to carry a list of event_ids and propagate.
+            # If a parent dismisses the cluster row before step 3
+            # ships, the non-canonical members remain in pending_events
+            # and re-render solo on the next digest. Track failures via
+            # the print log in cluster_events; do not let step 3 slip
+            # past one digest cycle.
+            # Union of distinct, non-empty kid names. Preserve first-
+            # seen order so pill ordering is deterministic across
+            # renders (the kid_pill renderer reads comma-split values).
+            kids_seen: set = set()
+            kids_order: list = []
+            for ev in cluster:
+                kid = (ev.get('child') or '').strip()
+                if not kid or kid.lower() in kids_seen:
+                    continue
+                kids_seen.add(kid.lower())
+                kids_order.append(kid)
+            kids_joined = ','.join(kids_order) if kids_order else (
+                canonical.get('child') or 'Family'
+            )
+            synthetic = dict(canonical)
+            synthetic['child'] = kids_joined
+            synthetic['_cluster_member_count'] = len(cluster)
+            synthetic['_cluster_member_titles'] = [
+                (ev.get('title') or '').strip() for ev in cluster
+            ]
+            # Preserve the underlying event_ids so step 3 (dismiss
+            # propagation) can resolve every row in the cluster from
+            # the signed-link payload alone — no new DB table needed.
+            synthetic['_cluster_member_event_ids'] = [
+                ev.get('event_id') or ev.get('id') or ''
+                for ev in cluster
+            ]
+            out.append(synthetic)
         return out
 
     def _v2_dedup_actions(self, actions: list) -> list:
