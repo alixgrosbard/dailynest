@@ -2094,18 +2094,16 @@ class DigestSender:
         result = title
         is_generic = (not kid) or kid.lower() in ('family', 'unknown', 'both')
 
-        # Pass 1 — leading "Name -- " prefix strip. Two broadenings vs
-        # the original:
-        #   (a) The candidate set now includes EVERY registered kid in
-        #       this user's roster, not just the row's kid_name. Catches
-        #       "Myla -- Field Day & Family Picnic" rendered on a row
-        #       wrongly stored under kid=Emmie (the kid-attribution bug)
-        #       — the kid pill shows whatever the row stored, but the
-        #       title prefix gets cleaned regardless.
-        #   (b) The regex allows extra name-like tokens between the
-        #       candidate name and the separator, so "Emmie Senio --"
-        #       and "Jack M. --" no longer survive untouched.
-        # Generic labels still go through Pass 3, not here.
+        # Pass 1 + 3 — delegate the leading prefix strip to the shared
+        # helper in title_utils. Single source of truth: write-time
+        # (database.add_pending_event) and this render-time backstop
+        # call the same code so the two paths can't drift. Candidates
+        # are the row's kid first (most common case), then every other
+        # registered kid in the user's roster (covers wrongly-attributed
+        # rows). Generic labels (Family/Unknown/Both) are handled by
+        # the helper's strip_generic_label_prefix path inside
+        # clean_event_title — runs regardless of named-kid match.
+        from title_utils import clean_event_title
         candidates: list = []
         seen: set = set()
         def _add(name: str):
@@ -2120,37 +2118,23 @@ class DigestSender:
         if not is_generic:
             _add(kid)
             _add(kid.split()[0])
-        # Always try every registered kid, even when the row's kid is
-        # generic — covers wrongly-attributed rows like "Myla -- ..."
-        # filed under kid=Family.
         for known in self._roster_prefix_cache():
             _add(known)
 
-        for candidate in candidates:
-            esc = _re.escape(candidate)
-            # \b after the optional possessive so "Emmietta -- " isn't
-            # mis-stripped as if it started with "Emmie". The middle
-            # group (?:\s+(?-i:[A-Z])\S*){0,4} allows up to 4 extra
-            # NAME tokens (capital-leading: "Senio", "M.", "Smith-Jones",
-            # "Jr.") between the kid name and the separator. The inline
-            # case-sensitivity (?-i:[A-Z]) is critical — without it the
-            # IGNORECASE flag on the whole pattern lets the {0,N} group
-            # consume lowercase content words too, which causes "Emmie
-            # -- Pre-K Picnic" to wrongly strip down to "K Picnic"
-            # (the hyphen in "Pre-K" gets backtrack-treated as the
-            # separator). Test coverage for this exact case lives in
-            # tests/test_digest.py::TestStripKidPrefix.
-            pattern = r'^' + esc + r"(?:['’]?s)?\b(?:\s+(?-i:[A-Z])\S*){0,4}\s*[-–—:]+\s*"
-            stripped = _re.sub(pattern, '', result, count=1, flags=_re.IGNORECASE)
-            if stripped != result and stripped.strip():
-                result = stripped.strip()
-                break
+        cleaned, _matched_name, _matched_generic = clean_event_title(
+            result, candidates
+        )
+        if cleaned != result and cleaned.strip():
+            result = cleaned.strip()
 
         # Pass 2 — named-kid mid-string possessive. Catches action-item
         # phrasings like "RSVP for Jack's After School Practice" where
         # the kid name sits inside a verb construction. Strip "Jack's "
         # to get "RSVP for After School Practice." The kid pill carries
-        # the ownership signal already. Only runs for named kids.
+        # the ownership signal already. Only runs for named kids. Kept
+        # local to the renderer because it's display-only (an action
+        # item's task field shouldn't change in storage just because
+        # the renderer wants the kid name out of the sentence).
         if not is_generic:
             for candidate in (kid, kid.split()[0]):
                 esc = _re.escape(candidate)
@@ -2162,21 +2146,11 @@ class DigestSender:
                     result = stripped.strip()
                     break
 
-        # Pass 3 — generic-label backstop. Runs UNCONDITIONALLY (named
-        # kid AND generic-label cases) so a polluted title like
-        # "Family -- Grassroots Grocery volunteer" that the parser
-        # wrote for a Family event and a downstream validator
-        # re-attributed to a specific kid (e.g. _enforce_title_name_
-        # routing promoting 'Family' to 'Bodie' without touching the
-        # title) gets cleaned too. Pass 1's named-kid strip looks for
-        # the kid's name as the prefix and misses the "Family --"
-        # token, so we need this second pass even when kid is named.
-        # Requires a separator after the leading word so a legitimate
-        # "Family BBQ" / "Family Friday" title passes through.
-        generic_pattern = r'^(?:family|unknown|both)\s*[-–—:]+\s*'
-        stripped = _re.sub(generic_pattern, '', result, count=1, flags=_re.IGNORECASE)
-        if stripped != result and stripped.strip():
-            result = stripped.strip()
+        # Pass 3 (generic-label backstop) was inlined into the
+        # clean_event_title call above — strip_generic_label_prefix runs
+        # there as part of the same helper, so a polluted title like
+        # "Family -- Grassroots Grocery volunteer" gets cleaned in the
+        # Pass 1+3 delegation without needing a separate pass here.
 
         return result
 

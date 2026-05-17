@@ -559,6 +559,182 @@ class TestAddPendingEventCanonicalization:
         assert self._event_child_names(temp_db, uid) == ['Margot']
 
 
+class TestAddPendingEventTitleStripAndResolver:
+    """Write-time title cleaner inside add_pending_event:
+       - Strips a leading "Name -- " / "Family -- " prefix when Name is
+         a registered kid (or generic label).
+       - When the stripped prefix names a kid that DISAGREES with the
+         incoming child_name, override child_name with the registered
+         form (Bug 4 resolver). Title is the more reliable signal
+         because it came directly from the email body.
+       Every case here is sourced from Rachel Senio's 2026-05 data.
+    """
+
+    def _setup_two_kid_user(self, temp_db):
+        temp_db.create_user("rachel@example.com", "g-rachel", "Rachel")
+        user = temp_db.get_user_by_email("rachel@example.com")
+        temp_db.add_child(user['id'], "Emmie")
+        temp_db.add_child(user['id'], "Myla")
+        return user['id']
+
+    def _get_event(self, temp_db, user_id):
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT title, child_name FROM pending_events "
+                "WHERE user_id = ? LIMIT 1",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            return {'title': row[0], 'child_name': row[1]}
+
+    def test_strips_simple_name_prefix_at_write_time(self, temp_db):
+        uid = self._setup_two_kid_user(temp_db)
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Emmie -- Pre-K Picnic',
+            start_time='2026-05-17',
+            child_name='Emmie',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Pre-K Picnic'
+        assert row['child_name'] == 'Emmie'
+
+    def test_strips_multi_word_prefix_at_write_time(self, temp_db):
+        uid = self._setup_two_kid_user(temp_db)
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Emmie Senio -- Field Day Dismissal',
+            start_time='2026-05-22',
+            child_name='Emmie',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Field Day Dismissal'
+        assert row['child_name'] == 'Emmie'
+
+    def test_resolver_overrides_wrong_kid_attribution(self, temp_db):
+        # Rachel's "Myla -- Field Day & Family Picnic" was stored with
+        # child_name=Emmie. The resolver must trust the title prefix
+        # and override child_name to Myla on write.
+        uid = self._setup_two_kid_user(temp_db)
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Myla -- Field Day & Family Picnic',
+            start_time='2026-05-22',
+            child_name='Emmie',  # WRONG attribution
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Field Day & Family Picnic'
+        assert row['child_name'] == 'Myla'  # corrected
+
+    def test_strips_family_generic_prefix(self, temp_db):
+        uid = self._setup_two_kid_user(temp_db)
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Family -- Closing Assembly',
+            start_time='2026-06-09',
+            child_name='Family',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Closing Assembly'
+        # Generic label match does NOT override child_name.
+        assert row['child_name'] == 'Family'
+
+    def test_passthrough_when_no_known_prefix(self, temp_db):
+        uid = self._setup_two_kid_user(temp_db)
+        # "Boston -- field trip" — Boston isn't a registered kid, must
+        # not be stripped. Caller-supplied child_name wins.
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Boston -- field trip itinerary',
+            start_time='2026-06-15',
+            child_name='Emmie',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Boston -- field trip itinerary'
+        assert row['child_name'] == 'Emmie'
+
+    def test_passthrough_when_no_separator(self, temp_db):
+        uid = self._setup_two_kid_user(temp_db)
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Family BBQ at the park',
+            start_time='2026-07-04',
+            child_name='Family',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'Family BBQ at the park'
+
+    def test_empty_roster_no_ops_cleanly(self, temp_db):
+        # Mid-onboarding user with no children yet — candidates list
+        # is empty, strip can't fire on a registered name, title and
+        # kid pass through unchanged.
+        temp_db.create_user("midflow@example.com", "g-mid", "Mid")
+        user = temp_db.get_user_by_email("midflow@example.com")
+        uid = user['id']
+        # No add_child calls — roster is empty.
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Emmie -- Pre-K Picnic',
+            start_time='2026-05-17',
+            child_name='Emmie',
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        # No registered kids → "Emmie" not in roster → title NOT stripped
+        # by the name-prefix pass. But generic-label pass also can't
+        # fire on "Emmie --". Title survives unchanged.
+        assert row['title'] == 'Emmie -- Pre-K Picnic'
+        assert row['child_name'] == 'Emmie'
+
+    def test_handles_apostrophe_in_registered_kid_name(self, temp_db):
+        # Kid name with apostrophe ("Sa'id", "O'Brien"). The regex
+        # uses re.escape on each candidate so apostrophes are matched
+        # literally. Possessive form on the title side ('s) still works.
+        temp_db.create_user("apos@example.com", "g-apos", "Apos")
+        user = temp_db.get_user_by_email("apos@example.com")
+        uid = user['id']
+        temp_db.add_child(uid, "Sa'id")
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Sa'id -- science fair",
+            start_time='2026-05-20',
+            child_name="Sa'id",
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'science fair'
+        assert row['child_name'] == "Sa'id"
+
+    def test_multi_match_skips_override_but_strips_title(self, temp_db):
+        # Cousin / blended-family case: two registered kids both with
+        # first token 'Alex'. Title prefix says "Alex --" → ambiguous
+        # which kid. Title still strips (the prefix is noise regardless),
+        # but child_name override is skipped because we can't safely
+        # disambiguate. Caller-supplied child_name wins.
+        temp_db.create_user("blended@example.com", "g-blend", "Blend")
+        user = temp_db.get_user_by_email("blended@example.com")
+        uid = user['id']
+        temp_db.add_child(uid, "Alex Morgan")
+        temp_db.add_child(uid, "Alex Quinn")
+        temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title='Alex -- soccer practice',
+            start_time='2026-05-25',
+            child_name='Alex Morgan',  # caller picked one
+            user_id=uid,
+        )
+        row = self._get_event(temp_db, uid)
+        assert row['title'] == 'soccer practice'  # strip still ran
+        assert row['child_name'] == 'Alex Morgan'  # override skipped
+
+
 # ============================================================================
 # Phase A.3 — add_action_item canonicalizes child_name via resolver
 # ============================================================================

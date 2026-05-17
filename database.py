@@ -3435,6 +3435,101 @@ class Database:
                     f"exc_type={type(e).__name__} exc={e!r}"
                 )
 
+        # Write-time title cleaner + kid resolver. Two effects:
+        #   1. Strip a leading "Name -- " / "Family -- " prefix from the
+        #      title so the stored row is clean — every downstream
+        #      surface (digest render, calendar export, edit dialog,
+        #      kid timeline) reads the cleaned form without each having
+        #      to re-strip.
+        #   2. When the stripped prefix names a REGISTERED kid that
+        #      disagrees with the incoming child_name, override
+        #      child_name with the registered kid's canonical form.
+        #      Fixes the upstream attribution bug where parser-produced
+        #      "Myla -- Field Day & Family Picnic" was stored with
+        #      child_name=Emmie. The title is the more reliable signal
+        #      (it came directly from the email body); kid_name was a
+        #      downstream guess that can be wrong.
+        # The strip allowlist is registered kid names + first tokens +
+        # generic labels — NOT any-capitalized-word, so legitimate
+        # prefixes like "Boston -- field trip" stay intact.
+        if user_id and title:
+            try:
+                from title_utils import clean_event_title
+                children = self.get_user_children(user_id) or []
+                roster: list = []
+                seen_lower: set = set()
+                for c in children:
+                    n = (c.get('name') or '').strip()
+                    if not n:
+                        continue
+                    if n.lower() not in seen_lower:
+                        seen_lower.add(n.lower())
+                        roster.append(n)
+                    first = n.split()[0]
+                    if first and first.lower() not in seen_lower:
+                        seen_lower.add(first.lower())
+                        roster.append(first)
+                new_title, matched_name, matched_generic = clean_event_title(
+                    title, roster
+                )
+                if new_title != title:
+                    print(
+                        f"[add_pending_event title-cleaner] "
+                        f"matched_name={matched_name!r} "
+                        f"matched_generic={matched_generic!r} "
+                        f"old_title={title!r} new_title={new_title!r}"
+                    )
+                    title = new_title
+                if matched_name:
+                    # Map the matched candidate back to the registered
+                    # kid's full name so child_name uses the canonical
+                    # form (matched candidate may be a first token).
+                    # Collect ALL registered kids whose first-token
+                    # matches — if more than one, we can't safely pick
+                    # (e.g. cousin / blended family with two kids sharing
+                    # a first name). In that case keep the title strip
+                    # but skip the override and log a WARN; silent
+                    # wrong-attribution would be harder to debug than
+                    # the original bug.
+                    matched_first = matched_name.split()[0].lower()
+                    canonical_matches: list = []
+                    for c in children:
+                        cname = (c.get('name') or '').strip()
+                        if not cname:
+                            continue
+                        if (cname.lower() == matched_name.lower()
+                                or cname.split()[0].lower() == matched_first):
+                            if cname not in canonical_matches:
+                                canonical_matches.append(cname)
+                    if len(canonical_matches) > 1:
+                        print(
+                            f"[add_pending_event kid-resolver WARN] "
+                            f"prefix {matched_name!r} matches multiple "
+                            f"registered kids {canonical_matches!r} — "
+                            f"keeping title-strip but skipping child_name "
+                            f"override (was={child_name!r})"
+                        )
+                    elif canonical_matches:
+                        canonical = canonical_matches[0]
+                        kid_first = ((child_name or '').strip().split() or [''])[0].lower()
+                        if kid_first != canonical.split()[0].lower():
+                            print(
+                                f"[add_pending_event kid-resolver] "
+                                f"override child_name {child_name!r} -> "
+                                f"{canonical!r} (title prefix said "
+                                f"{matched_name!r})"
+                            )
+                            child_name = canonical
+            except Exception as e:
+                # Graceful degradation — title-cleaner failure must not
+                # block the INSERT. Logged so we can spot persistent
+                # failures (e.g. title_utils import error, schema drift).
+                print(
+                    f"[add_pending_event title-cleaner] failed for "
+                    f"user={user_id!r} title={title!r}: "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+
         # Dedupe: check if this user already has a similar event on the same date.
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
