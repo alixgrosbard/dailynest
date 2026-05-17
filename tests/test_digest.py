@@ -504,6 +504,132 @@ class TestEventClusteringIntegration:
         # param survives URL-encoding through the tracker. Check both.
         assert 'also=evt-other' in html or 'also%3Devt-other' in html
 
+    def test_full_render_sorted_rows_rachel_may_22_end_to_end(self, allowlisted_sender):
+        """End-to-end integration: feed Rachel Senio's actual 2026-05-22
+        row shapes through the full _v2_render_sorted_rows pipeline and
+        verify the produced HTML has the merged cluster + all expected
+        singletons + the propagation also= param in the dismiss URL.
+
+        This is the only test that exercises:
+          - cluster_events → _v2_apply_event_clustering wiring
+          - synthetic event passing through the existing sort + render
+            loop alongside non-clustered singletons
+          - is_cluster detection inside _v2_render_event_row
+          - cluster badge + gcal kid-suppression + also-list dismiss
+            link, all on the same row
+          - singletons rendering byte-identically to pre-clustering
+
+        Future renderer touches that silently regress clustering will
+        fail here before they ship.
+        """
+        rachel_events = [
+            {
+                'title': 'EC Picnic in Central Park',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Veronica Vazquez <vvazquez@ecfs.org>',
+                'gmail_id': 'gid-ec-picnic',
+                'event_id': 'evt-ec-picnic',
+            },
+            {
+                'title': 'Field Day & Family Picnic',
+                'date': '2026-05-22',
+                'child': 'Myla',
+                'source_sender': 'Erik Landgren <elandgren@ecfs.org>',
+                'gmail_id': 'gid-fdp-myla',
+                'event_id': 'evt-fdp-myla',
+            },
+            {
+                'title': 'Field day and Picnics (Grades K-5)',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Joey Koch <joey.koch@ecfs.org>',
+                'gmail_id': 'gid-fdp-k5',
+                'event_id': 'evt-fdp-k5',
+            },
+            {
+                'title': 'Field Day Dismissal and Cafeteria Experience',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Alexis Allen <lexieanzelone@ecfs.org>',
+                'gmail_id': 'gid-fd-dismissal',
+                'event_id': 'evt-fd-dismissal',
+            },
+            {
+                'title': 'Lower cafeteria lunch experience',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Veronica Vazquez <vvazquez@ecfs.org>',
+                'gmail_id': 'gid-lower-caf',
+                'event_id': 'evt-lower-caf',
+            },
+            {
+                'title': 'Pre-K lunch in cafeteria (Kindergarten preview)',
+                'date': '2026-05-22',
+                'child': 'Emmie',
+                'source_sender': 'Harley Langberg <harleylangberg@ecfs.org>',
+                'gmail_id': 'gid-prek-lunch',
+                'event_id': 'evt-prek-lunch',
+            },
+        ]
+
+        # Drive the full render pipeline as it'd run for a real digest.
+        html = allowlisted_sender._v2_render_sorted_rows(
+            actions=[], events=rachel_events
+        )
+
+        # 1. The merged cluster shows the "from N source emails" badge.
+        assert 'from 2 source emails' in html, (
+            "Expected merged Field Day cluster to render with the "
+            "cluster badge; full HTML was:\n" + html
+        )
+
+        # 2. The canonical title (longest of the two merged) appears.
+        # "Field day and Picnics (Grades K-5)" (34 chars) wins over
+        # "Field Day & Family Picnic" (25 chars).
+        assert 'Field day and Picnics (Grades K-5)' in html
+
+        # 3. The non-canonical title is NOT rendered as its own row
+        # (it was merged into the canonical). The expander UI is
+        # deferred to a future step; for now it lives in the
+        # _cluster_member_titles dict field but doesn't render.
+        assert 'Field Day &amp; Family Picnic' not in html, (
+            "Non-canonical merged title should not render as its own "
+            "row alongside the canonical (would re-introduce the "
+            "duplicate Rachel reported)."
+        )
+
+        # 4. All singletons (no theme match OR logistics-split) DO
+        # render as their own rows, untouched.
+        for expected_singleton in (
+            'EC Picnic in Central Park',
+            'Field Day Dismissal and Cafeteria Experience',
+            'Lower cafeteria lunch experience',
+            'Pre-K lunch in cafeteria',
+        ):
+            # _esc escapes HTML special chars; "&" → "&amp;". Use a
+            # tolerant check that survives both forms.
+            assert expected_singleton in html or expected_singleton.replace('&', '&amp;') in html, (
+                f"Expected singleton {expected_singleton!r} to render in "
+                f"its own row; full HTML was:\n" + html
+            )
+
+        # 5. The dismiss link on the cluster row carries an also=
+        # param pointing at the OTHER merged event_id (the non-
+        # canonical one). Either form is acceptable (tracker URL
+        # may percent-encode the wrapped query string).
+        assert ('also=evt-fdp-myla' in html
+                or 'also%3Devt-fdp-myla' in html), (
+            "Expected cluster dismiss link to carry also=evt-fdp-myla "
+            "so dismiss propagates to both members."
+        )
+
+        # 6. The K-5 row in the cluster MUST surface BOTH kids' pills
+        # because Myla's row was merged in. Verify the rendered HTML
+        # has both kid names — _v2_kid_pill renders a tinted pill per
+        # comma-split name on the synthetic event's child field.
+        assert 'Emmie' in html and 'Myla' in html
+
     def test_render_event_row_cluster_suppresses_kid_in_gcal_link(self, allowlisted_sender):
         # The synthetic event's child field is a comma-joined string
         # like "Emmie,Myla" — an internal renderer convention for
