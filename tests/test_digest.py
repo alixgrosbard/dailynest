@@ -392,6 +392,118 @@ class TestEventClusteringIntegration:
         assert 'from 9+ source emails' in html
         assert '47' not in html or 'from 47' not in html
 
+    def test_dismiss_url_single_event_backwards_compat(self):
+        # Step-3 change must NOT break in-flight digest links signed
+        # before this commit. Verify that omitting also_event_ids
+        # produces the byte-identical URL + signed payload as the
+        # legacy single-event call.
+        from digest_sender import signed_dismiss_url, verify_dismiss_token
+        url = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-xyz',
+        )
+        # URL has no &also param
+        assert '&also=' not in url
+        # Verify with no also list → True
+        token = url.split('&t=')[-1]
+        assert verify_dismiss_token('user-abc', 'evt-xyz', token)
+        # Verify with empty also list → still True (signed payload
+        # collapses to legacy form)
+        assert verify_dismiss_token('user-abc', 'evt-xyz', token, also_event_ids=[])
+
+    def test_dismiss_url_cluster_includes_also_and_verifies(self):
+        from digest_sender import signed_dismiss_url, verify_dismiss_token
+        url = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-1',
+            also_event_ids=['evt-2', 'evt-3'],
+        )
+        assert '&also=evt-2,evt-3' in url or '&also=evt-3,evt-2' in url
+        token = url.split('&t=')[-1].split('&')[0]
+        # Verify with the same list (in any order) → True
+        assert verify_dismiss_token(
+            'user-abc', 'evt-1', token,
+            also_event_ids=['evt-3', 'evt-2'],
+        )
+        # Verify with a tampered (smaller) list → False
+        assert not verify_dismiss_token(
+            'user-abc', 'evt-1', token, also_event_ids=['evt-2'],
+        )
+        # Verify with a tampered (extra) list → False
+        assert not verify_dismiss_token(
+            'user-abc', 'evt-1', token,
+            also_event_ids=['evt-2', 'evt-3', 'evt-4'],
+        )
+        # Verify with empty list → False (legacy payload doesn't match)
+        assert not verify_dismiss_token('user-abc', 'evt-1', token)
+
+    def test_dismiss_url_treats_empty_strings_as_no_also(self):
+        # Defensive: a sloppy caller (e.g. list comprehension over a
+        # column that returned NULL) might produce ['']. The
+        # normalizer must filter empties so the signed payload
+        # collapses to the legacy form and verifies against a no-also
+        # call. Without this guard a future caller could accidentally
+        # produce tokens that don't verify at click time.
+        from digest_sender import signed_dismiss_url, verify_dismiss_token
+        url_no_also = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-1',
+        )
+        url_empty_also = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-1',
+            also_event_ids=['', None, '   '],
+        )
+        # Same URL (no &also= because empties filtered out)
+        assert url_no_also == url_empty_also
+        # Verifies under both invocations
+        token = url_no_also.split('&t=')[-1]
+        assert verify_dismiss_token('user-abc', 'evt-1', token)
+        assert verify_dismiss_token(
+            'user-abc', 'evt-1', token, also_event_ids=['', None],
+        )
+
+    def test_dismiss_url_raises_on_comma_in_event_id(self):
+        # Fail-loud insurance against a future ID-format change that
+        # introduces commas (current UUID v4 has none). The URL uses
+        # comma as the also-list separator; a comma in an ID would
+        # silently corrupt parsing at click time. Better to crash at
+        # sign time so the bug is visible immediately.
+        from digest_sender import signed_dismiss_url
+        with pytest.raises(ValueError):
+            signed_dismiss_url(
+                'https://dailynest.io', 'user-abc', 'evt-1',
+                also_event_ids=['evt-2', 'bad,id'],
+            )
+
+    def test_dismiss_url_dedupes_and_sorts_also_list(self):
+        # Duplicates in input must not produce two different valid
+        # signatures (would let a caller forge tokens by varying the
+        # also list). Sorted normalization guarantees this.
+        from digest_sender import signed_dismiss_url
+        url_a = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-1',
+            also_event_ids=['evt-3', 'evt-2', 'evt-2'],
+        )
+        url_b = signed_dismiss_url(
+            'https://dailynest.io', 'user-abc', 'evt-1',
+            also_event_ids=['evt-2', 'evt-3'],
+        )
+        token_a = url_a.split('&t=')[-1].split('&')[0]
+        token_b = url_b.split('&t=')[-1].split('&')[0]
+        assert token_a == token_b
+
+    def test_render_event_row_cluster_link_carries_also_param(self, allowlisted_sender):
+        synthetic = {
+            'title': 'Field Day & Family Picnic',
+            'date': '2026-05-22',
+            'child': 'Emmie,Myla',
+            'gmail_id': 'gid-cluster',
+            'event_id': 'evt-canonical',
+            '_cluster_member_count': 2,
+            '_cluster_member_event_ids': ['evt-canonical', 'evt-other'],
+        }
+        html = allowlisted_sender._v2_render_event_row(synthetic)
+        # The dismiss link wraps in signed_track_url so the also=
+        # param survives URL-encoding through the tracker. Check both.
+        assert 'also=evt-other' in html or 'also%3Devt-other' in html
+
     def test_render_event_row_cluster_suppresses_kid_in_gcal_link(self, allowlisted_sender):
         # The synthetic event's child field is a comma-joined string
         # like "Emmie,Myla" — an internal renderer convention for

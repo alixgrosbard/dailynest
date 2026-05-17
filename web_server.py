@@ -5623,14 +5623,29 @@ def track_click_route():
 def dismiss_event_route(event_id):
     """Smart Dismiss — soft-deletes a pending_event from the user's digest
     and logs a learning signal. Token-verified. Idempotent. Reversible
-    via the Undo link on the confirmation page."""
+    via the Undo link on the confirmation page.
+
+    Bug 2 step 3 — when the request carries an `&also=eid1,eid2` query
+    param (synthetic cluster row), the soft-delete + signal-log loop
+    propagates across every event_id in the list. The signed token
+    binds (user_id, primary_event_id, also_event_ids_sorted) so a
+    leaked link can't be tampered to dismiss arbitrary other events
+    by adding rows to `also`. Non-cluster requests (no `also` param)
+    are byte-identical to the legacy single-event flow.
+    """
     user_id = (request.args.get('u') or '').strip()
     token = (request.args.get('t') or '').strip()
     if not user_id or not token or not event_id:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
+    # Parse `also` query param into a list. Empty list when absent.
+    also_raw = (request.args.get('also') or '').strip()
+    also_event_ids = [
+        eid.strip() for eid in also_raw.split(',') if eid.strip()
+    ] if also_raw else []
+
     from digest_sender import verify_dismiss_token, signed_undismiss_url
-    if not verify_dismiss_token(user_id, event_id, token):
+    if not verify_dismiss_token(user_id, event_id, token, also_event_ids=also_event_ids):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     db = Database()
@@ -5645,46 +5660,82 @@ def dismiss_event_route(event_id):
     if dismiss_source not in ('row', 'edit_page'):
         dismiss_source = 'row'
 
-    # Soft-delete + log learning signal. Both are idempotent / non-fatal.
-    db.dismiss_event(user_id, event_id)
-    try:
-        import hashlib
-        title = (item.get('title') or '').strip().lower()
-        title_hash = hashlib.sha1(title.encode('utf-8')).hexdigest()[:16] if title else ''
-        sender = (item.get('source_sender') or '').lower()
-        domain = ''
-        if '@' in sender:
-            domain = sender.rsplit('@', 1)[-1].rstrip('>').strip()
-        elif '<' in sender and '>' in sender:
-            inner = sender.split('<', 1)[-1].rstrip('>').strip()
-            if '@' in inner:
-                domain = inner.rsplit('@', 1)[-1]
-        db.log_dismiss_signal(
-            user_id=user_id, item_kind='event', item_id=event_id,
-            sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
-            source=dismiss_source,
-        )
-        # When the dismiss came from the Edit page, also log a
-        # 'removed' attribution_correction row so it shows up in the
-        # corrections-driven learning loop alongside kid/date edits.
-        if dismiss_source == 'edit_page':
-            db.log_attribution_correction(
-                user_id=user_id, item_id=event_id, item_kind='event',
-                source_email_id=(item.get('source_email_id') or ''),
-                sender_domain=domain,
-                field_changed='removed',
-                from_value=(item.get('child_name') or ''),
-                to_value=None,
+    # Build the full dismiss set: primary + also (deduped, preserves
+    # primary first so logs / signals attribute to the canonical).
+    all_dismiss_ids = [event_id] + [eid for eid in also_event_ids if eid != event_id]
+    dismissed_count = 0
+    for eid in all_dismiss_ids:
+        try:
+            # Per-row soft-delete + signal log. Each call is idempotent
+            # (db.dismiss_event tolerates already-dismissed rows) and
+            # non-fatal (one bad row doesn't kill the rest of the
+            # cluster propagation).
+            db.dismiss_event(user_id, eid)
+            dismissed_count += 1
+            # Signal log only on the primary item — the cluster
+            # represents ONE happening from the parent's perspective,
+            # so logging N signals would over-weight the learning loop.
+            if eid == event_id:
+                try:
+                    import hashlib
+                    title = (item.get('title') or '').strip().lower()
+                    title_hash = hashlib.sha1(title.encode('utf-8')).hexdigest()[:16] if title else ''
+                    sender = (item.get('source_sender') or '').lower()
+                    domain = ''
+                    if '@' in sender:
+                        domain = sender.rsplit('@', 1)[-1].rstrip('>').strip()
+                    elif '<' in sender and '>' in sender:
+                        inner = sender.split('<', 1)[-1].rstrip('>').strip()
+                        if '@' in inner:
+                            domain = inner.rsplit('@', 1)[-1]
+                    db.log_dismiss_signal(
+                        user_id=user_id, item_kind='event', item_id=event_id,
+                        sender_domain=domain, sender_normalized=sender, title_hash=title_hash,
+                        source=dismiss_source,
+                    )
+                    if dismiss_source == 'edit_page':
+                        db.log_attribution_correction(
+                            user_id=user_id, item_id=event_id, item_kind='event',
+                            source_email_id=(item.get('source_email_id') or ''),
+                            sender_domain=domain,
+                            field_changed='removed',
+                            from_value=(item.get('child_name') or ''),
+                            to_value=None,
+                        )
+                except Exception as e:
+                    print(f"[Smart Dismiss] signal log failed (non-fatal): {e}")
+        except Exception as e:
+            print(
+                f"[Smart Dismiss] per-row dismiss failed for eid={eid!r} "
+                f"(non-fatal, continuing cluster): {e}"
             )
-    except Exception as e:
-        print(f"[Smart Dismiss] signal log failed (non-fatal): {e}")
+
+    if also_event_ids:
+        print(
+            f"[Smart Dismiss cluster] dismissed {dismissed_count}/"
+            f"{len(all_dismiss_ids)} event_ids for user={user_id[:8]} "
+            f"primary={event_id}"
+        )
 
     base_url = request.host_url.rstrip('/') or 'https://dailynest.io'
-    undo_url = signed_undismiss_url(base_url, user_id, event_id)
+    undo_url = signed_undismiss_url(
+        base_url, user_id, event_id, also_event_ids=also_event_ids,
+    )
+
+    # Bug 2 step 3 — surface the propagation on the confirmation page.
+    # Without the suffix, a parent who dismisses a cluster wouldn't
+    # know we also dismissed the 2-N underlying source-email rows;
+    # could read as silent magic OR as a bug ("why are those gone
+    # too?"). One line teaches what just happened.
+    confirm_text = item_label
+    related_count = len([eid for eid in also_event_ids if eid != event_id])
+    if related_count > 0:
+        plural = 'item' if related_count == 1 else 'items'
+        confirm_text = f"{item_label} (and {related_count} related {plural})"
 
     return render_template_string(
         DISMISS_CONFIRM_TEMPLATE,
-        item_text=item_label,
+        item_text=confirm_text,
         undo_url=undo_url,
     )
 
@@ -5697,8 +5748,17 @@ def undismiss_event_route(event_id):
     if not user_id or not token or not event_id:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
+    # Bug 2 step 3 — cluster Undo propagates back across all originally
+    # dismissed event_ids. The signed token binds the same also-list
+    # the dismiss URL used (sorted, deduped), so a leaked Undo link
+    # can't be tampered to revive arbitrary other events.
+    also_raw = (request.args.get('also') or '').strip()
+    also_event_ids = [
+        eid.strip() for eid in also_raw.split(',') if eid.strip()
+    ] if also_raw else []
+
     from digest_sender import verify_undismiss_token
-    if not verify_undismiss_token(user_id, event_id, token):
+    if not verify_undismiss_token(user_id, event_id, token, also_event_ids=also_event_ids):
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     db = Database()
@@ -5706,7 +5766,15 @@ def undismiss_event_route(event_id):
     if not item:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
-    db.undismiss_event(user_id, event_id)
+    all_undismiss_ids = [event_id] + [eid for eid in also_event_ids if eid != event_id]
+    for eid in all_undismiss_ids:
+        try:
+            db.undismiss_event(user_id, eid)
+        except Exception as e:
+            print(
+                f"[Undismiss] per-row failed for eid={eid!r} "
+                f"(non-fatal, continuing cluster): {e}"
+            )
 
     return render_template_string(
         ASSIGN_CONFIRM_TEMPLATE,

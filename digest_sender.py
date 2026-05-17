@@ -272,46 +272,110 @@ def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) 
     return hmac.compare_digest(expected, token)
 
 
-def signed_dismiss_url(base_url: str, user_id: str, event_id: str) -> str:
+def _normalize_also_list(also_event_ids) -> str:
+    """Return a deterministic, comma-joined, sorted, de-duped string
+    for the also-event-ids list — used inside the signed payload for
+    Bug 2 cluster propagation. Empty string when None/empty/all
+    duplicates of primary. Sorted so input order doesn't affect the
+    signature; de-duped so a caller passing the same ID twice can't
+    forge two valid signatures.
+
+    Raises ValueError if any event_id contains a comma — the URL
+    uses comma as the also-list separator, so a comma inside an
+    individual ID would silently corrupt parsing at click time.
+    UUID v4 (current ID shape) has no commas; this is fail-loud
+    insurance against a future ID-format change.
+    """
+    if not also_event_ids:
+        return ''
+    cleaned: set = set()
+    for eid in also_event_ids:
+        s = (eid or '').strip()
+        if not s:
+            continue
+        if ',' in s:
+            raise ValueError(
+                f"event_id contains a comma which would corrupt "
+                f"the also-list URL separator: {s!r}"
+            )
+        cleaned.add(s)
+    return ','.join(sorted(cleaned))
+
+
+def signed_dismiss_url(base_url: str, user_id: str, event_id: str,
+                       also_event_ids=None) -> str:
     """Build a tamper-proof URL to dismiss an event.
 
-    URL: {base_url}/event/{event_id}/dismiss?u={user_id}&t={hmac}
+    Single-event (legacy):
+      {base_url}/event/{event_id}/dismiss?u={user_id}&t={hmac}
+      Token binds (user_id, event_id).
 
-    Token binds (user_id, event_id) so a leaked link only dismisses
-    THIS one event for THIS user."""
+    Cluster (Bug 2 step 3): when `also_event_ids` is a non-empty list
+    of additional event_ids to dismiss alongside the primary, the URL
+    grows an `&also=eid1,eid2,...` query param AND the signed token
+    binds (user_id, event_id, also_event_ids_sorted) so a leaked link
+    can't be tampered to dismiss arbitrary other events.
+
+    Backwards compat: when also_event_ids is None/empty, the signed
+    payload is byte-identical to the legacy 'dismiss:{user}:{event}'
+    form — in-flight digest links signed before step 3 still verify.
+    """
     if not user_id or not event_id:
         return ''
     secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
-    payload = f"dismiss:{user_id}:{event_id}".encode('utf-8')
+    also_str = _normalize_also_list(also_event_ids)
+    suffix = f":{also_str}" if also_str else ""
+    payload = f"dismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
-    return f"{base_url.rstrip('/')}/event/{event_id}/dismiss?u={user_id}&t={sig}"
+    url = f"{base_url.rstrip('/')}/event/{event_id}/dismiss?u={user_id}&t={sig}"
+    if also_str:
+        url += f"&also={also_str}"
+    return url
 
 
-def verify_dismiss_token(user_id: str, event_id: str, token: str) -> bool:
-    """Counterpart for /event/<id>/dismiss."""
+def verify_dismiss_token(user_id: str, event_id: str, token: str,
+                         also_event_ids=None) -> bool:
+    """Counterpart for /event/<id>/dismiss. Pass also_event_ids when
+    the handler received an &also= query param so the signature check
+    binds the full set; legacy single-event links still verify when
+    also_event_ids is None/empty."""
     if not all([user_id, event_id, token]):
         return False
     secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
-    payload = f"dismiss:{user_id}:{event_id}".encode('utf-8')
+    also_str = _normalize_also_list(also_event_ids)
+    suffix = f":{also_str}" if also_str else ""
+    payload = f"dismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
 
 
-def signed_undismiss_url(base_url: str, user_id: str, event_id: str) -> str:
-    """Counterpart Undo URL rendered on the dismiss confirmation page."""
+def signed_undismiss_url(base_url: str, user_id: str, event_id: str,
+                         also_event_ids=None) -> str:
+    """Counterpart Undo URL rendered on the dismiss confirmation page.
+    Mirrors signed_dismiss_url's cluster-aware shape so the Undo link
+    propagates across all originally-dismissed event_ids when the
+    user clicks Undo on a cluster dismissal."""
     if not user_id or not event_id:
         return ''
     secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
-    payload = f"undismiss:{user_id}:{event_id}".encode('utf-8')
+    also_str = _normalize_also_list(also_event_ids)
+    suffix = f":{also_str}" if also_str else ""
+    payload = f"undismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
-    return f"{base_url.rstrip('/')}/event/{event_id}/undismiss?u={user_id}&t={sig}"
+    url = f"{base_url.rstrip('/')}/event/{event_id}/undismiss?u={user_id}&t={sig}"
+    if also_str:
+        url += f"&also={also_str}"
+    return url
 
 
-def verify_undismiss_token(user_id: str, event_id: str, token: str) -> bool:
+def verify_undismiss_token(user_id: str, event_id: str, token: str,
+                           also_event_ids=None) -> bool:
     if not all([user_id, event_id, token]):
         return False
     secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
-    payload = f"undismiss:{user_id}:{event_id}".encode('utf-8')
+    also_str = _normalize_also_list(also_event_ids)
+    suffix = f":{also_str}" if also_str else ""
+    payload = f"undismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
 
@@ -3290,7 +3354,22 @@ class DigestSender:
 
         if event_id and self._dismiss_enabled() and self._dismiss_eligible(event_dict):
             try:
-                dismiss_url = signed_dismiss_url(self.base_url, self.user_id, event_id)
+                # Bug 2 step 3 — cluster dismiss propagation. When this
+                # is a synthetic cluster row, pass the OTHER member
+                # event_ids (everything except the canonical) so the
+                # dismiss handler propagates across all rows in the
+                # cluster. The signed token binds the also-list so a
+                # leaked link can't be tampered to dismiss arbitrary
+                # other events. Non-cluster rows pass also=None and
+                # hit the legacy single-event path byte-for-byte.
+                also_ids = None
+                if is_cluster:
+                    member_ids = event_dict.get('_cluster_member_event_ids') or []
+                    also_ids = [eid for eid in member_ids if eid and eid != event_id]
+                dismiss_url = signed_dismiss_url(
+                    self.base_url, self.user_id, event_id,
+                    also_event_ids=also_ids,
+                )
                 if dismiss_url:
                     tracked_dismiss = signed_track_url(
                         self.base_url, self.user_id, 'event', event_id,
