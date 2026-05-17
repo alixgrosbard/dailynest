@@ -85,6 +85,8 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `notifications.py` | Founder email notifications (draft ready, publish reminder) via Resend. |
 | `cron_blog_drafter.py` | Render cron entry point for the weekly blog drafter. |
 | `cron_publish_reminder.py` | Render cron entry point for the daily publish reminder. |
+| `learned_patterns.py` + `lup_aggregator.py` + `cron_lup_aggregator.py` | **Learned User Patterns (LUP) — the dismiss-learning system.** See `LUP.md`. Replaces the killed A1 sender-blocking. Allowlisted to 4 friendlies. |
+| `templates/settings_learning.html` | "What DailyNest has learned" page. User-facing audit + revoke surface for LUP. |
 | `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
 | `templates/dashboard.html` | Customer dashboard (v2 layout). No longer rendered to anyone — kept on disk only as a rollback artifact. The `dashboard()` route in `web_server.py` hardcodes `use_v3=True` for everyone. |
 | `templates/dashboard_v3.html` | Customer dashboard v3 (cleaner layout, action pills row, "On Deck this week" section). Live for ALL users as of May 9, 2026. The `DASHBOARD_V3_ALLOWLIST` constant still exists in `web_server.py:2069-2073` but is dead-but-parked — the gate at line 2074 is hardcoded to `True`. See "Dead-but-parked allowlists" below. |
@@ -223,6 +225,7 @@ If you actually want to retire one, delete both the constant and the gate functi
 ## Where to find more depth
 
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
+- **Learned User Patterns (LUP):** `LUP.md` (this folder). The dismiss-learning system, end-to-end. Read first before touching `learned_patterns.py`, `lup_aggregator.py`, or anything LUP-adjacent.
 - **Strategy/positioning docs:** `growth-strategy.md`, `seo-strategy.md`, `social-strategy.md`, `launch-strategy.md`, `ads-strategy.md`. These are flat planning docs, not infrastructure.
 - **Founder's roadmap + credentials + status:** the user's Notion "DailyNest" page (linked in their global CLAUDE.md context).
 - **Render config:** `render.yaml`.
