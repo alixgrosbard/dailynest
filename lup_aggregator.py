@@ -358,8 +358,8 @@ def compute_user_pattern_snapshot(
 MIN_EXPOSURE_FLOOR = 8       # ≥8 raw items matching the feature
 MIN_RAW_RATE = 0.50          # ≥50% raw within-pattern dismiss rate
 BASELINE_MULTIPLIER = 2.0    # ≥2× control-group baseline
-COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 7   # min days since first observation
-COOLDOWN_DAYS_OBSERVED_TO_ACTIVE = 14     # stricter for Active promotion
+COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 3   # min days since first observation
+COOLDOWN_DAYS_OBSERVED_TO_ACTIVE = 6      # stricter for Active promotion (2× Candidate)
 ACTIVE_RAW_RATE = 0.80       # ≥80% raw rate required for Active (vs 50% Candidate)
 HYSTERESIS_RATE = 0.70       # demote Candidate/Active→Observed only at <70%
 SPARSE_USER_DISMISS_FLOOR = 10  # below this, no promotion ever
@@ -378,7 +378,7 @@ def _explain_no_promotion(
     if not rate_ok: blocked_by.append('within rate<50%')
     if not baseline_ok: blocked_by.append('not 2× baseline')
     if not no_pos_ok: blocked_by.append('positive engagement present')
-    if not cooldown_ok: blocked_by.append('7-day cool-down not met')
+    if not cooldown_ok: blocked_by.append(f'{COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE}-day cool-down not met')
     return 'observed (' + ', '.join(blocked_by) + ')'
 
 

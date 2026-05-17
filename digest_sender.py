@@ -2421,11 +2421,13 @@ class DigestSender:
         if not pending:
             return ''
 
-        # Render one line per pattern. Multiple-pattern case is rare
-        # — Active promotion requires 14 days of evidence, so it's
-        # uncommon for two patterns to flip Active in the same week.
-        # If it does happen, multiple footers is honest about what
-        # changed (per designer panel: "one line per pattern, ever").
+        # Render one line per pattern. Multiple-pattern case is uncommon
+        # but possible: Active promotion requires a multi-day cool-down
+        # plus the math floor (see COOLDOWN_DAYS_OBSERVED_TO_ACTIVE in
+        # lup_aggregator), so two patterns flipping the same week happens
+        # when several Observed buckets all mature together. Multiple
+        # footers is honest about what changed (per designer panel:
+        # "one line per pattern, ever").
         lines = []
         settings_url = f"{self.base_url}/settings/learning"
         for p in pending:
