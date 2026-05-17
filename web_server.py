@@ -13096,6 +13096,55 @@ def admin_lup_run_aggregator():
     }
 
 
+@app.route('/admin/notify', methods=['POST'])
+def admin_notify():
+    """Generic founder-facing alert relay. Cron services POST here when
+    something needs Alix's attention (e.g., LUP aggregator finished
+    with failed users). The web service is the only place that has
+    RESEND_API_KEY in env, so cron services route alerts through here
+    instead of needing their own Resend setup.
+
+    POST body (JSON): { "subject": "...", "body": "..." }
+    Or form-encoded with the same field names.
+
+    Subject and body are bounded — anything over the cap is truncated
+    on the response side, not the caller side, since this is admin-key
+    gated already and we'd rather alert than silently drop on length.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    # Require JSON. Reject form-encoded probes so a leaked key plus a
+    # random crawler doesn't spam logs with empty alert emails.
+    if not request.is_json:
+        return {'error': 'application/json required'}, 415
+
+    data = request.get_json(silent=True) or {}
+    subject = (data.get('subject') or '').strip()
+    body = (data.get('body') or '').strip()
+    if not subject or not body:
+        return {'error': 'subject and body required'}, 400
+
+    # Strip CR/LF from subject so a caller can't inject extra MIME
+    # headers via the subject line. Cap subject + body to avoid
+    # pathological payloads.
+    subject = subject.replace('\r', ' ').replace('\n', ' ')[:200]
+    body = body[:8000]
+
+    try:
+        from notifications import send_alert_email
+        send_alert_email(subject, body)
+        return {'status': 'sent'}
+    except Exception as e:
+        # Logged but not raised — caller (cron) shouldn't fail because
+        # the alert path itself failed; Render UI will still show the
+        # cron run.
+        print(f"[admin/notify] send_alert_email failed: {e}")
+        return {'status': 'error', 'error': str(e)[:200]}, 500
+
+
 @app.route('/admin/lup/status')
 def admin_lup_status():
     """LUP Phase B.5 — observability endpoint for the aggregator.

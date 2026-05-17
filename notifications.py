@@ -46,6 +46,17 @@ def send_publish_reminder_email(blog_title: str, blog_page_url: str) -> None:
     send_email(_recipient(), subject, html_body, text_body=text_body)
 
 
+def send_alert_email(subject: str, body: str, recipient: str = None) -> None:
+    """Generic founder-facing operations alert. Used by cron services
+    (via the /admin/notify endpoint) to surface failures that need
+    Alix's attention. Plain-text body, no marketing voice. The cron
+    that triggers this is responsible for building a useful subject
+    line and an actionable body (which failed and why)."""
+    to = (recipient or '').strip() or _recipient()
+    html_body = _plain_html(body)
+    send_email(to, subject, html_body, text_body=body)
+
+
 def _plain_html(text: str) -> str:
     """Minimal HTML wrapper around plain text. No styling, no marketing voice."""
     import html

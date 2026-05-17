@@ -38,6 +38,48 @@ HTTP_TIMEOUT_SECONDS = 120
 RESUME_WINDOW_HOURS = 22
 
 
+def _notify_alert(base_url: str, admin_key: str, subject: str, body: str) -> None:
+    """Best-effort POST to /admin/notify so Alix gets an email when
+    something is wrong. Cron services don't have RESEND_API_KEY in
+    their env (only the web service does), so we route through the
+    web service. Silent on failure — Render's UI shows red cron runs
+    anyway, and we'd rather not have the alert path itself blow up
+    the cron exit code.
+
+    _run_locally() (no-network fallback for dev) never calls this —
+    by design: alerts only make sense in production where there's an
+    admin_key and a reachable web service. Local crashes surface as
+    a normal stack trace."""
+    import requests
+    from urllib.parse import urlparse
+
+    try:
+        # The trigger URL points at the aggregator endpoint. Strip its
+        # path and use just the origin + /admin/notify. Validate that
+        # urlparse extracted both scheme and netloc — a malformed env
+        # var ("dailynest.io/...") would otherwise produce a useless
+        # "://" URL and quietly fail.
+        parsed = urlparse(base_url)
+        if not parsed.scheme or not parsed.netloc:
+            print(
+                f"[cron_lup_aggregator] _notify_alert: malformed base_url "
+                f"{base_url!r} (no scheme or netloc) — skipping alert"
+            )
+            return
+        notify_url = f"{parsed.scheme}://{parsed.netloc}/admin/notify"
+        r = requests.post(
+            notify_url,
+            params={'key': admin_key},
+            json={'subject': subject, 'body': body},
+            timeout=30,
+        )
+        # Surface a non-2xx in the log so we know the alert path
+        # itself broke (e.g., Resend down, admin key rotated mid-run).
+        r.raise_for_status()
+    except Exception as e:
+        print(f"[cron_lup_aggregator] _notify_alert failed (silent): {e}")
+
+
 def _run_via_http(base_url: str, admin_key: str) -> int:
     """Drive the paginated /admin/lup/run-aggregator endpoint until
     done=True. Each iteration processes `DEFAULT_BATCH_SIZE` users.
@@ -71,6 +113,18 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
             print(
                 f"[cron_lup_aggregator] HTTP trigger FAILED at offset={offset} "
                 f"(status {r.status_code}): {r.text[:500]}"
+            )
+            _notify_alert(
+                base_url, admin_key,
+                subject=f"LUP aggregator: HTTP {r.status_code} from web service",
+                body=(
+                    f"The LUP aggregator cron got a non-200 response from the "
+                    f"web service and aborted.\n\n"
+                    f"run_id: {run_id}\n"
+                    f"offset: {offset}\n"
+                    f"status code: {r.status_code}\n\n"
+                    f"Response body (first 500 chars):\n{r.text[:500]}"
+                ),
             )
             return 1
 
@@ -107,6 +161,38 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
                 f"observed_patterns={total_observed} "
                 f"candidate_patterns={total_candidate}"
             )
+            if total_failed > 0:
+                # Build a status link from the same origin as the
+                # trigger URL so the email lands with a one-click jump
+                # to the dashboard. ADMIN_KEY is intentionally omitted
+                # — the email lives in Gmail forever, so the recipient
+                # should paste their key, not have it inlined.
+                try:
+                    from urllib.parse import urlparse as _urlparse
+                    _p = _urlparse(base_url)
+                    status_url = (
+                        f"{_p.scheme}://{_p.netloc}/admin/lup/status"
+                        f"?key=YOUR_ADMIN_KEY"
+                    )
+                except Exception:
+                    status_url = "/admin/lup/status?key=YOUR_ADMIN_KEY"
+                _notify_alert(
+                    base_url, admin_key,
+                    subject=f"LUP aggregator: {total_failed} user(s) failed",
+                    body=(
+                        f"The nightly LUP aggregator finished but {total_failed} "
+                        f"user(s) failed during the run.\n\n"
+                        f"run_id: {run_id}\n"
+                        f"iterations: {iterations}\n"
+                        f"users processed: {total_processed}\n"
+                        f"users skipped (already done): {total_skipped}\n"
+                        f"users failed: {total_failed}\n"
+                        f"items in window (total): {total_items}\n\n"
+                        f"Open the LUP status dashboard (paste your admin key):\n"
+                        f"{status_url}\n\n"
+                        f"Or check the cron logs directly in the Render dashboard."
+                    ),
+                )
             return 0
 
         offset = payload.get('next_offset')
@@ -166,8 +252,22 @@ def main() -> int:
         else:
             code = _run_locally()
     except Exception as e:
+        tb = traceback.format_exc()
         print(f"[cron_lup_aggregator] FAILED: {e}")
-        traceback.print_exc()
+        print(tb)
+        if url and admin_key:
+            # Best-effort alert. If the exception came from the network
+            # call itself, this will also fail silently — Render UI
+            # still shows the red cron run.
+            _notify_alert(
+                url, admin_key,
+                subject="LUP aggregator: uncaught exception in cron",
+                body=(
+                    f"The LUP aggregator cron raised an uncaught exception.\n\n"
+                    f"Error: {e}\n\n"
+                    f"Traceback (last 2000 chars):\n{tb[-2000:]}"
+                ),
+            )
         return 1
 
     elapsed = (datetime.utcnow() - started).total_seconds()
