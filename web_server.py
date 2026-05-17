@@ -4224,6 +4224,22 @@ def add_event(event_id):
 
         db.confirm_event(event_id, created_event.get('id', ''))
 
+        # Log calendar-add as a POSITIVE engagement signal so the LUP
+        # aggregator's no-positive gate sees it. Best-effort: a logging
+        # failure must not break the user-facing calendar-add flow.
+        # See LUP.md > "Inputs the aggregator reads" for the contract.
+        try:
+            if user_id:
+                db.log_engagement_event(
+                    user_id=user_id,
+                    item_kind='event',
+                    item_id=event_id,
+                    event_type='calendar_added',
+                    source='confirm_link',
+                )
+        except Exception as e:
+            print(f"[add_event] log_engagement_event(calendar_added) failed: {e}")
+
         return render_template_string(SUCCESS_TEMPLATE, title=event['title'])
 
     except Exception as e:
