@@ -174,15 +174,22 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
 LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
 
 
-# Bug 2 — event clustering allowlist. First-ship is Rachel (the
-# triggering customer report) + Alix (founder eat-the-dog-food). When
-# clustering proves stable in prod for both, widen by editing this
-# set. The behavior change is renderer-visible: 2+ same-day events
-# matching the same theme phrase at the same school collapse into one
-# row with multiple kid pills + a "from N source emails" badge.
+# Bug 2 — event clustering allowlist. First-ship was Rachel (the
+# triggering customer report) + Alix (founder eat-the-dog-food).
+# Middle-ring rollout 2026-05-17 added Becky + JP (other engaged
+# customers, already on LUP_DIGEST_ALLOWLIST_INTENDED) so we can
+# watch 4 distinct kid rosters and sender-domain shapes before going
+# universal. When clustering proves stable across all four, widen by
+# replacing this frozenset with the universal `True` gate inside
+# _v2_clustering_enabled. The behavior change is renderer-visible:
+# 2+ same-day events matching the same theme phrase at the same
+# school collapse into one row with multiple kid pills + a "from N
+# source emails" badge.
 EVENT_CLUSTER_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'rachel.senio@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
 })
 
 
