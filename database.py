@@ -439,6 +439,20 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Onboarding kid-roster confirmation. Set when the parent
+            # ticks "I've added all my kids" on /onboard/children and
+            # clicks Continue. The confirmation is an explicit signal
+            # the parent considers the roster complete — used by the
+            # Discovery / discovered_kids machinery to treat any
+            # post-onboarding name surfacing as a higher-confidence
+            # "is this your kid?" candidate. Backstory: a chunk of
+            # users add 1 kid and continue when they actually have
+            # more. The checkbox makes the commitment explicit.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN roster_confirmed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # Survey: school weekly recap cadence. Powers the in-digest
             # survey card + the dashboard backfill prompt + the signup-flow
             # questions. Once a user answers OR dismisses, both surfaces
@@ -741,6 +755,56 @@ class Database:
                     UNIQUE(user_id, name)
                 )
             """)
+
+            # discovery_telemetry — per-candidate log of what each Discovery
+            # path considered on each digest. Lets us answer "why didn't we
+            # surface kid X for user Y" without re-running the pipeline.
+            # Motivating case (2026-05-18): Allison Rothbart / Daniel sat at
+            # mention_count=2 for two weeks, never crossed the >=5 loud-banner
+            # threshold, and her case was invisible in aggregate stats because
+            # silent failures look identical to "no unregistered kids exist."
+            #
+            # path_version lets us cleanly partition rows written under the
+            # current threshold logic from rows written after a later change
+            # (Commit B lowers mc>=5 to mc>=2). Bump the constant in the
+            # writer site when the path logic materially changes.
+            #
+            # noticed_name (not candidate_name) — column name chosen so the
+            # eventual customer-facing surface ("Names we've noticed in your
+            # inbox") maps cleanly to the schema if/when this data is exposed.
+            #
+            # purged_at — nullable timestamp set by the nightly TTL cleanup
+            # (Commit A.5) so soft-purged rows can still be audited briefly
+            # before deletion. Indefinite retention of inbox-derived third-
+            # party names is a privacy posture drift we want to avoid (panel
+            # flag, 2026-05-18).
+            #
+            # No code writes to this table in this commit — that wiring lands
+            # in the subsequent commits that adjust the threshold (Commit B)
+            # and the resolver dictionary (Commit C). Schema-only addition
+            # lets the migration run ahead of behavior changes.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS discovery_telemetry (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id),
+                    digest_job_id TEXT,
+                    path TEXT NOT NULL,
+                    path_version INTEGER DEFAULT 1,
+                    noticed_name TEXT,
+                    mention_count_after INTEGER,
+                    distinct_email_count INTEGER,
+                    distinct_sender_count INTEGER,
+                    surfaced INTEGER DEFAULT 0,
+                    surface_type TEXT,
+                    skip_reason TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    purged_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_discovery_telemetry_user_created "
+                "ON discovery_telemetry(user_id, created_at)"
+            )
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_jobs_user ON scan_jobs(user_id)")
 
@@ -1850,6 +1914,24 @@ class Database:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+            return cursor.rowcount > 0
+
+    def mark_roster_confirmed(self, user_id: str) -> bool:
+        """Stamp users.roster_confirmed_at to NOW the first time the
+        parent explicitly confirms they've added all their kids during
+        onboarding. Idempotent — repeat calls overwrite with a fresh
+        timestamp (acceptable; the signal is "the user has confirmed
+        at least once," and refreshing it during a re-onboard is
+        semantically correct). Returns True when a row was updated.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET roster_confirmed_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (user_id,),
+            )
             return cursor.rowcount > 0
 
     def delete_user(self, user_id: str) -> bool:
