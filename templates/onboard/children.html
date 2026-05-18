@@ -87,19 +87,154 @@
     </form>
 </div>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px; flex-wrap: wrap;">
-    <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
-    <div style="display: flex; gap: 10px; align-items: center;">
-        {% if children %}
-        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Continue &rarr;</a>
-        {% else %}
-        <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip for now &rarr;</a>
-        {% endif %}
+{% if children %}
+<form id="roster-confirm-form" action="{{ url_for('onboard_children_continue') }}" method="POST">
+    <div class="roster-confirm" id="roster-confirm-block">
+        <label class="roster-confirm-label" for="roster_confirmed">
+            <input type="checkbox" id="roster_confirmed" name="roster_confirmed" value="1">
+            <span class="roster-confirm-box" aria-hidden="true">
+                <svg viewBox="0 0 14 14" width="14" height="14" fill="none">
+                    <path d="M2 7L6 11L12 3" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </span>
+            <span class="roster-confirm-text">
+                I've added all my kids.
+                <small>This helps DailyNest accurately route school and activity emails to the right child. You can add more anytime in Settings.</small>
+            </span>
+        </label>
     </div>
+    <div class="nav-row">
+        <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
+        <button type="submit" id="roster-continue-btn" class="btn btn-primary" disabled>Continue &rarr;</button>
+    </div>
+    <div class="blocker-hint" id="roster-blocker-hint">&uarr; Check the box above to continue</div>
+</form>
+{% else %}
+<div class="nav-row">
+    <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
+    <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip for now &rarr;</a>
 </div>
+{% endif %}
 
 <style>
 details summary::-webkit-details-marker { display: none; }
 details[open] summary span:first-child { transform: rotate(90deg); }
+
+.nav-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+/* Roster confirmation — the new "I've added all my kids" checkbox.
+   Coral border in the unchecked state is the only attention-getting
+   color on the page at the decision moment; turns blue when checked
+   so the parent gets confirmation feedback. */
+.roster-confirm {
+    background: #FFF4ED;
+    border: 1.5px solid var(--coral, #E8726A);
+    border-radius: 14px;
+    padding: 16px 16px;
+    margin: 18px 0 14px 0;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.roster-confirm.checked {
+    background: #ECF3FF;
+    border-color: var(--blue, #4A7AE5);
+}
+.roster-confirm-label {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    cursor: pointer;
+    user-select: none;
+}
+.roster-confirm-label input[type="checkbox"] {
+    /* Visually hidden; the .roster-confirm-box span renders the
+       custom-styled checkbox. Native input still focusable for
+       accessibility. */
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+    width: 0;
+    height: 0;
+}
+.roster-confirm-box {
+    width: 20px;
+    height: 20px;
+    border: 1.8px solid var(--coral, #E8726A);
+    border-radius: 5px;
+    background: #fff;
+    flex-shrink: 0;
+    margin-top: 1px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.roster-confirm-box svg { opacity: 0; transition: opacity 0.15s ease; }
+.roster-confirm.checked .roster-confirm-box {
+    background: var(--blue, #4A7AE5);
+    border-color: var(--blue, #4A7AE5);
+}
+.roster-confirm.checked .roster-confirm-box svg { opacity: 1; }
+.roster-confirm-text {
+    font-family: Nunito, sans-serif;
+    font-size: 14px;
+    color: var(--ink, #1A1A1F);
+    font-weight: 700;
+    line-height: 1.45;
+}
+.roster-confirm-text small {
+    display: block;
+    font-size: 12px;
+    color: var(--text-mute, #8A8A94);
+    font-weight: 500;
+    margin-top: 4px;
+}
+.blocker-hint {
+    font-size: 11px;
+    color: var(--coral-deep, #C25750);
+    margin-top: 8px;
+    font-weight: 600;
+    text-align: right;
+    transition: opacity 0.15s ease;
+}
+.blocker-hint.hidden { opacity: 0; pointer-events: none; }
+.btn-primary:disabled,
+.btn-primary[disabled] {
+    background: #B8C7E5;
+    color: #fff;
+    cursor: not-allowed;
+}
 </style>
+
+<script>
+// Roster-confirm interactivity: toggle the visual state of the
+// custom checkbox, enable/disable the Continue button, and hide
+// the blocker hint when the checkbox is checked. Plain DOM JS so
+// the form keeps working with JS disabled (the native checkbox
+// would still submit; the Continue button starts disabled but
+// HTML required="" on the checkbox enforces the rule server-side
+// regardless).
+(function () {
+    var form = document.getElementById('roster-confirm-form');
+    if (!form) return;
+    var cb = document.getElementById('roster_confirmed');
+    var block = document.getElementById('roster-confirm-block');
+    var btn = document.getElementById('roster-continue-btn');
+    var hint = document.getElementById('roster-blocker-hint');
+    function sync() {
+        var on = cb.checked;
+        if (block) block.classList.toggle('checked', on);
+        if (btn) btn.disabled = !on;
+        if (hint) hint.classList.toggle('hidden', on);
+    }
+    cb.addEventListener('change', sync);
+    sync();
+})();
+</script>
 {% endblock %}

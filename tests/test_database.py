@@ -61,6 +61,32 @@ class TestUserCRUD:
         with pytest.raises(Exception):
             temp_db.create_user("dup@example.com", "g-21", "Dup2")
 
+    def test_mark_roster_confirmed_stamps_timestamp(self, temp_db):
+        # New onboarding-confirmation column. Default should be NULL;
+        # mark_roster_confirmed sets it to NOW().
+        uid = temp_db.create_user("roster@example.com", "g-roster", "Roster")
+        user_before = temp_db.get_user(uid)
+        assert user_before.get('roster_confirmed_at') in (None, '')
+        result = temp_db.mark_roster_confirmed(uid)
+        assert result is True
+        user_after = temp_db.get_user(uid)
+        # Either the column comes through as a string (sqlite default
+        # for CURRENT_TIMESTAMP) or a datetime — both are truthy.
+        assert user_after.get('roster_confirmed_at')
+
+    def test_mark_roster_confirmed_unknown_user_returns_false(self, temp_db):
+        # No row matches → rowcount 0 → return False. Caller can
+        # decide whether to log or 404; we just don't crash.
+        result = temp_db.mark_roster_confirmed('nonexistent-uuid')
+        assert result is False
+
+    def test_mark_roster_confirmed_is_idempotent(self, temp_db):
+        # Repeat calls overwrite with a fresh timestamp — semantically
+        # correct if the parent re-onboards or revisits the page.
+        uid = temp_db.create_user("rosteridem@example.com", "g-ri", "RI")
+        assert temp_db.mark_roster_confirmed(uid) is True
+        assert temp_db.mark_roster_confirmed(uid) is True
+
 
 class TestChildrenCRUD:
     """Children create / read / update / delete."""

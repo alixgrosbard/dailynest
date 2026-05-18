@@ -2974,6 +2974,29 @@ class Database:
             conn.commit()
             return count
 
+    def purge_old_discovery_telemetry(self, days: int = 90) -> int:
+        """Hard-delete discovery_telemetry rows older than `days` days.
+
+        Inbox-derived third-party names (the noticed_name column) deserve
+        a finite retention window — coaches, classmates, teachers, and
+        random capitalized email tokens shouldn't accumulate indefinitely
+        in a debug log. Runs system-wide (no user_id filter) from the
+        nightly scheduler job. Plain DELETE — no VACUUM — to sidestep the
+        VACUUM lock at this volume.
+
+        Returns the count of rows deleted.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM discovery_telemetry "
+                "WHERE created_at < datetime('now', ?)",
+                (f'-{int(days)} days',),
+            )
+            count = cursor.rowcount
+            conn.commit()
+            return count
+
     def expire_old_discovered_kids(self, user_id: str, days: int = 14) -> int:
         """Auto-dismiss pending discovered_kid suggestions whose last mention
         is older than N days.

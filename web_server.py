@@ -656,6 +656,35 @@ def _start_scheduler():
         )
         print("[Scheduler] Pending_events backfill started (daily 3am America/New_York)")
 
+        # discovery_telemetry TTL — purge rows older than 90 days. The
+        # noticed_name column holds inbox-derived third-party names
+        # (coaches, classmates, teachers, place tokens) and deserves a
+        # finite retention window. Runs 15 minutes after the pending-events
+        # backfill so the two daily DB-write jobs don't contend.
+        def _discovery_telemetry_purge_tick():
+            try:
+                from database import Database as _DBT
+                _dbt = _DBT()
+                deleted = _dbt.purge_old_discovery_telemetry(days=90)
+                print(
+                    f"[Scheduler] discovery_telemetry purge: "
+                    f"{deleted} row(s) deleted (>90d old)"
+                )
+            except Exception as _e:
+                print(f"[Scheduler] discovery_telemetry purge failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_discovery_telemetry_purge_tick, 'discovery_telemetry_purge'),
+            trigger=CronTrigger(
+                hour=3, minute=15,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='discovery_telemetry_purge',
+            name='Nightly discovery_telemetry TTL purge (>90d)',
+            replace_existing=True,
+        )
+        print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
+
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
@@ -1742,6 +1771,35 @@ def onboard_children():
         children=children,
         grade_labels=GRADE_LABELS,
     )
+
+
+@app.route('/onboard/children/continue', methods=['POST'])
+@login_required
+def onboard_children_continue():
+    """Continue from the kids step. When the parent has added 1+ kids
+    AND ticked the "I've added all my kids" checkbox, stamp
+    users.roster_confirmed_at and proceed. When 0 kids exist this
+    route is unreachable from the UI (the page renders a plain
+    "Skip for now" link instead of the confirm form). The
+    `roster_confirmed` hidden field is the on/off signal — if it's
+    missing or falsy, we still proceed but skip the timestamp,
+    matching legacy behavior so a roll-back of the UI won't strand
+    in-flight users.
+    """
+    db = Database()
+    user_id = session['user_id']
+    children = db.get_user_children(user_id) or []
+    if children and (request.form.get('roster_confirmed') or '').strip().lower() in ('1', 'on', 'true', 'yes'):
+        try:
+            db.mark_roster_confirmed(user_id)
+        except Exception as e:
+            # Non-fatal — log and continue. Failure to stamp the
+            # timestamp shouldn't trap a user mid-onboarding.
+            print(
+                f"[onboard] mark_roster_confirmed failed user={user_id[:8]}: "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+    return redirect(url_for('onboard_recipients'))
 
 
 @app.route('/onboard/priorities', methods=['GET', 'POST'])

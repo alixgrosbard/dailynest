@@ -109,3 +109,67 @@ class TestSettingsRequireAuth:
             sess["user_id"] = uid
         resp = client.get("/settings")
         assert resp.status_code == 200
+
+
+class TestOnboardChildrenContinue:
+    """The /onboard/children/continue endpoint behind the new
+    "I've added all my kids" confirmation checkbox.
+
+    Pre-existing test-env gotcha: SESSION_COOKIE_SECURE=True +
+    SESSION_COOKIE_DOMAIN='.dailynest.io' in web_server.py mean the
+    test client's session cookie doesn't reach the server on
+    http://localhost requests. Same constraint breaks
+    test_onboard_accessible_when_logged_in on main. Workaround: drive
+    the route via app.test_request_context with the session
+    pre-populated and call the view function directly, bypassing
+    the cookie round-trip.
+    """
+
+    def _call_route(self, app, uid, form_data):
+        from flask import session
+        from web_server import onboard_children_continue
+        with app.test_request_context(
+            '/onboard/children/continue',
+            method='POST',
+            data=form_data,
+        ):
+            session['user_id'] = uid
+            return onboard_children_continue()
+
+    def test_redirects_when_not_logged_in(self, client, app):
+        # No session at all — login_required bounces to /auth/login.
+        # This case works via the cookie path because there's no
+        # session to lose; just a missing-cookie redirect.
+        resp = client.post("/onboard/children/continue", data={'roster_confirmed': '1'})
+        assert resp.status_code == 302
+        assert "/auth/login" in resp.headers["Location"]
+
+    def test_stamps_timestamp_when_confirmed_with_kids(self, app, temp_db, mock_user):
+        uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
+        temp_db.add_child(uid, "Emmie")
+        resp = self._call_route(app, uid, {'roster_confirmed': '1'})
+        # 302 redirect forward to recipients step.
+        assert resp.status_code == 302
+        assert '/onboard/recipients' in resp.location
+        user = temp_db.get_user(uid)
+        assert user.get('roster_confirmed_at')
+
+    def test_does_not_stamp_when_confirmed_without_any_kids(self, app, temp_db, mock_user):
+        # Defensive: a curl-style POST arrives without any registered
+        # kids (the UI never renders this form when children=[]). The
+        # confirmation signal MUST require an actual roster.
+        uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
+        resp = self._call_route(app, uid, {'roster_confirmed': '1'})
+        assert resp.status_code == 302
+        user = temp_db.get_user(uid)
+        assert user.get('roster_confirmed_at') in (None, '')
+
+    def test_does_not_stamp_when_checkbox_missing(self, app, temp_db, mock_user):
+        # Legacy / rollback path: form posted without the confirmation
+        # field still continues but doesn't stamp the timestamp.
+        uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
+        temp_db.add_child(uid, "Emmie")
+        resp = self._call_route(app, uid, {})
+        assert resp.status_code == 302
+        user = temp_db.get_user(uid)
+        assert user.get('roster_confirmed_at') in (None, '')
