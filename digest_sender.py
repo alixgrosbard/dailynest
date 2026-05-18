@@ -170,6 +170,7 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
     'beckykatzdavis@gmail.com',
     'jpkafenbaum@gmail.com',
     'rachel.senio@gmail.com',
+    'allisonrothbart@gmail.com',
 })
 LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
 
