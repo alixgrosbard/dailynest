@@ -2355,16 +2355,15 @@ class DigestSender:
         construction in score_item() — they can never be silently
         hidden regardless of which patterns are active."""
         actions, events = self._lup_filter_for_render(actions or [], events or [])
-        # Cross-table dedup: drop "Bring:" actions whose normalized text
-        # overlaps with an event for the same kid on the same date. The
-        # event row already carries the bring info in its description /
-        # gcal payload / See-email link; rendering the bring as its own
-        # date-headered card next to the event reads as a duplicate.
-        # Triggered by Rachel Senio's 2026-05-17 digest: "Bring: Blanket/
-        # mat and snacks for Pre-K Picnic" rendered as a sibling card
-        # next to "Pre-K Picnic in Sheep Meadow, 11am". Proper inline
-        # nesting waits for canonical_key infra (Bug 2 / week 3).
-        actions = self._v2_drop_brings_covered_by_event(actions, events)
+        # Cross-table nesting: a "Bring: ..." action whose normalized
+        # text overlaps with a same-date same-kid event is ATTACHED to
+        # that event (rendered as a "Bring: ..." subtitle beneath the
+        # event title) rather than rendered as its own date-headered
+        # sibling card. The earlier shape of this fix dropped the bring
+        # entirely, which lost real information the parent needs ("what
+        # do I bring?"). Attaching preserves the info AND removes the
+        # duplicate row. Triggered by Rachel Senio's 2026-05-17 digest.
+        actions, events = self._v2_attach_brings_to_events(actions, events)
         # Event clustering (Bug 2). For users on
         # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
         # same-school events into a single virtual event with a "from
@@ -3289,6 +3288,59 @@ class DigestSender:
                 f'letter-spacing:0.2px;">'
                 f'from {badge_count_label} source emails</div>'
             )
+
+        # Bug 1 v2 — nested bring items. _v2_attach_brings_to_events
+        # pre-render appended any "Bring: ..." actions that cover this
+        # event to event_dict['_attached_brings'] (list of raw item
+        # texts, no prefix). Render them as a tinted subtitle row
+        # beneath the event title so the parent sees what to pack
+        # without the bring rendering as a sibling card. Multiple
+        # brings get joined into ONE row with " · " separator — most
+        # cases have 1-2 brings per event and this keeps the row tight.
+        attached_brings_html = ''
+        attached_brings = event_dict.get('_attached_brings') or []
+        if attached_brings:
+            # Two-stage de-dupe to handle the realistic case where 3
+            # P+T emails about the same picnic each surface a slightly
+            # different version of the bring text ("blanket/mat",
+            # "Blanket/mat and snacks", "Blanket/mat and snacks for the
+            # picnic"). Stage 1: exact-lowercase dedupe. Stage 2:
+            # subset collapse — drop any entry whose lowercased form
+            # is a substring of a longer kept entry. Result: keep the
+            # longest, most informative version. Cheap O(n^2) on n=1-5.
+            stage1_seen: set = set()
+            stage1: list = []
+            for item in attached_brings:
+                cleaned = (item or '').strip()
+                if not cleaned:
+                    continue
+                key = cleaned.lower()
+                if key in stage1_seen:
+                    continue
+                stage1_seen.add(key)
+                stage1.append(cleaned)
+
+            ordered_brings: list = []
+            for candidate in stage1:
+                cand_low = candidate.lower()
+                # Skip if some other entry already kept is a SUPERSTRING
+                # of this candidate (the longer form covers it).
+                if any(
+                    cand_low in other.lower() and cand_low != other.lower()
+                    for other in stage1
+                    if other != candidate
+                ):
+                    continue
+                ordered_brings.append(candidate)
+
+            if ordered_brings:
+                joined = ' &middot; '.join(_esc(b) for b in ordered_brings)
+                attached_brings_html = (
+                    f'<div style="color:#4A7AE5;font-family:Nunito,sans-serif;'
+                    f'font-size:12px;font-weight:700;margin-top:4px;">'
+                    f'<span style="color:#8a8a94;font-weight:600;">Bring:</span> '
+                    f'{joined}</div>'
+                )
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
@@ -3454,6 +3506,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
+            f'{attached_brings_html}'
             f'{cluster_badge_html}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
@@ -4293,22 +4346,39 @@ class DigestSender:
         t = re.sub(r'\s+', ' ', t).strip()
         return t
 
-    def _v2_drop_brings_covered_by_event(self, actions: list, events: list) -> list:
-        """Drop "Bring: ..." actions whose normalized text overlaps with
-        an event for the same kid on the same date. The event row already
-        carries the bring info; surfacing the bring as its own date-
-        headered card next to the event reads as a duplicate to the
-        parent. Non-bring actions pass through unchanged.
+    def _v2_attach_brings_to_events(self, actions: list, events: list) -> tuple:
+        """Nest "Bring: ..." actions under a covering same-date same-kid
+        event instead of rendering them as their own date-headered sibling
+        card. Returns (remaining_actions, annotated_events).
 
-        Matching rule: shared word count >= max(2, 50% of shorter set)
-        after stripping stop words AND a small list of generic "bring"
-        nouns (blanket, snacks, water, etc.) that would otherwise match
-        across unrelated events. A Family-tagged bring is allowed to
-        match against a kid-specific event on the same date — the bring
-        belongs nested under any of that day's events for the household.
+        Side effect: mutates the input event dicts in-place by setting an
+        `_attached_brings` list. Acceptable here because events are
+        freshly built from DB rows each digest render and aren't shared
+        across users / passes. Don't refactor to clone events unless a
+        downstream consumer starts caring about the field.
+
+        Match rule (same as before): shared word count >= max(2, 50% of
+        shorter set) after stripping stop words AND a small list of generic
+        "bring" nouns (blanket, snacks, water, etc.) that would otherwise
+        false-match across unrelated events. A Family-tagged bring may
+        match a kid-specific event on the same date — the bring belongs
+        with any of that day's events for the household.
+
+        On match: the bring item text gets appended to the event's
+        `_attached_brings` list (consumed by _v2_render_event_row), and
+        the bring is removed from the actions stream. Non-matching brings
+        and all non-bring actions pass through to the actions stream
+        unchanged so they still render as their own rows.
+
+        Triggered by Rachel Senio's 2026-05-17 digest where the picnic's
+        "Bring: blanket/mat and snacks" rendered as a separate card next
+        to the event. Earlier version of this helper dropped the bring
+        entirely — but the bring info ("what do I need to pack?") is
+        what the parent actually needed. Attaching preserves the info
+        AND removes the duplicate row.
         """
         if not actions or not events:
-            return actions
+            return actions, events
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
@@ -4318,8 +4388,13 @@ class DigestSender:
             'blanket', 'mat', 'snacks', 'snack', 'lunch', 'water',
             'bottle', 'cup', 'bag', 'jacket',
         }
-        by_date_kid = {}
-        for e in events:
+        # Map each (date, effective_kid) to a list of (event_index,
+        # event_word_set) so we can attach the bring to a SPECIFIC event
+        # object — multiple events on the same date for the same kid
+        # all become candidates; first qualifying match wins (earliest
+        # in the events list).
+        by_date_kid: dict = {}
+        for idx, e in enumerate(events):
             date = (e.get('date') or '')[:10]
             if not date:
                 continue
@@ -4327,19 +4402,19 @@ class DigestSender:
             words = set(self._v2_normalize_text(e.get('title') or '').split()) - STOP
             if not words:
                 continue
-            by_date_kid.setdefault((date, kid), []).append(words)
+            by_date_kid.setdefault((date, kid), []).append((idx, words))
         if not by_date_kid:
-            return actions
+            return actions, events
 
-        out = []
+        remaining_actions: list = []
         for a in actions:
             task = (a.get('task') or '').strip()
             if not task.lower().startswith('bring:'):
-                out.append(a)
+                remaining_actions.append(a)
                 continue
             date = (a.get('deadline') or '')[:10]
             if not date:
-                out.append(a)
+                remaining_actions.append(a)
                 continue
             kid = ((a.get('child') or '') or 'family').lower()
             candidate_keys = [(date, kid)]
@@ -4349,28 +4424,64 @@ class DigestSender:
                         candidate_keys.append(d_kid)
             words = set(self._v2_normalize_text(task).split()) - STOP
             if not words:
-                out.append(a)
+                remaining_actions.append(a)
                 continue
-            covered = False
+            attached_idx = None
             for key in candidate_keys:
-                for ev_words in by_date_kid.get(key, []):
+                for ev_idx, ev_words in by_date_kid.get(key, []):
                     shorter = min(len(words), len(ev_words))
                     if shorter < 2:
                         continue
                     overlap = len(words & ev_words)
                     if overlap >= max(2, int(shorter * 0.5)):
-                        covered = True
-                        print(
-                            f"[v2 cross-dedup] dropping bring task "
-                            f"{task!r} on {date} kid={kid!r} — covered by "
-                            f"event words {sorted(ev_words & words)}"
-                        )
+                        attached_idx = ev_idx
                         break
-                if covered:
+                if attached_idx is not None:
                     break
-            if not covered:
-                out.append(a)
-        return out
+            if attached_idx is None:
+                # No covering event — keep bring as its own row.
+                remaining_actions.append(a)
+                continue
+            # Attach the bring's display text to the matched event. Use
+            # the raw item text (without the synthetic "Bring: " prefix
+            # the actions pipeline prepends) so the renderer can render
+            # its own "Bring:" label consistently. Fall back to the
+            # prefixed task if the original item field isn't present
+            # (e.g. action_items rows that already store "Bring: X" as
+            # the canonical task text).
+            raw_item = (a.get('item') or '').strip()
+            if not raw_item:
+                # Strip the synthetic "Bring: " prefix added in the
+                # actions-build loop so the renderer's label doesn't
+                # double up to "Bring: Bring: blanket".
+                raw_item = task[len('Bring:'):].strip() if task.lower().startswith('bring:') else task
+
+            # Trim a trailing "for <event-title-words>" clause when
+            # the suffix substring-matches the event title (case-
+            # insensitive). The bring is now rendered ONE LINE under
+            # the event title, so "Bring: Blanket/mat and snacks for
+            # Pre-K Picnic" stacked under "Pre-K Picnic in Sheep Meadow"
+            # reads as redundant noise. Trimming gives the parent
+            # "Bring: Blanket/mat and snacks" instead. Falls back to
+            # the full text when no match.
+            ev_dict = events[attached_idx]
+            ev_title_lower = (ev_dict.get('title') or '').lower()
+            import re as _re_bring
+            m_for = _re_bring.search(r'\s+for\s+(.+?)\s*$', raw_item, _re_bring.IGNORECASE)
+            if m_for and ev_title_lower:
+                suffix = m_for.group(1).strip().lower()
+                if suffix and suffix in ev_title_lower:
+                    trimmed = raw_item[: m_for.start()].rstrip()
+                    if trimmed:
+                        raw_item = trimmed
+
+            attached_list = ev_dict.setdefault('_attached_brings', [])
+            attached_list.append(raw_item)
+            print(
+                f"[v2 cross-attach] nesting bring {raw_item!r} under "
+                f"event idx={attached_idx} on {date} kid={kid!r}"
+            )
+        return remaining_actions, events
 
     def _v2_clustering_enabled(self) -> bool:
         """Bug 2 — event clustering allowlist gate. Returns True only

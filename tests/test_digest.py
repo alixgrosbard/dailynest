@@ -231,6 +231,245 @@ class TestStripKidPrefix:
         assert out == "Closing Assembly"
 
 
+class TestAttachBringsToEvents:
+    """Bug 1 v2 — bring actions that cover a same-date same-kid event
+    are NESTED into the event row (rendered as a "Bring: ..." subtitle)
+    instead of being rendered as their own sibling card OR dropped.
+    The earlier shape of this fix dropped the bring entirely, which
+    lost real information the parent needs ("what do I pack?").
+    """
+
+    @pytest.fixture
+    def two_kid_sender(self, digest_db):
+        db, _ = digest_db
+        uid = db.create_user("two-kid@example.com", "g-two-kid-brings", "TwoKid")
+        db.add_child(uid, "Emmie")
+        db.add_child(uid, "Myla")
+        mock_gmail = MagicMock()
+        return DigestSender(
+            gmail_client=mock_gmail,
+            base_url="http://localhost:5000",
+            database=db,
+            user_id=uid,
+        )
+
+    def test_bring_attaches_to_covering_event(self, two_kid_sender):
+        # Rachel's May 17 case: "Bring: Blanket/mat and snacks for
+        # Pre-K Picnic" covers "Emmie -- Pre-K Picnic in Sheep Meadow".
+        actions = [{
+            'task': 'Bring: Blanket/mat and snacks for Pre-K Picnic',
+            'item': 'Blanket/mat and snacks for Pre-K Picnic',
+            'deadline': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        remaining_actions, annotated_events = (
+            two_kid_sender._v2_attach_brings_to_events(actions, events)
+        )
+        # Bring removed from actions stream — no sibling card.
+        assert remaining_actions == []
+        # And attached to the event for subtitle rendering.
+        attached = annotated_events[0].get('_attached_brings') or []
+        assert len(attached) == 1
+        assert 'Blanket/mat and snacks' in attached[0]
+
+    def test_unrelated_bring_stays_as_separate_action(self, two_kid_sender):
+        # Bring whose word-set has no meaningful overlap with any
+        # same-date event MUST stay in the actions stream so the
+        # parent still sees it as its own row.
+        actions = [{
+            'task': 'Bring: signed permission slip',
+            'item': 'signed permission slip',
+            'deadline': '2026-05-22',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-22',
+            'child': 'Emmie',
+        }]
+        remaining_actions, annotated_events = (
+            two_kid_sender._v2_attach_brings_to_events(actions, events)
+        )
+        assert len(remaining_actions) == 1
+        assert remaining_actions[0]['task'].startswith('Bring:')
+        assert not (annotated_events[0].get('_attached_brings') or [])
+
+    def test_non_bring_actions_pass_through(self, two_kid_sender):
+        actions = [{
+            'task': 'RSVP for Field Trip by Friday',
+            'deadline': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Field Trip to Aquarium',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        remaining_actions, annotated_events = (
+            two_kid_sender._v2_attach_brings_to_events(actions, events)
+        )
+        # Non-bring action survives even with high title overlap.
+        assert len(remaining_actions) == 1
+        assert remaining_actions[0]['task'].startswith('RSVP')
+        assert not (annotated_events[0].get('_attached_brings') or [])
+
+    def test_render_event_row_shows_bring_subtitle(self, two_kid_sender):
+        event = {
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+            '_attached_brings': ['Blanket/mat and snacks'],
+        }
+        html = two_kid_sender._v2_render_event_row(event)
+        assert 'Bring:' in html
+        assert 'Blanket/mat and snacks' in html
+
+    def test_attached_brings_dedupe_in_render(self, two_kid_sender):
+        # Same bring extracted from three different P+T emails collapses
+        # to ONE rendered line. Otherwise the event row would have
+        # "Bring: blanket · blanket · blanket".
+        event = {
+            'title': 'Pre-K Picnic',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+            '_attached_brings': [
+                'Blanket/mat and snacks',
+                'blanket/mat and snacks',
+                'BLANKET/MAT AND SNACKS',
+            ],
+        }
+        html = two_kid_sender._v2_render_event_row(event)
+        # Only one rendered "Blanket/mat and snacks" body, no separator.
+        # _esc keeps the original casing of whichever variant landed
+        # first — that's fine; the dedup runs case-insensitive.
+        assert html.count('Blanket/mat and snacks') + html.count('blanket/mat and snacks') == 1
+        assert '&middot;' not in html.split('Bring:')[1].split('</div>')[0]
+
+    def test_legacy_task_only_action_renders_subtitle_once(self, two_kid_sender):
+        # Legacy action_items rows that came in already shaped as
+        # "Bring: X" task (no separate `item` field) must still render
+        # the subtitle exactly once — the helper strips the synthetic
+        # "Bring:" prefix from `task` before append so the renderer's
+        # own "Bring:" label doesn't double up.
+        actions = [{
+            'task': 'Bring: signed permission form for Pre-K Picnic',
+            # NO 'item' field — legacy shape.
+            'deadline': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+        }]
+        html = two_kid_sender._v2_render_sorted_rows(actions, events)
+        # Subtitle present, "Bring:" label appears exactly once
+        # (no "Bring: Bring: ..." double).
+        assert html.count('Bring:') == 1
+        assert 'signed permission form' in html
+
+    def test_attached_bring_trims_redundant_for_event_title_suffix(self, two_kid_sender):
+        # The bring is rendered one line under the event title; a
+        # trailing "for <event title>" suffix is redundant noise.
+        # Heuristic trims it when the suffix substring-matches the
+        # event title (case-insensitive).
+        actions = [{
+            'task': 'Bring: Blanket/mat and snacks for Pre-K Picnic',
+            'item': 'Blanket/mat and snacks for Pre-K Picnic',
+            'deadline': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+        }]
+        _, annotated = two_kid_sender._v2_attach_brings_to_events(
+            actions, events
+        )
+        attached = annotated[0].get('_attached_brings') or []
+        assert len(attached) == 1
+        # "for Pre-K Picnic" suffix trimmed because "pre-k picnic"
+        # appears in the event title.
+        assert attached[0].lower().endswith('snacks')
+        assert 'for pre-k picnic' not in attached[0].lower()
+
+    def test_attached_brings_subset_collapse(self, two_kid_sender):
+        # When 3 P+T emails surface slightly different versions of
+        # the same bring (one short, one long, one in between), the
+        # subset-collapse dedupe keeps only the LONGEST informative
+        # version so the rendered subtitle isn't a noisy middot stream.
+        event = {
+            'title': 'Pre-K Picnic',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+            '_attached_brings': [
+                'blanket/mat',
+                'Blanket/mat and snacks',
+                'blanket',
+            ],
+        }
+        html = two_kid_sender._v2_render_event_row(event)
+        # Only the longest version (which superstrings the other two)
+        # survives the subset collapse.
+        assert 'Blanket/mat and snacks' in html
+        # Shorter substrings don't render as their own middot entries.
+        # The subtitle's "Bring:" label appears once; the middot
+        # separator would only appear if multiple distinct brings
+        # survived dedup.
+        subtitle_body = html.split('Bring:')[1].split('</div>')[0]
+        assert '&middot;' not in subtitle_body
+
+    def test_render_event_row_no_subtitle_when_no_attached_brings(self, two_kid_sender):
+        event = {
+            'title': 'Solo Event',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-solo',
+        }
+        html = two_kid_sender._v2_render_event_row(event)
+        assert 'Bring:' not in html
+
+    def test_end_to_end_bring_renders_under_event_not_as_sibling(self, two_kid_sender):
+        # End-to-end through _v2_render_sorted_rows: feed both bring +
+        # event and verify the rendered HTML has the event row with
+        # the bring subtitle inline AND no separate "Bring:" action
+        # card.
+        actions = [{
+            'task': 'Bring: Blanket/mat and snacks for Pre-K Picnic',
+            'item': 'Blanket/mat and snacks for Pre-K Picnic',
+            'deadline': '2026-05-17',
+            'child': 'Emmie',
+        }]
+        events = [{
+            'title': 'Pre-K Picnic in Sheep Meadow',
+            'date': '2026-05-17',
+            'child': 'Emmie',
+            'event_id': 'evt-picnic',
+        }]
+        html = two_kid_sender._v2_render_sorted_rows(actions, events)
+        # Event title renders.
+        assert 'Pre-K Picnic in Sheep Meadow' in html
+        # Bring subtitle renders nested.
+        assert 'Bring:' in html
+        assert 'Blanket/mat and snacks' in html
+        # The action card MUST NOT also render. Both the action card
+        # and the subtitle would each contain a "Bring:" label, so
+        # exactly ONE occurrence proves the action got attached, not
+        # rendered as a sibling.
+        assert html.count('Bring:') == 1
+
+
 class TestEventClusteringIntegration:
     """End-to-end coverage for Bug 2 step 2 — clustering wired into
     _v2_render_sorted_rows. Verifies the allowlist gate, the synthetic
