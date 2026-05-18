@@ -323,6 +323,10 @@ def cluster_events(events: Iterable[Dict]) -> List[List[Dict]]:
         refined_clusters_by_key[key] = refined
 
     # Emit clusters in first-appearance order, then singletons in order.
+    # Multi-event clusters get tagged with _merge_source='theme' on
+    # their first event for telemetry (so the synthetic-event builder
+    # downstream can attribute the merge correctly even when the
+    # cohort pass doesn't run or doesn't touch this cluster).
     out: List[List[Dict]] = []
     for kind, payload in first_appearance_order:
         if kind == 'singleton':
@@ -330,7 +334,10 @@ def cluster_events(events: Iterable[Dict]) -> List[List[Dict]]:
         else:
             key = payload
             for sub in refined_clusters_by_key.get(key, []):
-                out.append([events_list[i] for i in sub])
+                cluster_events_list = [events_list[i] for i in sub]
+                if len(cluster_events_list) > 1 and cluster_events_list[0].get('_merge_source') is None:
+                    cluster_events_list[0]['_merge_source'] = 'theme'
+                out.append(cluster_events_list)
 
     # Surface a warning when a merged cluster forms entirely from the
     # collapsed 'personal' mail-host bucket. Two parents at DIFFERENT
@@ -360,3 +367,190 @@ def cluster_events(events: Iterable[Dict]) -> List[List[Dict]]:
 # 'delivery.'), extend the stripped-prefix list in
 # _extract_school_domain. Don't broaden speculatively — wait for the
 # actual case.
+
+
+# Minimum number of events in a same-kid same-date group whose senders
+# must be in the kid's known sender cohort before we'll merge via the
+# cohort signal. Set to 2 because: 1 cohort match is too weak (any
+# kid likely has at least 1 historical sender on most days);
+# 2+ is the threshold where the signal materially exceeds chance.
+COHORT_MIN_SENDER_MATCHES = 2
+
+# How far back to look when building a kid's sender cohort from
+# pending_events history. 90 days is the empirical sweet spot: shorter
+# misses early-year setup emails (Sep/Oct welcomes for a Jan signup);
+# longer lets stale senders linger after a parent unsubscribes / moves
+# schools. Tunable from the digest_sender call site; revisit after
+# 2 weeks of cohort-merge telemetry.
+COHORT_LOOKBACK_DAYS = 90
+
+
+def _normalize_sender(sender: str) -> str:
+    """Return a comparable key for a source_sender string. The display
+    form is "Name <addr@domain>"; we key on the bare email address so
+    "Jane Doe <jane@ecfs.org>" matches "Jane <jane@ecfs.org>" the next
+    time Jane shows up. Falls back to the full string when no @ found.
+    """
+    s = (sender or '').strip().lower()
+    if not s:
+        return ''
+    m = re.search(r'<\s*([^@\s>]+@[^>\s]+)\s*>', s)
+    if m:
+        return m.group(1)
+    m = re.search(r'([^\s<>]+@[^\s<>]+)', s)
+    if m:
+        return m.group(1)
+    return s
+
+
+def apply_sender_cohort_clusters(
+    clusters: List[List[Dict]],
+    cohort_by_kid: Dict[str, set],
+) -> List[List[Dict]]:
+    """Second-pass clustering using sender-cohort evidence.
+
+    Input: clusters already produced by cluster_events (the title /
+    theme-anchor signal), and a cohort_by_kid dict mapping
+    lowercased kid first-token to a set of NORMALIZED sender
+    addresses (output of _normalize_sender) that have historically
+    emailed about that kid.
+
+    The engineer's framing: when multiple senders from a kid's
+    historical "class roster cohort" all email about events on the
+    same date for that kid, those events are almost certainly the
+    same happening regardless of what the titles say. Title-only
+    clustering misses this because the senders write the same event
+    in different words (one says "Field Day and Picnics", another
+    says "Grade-Level Picnics in Central Park").
+
+    Algorithm:
+      1. Walk every event across all input clusters and group by
+         (date[:10], normalized_kid_first_token). Skip events with
+         generic/empty kid (Family / Unknown / Both) — cohort signal
+         is per-kid, not household-level.
+      2. For each (date, kid) group, count events whose normalized
+         sender appears in cohort_by_kid[kid].
+      3. If COHORT_MIN_SENDER_MATCHES or more events in the group
+         have cohort-matched senders, MERGE all cohort-matched
+         events into one cluster (lifting them out of whatever
+         theme cluster they sat in before).
+      4. Events whose senders aren't in the cohort, OR which sit in
+         (date, kid) groups that didn't meet the threshold, retain
+         their original cluster membership.
+
+    Returns a new list of clusters. Cluster order in the output
+    mirrors the first appearance of each cluster's first event in
+    the input (stable for digest rendering).
+
+    Cohort-formed clusters intentionally SKIP the logistics-keyword
+    and grade-band guards that cluster_events applies — the cohort
+    signal is stronger than title-only matching, and the guards
+    would re-split the very cases the cohort merge is built to
+    catch (Rachel's "Field Day Dismissal" + "Lower cafeteria lunch"
+    + "Pre-K lunch in cafeteria" trio).
+    """
+    if not clusters or not cohort_by_kid:
+        return clusters
+
+    # Build a flat index of every event with its current cluster
+    # membership so we can re-arrange below.
+    flat: List[Dict] = []
+    cluster_idx_per_event: List[int] = []
+    for c_idx, cluster in enumerate(clusters):
+        for ev in cluster:
+            flat.append(ev)
+            cluster_idx_per_event.append(c_idx)
+
+    # Group by (date, kid-first-token). Skip generic kid labels —
+    # the cohort signal is deliberately per-named-kid. Family-tagged
+    # rows on the same date won't merge via this pass because cohort
+    # evidence ("this sender has emailed about kid X before") doesn't
+    # cleanly map onto household-level events. Family-on-Family
+    # duplicates are a separate problem that should be solved via
+    # theme-anchor clustering or a future household-cohort signal —
+    # bolting it on here would risk false-merging unrelated school-
+    # wide notices.
+    groups: Dict[Tuple[str, str], List[int]] = {}
+    for f_idx, ev in enumerate(flat):
+        kid = (ev.get('child') or '').strip().lower()
+        if not kid or kid in ('family', 'unknown', 'both'):
+            continue
+        kid_first = kid.split()[0]
+        date = ((ev.get('date') or ev.get('start_time') or '') or '')[:10]
+        if not date:
+            continue
+        groups.setdefault((date, kid_first), []).append(f_idx)
+
+    # Identify cohort merges. cohort_merges is a list of frozenset of
+    # flat indices that should land in ONE cluster together.
+    cohort_merges: List[frozenset] = []
+    for (date, kid_first), f_idxs in groups.items():
+        if len(f_idxs) < COHORT_MIN_SENDER_MATCHES:
+            continue
+        cohort = cohort_by_kid.get(kid_first) or set()
+        if not cohort:
+            continue
+        cohort_matched: List[int] = []
+        for f_idx in f_idxs:
+            sender_key = _normalize_sender(flat[f_idx].get('source_sender') or '')
+            if sender_key and sender_key in cohort:
+                cohort_matched.append(f_idx)
+        if len(cohort_matched) >= COHORT_MIN_SENDER_MATCHES:
+            cohort_merges.append(frozenset(cohort_matched))
+            print(
+                f"[event_clustering cohort-merge] kid={kid_first!r} "
+                f"date={date} merging {len(cohort_matched)} events with "
+                f"cohort senders"
+            )
+
+    if not cohort_merges:
+        return clusters
+
+    # Re-build clusters. Plan:
+    #   - Each cohort_merge frozenset becomes ONE cluster (events
+    #     pulled out of their original clusters).
+    #   - Remaining events stay in their original clusters minus the
+    #     pulled-out ones.
+    in_cohort_cluster: Dict[int, int] = {}  # flat_idx -> cohort_merge_idx
+    for m_idx, merge_set in enumerate(cohort_merges):
+        for f_idx in merge_set:
+            in_cohort_cluster[f_idx] = m_idx
+
+    # Walk original clusters in order, drop cohort-claimed events
+    # from each, and emit residual clusters in their original position
+    # to preserve chronological flow. Cohort clusters surface at the
+    # first appearance of any of their member events. Each cohort
+    # cluster's first event is tagged with `_merge_source='cohort'`
+    # so the synthetic-event builder downstream can attribute the
+    # merge correctly for telemetry. Residual clusters that retain
+    # 2+ events (i.e. theme-formed clusters whose members survived
+    # the cohort lift) keep their original theme attribution — first
+    # event tagged with `_merge_source='theme'`.
+    rebuilt: List[List[Dict]] = []
+    cohort_emitted: set = set()
+    flat_offset = 0
+    for cluster in clusters:
+        residual: List[Dict] = []
+        for ev in cluster:
+            f_idx = flat_offset
+            flat_offset += 1
+            if f_idx in in_cohort_cluster:
+                m_idx = in_cohort_cluster[f_idx]
+                if m_idx not in cohort_emitted:
+                    cohort_emitted.add(m_idx)
+                    cohort_cluster_events = [
+                        flat[fi] for fi in sorted(cohort_merges[m_idx])
+                    ]
+                    # Tag the first event of the cohort cluster so the
+                    # synthetic-event builder can attribute the merge.
+                    if cohort_cluster_events:
+                        cohort_cluster_events[0]['_merge_source'] = 'cohort'
+                    rebuilt.append(cohort_cluster_events)
+                continue
+            residual.append(ev)
+        if residual:
+            # Multi-event residual clusters retain theme attribution.
+            if len(residual) > 1 and not residual[0].get('_merge_source'):
+                residual[0]['_merge_source'] = 'theme'
+            rebuilt.append(residual)
+    return rebuilt

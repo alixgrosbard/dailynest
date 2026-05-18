@@ -17,10 +17,12 @@ import pytest
 
 from event_clustering import (
     cluster_events,
+    apply_sender_cohort_clusters,
     _theme_anchor,
     _extract_school_domain,
     _grade_band_tokens,
     _has_logistics_keyword,
+    _normalize_sender,
 )
 
 
@@ -292,3 +294,170 @@ class TestClusterEvents:
                 f"Expected {required!r} as a singleton cluster, got "
                 f"singletons={singletons!r}"
             )
+
+
+class TestNormalizeSender:
+    def test_extracts_email_from_display_form(self):
+        assert _normalize_sender('Jane Doe <jane@ecfs.org>') == 'jane@ecfs.org'
+
+    def test_extracts_email_from_bare_form(self):
+        assert _normalize_sender('admin@ecfs.org') == 'admin@ecfs.org'
+
+    def test_lowercases(self):
+        assert _normalize_sender('Jane <Jane@ECFS.ORG>') == 'jane@ecfs.org'
+
+    def test_empty_returns_empty(self):
+        assert _normalize_sender('') == ''
+        assert _normalize_sender(None) == ''
+
+    def test_no_email_returns_original_lowercased(self):
+        assert _normalize_sender('Jane Doe') == 'jane doe'
+
+
+class TestApplySenderCohortClusters:
+    """Sender-cohort signal: when 2+ events on (date, kid) come from
+    senders in that kid's historical sender cohort, merge them — even
+    when the titles don't share a multi-word theme phrase.
+
+    Built per the engineer's design review: catches Alix's "Field Day
+    and Picnics" / "Grade-Level Picnics in Central Park" pair (same
+    kid, same date, both senders are people we've seen email about
+    that kid before) and Rachel's "Lower cafeteria lunch" / "Pre-K
+    lunch in cafeteria (Kindergarten preview)" / "Field Day Dismissal"
+    trio for similar reasons.
+    """
+
+    def test_pass_through_when_no_cohort_data(self):
+        clusters = [
+            [_ev("Field Day and Picnics (Grades 1-5)",
+                 sender='admin@ecfs.org')],
+            [_ev("Grade-Level Picnics in Central Park",
+                 sender='room@ecfs.org')],
+        ]
+        out = apply_sender_cohort_clusters(clusters, cohort_by_kid={})
+        # No cohort → byte-identical pass-through.
+        assert out == clusters
+
+    def test_merges_when_both_senders_in_kid_cohort(self):
+        # Alix's actual May 22 case: 2 events tagged to Jack on the
+        # same date, both senders are people who've emailed about
+        # Jack in the past — different titles, no shared theme phrase.
+        e1 = _ev("Field Day and Picnics (Grades 1-5)",
+                 sender='admin@ecfs.org')
+        e1['child'] = 'Jack'
+        e2 = _ev("Grade-Level Picnics in Central Park",
+                 sender='room@ecfs.org')
+        e2['child'] = 'Jack'
+        clusters = [[e1], [e2]]
+        cohort = {'jack': {'admin@ecfs.org', 'room@ecfs.org'}}
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        # The two singletons collapse to one cluster.
+        assert len(out) == 1
+        assert len(out[0]) == 2
+
+    def test_does_not_merge_when_only_one_sender_in_cohort(self):
+        # Field Day (cohort sender) + Dentist appointment (not in
+        # cohort) on same date for same kid. The dentist email
+        # came from a domain we've never seen about Jack. Don't
+        # smush a dentist appointment into a school event just
+        # because they're on the same day.
+        e1 = _ev("Field Day", sender='admin@ecfs.org')
+        e1['child'] = 'Jack'
+        e2 = _ev("Dentist appointment", sender='reception@drsmile.com')
+        e2['child'] = 'Jack'
+        clusters = [[e1], [e2]]
+        cohort = {'jack': {'admin@ecfs.org'}}  # only e1's sender
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        # Only 1 cohort match → below threshold → no merge.
+        assert len(out) == 2
+
+    def test_does_not_merge_across_different_kids(self):
+        # Two events on same date, different kids, both senders in
+        # both kids' cohorts. The merge MUST stay within-kid; we
+        # don't conflate Jack's day with Lucie's day even when
+        # similar senders email about both.
+        e1 = _ev("Field Day", sender='admin@ecfs.org')
+        e1['child'] = 'Jack'
+        e2 = _ev("Zoo Trip", sender='admin@ecfs.org')
+        e2['child'] = 'Lucie'
+        clusters = [[e1], [e2]]
+        cohort = {
+            'jack': {'admin@ecfs.org'},
+            'lucie': {'admin@ecfs.org'},
+        }
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        assert len(out) == 2
+
+    def test_skips_generic_family_attribution(self):
+        # Family-tagged events DON'T participate in kid-cohort merge.
+        # The cohort signal is per-kid, not household-level. Two
+        # Family events on same date stay separate unless theme
+        # clustering already merged them.
+        e1 = _ev("School-wide Field Day", sender='admin@ecfs.org')
+        e1['child'] = 'Family'
+        e2 = _ev("PTA Bake Sale", sender='admin@ecfs.org')
+        e2['child'] = 'Family'
+        clusters = [[e1], [e2]]
+        cohort = {'family': {'admin@ecfs.org'}}
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        assert len(out) == 2
+
+    def test_merges_three_events_with_cohort_senders(self):
+        # Rachel's Pre-K cafeteria trio. Three events on (Emmie,
+        # 2026-05-22) from three different P+T volunteers who all
+        # email about Emmie regularly. Different titles, different
+        # logistics-keyword shapes, but all from cohort senders.
+        # All three merge into ONE cluster.
+        e1 = _ev("Field Day Dismissal and Cafeteria Experience",
+                 sender='Alexis Allen <lexieanzelone@ecfs.org>')
+        e1['child'] = 'Emmie'
+        e2 = _ev("Lower cafeteria lunch experience",
+                 sender='Veronica Vazquez <vvazquez@ecfs.org>')
+        e2['child'] = 'Emmie'
+        e3 = _ev("Pre-K lunch in cafeteria (Kindergarten preview)",
+                 sender='Harley Langberg <harleylangberg@ecfs.org>')
+        e3['child'] = 'Emmie'
+        clusters = [[e1], [e2], [e3]]
+        cohort = {'emmie': {
+            'lexieanzelone@ecfs.org',
+            'vvazquez@ecfs.org',
+            'harleylangberg@ecfs.org',
+        }}
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        assert len(out) == 1
+        assert len(out[0]) == 3
+
+    def test_preserves_non_cohort_event_in_its_own_cluster(self):
+        # Mixed case: 2 cohort events + 1 non-cohort event on same
+        # (date, kid). The cohort pair merges; the third event
+        # stays as its own row.
+        e1 = _ev("Field Day Dismissal", sender='admin@ecfs.org')
+        e1['child'] = 'Emmie'
+        e2 = _ev("Cafeteria lunch", sender='room@ecfs.org')
+        e2['child'] = 'Emmie'
+        e3 = _ev("Birthday party", sender='party@paperlesspost.com')
+        e3['child'] = 'Emmie'
+        clusters = [[e1], [e2], [e3]]
+        cohort = {'emmie': {'admin@ecfs.org', 'room@ecfs.org'}}
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        # 2 clusters: the cohort merge of [e1, e2], and [e3] alone.
+        assert len(out) == 2
+        sizes = sorted(len(c) for c in out)
+        assert sizes == [1, 2]
+
+    def test_lifts_events_out_of_existing_theme_clusters(self):
+        # Even when theme clustering ALREADY grouped some events,
+        # the cohort pass can re-arrange them. If a cohort merge
+        # spans events from two different existing clusters, the
+        # cohort cluster takes priority.
+        e1 = _ev("Field Day", sender='admin@ecfs.org')
+        e1['child'] = 'Jack'
+        e2 = _ev("Grade-Level Picnics", sender='room@ecfs.org')
+        e2['child'] = 'Jack'
+        # e1 starts in its own (theme) cluster; e2 is a singleton.
+        clusters = [[e1], [e2]]
+        cohort = {'jack': {'admin@ecfs.org', 'room@ecfs.org'}}
+        out = apply_sender_cohort_clusters(clusters, cohort)
+        # Cohort pulls both into one cluster.
+        assert len(out) == 1
+        assert len(out[0]) == 2

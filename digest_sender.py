@@ -4502,6 +4502,88 @@ class DigestSender:
             print(f"[event-clustering gate] user lookup failed: {e}")
             return False
 
+    def _v2_build_kid_sender_cohort(self, events: list) -> dict:
+        """Build per-kid sender cohort sets for this digest's clustering
+        pass. Returns dict mapping lowercased kid first-token to set
+        of normalized sender addresses (output of event_clustering.
+        _normalize_sender) we've previously seen email about that kid.
+
+        The cohort signal works because school/activity emails about a
+        kid are typically authored by a recurring set of teachers, room
+        parents, and P+T volunteers. Two events on the same date from
+        senders we've seen email about the SAME kid before are almost
+        certainly the same happening regardless of title wording.
+
+        Source: pending_events table. We pull every row for this user
+        in the past COHORT_LOOKBACK_DAYS (90), group by child_name,
+        collect source_sender values. The pool naturally includes the
+        sender of every event in `events` (because main.py wrote them
+        through add_pending_event already), so a digest never has to
+        rely on its own first-week-of-signup data to bootstrap.
+
+        Skipped: generic-kid rows (Family / Unknown / Both) — cohort
+        signal is per-kid, not household-level. Personal-host senders
+        (gmail / yahoo / etc) ARE included; the cohort still tells us
+        "Aunt Sarah at gmail has emailed about Jack 12 times in 90
+        days" which is a strong same-kid signal.
+
+        Failure mode: any DB exception → empty dict → cohort pass
+        does nothing (clustering falls back to title-only).
+        """
+        if not self.db or not self.user_id:
+            return {}
+        try:
+            from event_clustering import (
+                _normalize_sender, COHORT_LOOKBACK_DAYS
+            )
+        except Exception as e:
+            print(f"[cohort] import failed: {e}")
+            return {}
+        # Heads-up for future debuggers: pending_events rows are already
+        # post-fuzzy-dedup (see add_pending_event). If two senders sent
+        # the SAME-titled email about the same kid on the same date, they
+        # collapse to ONE row with whichever sender add_pending_event
+        # saw first. That makes the cohort appear smaller than the raw
+        # email-history would suggest. Acceptable for v1; revisit if
+        # cohort signal looks weaker than expected in prod telemetry.
+        out: dict = {}
+        try:
+            import sqlite3 as _sqlite3
+            with self.db._connection() as conn:
+                conn.row_factory = _sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT child_name, source_sender
+                       FROM pending_events
+                       WHERE user_id = ?
+                         AND COALESCE(source_sender, '') != ''
+                         AND COALESCE(child_name, '') != ''
+                         AND created_at >= date('now', ?)""",
+                    (self.user_id, f'-{COHORT_LOOKBACK_DAYS} days')
+                )
+                for row in cur.fetchall():
+                    kid_raw = (row['child_name'] or '').strip().lower()
+                    if not kid_raw or kid_raw in ('family', 'unknown', 'both'):
+                        continue
+                    kid_first = kid_raw.split()[0]
+                    sender_key = _normalize_sender(row['source_sender'])
+                    if not sender_key:
+                        continue
+                    out.setdefault(kid_first, set()).add(sender_key)
+        except Exception as e:
+            print(
+                f"[cohort] kid-cohort lookup failed (passthrough): "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            return {}
+        if out:
+            total_senders = sum(len(v) for v in out.values())
+            print(
+                f"[cohort] built per-kid cohort for user={self.user_id[:8]}: "
+                f"{len(out)} kids, {total_senders} senders total"
+            )
+        return out
+
     def _v2_apply_event_clustering(self, events: list) -> list:
         """Cluster same-day same-theme same-school events into one
         synthetic event with a 'from N source emails' badge. Returns
@@ -4533,8 +4615,30 @@ class DigestSender:
         if not events or not self._v2_clustering_enabled():
             return events
         try:
-            from event_clustering import cluster_events
+            from event_clustering import (
+                cluster_events, apply_sender_cohort_clusters
+            )
             clusters = cluster_events(events)
+            # Step 5 — sender-cohort signal. Build the per-kid cohort
+            # from this user's historical pending_events, then apply
+            # the cohort signal as a SECOND merge pass on top of the
+            # theme-anchor clusters. Catches Alix's "Field Day and
+            # Picnics" / "Grade-Level Picnics in Central Park" pair
+            # and Rachel's Pre-K cafeteria trio where titles don't
+            # share a multi-word theme phrase but the senders all
+            # belong to the kid's school community. Failures here are
+            # non-fatal — fall through to title-only clustering.
+            try:
+                cohort_by_kid = self._v2_build_kid_sender_cohort(events)
+                if cohort_by_kid:
+                    clusters = apply_sender_cohort_clusters(
+                        clusters, cohort_by_kid
+                    )
+            except Exception as e:
+                print(
+                    f"[event-clustering cohort] passthrough on cohort-cluster "
+                    f"failure: exc_type={type(e).__name__} exc={e!r}"
+                )
         except Exception as e:
             print(
                 f"[event-clustering] cluster_events failed (passthrough): "
@@ -4595,6 +4699,19 @@ class DigestSender:
                 ev.get('event_id') or ev.get('id') or ''
                 for ev in cluster
             ]
+            # Telemetry: which signal caused this merge?
+            # cluster_events tags theme merges; apply_sender_cohort_
+            # clusters tags cohort merges. Both stamp the first event
+            # of the cluster. Default to 'theme' when unset (legacy /
+            # cohort-pass-skipped multi-event clusters).
+            merge_source = cluster[0].get('_merge_source') or 'theme'
+            synthetic['_merge_source'] = merge_source
+            print(
+                f"[event-clustering] cluster size={len(cluster)} "
+                f"source={merge_source} kids={kids_joined!r} "
+                f"date={(canonical.get('date') or '')[:10]!r} "
+                f"canonical_title={(canonical.get('title') or '')[:50]!r}"
+            )
             out.append(synthetic)
         return out
 

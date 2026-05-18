@@ -743,6 +743,68 @@ class TestEventClusteringIntegration:
         # param survives URL-encoding through the tracker. Check both.
         assert 'also=evt-other' in html or 'also%3Devt-other' in html
 
+    def test_cohort_signal_merges_alix_jack_pair(self, allowlisted_sender):
+        """End-to-end cohort signal test against Alix's actual May 22
+        screenshot data. "Jack -- Field Day and Picnics (Grades 1-5)"
+        and "Jack -- Grade-Level Picnics in Central Park" don't share
+        a multi-word theme phrase (only "picnic" alone, which is too
+        broad), so the title-only theme-anchor clustering leaves them
+        as singletons. The cohort signal catches them because both
+        senders have historically emailed about Jack.
+        """
+        db = allowlisted_sender.db
+        uid = allowlisted_sender.user_id
+        # Seed Jack into the roster + plant historical pending_events
+        # rows so the cohort builder sees both senders as "people who
+        # have emailed about Jack."
+        db.add_child(uid, "Jack")
+        import uuid as _uuid
+        # Use distinct titles + dates so the fuzzy dedup in
+        # add_pending_event doesn't collapse our seed rows down to one
+        # (we need TWO senders in the cohort for the merge to trigger).
+        seed_rows = [
+            ('Admin <admin@ecfs.org>', 'Past Jack assembly', '2026-04-15'),
+            ('Room Parent <room@ecfs.org>', 'Class meeting reminder', '2026-04-20'),
+        ]
+        for sender, title, start in seed_rows:
+            db.add_pending_event(
+                event_id=str(_uuid.uuid4()),
+                title=title,
+                start_time=start,
+                child_name='Jack',
+                source_sender=sender,
+                source_email_id=f'hist-{sender[:8]}',
+                user_id=uid,
+            )
+
+        events = [
+            {
+                'title': 'Field Day and Picnics (Grades 1-5)',
+                'date': '2026-05-22',
+                'child': 'Jack',
+                'source_sender': 'Admin <admin@ecfs.org>',
+                'gmail_id': 'gid-jack-1',
+                'event_id': 'evt-jack-1',
+            },
+            {
+                'title': 'Grade-Level Picnics in Central Park',
+                'date': '2026-05-22',
+                'child': 'Jack',
+                'source_sender': 'Room Parent <room@ecfs.org>',
+                'gmail_id': 'gid-jack-2',
+                'event_id': 'evt-jack-2',
+            },
+        ]
+        out = allowlisted_sender._v2_apply_event_clustering(events)
+        # Should collapse to 1 synthetic cluster event.
+        assert len(out) == 1
+        synthetic = out[0]
+        assert synthetic.get('_cluster_member_count') == 2
+        # Both event_ids preserved for dismiss propagation.
+        assert set(synthetic.get('_cluster_member_event_ids') or []) == {
+            'evt-jack-1', 'evt-jack-2',
+        }
+
     def test_full_render_sorted_rows_rachel_may_22_end_to_end(self, allowlisted_sender):
         """End-to-end integration: feed Rachel Senio's actual 2026-05-22
         row shapes through the full _v2_render_sorted_rows pipeline and
