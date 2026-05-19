@@ -87,7 +87,13 @@
     </form>
 </div>
 
-{% if children %}
+{# Roster confirmation block — ALWAYS rendered, regardless of kid
+   count. The checkbox is required to enable Continue (signal of
+   explicit commitment that the roster is complete). The skip link
+   below Continue is the de-emphasized escape hatch with a one-tap
+   confirm() prompt; the skip path does NOT stamp roster_confirmed_at
+   so roster_confirmed_at IS NULL is a clean "user skipped or hasn't
+   finished" signal. #}
 <form id="roster-confirm-form" action="{{ url_for('onboard_children_continue') }}" method="POST">
     <div class="roster-confirm" id="roster-confirm-block">
         <label class="roster-confirm-label" for="roster_confirmed">
@@ -109,12 +115,13 @@
     </div>
     <div class="blocker-hint" id="roster-blocker-hint">&uarr; Check the box above to continue</div>
 </form>
-{% else %}
-<div class="nav-row">
-    <a href="{{ url_for('onboard') }}" class="btn btn-secondary">Back</a>
-    <a href="{{ url_for('onboard_recipients') }}" class="btn btn-primary">Skip for now &rarr;</a>
+<div class="skip-link-row">
+    <a href="{{ url_for('onboard_recipients') }}"
+       class="skip-link"
+       onclick="return confirm('Without kid names, DailyNest can&#39;t tell which emails belong to whom. Skip anyway?');">
+        I'll add my kids later
+    </a>
 </div>
-{% endif %}
 
 <style>
 details summary::-webkit-details-marker { display: none; }
@@ -209,6 +216,30 @@ details[open] summary span:first-child { transform: rotate(90deg); }
     background: #B8C7E5;
     color: #fff;
     cursor: not-allowed;
+}
+
+/* Skip link — deliberately de-emphasized. Smaller font, muted color,
+   underline-only-on-hover. The parent has to actively choose this
+   path; it's not the path their eye is drawn to. Confirmation
+   prompt (inline onclick=confirm) gives them one more chance to
+   change their mind. */
+.skip-link-row {
+    margin-top: 12px;
+    text-align: right;
+}
+.skip-link {
+    font-family: Nunito, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-mute, #8A8A94);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--text-mute, #8A8A94);
+    padding-bottom: 1px;
+}
+.skip-link:hover {
+    color: var(--coral-deep, #C25750);
+    border-bottom-color: var(--coral-deep, #C25750);
+    border-bottom-style: solid;
 }
 </style>
 

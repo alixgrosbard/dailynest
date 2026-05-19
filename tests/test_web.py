@@ -154,15 +154,19 @@ class TestOnboardChildrenContinue:
         user = temp_db.get_user(uid)
         assert user.get('roster_confirmed_at')
 
-    def test_does_not_stamp_when_confirmed_without_any_kids(self, app, temp_db, mock_user):
-        # Defensive: a curl-style POST arrives without any registered
-        # kids (the UI never renders this form when children=[]). The
-        # confirmation signal MUST require an actual roster.
+    def test_stamps_when_confirmed_even_without_kids(self, app, temp_db, mock_user):
+        # v2 semantic: a parent with 0 registered kids who explicitly
+        # ticks "I've added all my kids" and clicks Continue is making
+        # a real signal — "my roster is empty by design" (setup for
+        # someone else, or no school-age kids on this account).
+        # Better captured as stamped than as NULL. Skip path is
+        # separate (plain GET to onboard_recipients) for users who
+        # haven't decided yet.
         uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
         resp = self._call_route(app, uid, {'roster_confirmed': '1'})
         assert resp.status_code == 302
         user = temp_db.get_user(uid)
-        assert user.get('roster_confirmed_at') in (None, '')
+        assert user.get('roster_confirmed_at')
 
     def test_does_not_stamp_when_checkbox_missing(self, app, temp_db, mock_user):
         # Legacy / rollback path: form posted without the confirmation

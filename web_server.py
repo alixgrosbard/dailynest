@@ -1776,20 +1776,28 @@ def onboard_children():
 @app.route('/onboard/children/continue', methods=['POST'])
 @login_required
 def onboard_children_continue():
-    """Continue from the kids step. When the parent has added 1+ kids
-    AND ticked the "I've added all my kids" checkbox, stamp
-    users.roster_confirmed_at and proceed. When 0 kids exist this
-    route is unreachable from the UI (the page renders a plain
-    "Skip for now" link instead of the confirm form). The
-    `roster_confirmed` hidden field is the on/off signal — if it's
-    missing or falsy, we still proceed but skip the timestamp,
-    matching legacy behavior so a roll-back of the UI won't strand
-    in-flight users.
+    """Continue from the kids step.
+
+    v2 behavior (2026-05-18): the "I've added all my kids" checkbox is
+    the path forward — the Continue button is HTML-disabled until
+    checked. When that POSTs with roster_confirmed=1, stamp
+    users.roster_confirmed_at — regardless of kid count. Zero-kid +
+    checked is a valid signal too: a parent setting up for someone
+    else, or a household with no school-age kids in their own
+    account, can affirmatively confirm "my roster is empty by
+    design." Better than NULL meaning "we don't know."
+
+    The skip path ("I'll add my kids later") is a plain GET <a> to
+    onboard_recipients and never hits this route. So any request
+    here implies the parent clicked Continue intentionally. If the
+    checkbox somehow arrives unchecked (rollback, curl), we still
+    redirect forward but DON'T stamp the timestamp — preserving the
+    semantic that roster_confirmed_at only ever means the parent
+    affirmatively confirmed.
     """
     db = Database()
     user_id = session['user_id']
-    children = db.get_user_children(user_id) or []
-    if children and (request.form.get('roster_confirmed') or '').strip().lower() in ('1', 'on', 'true', 'yes'):
+    if (request.form.get('roster_confirmed') or '').strip().lower() in ('1', 'on', 'true', 'yes'):
         try:
             db.mark_roster_confirmed(user_id)
         except Exception as e:
@@ -2854,6 +2862,13 @@ def settings_children():
         c.get('grade') is None for c in children
     )
 
+    # roster_confirmed drives the suggestions copy variant. When the parent
+    # has ticked "I've added all my kids" in onboarding (or however the
+    # confirmation flow reaches them), the suggestions card uses softer copy
+    # that doesn't contradict the click. See settings_children.html.
+    _user_row = db.get_user(user_id) or {}
+    roster_confirmed = bool(_user_row.get('roster_confirmed_at'))
+
     return render_template(
         'settings_children.html',
         children=children,
@@ -2862,6 +2877,7 @@ def settings_children():
         grade_labels=GRADE_LABELS,
         grade_label_by_int=GRADE_LABEL_BY_INT,
         show_grade_nudge=show_grade_nudge,
+        roster_confirmed=roster_confirmed,
     )
 
 

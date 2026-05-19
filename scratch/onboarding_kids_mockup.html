@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onboarding "kids" step — proposed checkbox</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,700;1,400;1,700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --cream: #FDF8F3;
+    --cream-deep: #F5EEE3;
+    --paper: #FFFFFF;
+    --ink: #1A1A1F;
+    --text: #2F2F36;
+    --text-mute: #8A8A94;
+    --line: #E4DCD0;
+    --blue: #4A7AE5;
+    --blue-deep: #3565C7;
+    --coral: #E8726A;
+    --coral-deep: #C25750;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--cream); font-family: Nunito, sans-serif; color: var(--text); padding: 24px 16px 64px; line-height: 1.5; }
+  h1.page-title { font-family: Fraunces, Georgia, serif; font-size: 22px; font-weight: 400; text-align: center; max-width: 760px; margin: 0 auto 8px; }
+  h1.page-title em { color: var(--blue); font-style: italic; font-weight: 700; }
+  .page-sub { font-size: 13px; color: var(--text-mute); max-width: 760px; margin: 0 auto 28px; text-align: center; }
+  .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 980px) { .row { grid-template-columns: 1fr; } }
+  .state {  }
+  .state-label { font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; color: var(--coral-deep); margin-bottom: 10px; text-align: center; }
+  .state-label.new { color: var(--blue); }
+  .frame { background: var(--cream); border: 1px solid var(--line); border-radius: 16px; padding: 28px 22px; min-height: 720px; }
+  .step-indicator { font-family: Nunito, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-mute); margin-bottom: 8px; }
+  h2.frame-h1 { font-family: Fraunces, Georgia, serif; font-size: 26px; font-weight: 400; line-height: 1.25; color: var(--ink); margin-bottom: 22px; }
+  h2.frame-h1 em { color: var(--blue); font-style: italic; font-weight: 700; }
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px; margin-bottom: 14px; }
+  .list-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .list-item:last-child { border-bottom: none; padding-bottom: 0; }
+  .list-item strong { font-weight: 700; color: var(--ink); }
+  .list-item .text-muted { color: var(--text-mute); font-weight: 400; }
+  .btn { display: inline-block; padding: 9px 18px; border-radius: 100px; font-family: Nunito, sans-serif; font-size: 13px; font-weight: 700; text-decoration: none; cursor: pointer; border: none; line-height: 1.4; }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-primary[disabled], .btn-primary.disabled { background: #B8C7E5; color: #fff; cursor: not-allowed; }
+  .btn-secondary { background: var(--cream-deep); color: var(--ink); border: 1px solid var(--line); }
+  .btn-danger { background: transparent; color: var(--coral-deep); font-size: 12px; padding: 4px 10px; border: 1px solid var(--line); }
+  .form-card-title { font-family: Nunito, sans-serif; font-size: 13px; font-weight: 800; color: var(--ink); margin-bottom: 12px; letter-spacing: 0.2px; }
+  .form-group { margin-bottom: 12px; }
+  .form-group label { display: block; font-size: 11px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+  .form-group input, .form-group select { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font-family: Nunito, sans-serif; font-size: 13px; background: var(--paper); color: var(--ink); }
+  .form-group input::placeholder { color: var(--text-mute); }
+  .form-group small { display: block; font-size: 11px; color: var(--text-mute); margin-top: 4px; line-height: 1.4; }
+  .more-toggle { font-size: 12px; font-weight: 600; color: var(--blue); cursor: pointer; user-select: none; }
+  .nav-row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 12px; flex-wrap: wrap; }
+
+  /* The new confirmation checkbox */
+  .confirm-block { background: #FFF4ED; border: 1.5px solid var(--coral); border-radius: 14px; padding: 16px 16px; margin-top: 18px; display: flex; align-items: flex-start; gap: 12px; }
+  .confirm-block.checked { background: #ECF3FF; border-color: var(--blue); }
+  .confirm-cb { width: 20px; height: 20px; border: 1.8px solid var(--coral); border-radius: 5px; background: var(--paper); flex-shrink: 0; margin-top: 1px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .confirm-block.checked .confirm-cb { background: var(--blue); border-color: var(--blue); }
+  .confirm-cb svg { width: 14px; height: 14px; opacity: 0; }
+  .confirm-block.checked .confirm-cb svg { opacity: 1; }
+  .confirm-text { font-family: Nunito, sans-serif; font-size: 13px; color: var(--ink); font-weight: 600; line-height: 1.45; }
+  .confirm-text small { display: block; font-size: 12px; color: var(--text-mute); font-weight: 500; margin-top: 4px; }
+
+  /* Inline helper that appears when checkbox is required but unchecked */
+  .blocker-hint { font-size: 11px; color: var(--coral-deep); margin-top: 8px; font-weight: 600; text-align: right; }
+
+  /* Caption below each frame explaining what's happening */
+  .caption { font-size: 12px; color: var(--text); max-width: 380px; margin: 14px auto 0; line-height: 1.55; }
+  .caption strong { color: var(--blue-deep); }
+
+  /* Skip link — de-emphasized, sits below the Continue button. */
+  .skip-link-row { margin-top: 12px; text-align: right; }
+  .skip-link { font-family: Nunito, sans-serif; font-size: 12px; font-weight: 600; color: var(--text-mute); text-decoration: none; border-bottom: 1px dotted var(--text-mute); padding-bottom: 1px; cursor: pointer; }
+  .skip-link:hover { color: var(--coral-deep); border-bottom-color: var(--coral-deep); border-bottom-style: solid; }
+
+  .legend { background: #FFFAF4; border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; max-width: 880px; margin: 32px auto 0; font-size: 13px; line-height: 1.6; color: var(--ink); }
+  .legend strong { color: var(--coral-deep); }
+  .legend em { color: var(--blue-deep); font-style: normal; font-weight: 700; }
+</style>
+</head>
+<body>
+
+<h1 class="page-title">Onboarding kids step &mdash; <em>proposed checkbox</em></h1>
+<p class="page-sub">Three states. Current (left) vs new flow (middle = unchecked, right = checked). The checkbox only shows once the user has added at least one kid.</p>
+
+<div class="row">
+
+  <!-- STATE 1: Today -->
+  <div class="state">
+    <div class="state-label">Today</div>
+    <div class="frame">
+      <div class="step-indicator">Optional &middot; 1 of 3</div>
+      <h2 class="frame-h1">Tell us about <em>your kids.</em></h2>
+
+      <div class="card">
+        <div class="list-item">
+          <div><strong>Emmie</strong><span class="text-muted"> &mdash; ECFS (Pre-K)</span></div>
+          <button class="btn btn-danger">Remove</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="form-card-title">Add a child</div>
+        <div class="form-group">
+          <label>First name</label>
+          <input placeholder="e.g., Emma">
+        </div>
+        <div class="form-group">
+          <label>Other names your kid goes by</label>
+          <input placeholder="Benjamin, Benji">
+        </div>
+        <div class="form-group">
+          <label>School</label>
+          <input placeholder="e.g., PS 234">
+        </div>
+        <div class="form-group">
+          <label>Grade</label>
+          <select><option>Select a grade...</option></select>
+        </div>
+        <div class="more-toggle">&#9656; Add teacher, activities, allergies</div>
+        <div style="margin-top: 14px;">
+          <button class="btn btn-secondary">Add child</button>
+        </div>
+      </div>
+
+      <div class="nav-row">
+        <button class="btn btn-secondary">Back</button>
+        <button class="btn btn-primary">Continue &rarr;</button>
+      </div>
+    </div>
+    <p class="caption">No friction. Parent thinks "I'm done" and clicks Continue. <strong>A meaningful chunk of users only add 1 kid when they have more.</strong></p>
+  </div>
+
+  <!-- STATE 2: New flow, unchecked -->
+  <div class="state">
+    <div class="state-label new">Proposed &middot; unchecked</div>
+    <div class="frame">
+      <div class="step-indicator">Optional &middot; 1 of 3</div>
+      <h2 class="frame-h1">Tell us about <em>your kids.</em></h2>
+
+      <div class="card">
+        <div class="list-item">
+          <div><strong>Emmie</strong><span class="text-muted"> &mdash; ECFS (Pre-K)</span></div>
+          <button class="btn btn-danger">Remove</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="form-card-title">Add a child</div>
+        <div class="form-group">
+          <label>First name</label>
+          <input placeholder="e.g., Emma">
+        </div>
+        <div class="form-group">
+          <label>Other names your kid goes by</label>
+          <input placeholder="Benjamin, Benji">
+        </div>
+        <div class="form-group">
+          <label>School</label>
+          <input placeholder="e.g., PS 234">
+        </div>
+        <div class="form-group">
+          <label>Grade</label>
+          <select><option>Select a grade...</option></select>
+        </div>
+        <div class="more-toggle">&#9656; Add teacher, activities, allergies</div>
+        <div style="margin-top: 14px;">
+          <button class="btn btn-secondary">Add child</button>
+        </div>
+      </div>
+
+      <div class="confirm-block">
+        <div class="confirm-cb">
+          <svg viewBox="0 0 14 14" fill="none"><path d="M2 7L6 11L12 3" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="confirm-text">
+          I've added all my kids.
+          <small>This helps DailyNest accurately route school and activity emails to the right child. You can add more anytime in Settings.</small>
+        </div>
+      </div>
+
+      <div class="nav-row">
+        <button class="btn btn-secondary">Back</button>
+        <button class="btn btn-primary disabled">Continue &rarr;</button>
+      </div>
+      <div class="blocker-hint">&uarr; Check the box above to continue</div>
+      <div class="skip-link-row">
+        <a class="skip-link">I'll add my kids later</a>
+      </div>
+    </div>
+    <p class="caption"><strong>Pause.</strong> Continue is required (gated on checkbox). The skip link below is the explicit alternative &mdash; triggers a confirmation prompt before bailing.</p>
+  </div>
+
+  <!-- STATE 3: New flow, checked -->
+  <div class="state">
+    <div class="state-label new">Proposed &middot; checked</div>
+    <div class="frame">
+      <div class="step-indicator">Optional &middot; 1 of 3</div>
+      <h2 class="frame-h1">Tell us about <em>your kids.</em></h2>
+
+      <div class="card">
+        <div class="list-item">
+          <div><strong>Emmie</strong><span class="text-muted"> &mdash; ECFS (Pre-K)</span></div>
+          <button class="btn btn-danger">Remove</button>
+        </div>
+        <div class="list-item">
+          <div><strong>Myla</strong><span class="text-muted"> &mdash; ECFS (Grade 1)</span></div>
+          <button class="btn btn-danger">Remove</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="form-card-title">Add a child</div>
+        <div class="form-group">
+          <label>First name</label>
+          <input placeholder="e.g., Emma">
+        </div>
+        <div class="form-group">
+          <label>Other names your kid goes by</label>
+          <input placeholder="Benjamin, Benji">
+        </div>
+        <div class="form-group">
+          <label>School</label>
+          <input placeholder="e.g., PS 234">
+        </div>
+        <div class="form-group">
+          <label>Grade</label>
+          <select><option>Select a grade...</option></select>
+        </div>
+        <div class="more-toggle">&#9656; Add teacher, activities, allergies</div>
+        <div style="margin-top: 14px;">
+          <button class="btn btn-secondary">Add child</button>
+        </div>
+      </div>
+
+      <div class="confirm-block checked">
+        <div class="confirm-cb">
+          <svg viewBox="0 0 14 14" fill="none"><path d="M2 7L6 11L12 3" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="confirm-text">
+          I've added all my kids.
+          <small>This helps DailyNest accurately route school and activity emails to the right child. You can add more anytime in Settings.</small>
+        </div>
+      </div>
+
+      <div class="nav-row">
+        <button class="btn btn-secondary">Back</button>
+        <button class="btn btn-primary">Continue &rarr;</button>
+      </div>
+      <div class="skip-link-row">
+        <a class="skip-link">I'll add my kids later</a>
+      </div>
+    </div>
+    <p class="caption">Checked. Continue is enabled. The parent made an explicit commitment that the roster is complete &mdash; we now have a clean signal that any new "Is X your kid?" prompts post-onboarding represent <em>real misses</em>, not just incomplete setup.</p>
+  </div>
+
+</div>
+
+<div class="legend">
+  <strong>Design rationale</strong> &mdash; the checkbox is anchored just above the Continue button (the place the user's eye is already going) and styled with a coral border in the unchecked state so it's the only attention-getting element on the page at the decision moment. The small italic accuracy framing is doing double duty: it gives the parent a <em>reason</em> to take the extra second (not a guilt trip) AND it sets the expectation that DailyNest is the kind of product that asks for accuracy at setup. Skipping is still possible &mdash; the "Skip for now" button on the zero-kid path is unchanged. The checkbox only shows once the parent has added at least one kid (it would be nonsensical otherwise). Persistence: this checkbox state lives on the user row (e.g. `users.roster_confirmed_at` timestamp). After it's set, the discovered_kids machinery can treat any new "is this your kid?" prompt as a higher-confidence signal (the parent already told us they were done).
+</div>
+
+</body>
+</html>

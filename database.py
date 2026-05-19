@@ -1917,12 +1917,29 @@ class Database:
             return cursor.rowcount > 0
 
     def mark_roster_confirmed(self, user_id: str) -> bool:
-        """Stamp users.roster_confirmed_at to NOW the first time the
-        parent explicitly confirms they've added all their kids during
-        onboarding. Idempotent — repeat calls overwrite with a fresh
-        timestamp (acceptable; the signal is "the user has confirmed
-        at least once," and refreshing it during a re-onboard is
-        semantically correct). Returns True when a row was updated.
+        """Stamp users.roster_confirmed_at to NOW when the parent
+        explicitly confirms their kid roster is complete during
+        onboarding.
+
+        Semantic (after the 2026-05-18 v2 iteration):
+          - NULL  = unconfirmed. User hasn't visited /onboard/children
+            yet, OR clicked the skip link, OR somehow POSTed without
+            the checkbox. Discovery / discovered_kids prompts should
+            stay liberal because we genuinely don't know the parent's
+            roster state.
+          - timestamp = confirmed. The parent affirmatively ticked
+            "I've added all my kids" and clicked Continue. Covers
+            BOTH non-empty rosters (the common case) AND explicitly
+            empty rosters (a parent setting up for someone else, or a
+            household with no school-age kids on this account).
+            Either way, the signal is "the parent has actively told
+            us this is their roster state." Downstream Discovery can
+            treat any post-confirmation new-name surfacing as a
+            higher-confidence "is this your kid?" candidate.
+
+        Idempotent — repeat calls overwrite with a fresh timestamp
+        (refreshing during a re-onboard is semantically correct).
+        Returns True when a row was updated.
         """
         if not user_id:
             return False
