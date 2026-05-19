@@ -462,7 +462,52 @@ Return ONLY the JSON, no other text."""
         'your invoice', 'your receipt', 'your order',
     ]
 
-    # Sender domains that are NEVER kid-related (skip entirely)
+    # Sender domains that are NEVER kid-related (skip entirely).
+    # Substring-matched against the sender field (see _keyword_pre_filter
+    # tier 2), so 'amazon.com' catches auto-confirm@amazon.com,
+    # ship-confirm@amazon.com, shipment-tracking@amazon.com, etc.
+    #
+    # INCLUSION CRITERIA (the discipline that keeps this list small):
+    # An entry MUST compress more than one sender — a head retailer,
+    # a platform shared by many businesses, or category infrastructure.
+    # Single-business / single-campaign domains do NOT belong here;
+    # those are user-level blocks via /settings/senders (blocked_senders
+    # table from the May 6 sender_prune feature). The reason: every
+    # bespoke domain we add is a piece of edge-case maintenance we will
+    # never keep up with. One drop in an unbounded flood.
+    #
+    # Categories:
+    #   - Pets: routine vet/grooming reminders.
+    #   - Adult fitness: parent's own gym/class platforms.
+    #   - Adult education: courses/networking aimed at the parent.
+    #   - Real-estate marketing: listing roundups, not events to attend.
+    #   - Commerce: head retailer auto-domains for order/shipping/
+    #     receipt confirmations. (Added May 13 2026 after an Amazon
+    #     basketball-hoop order was extracted as a "Family Bring:" item.)
+    #   - Political / advocacy platforms: shared donation + event-RSVP
+    #     infrastructure used across many campaigns at once. (Added
+    #     May 13 2026 after a NY congressional campaign email surfaced
+    #     two "Family event" items in Alix's digest. Note: we did NOT
+    #     add the campaign's bespoke domain itself — that fails the
+    #     inclusion criteria above.)
+    #
+    # ARCHITECTURAL LIMITATION: the long tail of bespoke retailer and
+    # campaign domains is unbounded. This list catches only the head.
+    # The long tail is handled by the A1 dismiss-rule (Tier 1 of
+    # _keyword_pre_filter): after a user dismisses
+    # DISMISS_RULE_THRESHOLD items from a sender_domain inside
+    # DISMISS_RULE_WINDOW_DAYS, future emails from that domain are
+    # auto-suppressed. A1 catches what this list misses, but only after
+    # the user has rejected a few items. This list is the "no runway
+    # needed" preemptive layer for the head of the distribution.
+    #
+    # KNOWN A1 GAP (to address in a follow-up): A1 runs above the
+    # school-token tier and uses raw dismiss count (not rate, no
+    # positive-signal weighting). A parent who dismisses 3 irrelevant
+    # school items (PTA fundraiser, gala, etc.) could silently lose
+    # the school's snow-day + permission-slip emails. The first fix is
+    # a trust floor — A1 must not apply to senders whose domain matches
+    # the user's registered school tokens.
     EXCLUDE_SENDER_DOMAINS = [
         'petdesk.com', 'vetsource.com', 'vetster.com',  # pets
         'classpass.com', 'peloton.com',  # adult fitness
@@ -473,6 +518,23 @@ Return ONLY the JSON, no other text."""
         'zillow.com', 'redfin.com', 'realtor.com', 'streeteasy.com',
         'trulia.com', 'homes.com', 'compass.com', 'homefinder.com',
         'apartments.com', 'realestate.com',
+        # Commerce — order/shipping/receipt confirmations. Substring
+        # 'amazon.com' covers every Amazon auto-domain. Other retailers
+        # to be added as they're reported.
+        'amazon.com',
+        # Political / advocacy platforms — shared donation + event-RSVP
+        # infrastructure used across many campaigns. Each entry quiets
+        # dozens of campaigns at once. Bespoke per-campaign domains do
+        # NOT go here (see INCLUSION CRITERIA above).
+        'actblue.com', 'ngpvan.com', 'mobilize.us', 'winred.com',
+        # Eventbrite marketing — narrow to the `plans.eventbrite.com`
+        # subdomain (post-event "rate this" surveys + recommended-events
+        # roundups). The bare `eventbrite.com` and `noreply@eventbrite.com`
+        # remain unfiltered for legit confirmations of events parents
+        # actually booked. Added May 19 2026 after Neha's digest extracted
+        # Hip-Hop Club Crawl and party-bus listings from a "Rate The Little
+        # Jam Fest" marketing email.
+        'plans.eventbrite.com',
     ]
 
     @staticmethod
@@ -866,6 +928,51 @@ Return ONLY the JSON, no other text."""
             # leak petdesk / classpass / real-estate-marketing through.
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
+
+            # Tier 2.25 (TELEMETRY-ONLY, Phase 1 of trust-window filter):
+            # Gmail's CATEGORY_PROMOTIONS label is set server-side by
+            # Google's promotional-email classifier. We log emails that
+            # carry this label so we can measure (over ~2 weeks) the
+            # precision of "promotions-AND-not-user-school" as a future
+            # hard-suppress rule. The school-token gate (same logic as
+            # Tier 3 below) prevents us from flagging real school senders
+            # who happen to be routed through bulk-mail platforms.
+            #
+            # This tier does NOT skip or auto-include the email — it
+            # falls through to the existing tiers unchanged. Pure
+            # observation. See Notion roadmap "Trust-window filter
+            # (Phase 2)" for the planned next step: read these logs,
+            # check precision against parser/user outcomes, then either
+            # flip to hard-suppress or layer a Claude tie-breaker.
+            try:
+                labels = email.get('labelIds') or []
+                if 'CATEGORY_PROMOTIONS' in labels:
+                    school_match = 0
+                    if domain and school_compressed_forms:
+                        canon_domain = domain.replace('-', '')
+                        if any(form in canon_domain for form in school_compressed_forms):
+                            school_match = 1
+                    # 40-char subject truncation: preserves the marketing-
+                    # tell prefix ("You're invited", "Don't miss") for
+                    # qualitative spot-checks while cutting most kid names
+                    # and addresses mid-word. Privacy compromise vs full
+                    # subject — see panel review notes for Commit E.
+                    print(
+                        f"[PromotionsShadow] "
+                        f"user_id={(self.user_id or '')[:8]} "
+                        f"email_id={email.get('id', '')!r} "
+                        f"domain={domain!r} school_match={school_match} "
+                        f"subject={(email.get('subject') or '')[:40]!r}"
+                    )
+            except Exception as _e:
+                # Belt-and-suspenders: if even the fallback print fails
+                # (e.g., closed stdout fd under a daemon thread), swallow
+                # silently rather than raise from inside the exception
+                # handler. Telemetry is never load-bearing for the digest.
+                try:
+                    print(f"[PromotionsShadow] log failed (non-fatal): {_e}")
+                except Exception:
+                    pass
 
             # Tier 2.5: activity-platform allowlist. Substring match
             # against the extracted `domain` (NOT the full sender
