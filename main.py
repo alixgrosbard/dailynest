@@ -758,43 +758,57 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # confirm or dismiss. Filtering on first_seen (not last_seen)
         # keeps stale pending discoveries from re-surfacing every day.
         # Failure is non-fatal.
-        try:
-            cutoff = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
-            pending_kids = db.list_pending_discovered_kids(user_id) or []
-            new_names = []
-            for k in pending_kids:
-                name = (k.get('name') or '').strip()
-                if not name:
-                    continue
-                first_seen = (k.get('first_seen') or '').strip()
-                # SQLite TIMESTAMP DEFAULT CURRENT_TIMESTAMP stores UTC-naive
-                # strings — direct lexical comparison works.
-                if first_seen and first_seen < cutoff:
-                    continue
-                # Surfacing gate (May 2026): require multi-sender OR
-                # multi-email evidence before suggesting a name. Catches
-                # the third-party single-email failure mode that surfaced
-                # "Ethan" from a memorial newsletter mentioning him 12
-                # times. See _surfacing_gate_pass for the rule + reasoning.
-                counts = db.get_discovery_signal_counts(user_id, name) or {}
-                de = counts.get('distinct_email_count', 0) or 0
-                ds = counts.get('distinct_sender_count', 0) or 0
-                if not _surfacing_gate_pass(de, ds):
-                    print(
-                        f"[Discovery] Suppressed {name!r} — fails surfacing gate "
-                        f"(distinct_emails={de}, distinct_senders={ds})"
-                    )
-                    continue
-                school = (k.get('inferred_school') or '').strip()
-                new_names.append({
-                    'name': name,
-                    'kid': school if school else '',
-                    'kind': 'person',
-                })
-            parsed_data['new_names'] = new_names[:4]
-        except Exception as e:
-            print(f"[Digest] Warning: could not build new_names list: {e}")
-            parsed_data['new_names'] = []
+        #
+        # Roster-confirmation gate (Commit D, 2026-05-18): when the parent
+        # has ticked "I've added all my kids" in onboarding (which stamps
+        # users.roster_confirmed_at), suppress all in-digest discovery
+        # surfacing. They told us the roster is complete; the daily digest
+        # respects that. A periodic drip email re-ask mechanism is planned
+        # (Notion roadmap P0 as of 2026-05-18) but not yet shipped — when
+        # it lands it will be the customer-side path to update the roster.
+        # The Settings page surface (web_server.py:2755 calls
+        # list_pending_discovered_kids directly with apply_threshold=False)
+        # is intentionally left intact as a safety valve for the rare
+        # power-user who goes looking.
+        parsed_data['new_names'] = []
+        if not user.get('roster_confirmed_at'):
+            try:
+                cutoff = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
+                pending_kids = db.list_pending_discovered_kids(user_id) or []
+                new_names = []
+                for k in pending_kids:
+                    name = (k.get('name') or '').strip()
+                    if not name:
+                        continue
+                    first_seen = (k.get('first_seen') or '').strip()
+                    # SQLite TIMESTAMP DEFAULT CURRENT_TIMESTAMP stores
+                    # UTC-naive strings — direct lexical comparison works.
+                    if first_seen and first_seen < cutoff:
+                        continue
+                    # Surfacing gate (May 2026): require multi-sender OR
+                    # multi-email evidence before suggesting a name. Catches
+                    # the third-party single-email failure mode that surfaced
+                    # "Ethan" from a memorial newsletter mentioning him 12
+                    # times. See _surfacing_gate_pass for the rule + reasoning.
+                    counts = db.get_discovery_signal_counts(user_id, name) or {}
+                    de = counts.get('distinct_email_count', 0) or 0
+                    ds = counts.get('distinct_sender_count', 0) or 0
+                    if not _surfacing_gate_pass(de, ds):
+                        print(
+                            f"[Discovery] Suppressed {name!r} — fails surfacing gate "
+                            f"(distinct_emails={de}, distinct_senders={ds})"
+                        )
+                        continue
+                    school = (k.get('inferred_school') or '').strip()
+                    new_names.append({
+                        'name': name,
+                        'kid': school if school else '',
+                        'kind': 'person',
+                    })
+                parsed_data['new_names'] = new_names[:4]
+            except Exception as e:
+                print(f"[Digest] Warning: could not build new_names list: {e}")
+                parsed_data['new_names'] = []
 
         # Account-deletion guard: a parse + extraction can take 60+ seconds.
         # If the customer hit "delete account" mid-flight, their user row

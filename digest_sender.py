@@ -1343,8 +1343,29 @@ class DigestSender:
         unauthenticated /discovered/<id>/yes /no routes.
 
         Returns empty string if no user_id, no DB, or no pending suggestions.
+
+        Roster-confirmation gate (Commit D, 2026-05-18): when the parent has
+        ticked "I've added all my kids" in onboarding (which stamps
+        users.roster_confirmed_at), this loud digest banner stays silent.
+        A periodic drip email re-ask is planned (Notion roadmap P0, not yet
+        shipped) and will become the customer-side path to update the roster.
+        The Settings page surface (templates/settings_children.html, calls
+        list_pending_discovered_kids directly with apply_threshold=False) is
+        intentionally left intact as a safety valve, with copy that adapts
+        to the confirmed state via the `roster_confirmed` template flag.
         """
         if not self.user_id or not self.db:
+            return ''
+        try:
+            user = self.db.get_user(self.user_id)
+            if user and user.get('roster_confirmed_at'):
+                return ''
+        except Exception as e:
+            # Fail-safe: on uncertainty, suppress the banner. The banner
+            # has low cost of being skipped (Settings list is the backup)
+            # and high cost of false-firing for a user who explicitly
+            # opted out. Bias toward respecting the confirmation.
+            print(f"[digest] roster_confirmed_at gate check failed (defaulting to suppress): {e}")
             return ''
         try:
             # Surface A applies the hybrid threshold (mention_count >= 5
@@ -1551,9 +1572,18 @@ class DigestSender:
 
         # Surface discovered kid suggestions in plain text too. Same
         # hybrid threshold as the HTML render: Surface A only.
+        # Same roster-confirmation gate as _render_discovered_kids_section —
+        # confirmed users see no in-digest discovery in plain text either.
+        # Fail-safe: on uncertainty, default to suppressed (same bias as
+        # the HTML banner — respect the confirmation when we can't read it).
         if self.user_id and self.db:
             try:
-                suggestions = self.db.list_pending_discovered_kids(
+                _u = self.db.get_user(self.user_id)
+                _confirmed = bool(_u and _u.get('roster_confirmed_at'))
+            except Exception:
+                _confirmed = True  # fail-safe: assume confirmed, suppress
+            try:
+                suggestions = [] if _confirmed else self.db.list_pending_discovered_kids(
                     self.user_id, apply_threshold=True
                 )
             except Exception:
