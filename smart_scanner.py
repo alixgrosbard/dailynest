@@ -535,6 +535,14 @@ Return ONLY the JSON, no other text."""
         # Hip-Hop Club Crawl and party-bus listings from a "Rate The Little
         # Jam Fest" marketing email.
         'plans.eventbrite.com',
+        # Chuck E. Cheese marketing — narrow to `mg.chuckecheese.com`,
+        # their Mailgun-routed marketing pipeline (promo emails like
+        # "Memorial Day Weekend Sale ends"). The bare `chuckecheese.com`
+        # remains unfiltered so real party-booking confirmations
+        # ("Your party is on Friday") still come through. Added May 21
+        # 2026 after Neha's digest extracted a Memorial Day sale promo
+        # as a kid event.
+        'mg.chuckecheese.com',
     ]
 
     @staticmethod
