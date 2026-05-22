@@ -1978,12 +1978,12 @@ class DigestSender:
         if self._v2_is_v3_user():
             v3_state = getattr(self, '_v2_digest_state', None)
             if v3_state == DIGEST_STATE_TODAY_POPULATED:
-                return "Today at DailyNest"
+                return "Today from DailyNest"
             if v3_state in (
                 DIGEST_STATE_TOMORROW_POPULATED,
                 DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT,
             ):
-                return "Tomorrow at DailyNest"
+                return "Tomorrow from DailyNest"
             if v3_state in (
                 DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
                 DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
@@ -6151,9 +6151,9 @@ class DigestSender:
         names whenever possible — the kid's name is the most opened-on
         signal a parent has. Ladder:
 
-          1. Two+ kids with narratives: 'Saturday at DailyNest: <Kid> and <Kid>'s week'
-          2. One kid: 'Saturday at DailyNest: <Kid>'s week'
-          3. No kid attribution at all (only Family-level): 'Saturday at DailyNest: This week, kept'
+          1. Two+ kids with narratives: 'Saturday from DailyNest: <Kid> and <Kid>'s week'
+          2. One kid: 'Saturday from DailyNest: <Kid>'s week'
+          3. No kid attribution at all (only Family-level): 'Saturday from DailyNest: This week, kept'
 
         Apostrophe handling: when a kid's name ends in 's' we use the
         bare apostrophe (Lucas' week) per AP style; otherwise 's.
@@ -6173,10 +6173,10 @@ class DigestSender:
             # Cap at two surfaced names so the subject doesn't blow past
             # ~70 chars on three- and four-kid families. Third+ kid is
             # implicit in the body.
-            return f"Saturday at DailyNest: {kids[0]} and {_possessive(kids[1])} week"
+            return f"Saturday from DailyNest: {kids[0]} and {_possessive(kids[1])} week"
         if len(kids) == 1:
-            return f"Saturday at DailyNest: {_possessive(kids[0])} week"
-        return "Saturday at DailyNest: This week, kept"
+            return f"Saturday from DailyNest: {_possessive(kids[0])} week"
+        return "Saturday from DailyNest: This week, kept"
 
     def _v2_compose_saturday_closing(self, class_life: list) -> str:
         """Generate a 1-2 sentence calm, capable-friend closing paragraph
