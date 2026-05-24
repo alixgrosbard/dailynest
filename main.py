@@ -171,8 +171,112 @@ def load_config():
         return yaml.safe_load(f)
 
 
+def _build_gmail_client_from_creds(creds):
+    """Construct a GmailClient bound to in-memory OAuth credentials.
+
+    Bypasses GmailClient.__init__, which tries file-based auth. Used by
+    both the per-user and per-household scan paths so the household path
+    can build one client per member without re-implementing the OAuth
+    plumbing.
+    """
+    from googleapiclient.discovery import build
+    from gmail_client import GmailClient
+    import google_auth_httplib2, httplib2
+
+    gmail_client = GmailClient.__new__(GmailClient)
+    gmail_client.credentials_dir = None
+    gmail_client.creds = creds
+    http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
+    gmail_client.service = build('gmail', 'v1', http=http)
+    return gmail_client
+
+
+def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
+    """Scan every active member's inbox and return the merged + deduped
+    pool of kid-related raw emails for the household.
+
+    Returns a tuple (merged_emails, members, primary_user_id) where:
+      - merged_emails is the deduped pool (list of raw email dicts)
+      - members is the list of active member rows (primary first)
+      - primary_user_id is the user_id of the primary member (used downstream
+        as the "owning user" for kid lookups, learned-pattern writes,
+        and digest_history attribution)
+
+    Per-member resilience: if one member's OAuth is revoked OR their
+    scanner raises, that member is skipped silently and the loop continues
+    with the remaining inboxes. The household still gets a digest — just
+    without coverage of the failed inbox. For a 1-person household this
+    degrades to "no emails this run."
+
+    Wires `dedup_raw_emails` (claude_parser.py) so the same school email
+    arriving in both parents' inboxes (cc'd, group-list) is collapsed
+    BEFORE the Claude extraction pass — saves AI cost and prevents two
+    action items from one underlying event. For a 1-person household
+    this is a no-op (a single source has no cross-source duplicates).
+    """
+    from auth import get_user_credentials
+    from claude_parser import dedup_raw_emails
+
+    config = load_config()
+
+    members = db.fetch_active_users_for_household(household_id)
+    if not members:
+        return [], [], None
+
+    primary_user_id = members[0]['id']
+    scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+
+    merged_raw_emails = []
+    for member in members:
+        member_uid = member['id']
+        try:
+            creds = get_user_credentials(member_uid)
+            if not creds:
+                print(
+                    f"[Digest] Household {household_id} member "
+                    f"{member.get('email')} has no/revoked OAuth creds; "
+                    f"skipping their inbox"
+                )
+                continue
+            gmail_client = _build_gmail_client_from_creds(creds)
+            scanner = SmartScanner(
+                gmail_client=gmail_client,
+                model=model,
+                user_id=member_uid,
+                db=db,
+            )
+            member_emails = scanner.scan(hours_back=scan_hours)
+            print(
+                f"[Digest] Household {household_id}: found "
+                f"{len(member_emails)} kid-related emails in "
+                f"{member.get('email')}'s inbox"
+            )
+            merged_raw_emails.extend(member_emails)
+        except Exception as e:
+            # Don't let one member's scan failure kill the whole household
+            # digest. Other inboxes still produce coverage.
+            import traceback as _tb
+            print(
+                f"[Digest] Scan failed for household {household_id} member "
+                f"{member.get('email')}: {type(e).__name__}: {e}"
+            )
+            _tb.print_exc()
+            continue
+
+    deduped = dedup_raw_emails(merged_raw_emails)
+    if len(deduped) != len(merged_raw_emails):
+        print(
+            f"[Digest] Household {household_id}: dedup collapsed "
+            f"{len(merged_raw_emails)} → {len(deduped)} raw emails "
+            f"across {len(members)} inboxes"
+        )
+    return deduped, members, primary_user_id
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
-                         job_id: str = None, force_saturday_recap: bool = False):
+                         job_id: str = None, force_saturday_recap: bool = False,
+                         _preloaded_emails: list = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -184,6 +288,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     of inbox history (instead of the usual 24h) so the magazine has
     a real week of class_life narratives to draw on. Use only from
     admin preview endpoints — the regular cron path leaves this False.
+
+    _preloaded_emails (household merge path only): when not None, skip
+    the inbox scan stage and use this list as the kid-related email
+    corpus directly. Used by run_digest_for_household to feed the
+    parse/persist/send pipeline a merged-and-deduped pool of emails
+    from multiple inboxes. When None (the default + every per-user
+    caller), behavior is identical to the legacy path: scan this
+    user's own inbox via SmartScanner. The leading underscore signals
+    "internal — solo callers should leave this alone."
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -211,36 +324,50 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         if not recipient_emails:
             raise ValueError("No recipients configured")
 
-        # Get user's Gmail client with their OAuth credentials
-        creds = get_user_credentials(user_id)
-        if not creds:
-            raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
+        # Gmail client + scan stage. SKIPPED when _preloaded_emails was
+        # passed in by run_digest_for_household — that path has already
+        # scanned across every member inbox and merged the results.
+        if _preloaded_emails is not None:
+            emails = _preloaded_emails
+            # Still need a GmailClient for DigestSender below (it uses
+            # gmail_client only as a tagged handle; the actual sending
+            # goes through Resend via email_service.send_email). Build it
+            # from this user's own creds so the send-path's idempotency
+            # accounting + per-recipient personalization continues to
+            # work exactly as before.
+            creds = get_user_credentials(user_id)
+            if not creds:
+                raise ValueError(
+                    f"Could not load OAuth credentials for primary user {user_id}. "
+                    f"Please re-authenticate."
+                )
+            gmail_client = _build_gmail_client_from_creds(creds)
+            print(
+                f"[Digest] Using preloaded merged corpus of {len(emails)} "
+                f"emails for primary user {user.get('email')} "
+                f"(household merge path)"
+            )
+        else:
+            # Get user's Gmail client with their OAuth credentials
+            creds = get_user_credentials(user_id)
+            if not creds:
+                raise ValueError(f"Could not load OAuth credentials for user {user_id}. Please re-authenticate.")
 
-        from googleapiclient.discovery import build
-        from gmail_client import GmailClient
+            gmail_client = _build_gmail_client_from_creds(creds)
 
-        # Build a GmailClient without running __init__ (which tries file-based auth).
-        gmail_client = GmailClient.__new__(GmailClient)
-        gmail_client.credentials_dir = None
-        gmail_client.creds = creds
-        from google.auth.transport.requests import Request as AuthRequest
-        import google_auth_httplib2, httplib2
-        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
-        gmail_client.service = build('gmail', 'v1', http=http)
-
-        # Smart scan
-        scanner = SmartScanner(
-            gmail_client=gmail_client,
-            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
-            user_id=user_id,
-            db=db,
-        )
-        # Saturday preview override: scan a full week so the magazine
-        # has class_life material from the whole week (newsletters that
-        # arrived Mon-Fri) — daily run keeps the standard 24h window.
-        scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
-        emails = scanner.scan(hours_back=scan_hours)
-        print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
+            # Smart scan
+            scanner = SmartScanner(
+                gmail_client=gmail_client,
+                model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                user_id=user_id,
+                db=db,
+            )
+            # Saturday preview override: scan a full week so the magazine
+            # has class_life material from the whole week (newsletters that
+            # arrived Mon-Fri) — daily run keeps the standard 24h window.
+            scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
+            emails = scanner.scan(hours_back=scan_hours)
+            print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
         # Registered children + parent's first name are needed by both
         # the parser (when emails arrived) and the Discovery block (which
@@ -943,32 +1070,88 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
                              job_id: str = None, force_saturday_recap: bool = False):
-    """Run the digest for a household by delegating to per-user runs for each member.
+    """Run the digest workflow for a whole household: ONE digest, pulling from
+    every active member's inbox, deduplicated, sent to every household
+    recipient (members + co-parents/sitters from digest_recipients).
 
-    v1 LIMITATION (DELIBERATE): for a 2-person household this currently produces TWO
-    digests (one per member, each from their own inbox). The proper "merge then
-    extract once" path — where dedup_raw_emails (claude_parser.py) collapses copies
-    of the same email across inboxes — is deferred to a follow-up because:
-      1. No real 2-person households exist until Phase 5 ships pairing UX.
-      2. The proper path requires unwrapping run_digest_for_user into composable
-         stages (~770 lines), which is too risky to bundle with the schema
-         foundation work.
-    For a 1-person household (everyone today, post-migration), this is byte-identical
-    to the legacy per-user path.
+    Shape:
+      1. Scan every active member's inbox via _collect_household_raw_emails.
+         Per-member resilience: a revoked-token / scan failure for one
+         member is logged and skipped; the rest of the inboxes still
+         contribute to the digest.
+      2. The merged pool is deduped by (normalized_subject, sender,
+         sent_date) so the same school email cc'd to both parents only
+         produces one extraction.
+      3. The post-scan pipeline (parse, hallucination guard, persist
+         events/actions, kid discovery, build digest, send) is delegated
+         to run_digest_for_user via the internal _preloaded_emails hatch,
+         using primary_user_id as the "owning user" for state writes,
+         kid lookups, learned patterns, and digest_history attribution.
+      4. The send stage targets db.fetch_household_recipients(household_id),
+         which already returns members + digest_recipients deduped.
 
-    See: docs/superpowers/plans/2026-05-24-multi-account-household.md (Task 2.3).
+    For a 1-person household (everyone today, post-migration), this is
+    byte-identical to the legacy per-user path: one inbox → no dedup
+    collapses → primary_user_id == the single member → recipients ==
+    member email + their digest_recipients.
+
+    Caller may pass recipient_emails to override the auto-built list
+    (used for admin previews and the like). When None (the default),
+    the recipient list comes from fetch_household_recipients.
     """
     db = Database()
+
     members = db.fetch_active_users_for_household(household_id)
     if not members:
+        print(f"[Digest] Household {household_id} has no active members; skipping run")
         return
-    for member in members:
-        run_digest_for_user(
-            member['id'],
+
+    # Solo household → shortcut to the legacy per-user path. The household
+    # path produces an identical result for a single-member household, but
+    # taking the explicit shortcut keeps the every-day production path
+    # off the merge code while paired households are still rare.
+    if len(members) == 1:
+        primary_user_id = members[0]['id']
+        return run_digest_for_user(
+            primary_user_id,
             recipient_emails=recipient_emails,
             job_id=job_id,
             force_saturday_recap=force_saturday_recap,
         )
+
+    # Paired (2+ member) household → merge-then-extract path.
+    merged_emails, _members, primary_user_id = _collect_household_raw_emails(
+        household_id, db, force_saturday_recap=force_saturday_recap,
+    )
+
+    # Resolve recipient list from the household roster (members +
+    # digest_recipients) unless the caller forced a list.
+    if not recipient_emails:
+        roster = db.fetch_household_recipients(household_id) or []
+        recipient_emails = [r['email'] for r in roster if r.get('email')]
+        # Ensure the primary's email is first (matches the legacy per-user
+        # behavior where the account holder's address leads the list — the
+        # digest_sender uses position 0 for the digest_history attribution).
+        primary_user = db.get_user(primary_user_id)
+        primary_email = (primary_user.get('email') if primary_user else None)
+        if primary_email and primary_email in recipient_emails:
+            recipient_emails.remove(primary_email)
+            recipient_emails.insert(0, primary_email)
+        elif primary_email:
+            recipient_emails.insert(0, primary_email)
+
+    if not recipient_emails:
+        raise ValueError(
+            f"No recipients configured for household {household_id}"
+        )
+
+    return run_digest_for_user(
+        primary_user_id,
+        recipient_emails=recipient_emails,
+        job_id=job_id,
+        force_saturday_recap=force_saturday_recap,
+        _preloaded_emails=merged_emails,
+    )
 
 
 def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str = None) -> dict:
