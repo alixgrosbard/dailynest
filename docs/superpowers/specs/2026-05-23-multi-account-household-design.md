@@ -146,12 +146,25 @@ Tables that get the new column:
 
 ### UX
 
-1. On the dashboard (v3, the only one rendered now), in the action pills row, add a pill: **"Add my partner"**, placed between "Add a recipient" and "Send a test digest". The pill is only rendered when `household.member_count == 1`. Once paired (count == 2), it's hidden and replaced with a small inline status block on the Settings page.
+1. On the dashboard (v3, the only one rendered now), in the action pills row, add a pill: **"Add my partner"**, placed AFTER "Send a test digest" — deliberately separated from "Add a recipient" by at least one pill, so the two don't visually blur together. The pill is only rendered when `household.member_count == 1`. Once paired (count == 2), it's hidden and replaced with a small inline status block on the Settings page.
 
-2. Clicking opens a small modal:
+   **Disambiguation from "Add a recipient" (critical):** The two features are conceptually different and the dashboard must make that obvious so users don't pick the wrong one.
+
+   | | Add a recipient (existing) | Add my partner (new) |
+   |---|---|---|
+   | **Who you add** | Anyone — nanny, grandparent, co-parent | Your partner (only one allowed, must be a person with their own Gmail) |
+   | **What they do** | Receive your digest by email | Contribute their inbox AND receive the digest |
+   | **Do they have an account?** | No | Yes — they get their own dashboard |
+   | **Does it change your bill?** | No | Yes (unless grandfathered) — see Existing customer upgrade flow below |
+
+   To reinforce this on the dashboard: add a small "?" tooltip next to "Add a recipient" with copy: "Want to add another parent's inbox? Use Add my partner instead." Add the mirror tooltip on "Add my partner": "Want to share the digest with a nanny or grandparent? Use Add a recipient instead."
+
+2. Clicking "Add my partner" opens a modal:
    - Heading: "Add your partner."
-   - Body: "They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both."
+   - Body, line 1: "They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both."
+   - Body, line 2 (lighter weight, smaller): "This is different from adding a recipient. Partners share their inbox AND get their own DailyNest account. Recipients just receive your daily digest by email."
    - Inputs: Partner first name, Partner email.
+   - Pricing line (see Existing customer upgrade flow below — varies by user type).
    - CTA: "Send invitation" (blue pill).
 
 3. On submit:
@@ -251,10 +264,72 @@ The threaded job-dispatch wrapper from launch night (`_threaded` in `web_server.
 
 `digest_sender.py:send_household_digest(household_id)`:
 
-1. Fetches household members + `digest_recipients` (which includes the partner, who was auto-added on pair-accept).
+1. Fetches household members (each user's account email is automatically a delivery target) + `digest_recipients` for the household (nannies, grandparents, co-parents).
 2. Builds the digest HTML once (state is shared so content is identical for everyone in the household).
 3. Sends one Resend email per recipient (existing pattern).
 4. Subject line logic continues to use the household's `digest_time` to compute morning/midday/evening framing.
+
+## Existing customer upgrade flow
+
+This is what happens for the ~30 existing customers (and any new customers between launch and pair-accept) when they want to add a partner. The migration itself is silent — no one sees anything change. Discovery, the upgrade prompt, and the billing transition all happen through the surfaces below.
+
+### Discovery — three paths, all shipping together
+
+1. **Dashboard pill (passive).** The "Add my partner" pill appears on every 1-person household dashboard after the migration. No interruption — it sits in the action row for users who care to click.
+2. **Announcement email (active).** One-time Resend send to all current `is_active = 1` customers using the branded v2 shell. Subject: "Now you can add your partner's inbox." Body explains the feature, makes the distinction from "adding a recipient" clear, includes the relevant pricing for that user's tier. CTA: "Open my dashboard." Sent in a single batch after the deploy is verified.
+3. **Dismissable in-dashboard banner (active).** One-time banner on the dashboard for users whose household has 1 member AND has never seen the announcement. Dismissable via `users.partner_announcement_dismissed_at` column. Same disambiguation copy as the modal.
+
+The pill alone is too quiet for an existing customer base; the email alone gets buried; the banner alone is dismissable. Three channels = real reach without being pushy.
+
+### The "Add my partner" modal — pricing transparency upfront
+
+The modal shows partner inputs PLUS a pricing line that explains what their bill will do, BEFORE they hit send. The pricing line varies by user state:
+
+| User type | Pricing line shown in modal |
+|---|---|
+| **Grandfathered** (pre-2026-04-28) | "Included at no extra cost as a founding member." |
+| **Trial user** | "No charge during your trial. After your trial ends, your plan will be $300/yr instead of $240/yr." |
+| **Active annual** ($240/yr) | "Your plan will move from $240/yr to $300/yr. We'll charge the prorated difference (about $X — calculated from months remaining) when your partner accepts the invite." |
+| **Active monthly** ($25/mo or $28/mo) | "Your plan will move from $25/mo to $28/mo starting your next billing cycle." |
+
+The prorated amount for annual customers is computed server-side: `round($60 × months_remaining_in_cycle / 12, 2)`. So a customer 9 months into their year would see ~$15. The actual Stripe charge uses `proration_behavior='create_prorations'` which produces an invoice item at modify-time.
+
+### When the actual charge happens
+
+Pricing changes at **the moment of pair-accept**, not at invite send. If the partner ghosts the email, the inviter's plan stays at $240/yr. No surprise charges for an invite that didn't go anywhere. This is enforced by: invite-send writes a `household_invites` row but doesn't touch Stripe; the OAuth callback for the pair token is the trigger that calls `billing.upgrade_to_household`.
+
+### Two existing single customers who want to merge into one household
+
+This is the case where two parents both already pay $240/yr separately and now want to consolidate. In v1, this is **admin-handled** — they email support@dailynest.io and an admin endpoint:
+
+1. Picks the "winner" account (usually the one with the longer-running subscription or more data).
+2. Reassigns the other user's `household_id` to point to the winner's household.
+3. Cancels the loser's Stripe subscription with a prorated refund of the unused portion.
+4. Sets the winner's `billing_tier` to `household` and modifies their Stripe sub to the household price.
+5. Merges any conflicting state (kids with the same name across the two accounts, etc.) — by hand if needed in v1.
+
+Phase 2 makes this self-serve with mutual confirmation. The admin endpoint is `POST /admin/household/merge?key=...&winner_user_id=...&loser_user_id=...`.
+
+### Downgrading back to individual (unpairing)
+
+Out of scope for self-serve in v1 — admin-handled. If a household wants to unpair (divorce, partner left, partner just doesn't want to keep contributing), they email support@dailynest.io and the admin endpoint reverts billing to individual tier at the next renewal cycle, removes the partner user, and leaves the primary user with the full state intact. Phase 2 makes this self-serve.
+
+### Announcement email — disambiguation language
+
+The announcement email must lead with the distinction from the recipient feature, since existing customers already know about recipients. Draft copy (subject to BRAND.md voice):
+
+> Subject: Now you can add your partner's inbox
+>
+> If you and your partner both get school emails — pickup changes, soccer schedules, picture day reminders — DailyNest can now see both of your inboxes and roll everything into one daily digest.
+>
+> This is different from adding a recipient. A recipient gets a copy of your digest (good for nannies and grandparents). A partner shares their inbox AND gets their own DailyNest account. You'll both see the same events, action items, and dismissals.
+>
+> [If grandfathered: As a founding customer, this is included at no extra cost.]
+> [If not grandfathered: The household tier is $300/yr (or $28/mo). If you're on an annual plan, we'll charge the prorated difference when your partner accepts.]
+>
+> [Open my dashboard] [Learn more]
+
+Final copy refined during implementation; this draft locks the message structure.
 
 ## Billing
 
