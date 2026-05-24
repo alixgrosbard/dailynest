@@ -563,3 +563,28 @@ class TestPartnerDashboardReads:
         # Partner's dashboard pulls kids from the PRIMARY user — sees the same kid
         assert len(kids_for_partner_dashboard) == 1
         assert kids_for_partner_dashboard[0]['name'] == 'Kiddo'
+
+
+class TestPairAcceptCopiesSchedule:
+    def test_partner_inherits_primary_digest_schedule(self, app):
+        from database import Database
+        import auth
+        d = Database()
+        primary_uid = d.create_user("primary@example.com", "g-pp", "Primary")
+        d.update_user(primary_uid, digest_time='19:00', timezone='America/Los_Angeles',
+                      digest_frequency='daily', digest_days='everyday')
+        d.backfill_households()
+        hh_id = d.get_user(primary_uid)['household_id']
+        invite = d.create_household_invite(hh_id, primary_uid, "jeff@example.com", "Jeff")
+
+        user_info = {'email': 'jeff@example.com', 'id': 'g-jeff', 'name': 'Jeff'}
+        from google.oauth2.credentials import Credentials as _Creds
+        creds = _Creds(token='t', refresh_token='r', token_uri='https://oauth2.googleapis.com/token',
+                       client_id='c', client_secret='s', scopes=['s'])
+
+        with app.test_request_context('/auth/callback'):
+            auth._handle_pair_callback(invite['token'], user_info, creds)
+
+        partner = d.get_user_by_email('jeff@example.com')
+        assert partner['digest_time'] == '19:00'
+        assert partner['timezone'] == 'America/Los_Angeles'

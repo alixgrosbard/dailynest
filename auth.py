@@ -557,6 +557,21 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
         onboarding_complete=1,  # partner inherits the inviter's onboarding state
     )
 
+    # Inherit the primary's digest schedule so both members share one clock.
+    # The household digest is sent to both via one job, but per-user paths
+    # (admin manual triggers, drips, legacy scheduler) should also hit at
+    # the household time. Without this, the partner defaults to 7:00 ET and
+    # drifts from the primary's schedule.
+    primary_user = db.get_user(invite['inviter_user_id'])
+    if primary_user:
+        db.update_user(
+            partner_uid,
+            digest_time=primary_user.get('digest_time') or '07:00',
+            timezone=primary_user.get('timezone') or 'America/New_York',
+            digest_frequency=primary_user.get('digest_frequency') or 'daily',
+            digest_days=primary_user.get('digest_days') or 'everyday',
+        )
+
     # Store the partner's Gmail tokens
     token_manager = TokenManager(db)
     token_manager.store_tokens(partner_uid, credentials)
