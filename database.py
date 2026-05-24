@@ -7597,6 +7597,7 @@ class Database:
                 SELECT email, name AS display_name
                   FROM digest_recipients
                  WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
             """, (household_id,)).fetchall()
         for r in rows:
             key = (r['email'] or '').strip().lower()
