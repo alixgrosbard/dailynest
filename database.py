@@ -5812,7 +5812,7 @@ class Database:
         Returns the row id on success, None on failure. Logging
         engagement is best-effort — a failure here MUST NOT block
         the user-facing assignment / calendar-add flow."""
-        if event_type not in ('assigned', 'calendar_added'):
+        if event_type not in ('assigned', 'calendar_added', 'see_email_viewed', 'item_edited'):
             print(f"[log_engagement_event] unknown event_type={event_type!r}")
             return None
         with self._connection() as conn:
