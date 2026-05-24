@@ -13,7 +13,7 @@ This spec describes a "household" model where one DailyNest subscription can pai
 
 ## Plain-English summary
 
-- Existing customer (Alix) clicks **"Add my partner"** on her dashboard.
+- Existing customer (Alix) clicks **"Add another inbox"** on her dashboard.
 - She enters her partner's name + email. DailyNest sends them an invite email.
 - Partner clicks → trust page → Google OAuth → they're in. They now have their own DailyNest dashboard, but it shows the *same* events and action items as Alix's because they share a household.
 - Both inboxes get scanned every day. Both parents (and any existing co-parent recipients) get the same digest at the same household time.
@@ -146,21 +146,21 @@ Tables that get the new column:
 
 ### UX
 
-1. On the dashboard (v3, the only one rendered now), in the action pills row, add a pill: **"Add my partner"**, placed AFTER "Send a test digest" — deliberately separated from "Add a recipient" by at least one pill, so the two don't visually blur together. The pill is only rendered when `household.member_count == 1`. Once paired (count == 2), it's hidden and replaced with a small inline status block on the Settings page.
+1. On the dashboard (v3, the only one rendered now), in the action pills row, add a pill: **"Add another inbox"**, placed AFTER "Send a test digest" — deliberately separated from "Add a recipient" by at least one pill, so the two don't visually blur together. The pill is only rendered when `household.member_count == 1`. Once paired (count == 2), it's hidden and replaced with a small inline status block on the Settings page.
 
    **Disambiguation from "Add a recipient" (critical):** The two features are conceptually different and the dashboard must make that obvious so users don't pick the wrong one.
 
-   | | Add a recipient (existing) | Add my partner (new) |
+   | | Add a recipient (existing) | Add another inbox (new) |
    |---|---|---|
    | **What they do** | Receive your digest by email | Contribute their inbox AND receive the digest |
    | **Who it's usually for** | Caretaker, grandparent, partner (if they just want to receive the digest) | Your partner (when you want to share an account and merge inboxes) |
    | **Do they have an account?** | No | Yes — they get their own dashboard |
    | **Does it change your bill?** | No | Yes (unless grandfathered) — see Existing customer upgrade flow below |
 
-   To reinforce this on the dashboard: add a small "?" tooltip next to "Add a recipient" with copy: "Want your partner's inbox to feed the digest too, and share an account? Use Add my partner instead." Add the mirror tooltip on "Add my partner": "Just want someone to receive your daily digest by email? Use Add a recipient instead — works for a partner, caretaker, or grandparent."
+   To reinforce this on the dashboard: add a small "?" tooltip next to "Add a recipient" with copy: "Want your partner's inbox to feed the digest too, and share an account? Use Add another inbox instead." Add the mirror tooltip on "Add another inbox": "Just want someone to receive your daily digest by email? Use Add a recipient instead — works for a partner, caretaker, or grandparent."
 
-2. Clicking "Add my partner" opens a modal:
-   - Heading: "Add your partner."
+2. Clicking "Add another inbox" opens a modal:
+   - Heading: "Add another inbox."
    - Body, line 1: "They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both."
    - Body, line 2 (lighter weight, smaller): "This is different from adding a recipient. Partners share their inbox AND get their own DailyNest account. Recipients just receive your daily digest by email."
    - Inputs: Partner first name, Partner email.
@@ -280,13 +280,13 @@ This is what happens for the ~30 existing customers (and any new customers betwe
 
 ### Discovery — three paths, all shipping together
 
-1. **Dashboard pill (passive).** The "Add my partner" pill appears on every 1-person household dashboard after the migration. No interruption — it sits in the action row for users who care to click.
-2. **Announcement email (active).** One-time Resend send to all current `is_active = 1` customers using the branded v2 shell. Subject: "Now you can add your partner's inbox." Body explains the feature, makes the distinction from "adding a recipient" clear, includes the relevant pricing for that user's tier. CTA: "Open my dashboard." Sent in a single batch after the deploy is verified.
+1. **Dashboard pill (passive).** The "Add another inbox" pill appears on every 1-person household dashboard after the migration. No interruption — it sits in the action row for users who care to click.
+2. **Announcement email (active).** One-time Resend send to all current `is_active = 1` customers using the branded v2 shell. Subject: "Now you can add another inbox." Body explains the feature, makes the distinction from "adding a recipient" clear, includes the relevant pricing for that user's tier. CTA: "Open my dashboard." Sent in a single batch after the deploy is verified.
 3. **Dismissable in-dashboard banner (active).** One-time banner on the dashboard for users whose household has 1 member AND has never seen the announcement. Dismissable via `users.partner_announcement_dismissed_at` column. Same disambiguation copy as the modal.
 
 The pill alone is too quiet for an existing customer base; the email alone gets buried; the banner alone is dismissable. Three channels = real reach without being pushy.
 
-### The "Add my partner" modal — pricing transparency upfront
+### The "Add another inbox" modal — pricing transparency upfront
 
 The modal shows partner inputs PLUS a pricing line that explains what their bill will do, BEFORE they hit send. The pricing line varies by user state:
 
@@ -325,7 +325,7 @@ Out of scope for self-serve in v1 — admin-handled. If a household wants to unp
 
 The announcement email must lead with the distinction from the recipient feature, since existing customers already know about recipients. Draft copy (subject to BRAND.md voice):
 
-> Subject: Now you can add your partner's inbox
+> Subject: Now you can add another inbox
 >
 > If you and your partner both get kid emails — school, activities, appointments, pickup changes, soccer schedules, picture day reminders — DailyNest can now see both of your inboxes and roll everything into one daily digest.
 >
@@ -342,7 +342,7 @@ Final copy refined during implementation; this draft locks the message structure
 
 The existing pricing card on `templates/landing.html` (the "One plan. Nothing missed." section, around lines 695-728) shows a single individual tier with an Annual/Monthly cadence toggle. To launch the household tier publicly, the card adds a NEW tier toggle ("Scan one inbox" / "Scan both parents' inboxes") above the existing cadence toggle, but otherwise keeps the same compact one-card layout from the existing design.
 
-The toggle copy is deliberately capability-focused (not relationship-focused like the dashboard's "Add my partner" pill). On the homepage, a first-time visitor is comparing what the product does; the explicit "scan" verb makes the multi-inbox value unambiguous and avoids any read-as-recipient confusion.
+The toggle copy is deliberately capability-focused (not relationship-focused like the dashboard's "Add another inbox" pill). On the homepage, a first-time visitor is comparing what the product does; the explicit "scan" verb makes the multi-inbox value unambiguous and avoids any read-as-recipient confusion.
 
 ### Card layout (preserving the existing format)
 
@@ -553,7 +553,7 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 ## Open questions to answer during implementation planning
 
 - Exact Stripe price IDs and the spelling of the new env vars.
-- Whether the "Add my partner" pill copy is "Add my partner" or "Connect another inbox" (UX wording call — defer to a Figma round if needed).
+- Whether the "Add another inbox" pill copy is "Add another inbox" or "Connect another inbox" (UX wording call — defer to a Figma round if needed).
 - Whether `learned_senders` (LUP) gets its `household_id` populated immediately or stays NULL until Phase 2 promotes LUP to household-scoped.
 - Whether the partner's role can be self-promoted to primary (e.g., "transfer billing to me"). Likely deferred to Phase 2.
 
@@ -571,12 +571,12 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 | `digest_sender.py` | `send_household_digest(household_id)`. Recipient list builder accepts household. |
 | `scheduler.py` | Per-household jobs; rename helpers. |
 | `billing.py` | `upgrade_to_household`, Stripe modify call, grandfathered short-circuit, household-aware webhook. |
-| `templates/dashboard_v3.html` | "Add my partner" pill (conditional on household.member_count == 1). Disambiguation tooltips on both "Add a recipient" and "Add my partner." One-time dismissable post-deploy banner. |
+| `templates/dashboard_v3.html` | "Add another inbox" pill (conditional on household.member_count == 1). Disambiguation tooltips on both "Add a recipient" and "Add another inbox." One-time dismissable post-deploy banner. |
 | `templates/landing.html` | New "Scan one inbox / Scan both parents' inboxes" tier toggle on the pricing card. JS refactor for tier×cadence price lookup. Updated CTA href params. (Mother's Day variant unchanged for v1.) |
 | `templates/pair.html` (NEW) | Trust page partner sees at `/pair/<token>`. |
 | `templates/pair_youre_in.html` (NEW) | Post-OAuth landing for partner. |
 | `templates/pair_invalid.html` (NEW) | Expired/invalid invite page. |
-| `templates/household_invite_modal.html` (NEW) | The "Add my partner" modal markup (could also live inline in `dashboard_v3.html` if simpler). |
+| `templates/household_invite_modal.html` (NEW) | The "Add another inbox" modal markup (could also live inline in `dashboard_v3.html` if simpler). |
 
 ## Success criteria
 

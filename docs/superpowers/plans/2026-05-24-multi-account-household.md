@@ -40,7 +40,7 @@
 | `digest_sender.py` | Add `send_household_digest(household_id)`. Recipient list builder uses household members + `digest_recipients`. |
 | `scheduler.py` | Switch from per-user jobs (`digest_<user_id>`) to per-household jobs (`digest_household_<household_id>`). Rename `_load_user_jobs` → `_load_household_jobs`, `update_user_schedule` → `update_household_schedule`. |
 | `billing.py` | New `upgrade_to_household(household_id)`. Webhook handler sets `households.is_active = 0` when primary's sub cancels. |
-| `templates/dashboard_v3.html` | New "Add my partner" pill (conditional on `household.member_count == 1`). Disambiguation tooltips on both pills. One-time dismissable banner. Modal markup. Hide "Manage billing" link for `role='partner'` users. |
+| `templates/dashboard_v3.html` | New "Add another inbox" pill (conditional on `household.member_count == 1`). Disambiguation tooltips on both pills. One-time dismissable banner. Modal markup. Hide "Manage billing" link for `role='partner'` users. |
 | `templates/landing.html` | New "Scan one inbox / Scan both parents' inboxes" tier toggle above the existing Annual/Monthly toggle. JS refactor for tier×cadence lookup. CTA href params. |
 | `CLAUDE.md` | Add a "Household model" subsection under "Database tables" describing the new tables and the pairing flow at a high level. |
 
@@ -59,7 +59,7 @@
 | 2 | Per-household digest pipeline. 1-person households run identically to before. | YES — no behavior change |
 | 3 | Pairing flow backend (routes + email + OAuth branch). No dashboard UI yet. | YES — feature not visible until phase 4 |
 | 4 | Billing wiring. Pair-accept triggers Stripe upgrade. | YES — exercised only via API in phase 4 |
-| 5 | Dashboard "Add my partner" pill + modal + tooltips + banner | YES — feature now live for users |
+| 5 | Dashboard "Add another inbox" pill + modal + tooltips + banner | YES — feature now live for users |
 | 6 | Homepage pricing card tier toggle. New customers can sign up for household. | YES — independent of phases 1-5 (can ship anytime after billing) |
 | 7 | Admin endpoints (unpair, merge). | YES |
 | 8 | End-to-end QA, manual verification, announcement email send. | Final |
@@ -2535,7 +2535,7 @@ git commit -m "households: count_household_members helper + dashboard context"
 
 ---
 
-## Task 5.2: Add "Add my partner" pill + tooltips to `dashboard_v3.html`
+## Task 5.2: Add "Add another inbox" pill + tooltips to `dashboard_v3.html`
 
 **Files:**
 - Modify: `templates/dashboard_v3.html`
@@ -2546,7 +2546,7 @@ This task has no automated test — it's pure markup. Manual smoke test below.
 
 In `templates/dashboard_v3.html`, find the section that renders pills like "Upload schedule PDF", "Add a recipient", "Send a test digest", "Settings". The pills are typically a `<div class="action-pills">` or similar.
 
-- [ ] **Step 2: Add the new "Add my partner" pill conditional on member_count == 1**
+- [ ] **Step 2: Add the new "Add another inbox" pill conditional on member_count == 1**
 
 After the "Send a test digest" pill, add:
 
@@ -2562,7 +2562,7 @@ After the "Send a test digest" pill, add:
             stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
     </svg>
   </span>
-  Add my partner
+  Add another inbox
   <span class="pill-help" tabindex="0" aria-label="Help"
         title="Just want someone to receive your daily digest by email? Use Add a recipient instead — works for a partner, caretaker, or grandparent.">?</span>
 </button>
@@ -2576,7 +2576,7 @@ Find the "Add a recipient" pill in the template. Add a `?` help span next to it:
 ```html
 <!-- Inside the existing Add a recipient pill -->
 <span class="pill-help" tabindex="0" aria-label="Help"
-      title="Want your partner's inbox to feed the digest too, and share an account? Use Add my partner instead.">?</span>
+      title="Want your partner's inbox to feed the digest too, and share an account? Use Add another inbox instead.">?</span>
 ```
 
 - [ ] **Step 4: Add CSS for `.pill-help` if not already styled**
@@ -2604,20 +2604,20 @@ In the same template or in the relevant CSS block, add:
 - [ ] **Step 5: Manual smoke test**
 
 Run the dev server, log in as a test user (1-person household). Confirm:
-- "Add my partner" pill appears in the action row
+- "Add another inbox" pill appears in the action row
 - "?" tooltip on "Add a recipient" shows the right message on hover
-- "?" tooltip on "Add my partner" shows the right message on hover
+- "?" tooltip on "Add another inbox" shows the right message on hover
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add templates/dashboard_v3.html
-git commit -m "households: 'Add my partner' pill + disambiguation tooltips on both pills"
+git commit -m "households: 'Add another inbox' pill + disambiguation tooltips on both pills"
 ```
 
 ---
 
-## Task 5.3: Add the "Add my partner" modal
+## Task 5.3: Add the "Add another inbox" modal
 
 **Files:**
 - Modify: `templates/dashboard_v3.html`
@@ -2631,7 +2631,7 @@ Right before `{% endblock %}`, add:
 <dialog id="add-partner-modal" class="dn-modal">
   <form method="post" action="{{ url_for('household_invite') }}" id="add-partner-form">
     <button type="button" class="dn-modal-close" onclick="document.getElementById('add-partner-modal').close()" aria-label="Close">&times;</button>
-    <h2 class="dn-modal-h2">Add your partner.</h2>
+    <h2 class="dn-modal-h2">Add another inbox.</h2>
     <p class="dn-modal-body">They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both.</p>
     <p class="dn-modal-body-small">This is different from adding a recipient. Partners share their inbox AND get their own DailyNest account. Recipients just receive your daily digest by email.</p>
 
@@ -2716,13 +2716,13 @@ return render_template('dashboard_v3.html',
 
 - [ ] **Step 3: Manual smoke test**
 
-Open `/dashboard` as a test user. Click "Add my partner" pill. Modal opens. Pricing line matches user state (grandfathered vs trial vs active annual). Submit with a test partner email → invite email is sent → invite row created in DB.
+Open `/dashboard` as a test user. Click "Add another inbox" pill. Modal opens. Pricing line matches user state (grandfathered vs trial vs active annual). Submit with a test partner email → invite email is sent → invite row created in DB.
 
 - [ ] **Step 4: Commit**
 
 ```bash
 git add templates/dashboard_v3.html web_server.py
-git commit -m "households: 'Add my partner' modal with tier-aware pricing line"
+git commit -m "households: 'Add another inbox' modal with tier-aware pricing line"
 ```
 
 ---
@@ -2771,12 +2771,12 @@ Near the top of the dashboard content block, add:
 {% if household_member_count == 1 and user_role == 'primary' and not user.partner_announcement_dismissed_at %}
 <div class="dn-banner" id="partner-banner">
   <div class="dn-banner-body">
-    <strong>Add your partner's inbox.</strong>
+    <strong>Add another inbox.</strong>
     DailyNest can now see both parents' inboxes and roll everything into one digest.
     Different from adding a recipient — partners share their inbox and get their own account.
   </div>
   <div class="dn-banner-actions">
-    <button type="button" onclick="document.getElementById('add-partner-modal').showModal()" class="dn-banner-cta">Add my partner</button>
+    <button type="button" onclick="document.getElementById('add-partner-modal').showModal()" class="dn-banner-cta">Add another inbox</button>
     <button type="button" id="partner-banner-dismiss" class="dn-banner-dismiss">Dismiss</button>
   </div>
 </div>
@@ -3380,7 +3380,7 @@ At the top of "Recent work":
 
 ```markdown
 **May 24, 2026 — Multi-account household model shipped.** New `households` + `household_invites`
-tables. Every existing user silently migrated to a 1-person household. New "Add my partner"
+tables. Every existing user silently migrated to a 1-person household. New "Add another inbox"
 dashboard pill triggers an invite flow; partner OAuths and gets their own dashboard inside
 the inviter's household. Shared events / action items / kids / dismissals. New billing tier
 ($25/mo annual or $28/mo) for paired non-grandfathered households; grandfathered users pair
@@ -3435,7 +3435,7 @@ def _build_household_announcement_html(user, household):
     </div>
     <div style="background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:28px;">
       <h2 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:22px;line-height:1.3;margin:0 0 16px;">
-        Now you can add your partner's inbox.
+        Now you can add another inbox.
       </h2>
       <p style="font-size:15px;line-height:1.55;margin:0 0 14px;">Hi {first_name},</p>
       <p style="font-size:15px;line-height:1.55;margin:0 0 14px;">
@@ -3466,7 +3466,7 @@ def _build_household_announcement_html(user, household):
 
 def send_household_announcement(user, household):
     html = _build_household_announcement_html(user, household)
-    subject = "Now you can add your partner's inbox"
+    subject = "Now you can add another inbox"
     return sendgrid_send(to_email=user['email'], subject=subject, html=html)
 ```
 
@@ -3579,7 +3579,7 @@ git commit -m "households: announcement email one-shot script + branded v2 build
 Run these on the dev box (or the live site, carefully) AFTER all prior phases are deployed.
 
 - [ ] **Migration dry-run.** Snapshot prod SQLite → run `scripts/dryrun_household_migration.py` on the copy → confirms zero missing household_ids
-- [ ] **End-to-end pairing.** Create a test Gmail. Log in as a test primary user. Click "Add my partner" pill → fill modal → send invite → check the partner Gmail inbox for the branded email → click pair link → OAuth → verify on dev DB: partner user row exists with `household_id` matching the inviter, `role='partner'`, invite row marked accepted
+- [ ] **End-to-end pairing.** Create a test Gmail. Log in as a test primary user. Click "Add another inbox" pill → fill modal → send invite → check the partner Gmail inbox for the branded email → click pair link → OAuth → verify on dev DB: partner user row exists with `household_id` matching the inviter, `role='partner'`, invite row marked accepted
 - [ ] **Dedup.** Forward the same school email to both test inboxes (cc both addresses). Run the household's digest manually. Verify only one event extracted; only one Claude call billed
 - [ ] **Billing.** Stripe test mode. Test customer on individual annual → trigger pair-accept via test flow → verify Stripe sub items updated to household annual price with proration. Then test grandfathered: set `billing_tier='grandfathered'` first → confirm Stripe is NOT touched
 - [ ] **Scheduler.** After pairing, restart the app. Confirm exactly one APScheduler job exists for the household (no legacy per-user jobs)
@@ -3598,7 +3598,7 @@ This section is the writer's own audit, included so the executor knows the plan 
 - **Spec coverage:** Architecture (Phase 1+2), Data model (Phase 1), Pairing flow UX+backend (Phases 3+5), Digest pipeline (Phase 2), Existing customer upgrade flow (Phase 5+4+8.2), Homepage pricing card (Phase 6), Billing (Phase 4), Migration (Phase 1), Testing (Phase 8.3). All sections of the spec have at least one task.
 - **Placeholder scan:** No "TBD", "implement later", or vague "add appropriate error handling" — every step has concrete code or a concrete command.
 - **Type consistency:** `household_id` used uniformly throughout. `fetch_household`, `insert_household`, `fetch_active_users_for_household`, `fetch_household_recipients`, `count_household_members`, `update_household_schedule`, `create_household_invite`, `fetch_household_invite_by_token`, `mark_household_invite_accepted`, `backfill_households`, `upgrade_to_household`, `revert_to_individual`, `dedup_raw_emails`, `run_digest_for_household` — names are consistent across all phases.
-- **Open questions in the spec:** "exact Stripe price IDs" — resolved in Task 4.1 (manual creation). "Add my partner pill copy" — resolved with the explicit string. "learned_senders household_id" — populated in the migration but functionally per-user in v1 (documented). "partner self-promote to primary" — deferred to Phase 2 (out of scope, in spec's deferred list).
+- **Open questions in the spec:** "exact Stripe price IDs" — resolved in Task 4.1 (manual creation). "Add another inbox pill copy" — resolved with the explicit string. "learned_senders household_id" — populated in the migration but functionally per-user in v1 (documented). "partner self-promote to primary" — deferred to Phase 2 (out of scope, in spec's deferred list).
 
 ---
 
