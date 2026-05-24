@@ -35,3 +35,6 @@ class TestHouseholdsTable:
         )
         assert len(hh_id) == 32
         assert all(c in '0123456789abcdef' for c in hh_id)
+        # Lock in the nullable-stripe contract
+        hh = temp_db.fetch_household(hh_id)
+        assert hh['stripe_subscription_id'] is None

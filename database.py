@@ -7348,7 +7348,6 @@ class Database:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (hh_id, primary_user_id, billing_tier, stripe_subscription_id,
                   timezone, digest_time, digest_frequency, digest_days))
-            conn.commit()
         return hh_id
 
     def fetch_household(self, household_id):
