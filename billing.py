@@ -16,19 +16,101 @@ from database import Database
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
 STRIPE_PRICE_ID = os.environ.get('STRIPE_PRICE_ID', '')                  # annual default
 STRIPE_PRICE_ID_MONTHLY = os.environ.get('STRIPE_PRICE_ID_MONTHLY', '')  # monthly opt-in
+STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID', '')
+STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID', '')
 STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
 
 stripe.api_key = STRIPE_SECRET_KEY
 
 
-def upgrade_to_household(household_id):
-    """Phase 4 (Task 4.2) wires this to Stripe. v1 stub is a no-op + log so
-    the pairing flow (Task 3.4) can complete end-to-end without breaking."""
-    import logging
-    logging.info(
-        "upgrade_to_household stub called household=%s — Stripe wiring lands in Task 4.2",
-        household_id,
+def upgrade_to_household(household_id, db=None):
+    """Transition a household to the household billing tier.
+
+    - Grandfathered households: no Stripe change, billing_tier stays 'grandfathered'.
+    - Households with no Stripe subscription yet (trial users pre-checkout): flip
+      tier to 'household' but don't touch Stripe. The household price kicks in
+      naturally when the user goes through checkout at trial-end.
+    - Otherwise: modify the existing Stripe subscription onto the household price,
+      with proration for annual customers (`create_prorations`) and no proration
+      for monthly customers (`none` — new rate kicks in next cycle).
+    """
+    from database import Database
+    if db is None:
+        db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh:
+        return
+
+    if hh.get('billing_tier') == 'grandfathered':
+        return  # founders-pricing preserved across pairing
+
+    sub_id = hh.get('stripe_subscription_id')
+    if not sub_id:
+        # Trial user — flip the tier; Stripe untouched until checkout creates the sub
+        _set_household_tier(db, household_id, 'household')
+        return
+
+    target_price_id = _resolve_household_price_id(hh)
+    if not target_price_id:
+        import logging
+        logging.error(
+            "upgrade_to_household: no STRIPE_HOUSEHOLD_*_PRICE_ID configured (household=%s); leaving tier untouched",
+            household_id,
+        )
+        return
+
+    # Determine current cadence so we pick the right proration policy:
+    # annual gets prorated immediately, monthly defers to next cycle (friendlier).
+    current_cadence = _resolve_current_cadence(sub_id)
+    proration = 'create_prorations' if current_cadence == 'annual' else 'none'
+
+    _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
+    _set_household_tier(db, household_id, 'household')
+
+
+def _resolve_household_price_id(household) -> str:
+    """Pick the right household price ID (annual vs monthly) based on the customer's
+    current Stripe subscription cadence. Defaults to annual when in doubt."""
+    sub_id = household.get('stripe_subscription_id')
+    cadence = _resolve_current_cadence(sub_id) if sub_id else 'annual'
+    if cadence == 'monthly':
+        return STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+    return STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+
+
+def _resolve_current_cadence(stripe_subscription_id) -> str:
+    """Return 'annual' or 'monthly' for a Stripe subscription. Defaults to 'annual'
+    if we can't determine it (safer choice — proration is the friendlier default)."""
+    try:
+        sub = stripe.Subscription.retrieve(stripe_subscription_id)
+        interval = sub['items']['data'][0]['price']['recurring']['interval']
+        return 'monthly' if interval == 'month' else 'annual'
+    except Exception:
+        return 'annual'
+
+
+def _stripe_subscription_modify(stripe_subscription_id, target_price_id,
+                                proration_behavior='create_prorations'):
+    """Thin wrapper around stripe.Subscription.modify so tests can patch it.
+
+    Replaces (not appends) the single subscription item with the new price.
+    """
+    sub = stripe.Subscription.retrieve(stripe_subscription_id)
+    existing_item_id = sub['items']['data'][0]['id']
+    stripe.Subscription.modify(
+        stripe_subscription_id,
+        items=[{'id': existing_item_id, 'price': target_price_id}],
+        proration_behavior=proration_behavior,
     )
+
+
+def _set_household_tier(db, household_id, tier):
+    """Write households.billing_tier."""
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE households SET billing_tier = ? WHERE id = ?",
+            (tier, household_id),
+        )
 
 
 def _resolve_price_id(plan: str = None) -> str:
