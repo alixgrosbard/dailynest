@@ -3398,6 +3398,69 @@ def settings_recipients():
     return render_template('settings_recipients.html', recipients=recipients)
 
 
+@app.route('/household/invite', methods=['POST'])
+def household_invite():
+    """Send a partner-invite email. The current user must be primary of a 1-person household."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        return jsonify({'error': 'user_not_found'}), 404
+    if (user.get('role') or 'primary') != 'primary':
+        return jsonify({'error': 'only_primary_can_invite'}), 403
+
+    household_id = user.get('household_id')
+    if not household_id:
+        return jsonify({'error': 'no_household'}), 400
+
+    # Block if household already has 2 (or more) active members
+    members = db.fetch_active_users_for_household(household_id)
+    if len(members) >= 2:
+        return jsonify({
+            'error': 'household_full',
+            'message': "Your household already has a partner. To make changes, email support@dailynest.io."
+        }), 409
+
+    partner_email = (request.form.get('partner_email') or '').strip().lower()
+    partner_first_name = (request.form.get('partner_first_name') or '').strip()
+    if not partner_email or '@' not in partner_email:
+        return jsonify({'error': 'invalid_email'}), 400
+
+    # Block if the partner email already has a DailyNest account
+    if db.get_user_by_email(partner_email):
+        return jsonify({
+            'error': 'already_customer',
+            'message': "This email already has a DailyNest account. To merge accounts, email support@dailynest.io."
+        }), 409
+
+    invite = db.create_household_invite(
+        household_id=household_id,
+        inviter_user_id=user_id,
+        partner_email=partner_email,
+        partner_first_name=partner_first_name,
+    )
+
+    from email_service import send_household_invite as _send_invite
+    base_url = request.url_root.rstrip('/')
+    try:
+        _send_invite(
+            inviter_name=user.get('display_name') or 'Your partner',
+            partner_first_name=partner_first_name,
+            partner_email=partner_email,
+            token=invite['token'],
+            base_url=base_url,
+        )
+    except Exception as e:
+        import logging
+        logging.exception("household_invite_email_failed: %s", e)
+        # Don't fail the request — the user can retry; the invite row exists.
+
+    return jsonify({'ok': True, 'invite_id': invite['id']}), 200
+
+
 @app.route('/digest/<int:digest_id>')
 @onboarding_required
 def view_digest(digest_id):
