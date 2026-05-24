@@ -5688,6 +5688,28 @@ def track_click_route():
                 source=source,
                 user_agent=ua,
             )
+            # LUP positive-signal bridge — every "See email" and dashboard
+            # "Edit" click means the user cared about this item, which
+            # should prevent its features from being learned as filter-
+            # worthy. Best-effort; failure here must never break the
+            # 302 redirect. Item_kind/id must be set or log_engagement_event
+            # would write an orphan row (we already verified user_id above).
+            POSITIVE_AFFORDANCE_TO_EVENT = {
+                'see_email': 'email_viewed',
+                'edit': 'item_edited',
+            }
+            engagement_event_type = POSITIVE_AFFORDANCE_TO_EVENT.get(affordance)
+            if engagement_event_type and item_kind and item_id:
+                try:
+                    db.log_engagement_event(
+                        user_id=user_id,
+                        item_kind=item_kind,
+                        item_id=item_id,
+                        event_type=engagement_event_type,
+                        source=source or 'digest',
+                    )
+                except Exception as ee:
+                    print(f"[/track] log_engagement_event failed: {ee}")
         except Exception as e:
             print(f"[/track] log failed: {e}")
     return redirect(safe_next, code=302)
