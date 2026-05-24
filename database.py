@@ -1851,6 +1851,30 @@ class Database:
                 )
             """)
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS household_invites (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    inviter_user_id TEXT NOT NULL,
+                    partner_email TEXT NOT NULL,
+                    partner_first_name TEXT,
+                    token TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMP NOT NULL,
+                    accepted_at TIMESTAMP,
+                    accepted_user_id TEXT,
+                    cancelled_at TIMESTAMP,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    FOREIGN KEY (inviter_user_id) REFERENCES users(id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_invites_token ON household_invites(token)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_invites_household ON household_invites(household_id)"
+            )
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -7358,3 +7382,55 @@ class Database:
                 "SELECT * FROM households WHERE id = ?", (household_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def create_household_invite(self, household_id, inviter_user_id, partner_email,
+                                partner_first_name):
+        """Create an invite, auto-cancelling any prior pending invite for the same household.
+
+        Returns the new invite as a dict.
+        """
+        import secrets
+        from datetime import datetime, timedelta
+
+        invite_id = uuid.uuid4().hex
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.utcnow() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+
+        with self._connection() as conn:
+            # Cancel any prior pending invite for this household
+            conn.execute("""
+                UPDATE household_invites
+                   SET cancelled_at = CURRENT_TIMESTAMP
+                 WHERE household_id = ?
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
+            """, (household_id,))
+
+            conn.execute("""
+                INSERT INTO household_invites (id, household_id, inviter_user_id,
+                                               partner_email, partner_first_name,
+                                               token, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (invite_id, household_id, inviter_user_id, partner_email,
+                  partner_first_name, token, expires_at))
+
+        return self.fetch_household_invite_by_token(token)
+
+    def fetch_household_invite_by_token(self, token):
+        """Return invite row by token, or None."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM household_invites WHERE token = ?", (token,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def mark_household_invite_accepted(self, invite_id, accepted_user_id):
+        """Mark invite as accepted. Does nothing if invite doesn't exist."""
+        with self._connection() as conn:
+            conn.execute("""
+                UPDATE household_invites
+                   SET accepted_at = CURRENT_TIMESTAMP,
+                       accepted_user_id = ?
+                 WHERE id = ?
+            """, (accepted_user_id, invite_id))

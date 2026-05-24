@@ -38,3 +38,69 @@ class TestHouseholdsTable:
         # Lock in the nullable-stripe contract
         hh = temp_db.fetch_household(hh_id)
         assert hh['stripe_subscription_id'] is None
+
+
+class TestHouseholdInvites:
+    def _make_household(self, temp_db, email="primary@example.com"):
+        user_id = temp_db.create_user(email, "g-" + email, "Primary")
+        hh_id = temp_db.insert_household(
+            primary_user_id=user_id, billing_tier='individual',
+            stripe_subscription_id=None, timezone='America/New_York',
+            digest_time='07:00', digest_frequency='daily', digest_days='everyday',
+        )
+        return user_id, hh_id
+
+    def test_create_invite_returns_id_and_token(self, temp_db):
+        user_id, hh_id = self._make_household(temp_db)
+        invite = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="partner@example.com", partner_first_name="Jeff",
+        )
+        assert invite['id']
+        assert invite['token']
+        assert len(invite['token']) >= 32
+        assert invite['household_id'] == hh_id
+        assert invite['partner_email'] == "partner@example.com"
+        assert invite['expires_at']
+        assert invite['accepted_at'] is None
+        assert invite['cancelled_at'] is None
+
+    def test_fetch_invite_by_token(self, temp_db):
+        user_id, hh_id = self._make_household(temp_db)
+        invite = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="p@example.com", partner_first_name="P",
+        )
+        found = temp_db.fetch_household_invite_by_token(invite['token'])
+        assert found is not None
+        assert found['id'] == invite['id']
+
+    def test_fetch_invite_by_token_returns_none_for_bad_token(self, temp_db):
+        assert temp_db.fetch_household_invite_by_token("not-a-real-token") is None
+
+    def test_creating_second_invite_cancels_first(self, temp_db):
+        user_id, hh_id = self._make_household(temp_db)
+        first = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="a@example.com", partner_first_name="A",
+        )
+        second = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="b@example.com", partner_first_name="B",
+        )
+        refreshed_first = temp_db.fetch_household_invite_by_token(first['token'])
+        assert refreshed_first['cancelled_at'] is not None
+        refreshed_second = temp_db.fetch_household_invite_by_token(second['token'])
+        assert refreshed_second['cancelled_at'] is None
+
+    def test_mark_invite_accepted(self, temp_db):
+        user_id, hh_id = self._make_household(temp_db)
+        invite = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="p@example.com", partner_first_name="P",
+        )
+        partner_user_id = temp_db.create_user("p@example.com", "g-p", "P")
+        temp_db.mark_household_invite_accepted(invite['id'], partner_user_id)
+        refreshed = temp_db.fetch_household_invite_by_token(invite['token'])
+        assert refreshed['accepted_at'] is not None
+        assert refreshed['accepted_user_id'] == partner_user_id
