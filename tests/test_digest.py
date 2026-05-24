@@ -958,3 +958,58 @@ class TestGenerateAndSend:
         result = sender.generate_and_send("parent@example.com", sample_parsed_data, 3)
         assert result is True
         sender.gmail.send_email.assert_called_once()
+
+
+class TestRunDigestForHousehold:
+    """Phase 2 entry point — thin wrapper that delegates to per-user runs.
+
+    For 1-person households (everyone today) the wrapper makes exactly one
+    run_digest_for_user call. The 2-person merge path is deferred per Task 2.3
+    docstring — verified by counting calls, not by asserting merged behavior.
+    """
+
+    def test_solo_household_calls_per_user_once(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("solo@example.com", "g-s", "Solo")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+
+        calls = []
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        monkeypatch.setattr(main, "run_digest_for_user",
+                            lambda user_id, **kw: calls.append((user_id, kw)))
+        main.run_digest_for_household(hh_id)
+
+        assert len(calls) == 1
+        assert calls[0][0] == uid
+
+    def test_paired_household_calls_per_user_for_each_member(self, temp_db, monkeypatch):
+        u1 = temp_db.create_user("a@example.com", "g-a", "A")
+        u2 = temp_db.create_user("b@example.com", "g-b", "B")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner', is_active=1)
+
+        calls = []
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        monkeypatch.setattr(main, "run_digest_for_user",
+                            lambda user_id, **kw: calls.append(user_id))
+        main.run_digest_for_household(hh_id)
+
+        ids = sorted(calls)
+        assert ids == sorted([u1, u2])
+
+    def test_household_with_no_active_members_is_noop(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("inactive@example.com", "g-i", "I")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        temp_db.update_user(uid, is_active=0)
+
+        calls = []
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        monkeypatch.setattr(main, "run_digest_for_user",
+                            lambda user_id, **kw: calls.append(user_id))
+        main.run_digest_for_household(hh_id)
+        assert calls == []

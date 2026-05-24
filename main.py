@@ -941,6 +941,36 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         raise
 
 
+def run_digest_for_household(household_id: str, recipient_emails: list = None,
+                             job_id: str = None, force_saturday_recap: bool = False):
+    """Run the digest for a household by delegating to per-user runs for each member.
+
+    v1 LIMITATION (DELIBERATE): for a 2-person household this currently produces TWO
+    digests (one per member, each from their own inbox). The proper "merge then
+    extract once" path — where dedup_raw_emails (claude_parser.py) collapses copies
+    of the same email across inboxes — is deferred to a follow-up because:
+      1. No real 2-person households exist until Phase 5 ships pairing UX.
+      2. The proper path requires unwrapping run_digest_for_user into composable
+         stages (~770 lines), which is too risky to bundle with the schema
+         foundation work.
+    For a 1-person household (everyone today, post-migration), this is byte-identical
+    to the legacy per-user path.
+
+    See: docs/superpowers/plans/2026-05-24-multi-account-household.md (Task 2.3).
+    """
+    db = Database()
+    members = db.fetch_active_users_for_household(household_id)
+    if not members:
+        return
+    for member in members:
+        run_digest_for_user(
+            member['id'],
+            recipient_emails=recipient_emails,
+            job_id=job_id,
+            force_saturday_recap=force_saturday_recap,
+        )
+
+
 def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str = None) -> dict:
     """
     One-time deep scan that backfills pending_events from the user's last
