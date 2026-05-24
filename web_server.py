@@ -2302,6 +2302,14 @@ def dashboard():
 
     template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
 
+    # Household context for the "Add another inbox" pill, modal, banner (Phase 5)
+    household_member_count = (
+        db.count_household_members(user['household_id'])
+        if user.get('household_id') else 1
+    )
+    household = db.fetch_household(user['household_id']) if user.get('household_id') else None
+    user_role = user.get('role') or 'primary'
+
     return render_template(template_name,
                           user=user,
                           digests=digests,
@@ -2314,7 +2322,10 @@ def dashboard():
                           scan_senders=scan_senders,
                           digest_job=latest_digest_job,
                           done_actions=done_actions,
-                          on_deck_items=on_deck_items)
+                          on_deck_items=on_deck_items,
+                          household_member_count=household_member_count,
+                          household=household,
+                          user_role=user_role)
 
 
 def _build_on_deck_items(db, user_id):

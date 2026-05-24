@@ -7560,6 +7560,16 @@ class Database:
                        AND user_id IS NOT NULL
                 """)
 
+    def count_household_members(self, household_id):
+        """Count active members of a household."""
+        with self._connection() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS c FROM users
+                 WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
+            """, (household_id,)).fetchone()
+        return row[0] if row else 0
+
     def fetch_active_users_for_household(self, household_id):
         """Return all active (is_active=1) users belonging to a household.
 

@@ -366,3 +366,30 @@ class TestSchedulerHouseholdFacade:
 
         sched.update_household_schedule("nonexistent-household-id")
         assert delegated_to == []
+
+
+class TestHouseholdMemberCount:
+    def test_count_is_one_for_solo_household(self, temp_db):
+        uid = temp_db.create_user("solo@example.com", "g-s", "Solo")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        assert temp_db.count_household_members(hh_id) == 1
+
+    def test_count_is_two_after_pair(self, temp_db):
+        u1 = temp_db.create_user("a@b.com", "g-a", "A")
+        u2 = temp_db.create_user("c@d.com", "g-c", "C")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner')
+        assert temp_db.count_household_members(hh_id) == 2
+
+    def test_count_excludes_inactive_members(self, temp_db):
+        u1 = temp_db.create_user("a@b.com", "g-a", "A")
+        u2 = temp_db.create_user("c@d.com", "g-c", "C")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner', is_active=0)
+        assert temp_db.count_household_members(hh_id) == 1
+
+    def test_count_for_missing_household_is_zero(self, temp_db):
+        assert temp_db.count_household_members("nonexistent-id") == 0
