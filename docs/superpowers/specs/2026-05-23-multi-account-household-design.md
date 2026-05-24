@@ -17,7 +17,7 @@ This spec describes a "household" model where one DailyNest subscription can pai
 - She enters her partner's name + email. DailyNest sends them an invite email.
 - Partner clicks → trust page → Google OAuth → they're in. They now have their own DailyNest dashboard, but it shows the *same* events and action items as Alix's because they share a household.
 - Both inboxes get scanned every day. Both parents (and any existing co-parent recipients) get the same digest at the same household time.
-- Pricing: paired non-grandfathered households are $25/month (billed annually at $300) or $28/month. Existing grandfathered customers pair at no upcharge.
+- Pricing: paired non-grandfathered households are $25/month (billed annually) or $28/month. Existing grandfathered customers pair at no upcharge.
 - Existing single users are unaffected. On the migration that ships this, everyone becomes a "1-person household" silently; the dashboard and digest look identical until/unless they pair.
 
 ## What we explicitly do NOT build in v1
@@ -293,20 +293,21 @@ The modal shows partner inputs PLUS a pricing line that explains what their bill
 | User type | Pricing line shown in modal |
 |---|---|
 | **Grandfathered** (pre-2026-04-28) | "Included at no extra cost as a founding member." |
-| **Trial user** | "No charge during your trial. After your trial ends, your plan will be $25/month (billed annually at $300) instead of $20/month (billed annually at $240)." |
-| **Active annual** | "Your plan will move from $20/month (billed annually at $240) to $25/month (billed annually at $300). We'll charge the prorated difference (about $X — calculated from months remaining in your year) when your partner accepts the invite." |
+| **Trial user** | "No charge during your trial. After your trial ends, your plan will be $25/month (billed annually) instead of $20/month (billed annually)." |
+| **Active annual** | "Your plan will move from $20/month (billed annually) to $25/month (billed annually). We'll charge the prorated difference (about $X — calculated from months remaining in your year) when your partner accepts the invite." |
+| **Active monthly** | "Your plan will move from $24/month to $28/month starting your next billing cycle." |
 
-All existing customers are on an annual plan (individual tier has no monthly option currently), so the table covers every existing-customer case. The prorated amount for annual customers is computed server-side: `round($60 × months_remaining_in_cycle / 12, 2)` — the $60 figure is the annual delta between individual ($240) and household ($300). So a customer 9 months into their year would see ~$15. The actual Stripe charge uses `proration_behavior='create_prorations'` which produces an invoice item at modify-time.
+The prorated amount for annual customers is computed server-side: `round($60 × months_remaining_in_cycle / 12, 2)` — the $60 figure is the annual delta between individual ($240) and household ($300). So a customer 9 months into their year would see ~$15. The actual Stripe charge uses `proration_behavior='create_prorations'` which produces an invoice item at modify-time. For monthly customers, no proration is applied — the new rate kicks in at the next billing cycle (Stripe `proration_behavior='none'` for that branch).
 
-If a customer wants to switch to monthly billing ($28/month) instead of staying on annual when they upgrade, they do that via the Stripe customer portal after the upgrade lands. v1 doesn't offer a "switch to monthly" option inside the modal — that's deferred.
+If a customer wants to switch cadences (annual ↔ monthly) at upgrade time, they do that via the Stripe customer portal after the upgrade lands. v1 doesn't offer a cadence switch inside the modal — that's deferred.
 
 ### When the actual charge happens
 
-Pricing changes at **the moment of pair-accept**, not at invite send. If the partner ghosts the email, the inviter's plan stays at $20/month (billed annually at $240). No surprise charges for an invite that didn't go anywhere. This is enforced by: invite-send writes a `household_invites` row but doesn't touch Stripe; the OAuth callback for the pair token is the trigger that calls `billing.upgrade_to_household`.
+Pricing changes at **the moment of pair-accept**, not at invite send. If the partner ghosts the email, the inviter's plan stays at $20/month (billed annually). No surprise charges for an invite that didn't go anywhere. This is enforced by: invite-send writes a `household_invites` row but doesn't touch Stripe; the OAuth callback for the pair token is the trigger that calls `billing.upgrade_to_household`.
 
 ### Two existing single customers who want to merge into one household
 
-This is the case where two parents both already pay $20/month (billed annually at $240) separately and now want to consolidate. In v1, this is **admin-handled** — they email support@dailynest.io and an admin endpoint:
+This is the case where two parents both already pay for individual tier separately ($20/month annual or $24/month monthly each) and now want to consolidate into one household subscription. In v1, this is **admin-handled** — they email support@dailynest.io and an admin endpoint:
 
 1. Picks the "winner" account (usually the one with the longer-running subscription or more data).
 2. Reassigns the other user's `household_id` to point to the winner's household.
@@ -331,11 +332,98 @@ The announcement email must lead with the distinction from the recipient feature
 > This is different from adding a recipient. A recipient gets a copy of your digest by email (good for a caretaker, grandparent, or partner who just wants the daily summary). A partner shares their inbox AND gets their own DailyNest account. You'll both see the same events, action items, and dismissals.
 >
 > [If grandfathered: As a founding customer, this is included at no extra cost.]
-> [If not grandfathered: The household tier is $25/month (billed annually at $300) or $28/month. Since you're on the annual plan, we'll charge the prorated difference (a few dollars depending on how much of your year is left) when your partner accepts.]
+> [If not grandfathered: The household tier is $25/month (billed annually) or $28/month. Since you're on the annual plan, we'll charge the prorated difference (a few dollars depending on how much of your year is left) when your partner accepts.]
 >
 > [Open my dashboard] [Learn more]
 
 Final copy refined during implementation; this draft locks the message structure.
+
+## Homepage pricing card
+
+The existing pricing card on `templates/landing.html` (the "One plan. Nothing missed." section, around lines 695-728) shows a single individual tier with an Annual/Monthly cadence toggle. To launch the household tier publicly, the card adds a NEW tier toggle ("Just me" / "My partner & me") above the existing cadence toggle, but otherwise keeps the same compact one-card layout from the existing design.
+
+### Card layout (preserving the existing format)
+
+```
+┌── Pricing card ──────────────────────────────┐
+│  [ Just me ]   [ My partner & me ]          │  ← NEW tier toggle (pill)
+│  [  Annual  ]   [  Monthly  ]               │  ← existing cadence toggle
+│                                              │
+│  $20 /month                                  │  ← updates by tier × cadence
+│  $240/year, billed annually.                 │  ← cadence line
+│  Save 17% vs. monthly.                       │
+│  ────────────────────                        │
+│  • Daily briefing, sorted by kid             │
+│  • Week Ahead preview                        │
+│  • Per-kid timeline                          │
+│  • Assign events and tasks to share the load │
+│  • One-tap calendar sync                     │
+│  • Unlimited recipients                      │
+│  • Read-only Gmail access                    │
+│  • [Household-only items appear here when    │
+│     "My partner & me" is selected]           │
+│                                              │
+│  [Start your 14-day free trial]              │
+│  Credit card required. Cancel anytime.       │
+└──────────────────────────────────────────────┘
+```
+
+The section heading stays singular ("One plan. *Nothing missed.*") — the household tier reads as an expanded version of the same product, not a different product.
+
+### Price matrix (tier × cadence)
+
+| Tier | Annual | Monthly |
+|---|---|---|
+| Just me (default) | $20/month | $24/month |
+| My partner & me | $25/month | $28/month |
+
+### Cadence-line text (displayed below the big price)
+
+| Tier × cadence | Cadence line |
+|---|---|
+| Just me + Annual | "$240/year, billed annually. Save 17% vs. monthly." |
+| Just me + Monthly | "Billed monthly. Cancel anytime." |
+| My partner & me + Annual | "$300/year, billed annually. Save 11% vs. monthly." |
+| My partner & me + Monthly | "Billed monthly. Cancel anytime." |
+
+The $/year prefix on the annual lines is the existing landing-page convention and stays — that's the only place on the site where customers comparison-shop total cost, so the year figure earns its place.
+
+### Features list — what changes for "My partner & me"
+
+The base 7 features stay. When "My partner & me" is selected, the JS appends these to the bottom of the list:
+
+- "Both parents' inboxes scanned"
+- "Both parents see and edit the same events and action items"
+- "One shared daily digest for the household"
+
+### Default state
+
+"Just me" is selected by default. Lower friction, broader audience. "My partner & me" is a deliberate opt-in for households who already know they want to share.
+
+### CTA URL handling
+
+The existing CTA hits `auth_login` with optional `?cohort=...` or `?plan=monthly` params. New URL pattern appends a tier param:
+
+| Tier × cadence | CTA href |
+|---|---|
+| Just me + Annual | `/auth/login` (current behavior) |
+| Just me + Monthly | `/auth/login?plan=monthly` (current behavior) |
+| My partner & me + Annual | `/auth/login?plan=household` |
+| My partner & me + Monthly | `/auth/login?plan=household&cadence=monthly` |
+
+The signup/checkout flow in `billing.py` reads these params and picks the corresponding Stripe price ID.
+
+### JavaScript update
+
+Refactor the existing `setAnnual()` / `setMonthly()` handlers in `landing.html` (around lines 782-803) so that the displayed price + cadence text are produced by a small lookup function `priceFor(tier, cadence)`. Add `setIndividual()` / `setHousehold()` handlers that store the tier and re-call the lookup. The pattern stays vanilla JS — no framework change.
+
+### Closer block — no change
+
+The "Try it free for 14 days" closer block at `landing.html:738-743` is tier-agnostic and stays unchanged. The trial length is the same regardless of tier.
+
+### Mother's Day variant
+
+The `hero_variant == 'mothers-day'` branch at `landing.html:697-699` (and the related CTA copy) is currently tier-agnostic. For v1, the Mother's Day variant continues to show only the Individual tier in the card — adding the household tier toggle on the seasonal variant adds complexity without obvious benefit during a finite-time campaign. The tier toggle ships on the standard `hero_variant` branch only.
 
 ## Billing
 
@@ -345,8 +433,8 @@ All customer-facing pricing is described per-month, even when the underlying bil
 
 | Tier | Annual billing | Monthly billing | Used by |
 |---|---|---|---|
-| `individual` (existing) | $20/month (billed annually at $240) | n/a | Unpaired new customers (current default) |
-| `household` (NEW) | $25/month (billed annually at $300) | $28/month | Paired non-grandfathered households |
+| `individual` (existing) | $20/month (billed annually) | $24/month | Unpaired customers |
+| `household` (NEW) | $25/month (billed annually) | $28/month | Paired non-grandfathered households |
 | `grandfathered` (existing) | preserved at original rate | preserved at original rate | Pre-2026-04-28 users, even when paired |
 
 The household tier needs two new Stripe price IDs (annual + monthly) created in the Stripe dashboard. Stored as `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` and `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` env vars on the web service.
@@ -481,15 +569,17 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 | `digest_sender.py` | `send_household_digest(household_id)`. Recipient list builder accepts household. |
 | `scheduler.py` | Per-household jobs; rename helpers. |
 | `billing.py` | `upgrade_to_household`, Stripe modify call, grandfathered short-circuit, household-aware webhook. |
-| `templates/dashboard_v3.html` | "Add my partner" pill (conditional on household.member_count == 1). |
+| `templates/dashboard_v3.html` | "Add my partner" pill (conditional on household.member_count == 1). Disambiguation tooltips on both "Add a recipient" and "Add my partner." One-time dismissable post-deploy banner. |
+| `templates/landing.html` | New "Just me / My partner & me" tier toggle on the pricing card. JS refactor for tier×cadence price lookup. Updated CTA href params. (Mother's Day variant unchanged for v1.) |
 | `templates/pair.html` (NEW) | Trust page partner sees at `/pair/<token>`. |
 | `templates/pair_youre_in.html` (NEW) | Post-OAuth landing for partner. |
 | `templates/pair_invalid.html` (NEW) | Expired/invalid invite page. |
+| `templates/household_invite_modal.html` (NEW) | The "Add my partner" modal markup (could also live inline in `dashboard_v3.html` if simpler). |
 
 ## Success criteria
 
 - An existing customer can invite a partner and the partner can complete pairing in under 5 minutes from email to first digest.
 - A paired household receives one daily digest containing events extracted from both inboxes, with no duplication of the same underlying email.
-- The Stripe charge for a paired non-grandfathered household is the household tier ($25/month billed annually at $300, OR $28/month — whichever cadence the customer is on). Grandfathered households pair without any charge change.
+- The Stripe charge for a paired non-grandfathered household is the household tier ($25/month billed annually OR $28/month — whichever cadence the customer is on). Grandfathered households pair without any charge change.
 - Migration runs on prod without user-facing impact — unpaired users see identical dashboards and digests before and after.
 - Admin can unpair a household by hitting one endpoint, and the partner user is removed cleanly with billing reverted.
