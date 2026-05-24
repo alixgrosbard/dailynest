@@ -340,13 +340,15 @@ Final copy refined during implementation; this draft locks the message structure
 
 ## Homepage pricing card
 
-The existing pricing card on `templates/landing.html` (the "One plan. Nothing missed." section, around lines 695-728) shows a single individual tier with an Annual/Monthly cadence toggle. To launch the household tier publicly, the card adds a NEW tier toggle ("Just me" / "My partner & me") above the existing cadence toggle, but otherwise keeps the same compact one-card layout from the existing design.
+The existing pricing card on `templates/landing.html` (the "One plan. Nothing missed." section, around lines 695-728) shows a single individual tier with an Annual/Monthly cadence toggle. To launch the household tier publicly, the card adds a NEW tier toggle ("Scan one inbox" / "Scan both parents' inboxes") above the existing cadence toggle, but otherwise keeps the same compact one-card layout from the existing design.
+
+The toggle copy is deliberately capability-focused (not relationship-focused like the dashboard's "Add my partner" pill). On the homepage, a first-time visitor is comparing what the product does; the explicit "scan" verb makes the multi-inbox value unambiguous and avoids any read-as-recipient confusion.
 
 ### Card layout (preserving the existing format)
 
 ```
 ┌── Pricing card ──────────────────────────────┐
-│  [ Just me ]   [ My partner & me ]          │  ← NEW tier toggle (pill)
+│  [ Scan one inbox ]  [ Scan both parents' inboxes ] │  ← NEW tier toggle (pill)
 │  [  Annual  ]   [  Monthly  ]               │  ← existing cadence toggle
 │                                              │
 │  $20 /month                                  │  ← updates by tier × cadence
@@ -361,7 +363,7 @@ The existing pricing card on `templates/landing.html` (the "One plan. Nothing mi
 │  • Unlimited recipients                      │
 │  • Read-only Gmail access                    │
 │  • [Household-only items appear here when    │
-│     "My partner & me" is selected]           │
+│     "Scan both parents' inboxes" is selected]│
 │                                              │
 │  [Start your 14-day free trial]              │
 │  Credit card required. Cancel anytime.       │
@@ -374,31 +376,31 @@ The section heading stays singular ("One plan. *Nothing missed.*") — the house
 
 | Tier | Annual | Monthly |
 |---|---|---|
-| Just me (default) | $20/month | $24/month |
-| My partner & me | $25/month | $28/month |
+| Scan one inbox (default) | $20/month | $24/month |
+| Scan both parents' inboxes | $25/month | $28/month |
 
 ### Cadence-line text (displayed below the big price)
 
 | Tier × cadence | Cadence line |
 |---|---|
-| Just me + Annual | "$240/year, billed annually. Save 17% vs. monthly." |
-| Just me + Monthly | "Billed monthly. Cancel anytime." |
-| My partner & me + Annual | "$300/year, billed annually. Save 11% vs. monthly." |
-| My partner & me + Monthly | "Billed monthly. Cancel anytime." |
+| Scan one inbox + Annual | "$240/year, billed annually. Save 17% vs. monthly." |
+| Scan one inbox + Monthly | "Billed monthly. Cancel anytime." |
+| Scan both parents' inboxes + Annual | "$300/year, billed annually. Save 11% vs. monthly." |
+| Scan both parents' inboxes + Monthly | "Billed monthly. Cancel anytime." |
 
 The $/year prefix on the annual lines is the existing landing-page convention and stays — that's the only place on the site where customers comparison-shop total cost, so the year figure earns its place.
 
-### Features list — what changes for "My partner & me"
+### Features list — what changes for "Scan both parents' inboxes"
 
-The base 7 features stay. When "My partner & me" is selected, the JS appends these to the bottom of the list:
+The base 7 features stay. When the household tier is selected, the JS appends these to the bottom of the list (the toggle itself already communicates "two inboxes" so the bullets focus on what shared-state means in practice):
 
-- "Both parents' inboxes scanned"
-- "Both parents see and edit the same events and action items"
-- "One shared daily digest for the household"
+- "Both parents get their own DailyNest account"
+- "Shared events, action items, and calendar adds"
+- "One household digest, no extra cost when your partner joins later"
 
 ### Default state
 
-"Just me" is selected by default. Lower friction, broader audience. "My partner & me" is a deliberate opt-in for households who already know they want to share.
+"Scan one inbox" is selected by default. Lower friction, broader audience. "Scan both parents' inboxes" is a deliberate opt-in for households who already know they want to share.
 
 ### CTA URL handling
 
@@ -406,10 +408,10 @@ The existing CTA hits `auth_login` with optional `?cohort=...` or `?plan=monthly
 
 | Tier × cadence | CTA href |
 |---|---|
-| Just me + Annual | `/auth/login` (current behavior) |
-| Just me + Monthly | `/auth/login?plan=monthly` (current behavior) |
-| My partner & me + Annual | `/auth/login?plan=household` |
-| My partner & me + Monthly | `/auth/login?plan=household&cadence=monthly` |
+| Scan one inbox + Annual | `/auth/login` (current behavior) |
+| Scan one inbox + Monthly | `/auth/login?plan=monthly` (current behavior) |
+| Scan both parents' inboxes + Annual | `/auth/login?plan=household` |
+| Scan both parents' inboxes + Monthly | `/auth/login?plan=household&cadence=monthly` |
 
 The signup/checkout flow in `billing.py` reads these params and picks the corresponding Stripe price ID.
 
@@ -570,7 +572,7 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 | `scheduler.py` | Per-household jobs; rename helpers. |
 | `billing.py` | `upgrade_to_household`, Stripe modify call, grandfathered short-circuit, household-aware webhook. |
 | `templates/dashboard_v3.html` | "Add my partner" pill (conditional on household.member_count == 1). Disambiguation tooltips on both "Add a recipient" and "Add my partner." One-time dismissable post-deploy banner. |
-| `templates/landing.html` | New "Just me / My partner & me" tier toggle on the pricing card. JS refactor for tier×cadence price lookup. Updated CTA href params. (Mother's Day variant unchanged for v1.) |
+| `templates/landing.html` | New "Scan one inbox / Scan both parents' inboxes" tier toggle on the pricing card. JS refactor for tier×cadence price lookup. Updated CTA href params. (Mother's Day variant unchanged for v1.) |
 | `templates/pair.html` (NEW) | Trust page partner sees at `/pair/<token>`. |
 | `templates/pair_youre_in.html` (NEW) | Post-OAuth landing for partner. |
 | `templates/pair_invalid.html` (NEW) | Expired/invalid invite page. |
