@@ -1703,12 +1703,13 @@ class Database:
             # set so the same row supports the state machine's "no
             # positive counter-signal" rule.
             #
-            # event_type ∈ {'assigned', 'calendar_added'}.
+            # event_type ∈ {'assigned', 'calendar_added', 'email_viewed', 'item_edited'}.
             # 'assigned': user handed an item to a co-parent / caretaker
             #   / grandparent / etc via /on-deck/.../assign. target_value
             #   is the parent_id of the recipient.
-            # 'calendar_added': deferred to a future phase (requires
-            #   wrapping the +Calendar URL through a server-side redirect).
+            # 'calendar_added': user confirmed an event to their calendar.
+            # 'email_viewed': user viewed a referenced email thread.
+            # 'item_edited': user edited an action item or event.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS engagement_events (
                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5812,7 +5813,7 @@ class Database:
         Returns the row id on success, None on failure. Logging
         engagement is best-effort — a failure here MUST NOT block
         the user-facing assignment / calendar-add flow."""
-        if event_type not in ('assigned', 'calendar_added', 'see_email_viewed', 'item_edited'):
+        if event_type not in ('assigned', 'calendar_added', 'email_viewed', 'item_edited'):
             print(f"[log_engagement_event] unknown event_type={event_type!r}")
             return None
         with self._connection() as conn:
