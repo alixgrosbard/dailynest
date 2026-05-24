@@ -104,6 +104,29 @@
         background: #F8F0E6;
         color: #6e6e78;
     }
+    .dash3-action-pill .pill-help {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        margin-left: 8px;
+        border-radius: 50%;
+        background: var(--cream-deep, #E4DCD0);
+        color: var(--text-mute, #6e6e78);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: help;
+        user-select: none;
+        flex: 0 0 16px;
+    }
+    .dash3-action-pill .pill-help:hover,
+    .dash3-action-pill .pill-help:focus {
+        background: var(--blue, #4A7AE5);
+        color: #fff;
+        outline: none;
+    }
     .dash3-action-form { display: inline; margin: 0; }
     .dash3-action-form button {
         background: white;
@@ -595,6 +618,8 @@
     <a href="{{ url_for('settings_recipients') }}" class="dash3-action-pill {% if not recipients or recipients|length == 0 %}coral{% endif %}">
         <span class="pill-glyph" aria-hidden="true">+</span>
         Add a recipient
+        <span class="pill-help" tabindex="0" role="img" aria-label="What's the difference between this and Add another inbox?"
+              title="Want your partner's inbox to feed the digest too, and share an account? Use Add another inbox instead.">?</span>
     </a>
     <form action="{{ url_for('trigger_digest') }}" method="POST" class="dash3-action-form">
         <button type="submit">
@@ -602,6 +627,16 @@
             Send a test digest
         </button>
     </form>
+    {% if household_member_count == 1 and user_role == 'primary' %}
+    <button type="button" class="dash3-action-pill"
+            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();"
+            style="font:inherit;cursor:pointer;border:none;background:#fff;">
+        <span class="pill-glyph" aria-hidden="true">+</span>
+        Add another inbox
+        <span class="pill-help" tabindex="0" role="img" aria-label="What's the difference between this and Add a recipient?"
+              title="Just want someone to receive your daily digest by email? Use Add a recipient instead — works for a partner, caretaker, or grandparent.">?</span>
+    </button>
+    {% endif %}
     <a href="{{ url_for('settings') }}" class="dash3-action-pill subtle">
         <span class="pill-glyph" aria-hidden="true">&#9881;</span>
         Settings

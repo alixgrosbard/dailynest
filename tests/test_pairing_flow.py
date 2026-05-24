@@ -335,3 +335,74 @@ class TestHandlePairCallback:
             with pytest.raises(ValueError) as exc_info:
                 auth._handle_pair_callback(first['token'], user_info, credentials)
             assert "no longer active" in str(exc_info.value).lower()
+
+
+class TestDashboardPill:
+    """Verifies the conditional rendering of the 'Add another inbox' pill."""
+
+    # The string "Add another inbox" appears in BOTH the pill button text
+    # AND the disambiguation tooltip on the "Add a recipient" pill. To
+    # detect whether the pill itself rendered, we look for the modal target
+    # id (`add-another-inbox-modal`), which is unique to the pill's onclick.
+    PILL_MARKER = "add-another-inbox-modal"
+
+    def test_pill_renders_for_solo_primary(self, client, app):
+        from database import Database
+        d = Database()
+        uid = d.create_user("solo@example.com", "g-s", "Solo")
+        d.backfill_households()
+        d.update_user(uid, onboarding_complete=1)
+        # The dashboard route requires a logged-in user via session.
+        # Session round-trip is broken in this test env (see prior tests),
+        # so we render the template directly to check the conditional copy.
+        from flask import render_template
+        with app.test_request_context('/dashboard'):
+            html = render_template(
+                'dashboard_v3.html',
+                user={'id': uid, 'email': 'solo@example.com', 'display_name': 'Solo',
+                      'household_id': d.get_user(uid)['household_id'], 'role': 'primary',
+                      'onboarding_complete': 1},
+                digests=[], recipients=[], children=[], kid_cards=[],
+                hero_possessive='Solo', today_label='Monday, May 24',
+                stats={}, scan_senders=[], digest_job=None,
+                done_actions=[], on_deck_items=[],
+                household_member_count=1,
+                household=d.fetch_household(d.get_user(uid)['household_id']),
+                user_role='primary',
+            )
+        assert self.PILL_MARKER in html
+        assert 'Add another inbox' in html
+
+    def test_pill_hidden_for_paired_household(self, client, app):
+        from flask import render_template
+        with app.test_request_context('/dashboard'):
+            html = render_template(
+                'dashboard_v3.html',
+                user={'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+                      'household_id': 'hh1', 'role': 'primary', 'onboarding_complete': 1},
+                digests=[], recipients=[], children=[], kid_cards=[],
+                hero_possessive='A', today_label='Monday',
+                stats={}, scan_senders=[], digest_job=None,
+                done_actions=[], on_deck_items=[],
+                household_member_count=2,  # already paired
+                household={'id': 'hh1', 'billing_tier': 'household'},
+                user_role='primary',
+            )
+        assert self.PILL_MARKER not in html
+
+    def test_pill_hidden_for_partner_role(self, client, app):
+        from flask import render_template
+        with app.test_request_context('/dashboard'):
+            html = render_template(
+                'dashboard_v3.html',
+                user={'id': 'u2', 'email': 'p@b.com', 'display_name': 'P',
+                      'household_id': 'hh1', 'role': 'partner', 'onboarding_complete': 1},
+                digests=[], recipients=[], children=[], kid_cards=[],
+                hero_possessive='P', today_label='Monday',
+                stats={}, scan_senders=[], digest_job=None,
+                done_actions=[], on_deck_items=[],
+                household_member_count=1,
+                household={'id': 'hh1', 'billing_tier': 'individual'},
+                user_role='partner',
+            )
+        assert self.PILL_MARKER not in html
