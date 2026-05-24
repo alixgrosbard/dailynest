@@ -6,6 +6,7 @@ Uses SQLite for simplicity - no external database needed.
 
 import os
 import re
+import secrets
 import sqlite3
 import json
 import uuid
@@ -7387,11 +7388,13 @@ class Database:
                                 partner_first_name):
         """Create an invite, auto-cancelling any prior pending invite for the same household.
 
+        UPDATE (cancel-prior) + INSERT (new invite) share a single `_connection()`
+        block on purpose — they execute in one implicit SQLite transaction so a
+        crash between them can't leave a household with all invites cancelled but
+        no replacement. Do NOT split into two `with` blocks.
+
         Returns the new invite as a dict.
         """
-        import secrets
-        from datetime import datetime, timedelta
-
         invite_id = uuid.uuid4().hex
         token = secrets.token_urlsafe(32)
         expires_at = (datetime.utcnow() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
@@ -7426,11 +7429,20 @@ class Database:
         return dict(row) if row else None
 
     def mark_household_invite_accepted(self, invite_id, accepted_user_id):
-        """Mark invite as accepted. Does nothing if invite doesn't exist."""
+        """Mark invite as accepted. Returns True on success, False if the invite
+        doesn't exist OR has already been accepted OR has been cancelled.
+
+        The state guard (AND accepted_at IS NULL AND cancelled_at IS NULL) closes
+        a race where a partner clicks an old invite link after the inviter sent
+        a replacement.
+        """
         with self._connection() as conn:
-            conn.execute("""
+            cur = conn.execute("""
                 UPDATE household_invites
                    SET accepted_at = CURRENT_TIMESTAMP,
                        accepted_user_id = ?
                  WHERE id = ?
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
             """, (accepted_user_id, invite_id))
+            return cur.rowcount > 0

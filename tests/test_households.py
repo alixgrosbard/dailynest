@@ -100,7 +100,51 @@ class TestHouseholdInvites:
             partner_email="p@example.com", partner_first_name="P",
         )
         partner_user_id = temp_db.create_user("p@example.com", "g-p", "P")
-        temp_db.mark_household_invite_accepted(invite['id'], partner_user_id)
+        ok = temp_db.mark_household_invite_accepted(invite['id'], partner_user_id)
+        assert ok is True
         refreshed = temp_db.fetch_household_invite_by_token(invite['token'])
         assert refreshed['accepted_at'] is not None
         assert refreshed['accepted_user_id'] == partner_user_id
+
+    def test_mark_invite_accepted_returns_false_for_missing(self, temp_db):
+        partner_user_id = "phantom-user"
+        ok = temp_db.mark_household_invite_accepted("no-such-invite", partner_user_id)
+        assert ok is False
+
+    def test_mark_invite_accepted_refuses_cancelled_invite(self, temp_db):
+        # Closes a race: a partner clicks an old invite link after the inviter
+        # already sent a replacement (which cancels the prior). The old link
+        # must NOT be redeemable.
+        user_id, hh_id = self._make_household(temp_db)
+        first = temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="a@example.com", partner_first_name="A",
+        )
+        # Sending a second invite cancels the first
+        temp_db.create_household_invite(
+            household_id=hh_id, inviter_user_id=user_id,
+            partner_email="b@example.com", partner_first_name="B",
+        )
+        partner_user_id = temp_db.create_user("partner@example.com", "g-pp", "PP")
+        ok = temp_db.mark_household_invite_accepted(first['id'], partner_user_id)
+        assert ok is False
+        refreshed = temp_db.fetch_household_invite_by_token(first['token'])
+        assert refreshed['accepted_at'] is None
+        assert refreshed['accepted_user_id'] is None
+        assert refreshed['cancelled_at'] is not None
+
+    def test_creating_new_invite_cancels_all_prior_pending(self, temp_db):
+        # Stress the cancel-prior semantic: 5 in a row, only the last is pending.
+        user_id, hh_id = self._make_household(temp_db)
+        invites = []
+        for i in range(5):
+            invites.append(temp_db.create_household_invite(
+                household_id=hh_id, inviter_user_id=user_id,
+                partner_email=f"p{i}@example.com", partner_first_name=f"P{i}",
+            ))
+        for prior in invites[:-1]:
+            refreshed = temp_db.fetch_household_invite_by_token(prior['token'])
+            assert refreshed['cancelled_at'] is not None, f"invite {prior['id']} should be cancelled"
+        latest = temp_db.fetch_household_invite_by_token(invites[-1]['token'])
+        assert latest['cancelled_at'] is None
+        assert latest['accepted_at'] is None
