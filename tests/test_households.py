@@ -171,3 +171,20 @@ class TestUserHouseholdColumns:
         user = temp_db.get_user(uid)
         assert user['household_id'] == hh_id
         assert user['role'] == 'primary'
+
+
+class TestStateTableHouseholdColumn:
+    STATE_TABLES = [
+        'children', 'pending_events', 'action_items', 'digest_history',
+        'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+        'digest_recipients', 'digest_parents', 'item_assignments',
+        'kid_profiles', 'extracted_entities', 'learned_senders',
+    ]
+
+    def test_all_state_tables_have_household_id_column(self, temp_db):
+        import sqlite3 as _sqlite3
+        with temp_db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            for table in self.STATE_TABLES:
+                cols = [row['name'] for row in conn.execute(f"PRAGMA table_info({table})")]
+                assert 'household_id' in cols, f"{table} missing household_id"

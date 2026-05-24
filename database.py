@@ -1319,6 +1319,36 @@ class Database:
                 conn.commit()
                 print("[DB Migration] Added household membership columns to users")
 
+            # Multi-account household: add household_id to every per-user state
+            # table so future reads can filter by household. Backfill from user_id
+            # is Task 1.5; for now the column is NULL on existing rows.
+            _STATE_TABLES_FOR_HOUSEHOLD = [
+                'children', 'pending_events', 'action_items', 'digest_history',
+                'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+                'digest_recipients', 'digest_parents', 'item_assignments',
+                'kid_profiles', 'extracted_entities', 'learned_senders',
+            ]
+            for _table in _STATE_TABLES_FOR_HOUSEHOLD:
+                try:
+                    cursor.execute(f"SELECT household_id FROM {_table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    cursor.execute(f"ALTER TABLE {_table} ADD COLUMN household_id TEXT")
+                # idempotent index for the new lookup column
+                try:
+                    cursor.execute(
+                        f"CREATE INDEX IF NOT EXISTS idx_{_table}_household ON {_table}(household_id)"
+                    )
+                except sqlite3.OperationalError:
+                    pass
+
+            # Index the new users.household_id from Task 1.3 (folded in per code-review nit)
+            try:
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_users_household ON users(household_id)"
+                )
+            except sqlite3.OperationalError:
+                pass
+
             # === End On Deck wiring ===========================================
 
             # Chief of Staff: hourly briefing snapshots
