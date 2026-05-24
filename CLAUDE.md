@@ -143,6 +143,7 @@ Web service:
 - `DATABASE_PATH` — set in dashboard to `/var/data/dailynest.db`.
 - `NOTION_API_KEY` — internal integration secret from Notion. Required for the Content Pipeline card on `/admin` and for the blog drafter cron.
 - `NOTIFY_EMAIL` (optional) — recipient for Chief of Staff notifications; defaults to `alixgrosbard@gmail.com`.
+- `PROMOTIONS_HARD_SUPPRESS_ENABLED` (optional, off by default) — when set to `1/true/yes/on`, the smart_scanner activates two end-of-cascade pre-AI suppression tiers for users in `LUP_DIGEST_ALLOWLIST_INTENDED`: Tier 6 drops residual `CATEGORY_PROMOTIONS` emails, and Tier 6.5 drops emails whose subject matches the high-precision promo regex (`% off`, `BOGO`, `sitewide`, `$X off`, etc.). Both tiers share this single env flag so a single rollback covers both. Tier 2.25 shadow telemetry continues regardless. Read at call time so a Render env-var flip takes effect on the next scan run, no redeploy needed. See `smart_scanner.py:_promotions_hard_suppress_enabled` and the `promotions_hard_suppress_phase2` memory file.
 
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.

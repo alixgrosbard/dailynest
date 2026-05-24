@@ -4,6 +4,7 @@ No whitelist needed - Claude figures out what's relevant.
 """
 
 import json
+import os
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
@@ -74,6 +75,58 @@ SCHOOL_TOKEN_INSTITUTIONAL_SUFFIXES = {
 # Names NOT on this list are specific enough that a bare word-boundary
 # match is safe.
 COMMON_WORD_KID_NAMES = {'jay', 'mason', 'hayes', 'riley', 'nash'}
+
+
+# Phase 2 of the trust-window filter. When this env var is truthy AND
+# the scanning user is in LUP_DIGEST_ALLOWLIST_INTENDED (re-used for the
+# rollout so the same 5 friendlies validate both filtering systems), two
+# end-of-cascade suppression tiers fire:
+#   Tier 6   — drop emails carrying Gmail's CATEGORY_PROMOTIONS label.
+#   Tier 6.5 — drop emails whose subject matches the high-precision
+#              promo regex below (catches the long tail of bulk
+#              marketers Gmail doesn't label).
+# Both run only AFTER every positive auto-include tier has rejected the
+# email, so the safety net is implicit. Env-flag-gated and allowlist-
+# scoped so the founder can ramp / roll back from the Render dashboard
+# without a redeploy. See LUP.md for the same rollout pattern. Read at
+# call time so a Render env-var flip applies on the next scan run, not
+# the next deploy.
+def _promotions_hard_suppress_enabled() -> bool:
+    return os.environ.get('PROMOTIONS_HARD_SUPPRESS_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on',
+    )
+
+
+# Tier 6.5 subject-line promo regex. Each alternation is a strong-enough
+# tell that a single match is sufficient to suppress an email that has
+# already been rejected by every positive auto-include tier above. Tuned
+# conservatively from the May 2026 PromotionsShadow sample — patterns
+# here mean nearly-certain marketing, not "might be marketing." Long-tail
+# subjects without these tells (e.g., "Hello, stripe season", "New
+# Arrivals") are intentionally NOT caught by this regex and fall through
+# to the AI classifier. Add to this list only after observing the new
+# false-negative pattern in production telemetry.
+import re as _re_promo_subject
+_SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
+    r'(?:\b\d{1,3}\s*%\s*off\b)'                             # 20% off / 60 % off
+    r'|(?:\b(?:up\s+to|extra)\s+\d{1,3}\s*%\b)'              # up to 50% / extra 25%
+    r'|(?:\bbogo\b)'                                         # BOGO
+    r'|(?:\bsitewide\b)'                                     # sitewide sale
+    r'|(?:\bsale\s+(?:ends?|just\s+got)\b)'                  # sale ends / sale just got better
+    r'|(?:\b(?:last|final)\s+(?:day|chance|hours?)\b)'       # last day / final hours
+    r'|(?:\b\$\d+\s*off\b)'                                  # $20 off
+    r'|(?:\bsave\s*\$\d+\b)'                                 # save $50
+    r'|(?:\blimited[\s\-]time\s+offer\b)',                   # limited-time offer
+    _re_promo_subject.IGNORECASE,
+)
+
+
+def _subject_looks_promo(subject: str) -> bool:
+    """True if the subject line carries an unambiguous marketing tell.
+    See _SUBJECT_PROMO_REGEX above for the tuned pattern set."""
+    if not subject:
+        return False
+    return bool(_SUBJECT_PROMO_REGEX.search(subject))
 
 
 class SmartScanner:
@@ -760,6 +813,27 @@ Return ONLY the JSON, no other text."""
         )
         return '\n'.join(lines) + '\n\n'
 
+    def _user_in_promotions_allowlist(self) -> bool:
+        """True iff this scanner's user is in the Phase 2 promotions hard-
+        suppress allowlist. Re-uses LUP_DIGEST_ALLOWLIST_INTENDED so the
+        same 5 friendlies validate both filtering systems during ramp.
+        Result is cached for the lifetime of one scan run."""
+        if hasattr(self, '_promotions_allowlist_cache'):
+            return self._promotions_allowlist_cache
+        out = False
+        try:
+            if self.user_id and self.db:
+                user = self.db.get_user(self.user_id) or {}
+                email = (user.get('email') or '').strip().lower()
+                if email:
+                    from digest_sender import LUP_DIGEST_ALLOWLIST_INTENDED
+                    out = email in LUP_DIGEST_ALLOWLIST_INTENDED
+        except Exception as e:
+            print(f"[PromotionsSuppress] allowlist lookup failed: {e}")
+            out = False
+        self._promotions_allowlist_cache = out
+        return out
+
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
         Tier dispatch. First match wins. Re-ordered May 9 2026 so
@@ -830,6 +904,23 @@ Return ONLY the JSON, no other text."""
                    last_seen via the auto-learn loop in
                    _classify_emails, so legitimately-skipped domains
                    stay locked while genuinely-changed ones unwind.
+
+          Tier 6 — Pre-AI promotions hard-suppress, Gmail label
+                   variant (Phase 2 of trust-window filter, May 2026).
+                   Env-flag-gated and allowlist-scoped during ramp.
+                   Drops residual CATEGORY_PROMOTIONS emails that no
+                   positive tier above wanted. Safety net is implicit:
+                   an email reaching this point has been actively
+                   rejected by every auto-include tier (school-token,
+                   kid-name, AUTO_INCLUDE keyword, learned-sender
+                   kid_relevant).
+
+          Tier 6.5 — Pre-AI promotions hard-suppress, subject regex
+                   variant. Same gate and safety net as Tier 6; catches
+                   the long tail of bulk marketers Gmail doesn't label
+                   (smaller boutiques, transactional-looking templates).
+                   Regex tuned conservatively — only nearly-certain
+                   promo tells fire.
 
           Else  — needs_classification: send to AI classifier.
         """
@@ -937,21 +1028,20 @@ Return ONLY the JSON, no other text."""
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
 
-            # Tier 2.25 (TELEMETRY-ONLY, Phase 1 of trust-window filter):
+            # Tier 2.25 (TELEMETRY, Phase 1 of trust-window filter):
             # Gmail's CATEGORY_PROMOTIONS label is set server-side by
             # Google's promotional-email classifier. We log emails that
-            # carry this label so we can measure (over ~2 weeks) the
-            # precision of "promotions-AND-not-user-school" as a future
-            # hard-suppress rule. The school-token gate (same logic as
-            # Tier 3 below) prevents us from flagging real school senders
-            # who happen to be routed through bulk-mail platforms.
+            # carry this label so we can keep measuring precision over
+            # time. The school-token gate (same logic as Tier 3 below)
+            # is computed here only to enrich the log line; suppression
+            # itself is done in Tier 6 below (the Phase 2 hard-suppress).
             #
-            # This tier does NOT skip or auto-include the email — it
-            # falls through to the existing tiers unchanged. Pure
-            # observation. See Notion roadmap "Trust-window filter
-            # (Phase 2)" for the planned next step: read these logs,
-            # check precision against parser/user outcomes, then either
-            # flip to hard-suppress or layer a Claude tie-breaker.
+            # This tier intentionally still does NOT skip or auto-include
+            # the email — it falls through to the existing tiers
+            # unchanged. Pure observation. Phase 2 (Tier 6, end of
+            # cascade) is the actual enforcement layer; placement there
+            # uses every positive auto-include tier above as a free
+            # safety predicate.
             try:
                 labels = email.get('labelIds') or []
                 if 'CATEGORY_PROMOTIONS' in labels:
@@ -1067,6 +1157,86 @@ Return ONLY the JSON, no other text."""
                     # refresh last_seen if the AI rejects again.
                 elif (cls.startswith('school:') or cls == 'kid_relevant') and conf >= 1:
                     auto_include_ids.append(email['id'])
+                    continue
+
+            # Tier 6 — Pre-AI promotions hard-suppress (Phase 2 of the
+            # trust-window filter). An email reaching this point has been
+            # NOT auto-included by any positive tier (school-token, kid-
+            # name, AUTO_INCLUDE keyword, learned_senders kid_relevant)
+            # AND NOT skipped by any earlier hard-suppress (Tier 0/1/2)
+            # AND NOT learned-skipped (Tier 5). Tier 2.25 shadow telemetry
+            # has already shown that for emails carrying Gmail's
+            # CATEGORY_PROMOTIONS label, this end-of-cascade position is
+            # near-pure marketing. Drop without an AI call.
+            #
+            # Placement at end-of-cascade (not at Tier 2.25 where the
+            # shadow logs) is intentional: every positive auto-include
+            # tier above acts as an implicit safety predicate. If a
+            # registered school routes through a bulk-mail platform
+            # (Mailchimp etc.) and lands in CATEGORY_PROMOTIONS, Tier 3
+            # rescues it; if it mentions a registered kid by name,
+            # Tier 3.5 rescues it; if it contains an AUTO_INCLUDE
+            # keyword, Tier 4 rescues it; if the user has previously
+            # engaged with the sender, Tier 5 rescues it. Only the
+            # residue is suppressed here.
+            #
+            # Env-flag-gated + allowlist-scoped during initial ramp.
+            if (_promotions_hard_suppress_enabled()
+                    and self._user_in_promotions_allowlist()):
+                labels = email.get('labelIds') or []
+                if 'CATEGORY_PROMOTIONS' in labels:
+                    print(
+                        f"[PromotionsSuppress] "
+                        f"user_id={(self.user_id or '')[:8]} "
+                        f"email_id={email.get('id', '')!r} "
+                        f"domain={domain!r} "
+                        f"subject={(email.get('subject') or '')[:40]!r}"
+                    )
+                    if self.db:
+                        try:
+                            self.db.log_classification_outcome(
+                                user_id=self.user_id,
+                                source_email_id=email.get('id', ''),
+                                sender_domain=domain,
+                                classifier_decision='auto_suppressed_promotions',
+                                items_extracted_count=0,
+                            )
+                        except Exception as _log_e:
+                            print(
+                                f"[PromotionsSuppress] "
+                                f"log_classification_outcome failed: {_log_e}"
+                            )
+                    continue
+
+                # Tier 6.5 — Subject-line promo regex. Catches the long
+                # tail of marketers Gmail doesn't label CATEGORY_PROMOTIONS
+                # (smaller boutiques, transactional-looking templates).
+                # Same env flag + allowlist + safety net as Tier 6 — the
+                # only difference is the signal source. Separate
+                # classification outcome so we can audit each tier's
+                # contribution independently.
+                if _subject_looks_promo(email.get('subject') or ''):
+                    print(
+                        f"[PromotionsSuppressSubject] "
+                        f"user_id={(self.user_id or '')[:8]} "
+                        f"email_id={email.get('id', '')!r} "
+                        f"domain={domain!r} "
+                        f"subject={(email.get('subject') or '')[:40]!r}"
+                    )
+                    if self.db:
+                        try:
+                            self.db.log_classification_outcome(
+                                user_id=self.user_id,
+                                source_email_id=email.get('id', ''),
+                                sender_domain=domain,
+                                classifier_decision='auto_suppressed_promotions_subject',
+                                items_extracted_count=0,
+                            )
+                        except Exception as _log_e:
+                            print(
+                                f"[PromotionsSuppressSubject] "
+                                f"log_classification_outcome failed: {_log_e}"
+                            )
                     continue
 
             # Else: send to AI classifier.
