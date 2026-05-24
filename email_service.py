@@ -263,8 +263,8 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
         headline
         + _greeting_block(f"Hi {greeting_name},")
         + _para(
-            f"{display_name} uses DailyNest to keep on top of kid emails "
-            "— school, activities, appointments. Pickup changes, "
+            f"{display_name} uses DailyNest to keep on top of kid emails. "
+            "School, activities, appointments. Pickup changes, "
             "picture days, permission slips, soccer schedules. She added "
             "you so DailyNest can include your inbox too. You'll both get "
             "one daily summary."
