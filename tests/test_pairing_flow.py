@@ -170,3 +170,45 @@ class TestHouseholdInviteRoute:
         })
         status = resp[1] if isinstance(resp, tuple) else resp.status_code
         assert status == 401
+
+
+class TestPairLandingPage:
+    def test_valid_token_renders_trust_page(self, client, app):
+        from database import Database
+        d = Database()
+        uid = d.create_user("a@b.com", "g-a", "A")
+        d.backfill_households()
+        hh_id = d.get_user(uid)['household_id']
+        invite = d.create_household_invite(hh_id, uid, "p@example.com", "P")
+
+        resp = client.get(f'/pair/{invite["token"]}')
+        assert resp.status_code == 200
+        body = resp.get_data(as_text=True)
+        assert 'Continue with Google' in body
+        # Body mentions kid-related email
+        assert 'kid-related' in body or 'School, activities, appointments' in body
+
+    def test_invalid_token_renders_invalid_page(self, client, app):
+        resp = client.get('/pair/totally-not-a-real-token')
+        assert resp.status_code == 200  # friendly page, not 404
+        body = resp.get_data(as_text=True)
+        assert 'no longer active' in body.lower()
+
+    def test_expired_token_renders_expired_page(self, client, app):
+        from database import Database
+        from datetime import datetime, timedelta
+        d = Database()
+        uid = d.create_user("a@b.com", "g-a", "A")
+        d.backfill_households()
+        hh_id = d.get_user(uid)['household_id']
+        invite = d.create_household_invite(hh_id, uid, "p@example.com", "P")
+        # Force the expiry into the past
+        with d._connection() as conn:
+            past = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+            conn.execute("UPDATE household_invites SET expires_at = ? WHERE id = ?",
+                         (past, invite['id']))
+
+        resp = client.get(f'/pair/{invite["token"]}')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert 'expired' in body.lower()

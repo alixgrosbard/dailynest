@@ -3461,6 +3461,41 @@ def household_invite():
     return jsonify({'ok': True, 'invite_id': invite['id']}), 200
 
 
+@app.route('/pair/<token>', methods=['GET'])
+def pair_landing(token):
+    """Trust page partner sees after clicking the invite email link.
+
+    Renders pair.html for a valid pending invite, pair_invalid.html with
+    a reason variant otherwise. No auth required.
+    """
+    db = Database()
+    invite = db.fetch_household_invite_by_token(token)
+    if not invite:
+        return render_template('pair_invalid.html', reason='invalid', inviter_name=None)
+
+    if invite.get('cancelled_at') or invite.get('accepted_at'):
+        return render_template('pair_invalid.html', reason='used',
+                               inviter_name=_resolve_inviter_name(db, invite))
+
+    try:
+        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
+    except (ValueError, TypeError):
+        expires_at = None
+    if expires_at and expires_at < datetime.utcnow():
+        return render_template('pair_invalid.html', reason='expired',
+                               inviter_name=_resolve_inviter_name(db, invite))
+
+    return render_template('pair.html',
+                           inviter_name=_resolve_inviter_name(db, invite),
+                           token=token)
+
+
+def _resolve_inviter_name(db, invite):
+    """First-name of the inviter for the trust page heading."""
+    inviter = db.get_user(invite['inviter_user_id'])
+    return (inviter.get('display_name') if inviter else None) or 'Your partner'
+
+
 @app.route('/digest/<int:digest_id>')
 @onboarding_required
 def view_digest(digest_id):
