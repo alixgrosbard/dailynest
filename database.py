@@ -7524,6 +7524,9 @@ class Database:
                  WHERE household_id IS NULL
             """).fetchall()
 
+            if users_without_household:
+                print(f"[DB Migration] Backfilling {len(users_without_household)} users into 1-person households")
+
             for user in users_without_household:
                 hh_id = uuid.uuid4().hex
                 tier = 'grandfathered' if (user['grandfathered'] or 0) else 'individual'
