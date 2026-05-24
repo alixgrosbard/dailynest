@@ -66,6 +66,32 @@ def _sender_matches(historic_sender_lower: str, key: Dict[str, str]) -> bool:
     return False
 
 
+def dedup_raw_emails(raw_emails):
+    """Collapse duplicate copies of the same kid-related email across inboxes.
+
+    Two parents in one household often receive the same school/activity email
+    (cc'd, group-list, forwarded). We dedup by (normalized_subject, sender, sent_date)
+    BEFORE the Claude extraction pass — saves AI cost and prevents two action
+    items from one underlying event.
+
+    The first occurrence wins (so we keep the message_id we already have).
+    """
+    seen_keys = set()
+    deduped = []
+    for email in raw_emails:
+        subject = (email.get('subject') or '').strip().lower()
+        # Collapse internal whitespace
+        subject = ' '.join(subject.split())
+        sender = (email.get('sender') or '').strip().lower()
+        sent_date = (email.get('sent_date') or '').strip()
+        key = (subject, sender, sent_date)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped.append(email)
+    return deduped
+
+
 # === Hallucination guard ====================================================
 # Every extracted event / action / schedule_change / item_to_bring is
 # checked against its source email body via a cheap Haiku call. Events
