@@ -48,3 +48,6 @@ static/instagram-profile.svg
 
 # Build-time artifact written by render.yaml buildCommand
 .deploy_history.txt
+
+# Git worktrees (isolated workspaces for in-progress feature work)
+.worktrees/
