@@ -218,6 +218,70 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
     print(f"[Invite] Partner invite sent to {to_email} (invited by {inviter_email})")
 
 
+def send_household_invite(inviter_name: str, partner_first_name: str,
+                          partner_email: str, token: str, base_url: str):
+    """Send the branded household-pairing invite to the partner's email.
+
+    Different from send_partner_invite, which is for the recipient-flow
+    (adding someone who just receives the digest by email). This invite
+    begins the household-pairing flow: the partner clicks the CTA →
+    OAuths their Gmail → becomes a real household member with their
+    own connected inbox folded into the household's digest.
+
+    Brand v2 styling via the shared `_branded_shell` helper so the
+    invite looks like every other transactional surface (cream bg,
+    Fraunces display headline, blue pill CTA, branded footer).
+    """
+    from drip_emails import (
+        _branded_shell, _greeting_block, _para, _cta_button,
+    )
+
+    display_name = inviter_name or "Your partner"
+    greeting_name = partner_first_name or "there"
+    pair_url = f"{base_url.rstrip('/')}/pair/{token}"
+
+    subject = f"{display_name} added you to her DailyNest household."
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        f"{display_name} added you to her "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "DailyNest household.</em>"
+        "</h1>"
+    )
+
+    trust_line = (
+        "<p style=\"font-family:'Nunito',Arial,sans-serif;font-size:13px;"
+        "line-height:1.5;color:#7A7A82;margin:12px 0 0 0;\">"
+        "Read-only Gmail access. You can revoke anytime."
+        "</p>"
+    )
+
+    content = (
+        headline
+        + _greeting_block(f"Hi {greeting_name},")
+        + _para(
+            f"{display_name} uses DailyNest to keep on top of kid emails "
+            "— school, activities, appointments. Pickup changes, "
+            "picture days, permission slips, soccer schedules. She added "
+            "you so DailyNest can include your inbox too. You'll both get "
+            "one daily summary."
+        )
+        + _cta_button(pair_url, "Connect my Gmail")
+        + trust_line
+    )
+
+    html_body = _branded_shell(content)
+
+    return send_email(
+        to=partner_email,
+        subject=subject,
+        html_body=html_body,
+    )
+
+
 def _build_rescue_v2_html(first_name: str, body_paragraph: str, finish_url: str) -> str:
     """Render the v2 brand-styled rescue email shared by the abandoned-billing
     and incomplete-onboarding auto-sends. Cream background, Fraunces serif
