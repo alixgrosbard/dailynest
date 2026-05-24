@@ -1923,6 +1923,11 @@ class Database:
 
             conn.commit()
 
+        # One-shot backfill — idempotent, only acts on rows with NULL
+        # household_id. Runs every boot so existing deployments pick it up
+        # automatically; on an empty db it's a no-op.
+        self.backfill_households()
+
     # ============ USER MANAGEMENT ============
 
     def create_user(self, email: str, google_id: str, display_name: str = None,
@@ -7491,3 +7496,63 @@ class Database:
                    AND cancelled_at IS NULL
             """, (accepted_user_id, invite_id))
             return cur.rowcount > 0
+
+    def backfill_households(self):
+        """Idempotent backfill: every user without a household_id gets a
+        1-person household. Also populates household_id on all per-user state
+        tables for rows where it's still NULL.
+
+        Safe to run multiple times; the WHERE household_id IS NULL guard means
+        users that already have a household are left alone, and state-table
+        rows that already have a household_id are not overwritten. This runs
+        automatically at the end of _init_db() so existing deployments get
+        backfilled on the next process boot.
+        """
+        state_tables = [
+            'children', 'pending_events', 'action_items', 'digest_history',
+            'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+            'digest_recipients', 'digest_parents', 'item_assignments',
+            'kid_profiles', 'extracted_entities', 'learned_senders',
+        ]
+
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            users_without_household = conn.execute("""
+                SELECT id, stripe_subscription_id, timezone, digest_time,
+                       digest_frequency, digest_days, grandfathered, is_active
+                  FROM users
+                 WHERE household_id IS NULL
+            """).fetchall()
+
+            for user in users_without_household:
+                hh_id = uuid.uuid4().hex
+                tier = 'grandfathered' if (user['grandfathered'] or 0) else 'individual'
+                conn.execute("""
+                    INSERT INTO households (id, primary_user_id, billing_tier,
+                                            stripe_subscription_id, timezone, digest_time,
+                                            digest_frequency, digest_days, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    hh_id, user['id'], tier,
+                    user['stripe_subscription_id'],
+                    user['timezone'] or 'America/New_York',
+                    user['digest_time'] or '07:00',
+                    user['digest_frequency'] or 'daily',
+                    user['digest_days'] or 'everyday',
+                    user['is_active'] if user['is_active'] is not None else 1,
+                ))
+                conn.execute(
+                    "UPDATE users SET household_id = ?, role = 'primary' WHERE id = ?",
+                    (hh_id, user['id'])
+                )
+
+            # Populate household_id on state tables for rows still missing it.
+            # Each table has user_id; we join through users to inherit the
+            # household_id the loop above (or a prior run) assigned.
+            for table in state_tables:
+                conn.execute(f"""
+                    UPDATE {table}
+                       SET household_id = (SELECT household_id FROM users WHERE users.id = {table}.user_id)
+                     WHERE household_id IS NULL
+                       AND user_id IS NOT NULL
+                """)

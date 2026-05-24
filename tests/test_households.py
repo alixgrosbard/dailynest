@@ -1,5 +1,7 @@
 """Tests for the household model (Phase 1: schema)."""
 
+import sqlite3
+
 import pytest
 
 
@@ -188,3 +190,63 @@ class TestStateTableHouseholdColumn:
             for table in self.STATE_TABLES:
                 cols = [row['name'] for row in conn.execute(f"PRAGMA table_info({table})")]
                 assert 'household_id' in cols, f"{table} missing household_id"
+
+
+class TestBackfill:
+    def test_existing_users_get_one_person_households(self, temp_db):
+        # Pre-existing users
+        u1 = temp_db.create_user("alice@example.com", "g-alice", "Alice")
+        u2 = temp_db.create_user("bob@example.com", "g-bob", "Bob")
+        temp_db.update_user(u1, grandfathered=1)
+        # update_user's allowlist doesn't include stripe IDs, so set those
+        # directly via raw SQL to keep the test focused on backfill behaviour.
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
+                ("sub_alice", u1),
+            )
+            conn.execute(
+                "UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
+                ("sub_bob", u2),
+            )
+
+        # Run the backfill explicitly (it's also called from _init_db)
+        temp_db.backfill_households()
+
+        u1_after = temp_db.get_user(u1)
+        u2_after = temp_db.get_user(u2)
+        assert u1_after['household_id']
+        assert u2_after['household_id']
+        assert u1_after['household_id'] != u2_after['household_id']
+        assert u1_after['role'] == 'primary'
+        assert u2_after['role'] == 'primary'
+
+        hh1 = temp_db.fetch_household(u1_after['household_id'])
+        assert hh1['primary_user_id'] == u1
+        assert hh1['billing_tier'] == 'grandfathered'
+        assert hh1['stripe_subscription_id'] == 'sub_alice'
+
+        hh2 = temp_db.fetch_household(u2_after['household_id'])
+        assert hh2['billing_tier'] == 'individual'
+
+    def test_backfill_is_idempotent(self, temp_db):
+        uid = temp_db.create_user("a@b.com", "g-a", "A")
+        temp_db.backfill_households()
+        hh_id_first = temp_db.get_user(uid)['household_id']
+        # Run again — household should not change
+        temp_db.backfill_households()
+        hh_id_second = temp_db.get_user(uid)['household_id']
+        assert hh_id_first == hh_id_second
+
+    def test_backfill_populates_state_table_household_ids(self, temp_db):
+        uid = temp_db.create_user("c@d.com", "g-c", "C")
+        temp_db.add_child(uid, name="Kiddo", school="ABC", class_identifier="1")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        # Verify the child row picked up the household_id
+        with temp_db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT household_id FROM children WHERE user_id = ?", (uid,)
+            ).fetchone()
+            assert row['household_id'] == hh_id
