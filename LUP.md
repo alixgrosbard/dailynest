@@ -274,7 +274,7 @@ SPARSE_USER_DISMISS_FLOOR = 5      # lowered 2026-05-23 (was 10)
   - **D.3** `/settings/learning/<id>/revoke` endpoint + buttons
   - **D.4** activation footer + `activation_footer_sent_at` column
 - **Post-D (2026-05-17)** — allowlist activated for 4 friendlies, heads-up emails sent, taxonomy backfill, cooldowns shortened, `dailynest-lup-aggregator` cron provisioned.
-- **2026-05-23 expansion** — wired `email_viewed` and `item_edited` as positive signals; lowered `SPARSE_USER_DISMISS_FLOOR` from 10 → 5; expanded allowlist from 5 hand-picked friendlies to 14 users (added 9 active dismissers from /admin Top Dismissers table); `/admin/lup/top-dismissers` endpoint for ongoing audit.
+- **2026-05-23 expansion** — wired `email_viewed` and `item_edited` as positive signals; lowered `SPARSE_USER_DISMISS_FLOOR` from 10 → 5; expanded allowlist from 5 hand-picked friendlies to 14 users (added 9 active dismissers from /admin Top Dismissers table); added a "Top Dismissers · Last 7 Days" table inline on `/admin` so ops can scan dismissers without expanding individual user cards.
 
 ## What's deferred (and why each one is acceptable)
 
