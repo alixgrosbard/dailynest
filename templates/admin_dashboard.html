@@ -539,6 +539,33 @@
                 </div>
                 {% endif %}
 
+                {# Top Dismissers — last 7 days. #}
+                {% if per_user_engagement %}
+                <div style="margin-top:14px;">
+                    <div style="font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:10px;">Top dismissers · last 7 days</div>
+                    {% set dismissers = per_user_engagement.values()|selectattr('dismiss_clicks', '>', 0)|list %}
+                    {% if dismissers %}
+                    {% set sorted_dismissers = dismissers|sort(attribute='dismiss_clicks', reverse=true) %}
+                    <table style="width:100%;border-collapse:collapse;background:white;border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;">
+                        <thead><tr>
+                            <th style="text-align:left;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Email</th>
+                            <th style="text-align:right;padding:8px 12px;font-size:11px;font-weight:800;color:#4a4a52;text-transform:uppercase;letter-spacing:1px;background:#F8F0E6;border-bottom:1px solid #E4DCD0;">Dismiss clicks</th>
+                        </tr></thead>
+                        <tbody>
+                            {% for row in sorted_dismissers %}
+                            <tr>
+                                <td style="padding:8px 12px;font-size:13px;color:#1a1a1f;border-bottom:1px solid #E4DCD0;">{{ row.email }}</td>
+                                <td style="padding:8px 12px;font-size:13px;color:#1a1a1f;border-bottom:1px solid #E4DCD0;text-align:right;font-variant-numeric:tabular-nums;">{{ row.dismiss_clicks }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}
+                    <div style="font-size:13px;color:#8a8a94;font-style:italic;">No dismissers in the last 7 days.</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+
                 {# Diagnostic breakdowns — hidden by default. Open them when
                    the headline numbers look off and you want to know why. #}
                 {% if engagement.by_time_bucket or engagement.by_state %}
