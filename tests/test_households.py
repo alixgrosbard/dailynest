@@ -293,3 +293,24 @@ class TestHouseholdQueries:
         assert "grandma@example.com" in emails
         # No duplicates
         assert len(emails) == len(set(emails))
+
+    def test_fetch_household_recipients_excludes_inactive_recipients(self, temp_db):
+        # Closes a bug where an unsubscribed/soft-deleted digest_recipients row
+        # would still get household digests sent to it.
+        uid = temp_db.create_user("primary@example.com", "g-p", "Primary")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        temp_db.add_recipient(uid, "active-grandma@example.com", "Active Grandma")
+        temp_db.add_recipient(uid, "unsubbed@example.com", "Unsubbed")
+        temp_db.backfill_households()
+        # Soft-delete the second recipient (matches the existing unsubscribe pattern)
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE digest_recipients SET is_active = 0 WHERE email = ?",
+                ("unsubbed@example.com",),
+            )
+
+        recipients = temp_db.fetch_household_recipients(hh_id)
+        emails = [r['email'] for r in recipients]
+        assert "active-grandma@example.com" in emails
+        assert "unsubbed@example.com" not in emails
