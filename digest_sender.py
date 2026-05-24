@@ -166,11 +166,24 @@ DIGEST_V3_ALLOWLIST = {
 # flip from the Render dashboard without a redeploy.
 # See memory/lup_allowlist_phase_d.md.
 LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
+    # Phase D friendlies (original 5, hand-picked 2026-05-17)
     'alixgrosbard@gmail.com',
     'beckykatzdavis@gmail.com',
     'jpkafenbaum@gmail.com',
     'rachel.senio@gmail.com',
     'allisonrothbart@gmail.com',
+    # 2026-05-23 expansion — all paying customers with ≥1 dismiss
+    # click in the last 7 days, sourced from the /admin Top Dismissers
+    # table. Adds 9 users (alixgrosbard already present above).
+    'samanthasrappaport@gmail.com',
+    'lcfreeman@gmail.com',
+    'emily.silnicki@gmail.com',
+    'courtney.glickman@gmail.com',
+    'grace.b.ormond@gmail.com',
+    'skreismann@gmail.com',
+    'mark.anfang@gmail.com',
+    'boyoung.kim@gmail.com',
+    'sbradshaw8@gmail.com',
 })
 LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
 
