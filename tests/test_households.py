@@ -194,12 +194,14 @@ class TestStateTableHouseholdColumn:
 
 class TestBackfill:
     def test_existing_users_get_one_person_households(self, temp_db):
-        # Pre-existing users
+        # Simulate pre-deploy users (no household_id) by creating users then
+        # stripping the household state, so we can exercise backfill_households
+        # the way it ran on the live deploy. New signups get households via
+        # create_user (see TestCreateUserAutoCreatesHousehold) — this test
+        # covers the backfill path that ran for everyone already in the DB.
         u1 = temp_db.create_user("alice@example.com", "g-alice", "Alice")
         u2 = temp_db.create_user("bob@example.com", "g-bob", "Bob")
         temp_db.update_user(u1, grandfathered=1)
-        # update_user's allowlist doesn't include stripe IDs, so set those
-        # directly via raw SQL to keep the test focused on backfill behaviour.
         with temp_db._connection() as conn:
             conn.execute(
                 "UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
@@ -209,6 +211,9 @@ class TestBackfill:
                 "UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
                 ("sub_bob", u2),
             )
+            # Wipe the auto-created households so backfill has work to do
+            conn.execute("DELETE FROM households")
+            conn.execute("UPDATE users SET household_id = NULL, role = NULL")
 
         # Run the backfill explicitly (it's also called from _init_db)
         temp_db.backfill_households()
@@ -393,3 +398,25 @@ class TestHouseholdMemberCount:
 
     def test_count_for_missing_household_is_zero(self, temp_db):
         assert temp_db.count_household_members("nonexistent-id") == 0
+
+
+class TestCreateUserAutoCreatesHousehold:
+    def test_new_user_gets_household_immediately(self, temp_db):
+        # Don't call backfill_households — verify create_user itself does it
+        uid = temp_db.create_user("newsignup@example.com", "g-new", "New Signup")
+        user = temp_db.get_user(uid)
+        assert user['household_id'] is not None
+        assert user['role'] == 'primary'
+
+        hh = temp_db.fetch_household(user['household_id'])
+        assert hh is not None
+        assert hh['primary_user_id'] == uid
+        assert hh['billing_tier'] == 'individual'
+        assert hh['is_active'] == 1
+
+    def test_subsequent_users_get_distinct_households(self, temp_db):
+        u1 = temp_db.create_user("a@example.com", "g-a", "A")
+        u2 = temp_db.create_user("b@example.com", "g-b", "B")
+        hh1 = temp_db.get_user(u1)['household_id']
+        hh2 = temp_db.get_user(u2)['household_id']
+        assert hh1 != hh2

@@ -136,15 +136,22 @@ class TestSubscriptionCancellationDeactivatesHousehold:
         assert primary_after['stripe_subscription_id'] is None
 
     def test_cancel_for_user_without_household_doesnt_crash(self, temp_db, monkeypatch):
-        """Defensive: pre-migration users (with no household_id) should still work."""
+        """Defensive: pre-migration users (with no household_id) should still work.
+
+        create_user now auto-creates a household, so the "no household" state
+        only happens for legacy rows that pre-date the multi-account deploy.
+        We strip the household state manually here to exercise that branch.
+        """
         uid = temp_db.create_user("legacy@example.com", "g-legacy", "Legacy")
         with temp_db._connection() as conn:
             conn.execute(
                 "UPDATE users SET stripe_subscription_id = ?, stripe_customer_id = ? WHERE id = ?",
                 ('sub_legacy', 'cus_legacy', uid),
             )
-        # Do NOT call backfill_households — simulate a stale row with no household_id
-        # (paranoid case; backfill runs on every _init_db so this shouldn't happen in prod)
+            # Simulate the pre-migration stale state: clear the household row +
+            # null out household_id / role on the user.
+            conn.execute("DELETE FROM households")
+            conn.execute("UPDATE users SET household_id = NULL, role = NULL WHERE id = ?", (uid,))
 
         import billing
         monkeypatch.setattr(billing, "Database", lambda: temp_db)

@@ -1965,6 +1965,37 @@ class Database:
                  utm_source, utm_medium, utm_campaign, utm_content,
                  landing_path, referer_url)
             )
+
+        # Auto-create a 1-person household so the post-deploy signup path
+        # has correct household state from day one (mirrors backfill_households
+        # for existing users). Without this, new signups land with
+        # household_id = NULL and the "Add another inbox" flow returns
+        # {'error': 'no_household'} as a raw JSON page until the next process
+        # restart re-runs the auto-backfill.
+        try:
+            hh_id = self.insert_household(
+                primary_user_id=user_id,
+                billing_tier='individual',
+                stripe_subscription_id=None,
+                timezone='America/New_York',
+                digest_time='07:00',
+                digest_frequency='daily',
+                digest_days='everyday',
+            )
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE users SET household_id = ?, role = 'primary' WHERE id = ?",
+                    (hh_id, user_id),
+                )
+        except Exception as e:
+            # Defensive: if household creation fails, the user row still
+            # exists and the next _init_db() backfill will catch them.
+            import logging
+            logging.exception(
+                "create_user: failed to auto-create household for %s: %s",
+                user_id, e,
+            )
+
         return user_id
 
     def get_user(self, user_id: str) -> Optional[Dict]:
@@ -7569,6 +7600,47 @@ class Database:
                      WHERE household_id IS NULL
                        AND user_id IS NOT NULL
                 """)
+
+            # Reconcile 1-person households whose tier/stripe_sub drifted from
+            # the user's state. This matters because create_user now auto-creates
+            # a household with billing_tier='individual', stripe_subscription_id=NULL.
+            # If a user is then marked grandfathered, or a stripe_subscription_id
+            # is filled in directly, the household row should track that. Only
+            # touch SOLO households (size = 1) so we never overwrite a paired
+            # tier or sub_id with primary-only data.
+            conn.row_factory = sqlite3.Row
+            solo_to_fix = conn.execute("""
+                SELECT u.id AS user_id, u.household_id, u.grandfathered,
+                       u.stripe_subscription_id AS user_sub,
+                       h.billing_tier AS hh_tier,
+                       h.stripe_subscription_id AS hh_sub,
+                       (SELECT COUNT(*) FROM users u2
+                         WHERE u2.household_id = u.household_id
+                           AND (u2.is_active IS NULL OR u2.is_active = 1)) AS member_count
+                  FROM users u
+                  JOIN households h ON h.id = u.household_id
+                 WHERE u.household_id IS NOT NULL
+                   AND u.role = 'primary'
+            """).fetchall()
+            for row in solo_to_fix:
+                if row['member_count'] != 1:
+                    continue  # don't touch paired households
+                desired_tier = 'grandfathered' if (row['grandfathered'] or 0) else row['hh_tier']
+                # Only promote individual → grandfathered automatically.
+                # Never demote household → individual here.
+                if row['hh_tier'] == 'individual' and desired_tier == 'grandfathered':
+                    conn.execute(
+                        "UPDATE households SET billing_tier = 'grandfathered' WHERE id = ?",
+                        (row['household_id'],),
+                    )
+                # Mirror the user's stripe_subscription_id when the household
+                # row is still NULL (the common case immediately after a
+                # /billing/success that bypassed this reconciliation).
+                if row['hh_sub'] is None and row['user_sub'] is not None:
+                    conn.execute(
+                        "UPDATE households SET stripe_subscription_id = ? WHERE id = ?",
+                        (row['user_sub'], row['household_id']),
+                    )
 
     def count_household_members(self, household_id):
         """Count active members of a household."""
