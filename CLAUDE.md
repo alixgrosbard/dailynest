@@ -114,6 +114,31 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `waitlist` | Pre-launch email signups |
 | `briefing_snapshots` | Hourly Chief of Staff briefing rows |
 | `draft_events` | Content pipeline event log (drafted, publish_reminder_sent, etc.) |
+| `households` | Per-household billing tier, schedule, primary user (multi-account model) |
+| `household_invites` | Pending pair invites with 7-day expiry, cancel-prior semantics |
+
+### Household model
+
+DailyNest is built around a household, not a user. Every customer belongs to a household
+(`users.household_id`). A 1-person household is the default — Phase 1 migration backfilled
+every existing user into one silently on the deploy that shipped multi-account.
+
+Paired households have 2 members who share a `households` row and all kid-state (events,
+action items, kids, dismissals, calendar adds). The pairing flow lives in
+`web_server.py:household_invite` (POST /household/invite) + `auth.py:_handle_pair_callback`.
+
+Billing tiers:
+- `individual` — default new customers ($20/month billed annually, or $24/month)
+- `household` — paired non-grandfathered ($25/month billed annually, or $28/month)
+- `grandfathered` — pre-2026-04-28 users, preserved across pairing at no upcharge
+
+The pairing UI is the `templates/dashboard_v3.html` "Add another inbox" pill +
+modal + dismissable banner, all gated on
+`household_member_count == 1 AND user_role == 'primary'`. Once paired (count=2),
+all three surfaces disappear.
+
+The homepage `templates/landing.html` has a "Scan one inbox / Scan both parents' inboxes"
+tier toggle so new visitors can sign up directly for the household plan.
 
 ## Render services
 
@@ -144,6 +169,8 @@ Web service:
 - `NOTION_API_KEY` — internal integration secret from Notion. Required for the Content Pipeline card on `/admin` and for the blog drafter cron.
 - `NOTIFY_EMAIL` (optional) — recipient for Chief of Staff notifications; defaults to `alixgrosbard@gmail.com`.
 - `PROMOTIONS_HARD_SUPPRESS_ENABLED` (optional, off by default) — when set to `1/true/yes/on`, the smart_scanner activates two end-of-cascade pre-AI suppression tiers for users in `LUP_DIGEST_ALLOWLIST_INTENDED`: Tier 6 drops residual `CATEGORY_PROMOTIONS` emails, and Tier 6.5 drops emails whose subject matches the high-precision promo regex (`% off`, `BOGO`, `sitewide`, `$X off`, etc.). Both tiers share this single env flag so a single rollback covers both. Tier 2.25 shadow telemetry continues regardless. Read at call time so a Render env-var flip takes effect on the next scan run, no redeploy needed. See `smart_scanner.py:_promotions_hard_suppress_enabled` and the `promotions_hard_suppress_phase2` memory file.
+- `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` — Stripe price ID for the household tier billed annually ($300/yr). Set 2026-05-24.
+- `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` — Stripe price ID for the household tier billed monthly ($28/mo). Set 2026-05-24.
 
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
@@ -163,6 +190,8 @@ If the admin key is rotated, update it in **all five** services (web + 4 crons).
 - **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
 - **Health check:** https://dailynest.io/health and https://dailynest.io/admin/health?key=...
 - **Scheduler safety valve:** https://dailynest.io/admin/scheduler/reload?key=... (manually re-runs `_load_user_jobs()` if the interval scheduler ever wedges; see `memory/scheduler_resilience_pattern.md`)
+- **Admin household unpair:** https://dailynest.io/admin/household/unpair?key=$ADMIN_KEY&household_id=...
+- **Admin household merge:** https://dailynest.io/admin/household/merge?key=$ADMIN_KEY&winner_user_id=...&loser_user_id=...
 - **Waitlist signup form:** https://join.dailynest.io
 - **Repo:** https://github.com/alixgrosbard/dailynest
 
@@ -195,6 +224,45 @@ For each one below, the gate function returns `True` for all users.
 If you actually want to retire one, delete both the constant and the gate function in the same change. Don't half-retire.
 
 ## Recent work
+
+**May 24, 2026 — Multi-account household model shipped end-to-end.** Multi-day session,
+~25 commits. Full plan in `docs/superpowers/plans/2026-05-24-multi-account-household.md`,
+spec in `docs/superpowers/specs/2026-05-23-multi-account-household-design.md`.
+
+- **Phase 1 — Schema + backfill.** New `households` and `household_invites` tables. `users`
+  gains `household_id`, `role`, `invited_by_user_id`, `invite_accepted_at`. 14 state tables
+  gain `household_id` + index. Auto-running `backfill_households()` in `_init_db()` puts
+  every existing user into a 1-person household on first boot. Idempotent + logged.
+- **Phase 2 — Per-household digest pipeline.** `run_digest_for_household(hh_id)` thin wrapper
+  delegates to per-user runs for now (1-person households = byte-identical behavior).
+  `update_household_schedule(hh_id)` scheduler façade does the same. Proper merge-then-extract
+  refactor (where `dedup_raw_emails` actually wires in) deferred until pairing UX ships.
+- **Phase 3 — Pairing flow backend.** `POST /household/invite` (with already-customer +
+  already-paired guards), branded invite email via `email_service.send_household_invite`,
+  `GET /pair/<token>` trust page + expired/invalid variants, `POST /pair/<token>/accept`,
+  `auth._handle_pair_callback` (5-line branch in `handle_oauth_callback`), "You're in"
+  landing.
+- **Phase 4 — Billing wiring.** New Stripe prices created manually ($300/yr +
+  $28/mo, both attached to the household product). `billing.upgrade_to_household` with
+  grandfathered short-circuit + cadence-aware proration. Stripe cancel webhook deactivates
+  the WHOLE household (not just the primary).
+- **Phase 5 — Dashboard UX.** "Add another inbox" pill (conditional on solo primary),
+  disambiguation tooltips on both pills, modal with 4-branch tier-aware pricing line,
+  dismissable post-deploy banner, "Manage subscription" hidden for `role='partner'`.
+- **Phase 6 — Homepage tier toggle.** "Scan one inbox / Scan both parents' inboxes" toggle
+  on `templates/landing.html` above the existing Annual/Monthly toggle. JS refactored
+  to a state={tier,cadence} model. `?plan=household&cadence=monthly` query params wire
+  through to checkout. `/billing/success` flips the new household to `billing_tier='household'`.
+  Mother's Day variant stays single-tier.
+- **Phase 7 — Admin endpoints.** `POST /admin/household/unpair` (revert to individual) and
+  `POST /admin/household/merge` (collapse two single accounts into one household with
+  audit-trail-preserving soft-delete of the loser household).
+- **Phase 8 — Docs + announcement.** This entry. Plus
+  `scripts/send_household_announcement.py` for the one-shot existing-customer outreach.
+
+**Test count:** 358 passing on the feature branch (was ~349 on main), 39 new tests
+across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_household_billing.py`,
+`test_landing.py`, plus `test_parser_dedup.py`). All pre-existing failures/errors unchanged.
 
 **May 16–18, 2026 — Learned User Patterns (LUP) shipped end-to-end to a 5-friendly allowlist + four hardening follow-ups.** Multi-day session, ~15 commits. Full architecture in **`LUP.md`** at repo root (now auto-loaded via this file). Memory files in `memory/lup_*` cover decision rationale.
 

@@ -793,3 +793,66 @@ def _build_lup_announcement_v2_text(first_name: str) -> str:
         "DailyNest\n"
         "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
     )
+
+
+def _build_household_announcement_html(user, household):
+    """Branded v2 HTML for the household-pairing announcement email.
+
+    Sent once to every existing primary customer when the feature ships. Pricing
+    line varies by user state (grandfathered vs paid annual).
+    """
+    from drip_emails import (
+        _branded_shell, _greeting_block, _para, _cta_button, _signoff_alix,
+    )
+
+    is_grandfathered = (household and household.get('billing_tier') == 'grandfathered')
+    first_name = (user.get('display_name') or 'there').split()[0]
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        "Now you can add "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "another inbox.</em>"
+        "</h1>"
+    )
+
+    pricing_block = (
+        _para("As a founding customer, this is included at no extra cost.")
+        if is_grandfathered else
+        _para(
+            "The household tier is $25/month (billed annually) or $28/month. "
+            "Since you're on the annual plan, we'll charge the prorated difference "
+            "(a few dollars depending on how much of your year is left) when your "
+            "partner accepts."
+        )
+    )
+
+    content = (
+        headline
+        + _greeting_block(f"Hi {first_name},")
+        + _para(
+            "If you and your partner both get kid emails. School, activities, "
+            "appointments, pickup changes, soccer schedules, picture day reminders. "
+            "DailyNest can now see both of your inboxes and roll everything into one "
+            "daily digest."
+        )
+        + _para(
+            "This is different from adding a recipient. A recipient gets a copy of your "
+            "digest by email (good for a caretaker, grandparent, or partner who just wants "
+            "the daily summary). A partner shares their inbox AND gets their own DailyNest "
+            "account. You'll both see the same events, action items, and dismissals."
+        )
+        + pricing_block
+        + _cta_button("https://dailynest.io/dashboard", "Open my dashboard")
+        + _signoff_alix()
+    )
+    return _branded_shell(content)
+
+
+def send_household_announcement(user, household):
+    """Send the one-time household-pairing announcement to a primary user."""
+    html = _build_household_announcement_html(user, household)
+    subject = "Now you can add another inbox"
+    return send_email(to=user['email'], subject=subject, html_body=html)
