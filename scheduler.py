@@ -339,6 +339,28 @@ class MultiUserScheduler:
         if user and user.get('is_active') and user.get('onboarding_complete'):
             self.schedule_user_digest(user)
 
+    def update_household_schedule(self, household_id: str):
+        """Household-level façade over update_user_schedule.
+
+        v1 LIMITATION (DELIBERATE): for a 1-person household — which is everyone
+        today — this is byte-identical to update_user_schedule(primary_user_id).
+        The proper per-household job rewrite (new job_id format
+        `digest_household_<household_id>`, one job per household calling
+        run_digest_for_household, legacy job cleanup) happens in Phase 5 when
+        paired households actually exist.
+
+        No-ops silently if the household doesn't exist or has no primary.
+
+        See: docs/superpowers/plans/2026-05-24-multi-account-household.md (Task 2.4).
+        """
+        household = self.db.fetch_household(household_id)
+        if not household:
+            return
+        primary_user_id = household.get('primary_user_id')
+        if not primary_user_id:
+            return
+        self.update_user_schedule(primary_user_id)
+
     def remove_user_schedule(self, user_id: str):
         """Called when user is deactivated or deleted."""
         for prefix in ['digest_', 'week_ahead_']:
