@@ -534,3 +534,32 @@ class TestBannerAndPartnerBilling:
         d.update_user(uid, partner_announcement_dismissed_at=ts)
         u = d.get_user(uid)
         assert u['partner_announcement_dismissed_at'] == ts
+
+
+class TestPartnerDashboardReads:
+    def test_partner_sees_primary_kids_in_render(self, app, client):
+        from database import Database
+        d = Database()
+        primary_uid = d.create_user("primary@example.com", "g-p", "Primary")
+        # Add a kid to the primary
+        d.add_child(primary_uid, name="Kiddo", school="ABC", class_identifier="1")
+        d.backfill_households()
+        hh_id = d.get_user(primary_uid)['household_id']
+        partner_uid = d.create_user("partner@example.com", "g-pp", "Partner")
+        d.update_user(partner_uid, household_id=hh_id, role='partner', is_active=1)
+        d.backfill_households()  # ensure the kid's household_id is set
+
+        # The partner's user dict (what the dashboard route would pass)
+        partner_user = d.get_user(partner_uid)
+        household = d.fetch_household(hh_id)
+
+        # Simulate the resolution the dashboard route does
+        if partner_user.get('role') == 'partner' and household:
+            state_owner_uid = household['primary_user_id']
+        else:
+            state_owner_uid = partner_uid
+
+        kids_for_partner_dashboard = d.get_user_children(state_owner_uid)
+        # Partner's dashboard pulls kids from the PRIMARY user — sees the same kid
+        assert len(kids_for_partner_dashboard) == 1
+        assert kids_for_partner_dashboard[0]['name'] == 'Kiddo'

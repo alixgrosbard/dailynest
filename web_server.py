@@ -2171,9 +2171,27 @@ def dashboard():
     user_id = session['user_id']
 
     user = db.get_user(user_id)
-    digests = db.get_user_digest_history(user_id, limit=5)
-    recipients = db.get_user_recipients(user_id)
-    children = db.get_user_children(user_id)
+
+    # Resolve the "owning user" for shared household state. For partners,
+    # all household-scoped reads (kids, recipients, on-deck items, digest
+    # history) come from the primary's user_id, so the partner's dashboard
+    # renders the same data the primary sees. For primaries (everyone in
+    # production today), this is just user_id.
+    household_for_state = (
+        db.fetch_household(user['household_id']) if user.get('household_id') else None
+    )
+    if (
+        user.get('role') == 'partner'
+        and household_for_state
+        and household_for_state.get('primary_user_id')
+    ):
+        state_owner_uid = household_for_state['primary_user_id']
+    else:
+        state_owner_uid = user_id
+
+    digests = db.get_user_digest_history(state_owner_uid, limit=5)
+    recipients = db.get_user_recipients(state_owner_uid)
+    children = db.get_user_children(state_owner_uid)
 
     # Build a possessive list of kid names for the hero headline:
     # one kid → "Jack's week.", two → "Jack and Lucie's week.",
@@ -2200,11 +2218,11 @@ def dashboard():
         if not cname:
             continue
         slug = cname.split()[0].lower()
-        profile = db.get_kid_profile(user_id, cname)
+        profile = db.get_kid_profile(state_owner_uid, cname)
         # Durable + milestone history only — these are the moments that
         # belong on the kid's permanent timeline. Transactional rows
         # (actions, brings) are explicitly excluded.
-        kid_history = db.get_child_history(user_id, child_name=cname, limit=200)
+        kid_history = db.get_child_history(state_owner_uid, child_name=cname, limit=200)
         durable = [
             h for h in kid_history
             if (h.get('memory_type') or 'durable') in ('durable', 'milestone')
@@ -2212,7 +2230,7 @@ def dashboard():
         moments_year = sum(
             1 for h in durable if (h.get('item_date') or '')[:4] == today_year
         )
-        ent_counts = db.count_entities_for_child(user_id, cname)
+        ent_counts = db.count_entities_for_child(state_owner_uid, cname)
         people_count = ent_counts.get('person', 0)
         latest_line = ''
         if durable:
@@ -2242,14 +2260,15 @@ def dashboard():
             'latest_line': latest_line,
         })
 
-    # Build stats
+    # Build stats — household-scoped reads pull from the primary so the
+    # partner dashboard reflects the shared mailbox state.
     with db._connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?", (state_owner_uid,))
         emails_processed = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM pending_events WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM pending_events WHERE user_id = ?", (state_owner_uid,))
         events_found = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM digest_history WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM digest_history WHERE user_id = ?", (state_owner_uid,))
         digests_sent = cursor.fetchone()[0]
 
     referral_count = db.get_user_referral_count(user_id)
@@ -2262,10 +2281,12 @@ def dashboard():
         'referrals': referral_count,
     }
 
-    # Fetch the most recent scan results for "What We Scanned" transparency
+    # Fetch the most recent scan results for "What We Scanned" transparency.
+    # Pulled from the household primary so a partner sees the same scan
+    # transparency as the primary.
     scan_senders = []
     try:
-        latest_scan = db.get_latest_scan_results(user_id)
+        latest_scan = db.get_latest_scan_results(state_owner_uid)
         if latest_scan and latest_scan.get('results'):
             results = latest_scan['results']
             seen = set()
@@ -2283,15 +2304,15 @@ def dashboard():
         print(f"[Dashboard] Error loading scan results: {e}")
 
     # Get latest digest job status for error display
-    latest_digest_job = db.get_latest_digest_job(user_id)
+    latest_digest_job = db.get_latest_digest_job(state_owner_uid)
     # If a specific job was requested (from trigger-digest redirect), use that
     requested_job_id = request.args.get('digest_job')
     if requested_job_id:
         requested_job = db.get_digest_job(requested_job_id)
-        if requested_job and requested_job.get('user_id') == user_id:
+        if requested_job and requested_job.get('user_id') in (user_id, state_owner_uid):
             latest_digest_job = requested_job
 
-    done_actions = db.get_done_actions(user_id, limit=20)
+    done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
     # Dashboard v3 went to every user May 7 2026 after a 4-day allowlist
     # test (alixgrosbard, beckykatzdavis, jpkafenbaum). The constant is
@@ -2310,7 +2331,7 @@ def dashboard():
     today_label = ''
     if use_v3:
         today_label = datetime.now().strftime('%A, %b %-d')
-        on_deck_items = _build_on_deck_items(db, user_id)
+        on_deck_items = _build_on_deck_items(db, state_owner_uid)
 
     template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
 
