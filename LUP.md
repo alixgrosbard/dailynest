@@ -12,7 +12,7 @@ Every night at **3am UTC**, a Render cron pings the web service. The web service
 
 | Setting | Value |
 |---|---|
-| Feature gate | `LUP_DIGEST_ALLOWLIST` (14 users — original 5 hand-picked friendlies + 9 active dismissers added 2026-05-23 from /admin Top Dismissers table) |
+| Feature gate | Universal rollout as of 2026-05-24. Gate function `_lup_user_in_allowlist` returns True for all users. `LUP_DIGEST_ALLOWLIST_INTENDED` frozenset (14 emails) kept as dead-but-parked rollback artifact. |
 | Kill switch | `LUP_FILTERING_ENABLED` env var on Render web service |
 | Nightly aggregator | `dailynest-lup-aggregator` Render cron, daily 03:00 UTC |
 | Observed → Candidate cooldown | 3 days |
@@ -169,7 +169,7 @@ Going from innermost (math) outward (user):
 6. **Activation footer** — every newly-Active pattern announces itself in the user's next digest, exactly once.
 7. **Settings page** — `/settings/learning` shows all active and candidate patterns with one-tap revoke.
 8. **Revoke is terminal** — `update_pattern_state` blocks re-promotion of a revoked pattern.
-9. **Allowlist** — `LUP_DIGEST_ALLOWLIST` gates filtering + footer. Currently 14 users (5 hand-picked friendlies + 9 active dismissers as of 2026-05-23). Note: the `/settings/learning` audit page is NOT actually allowlist-gated — non-allowlisted users see an empty page since they have no Active patterns, so behavior is preserved but the doc was previously aspirational.
+9. **Allowlist** — Universal as of 2026-05-24. Gate function `_lup_user_in_allowlist` returns True for all users; the `LUP_DIGEST_ALLOWLIST_INTENDED` frozenset of 14 emails (5 friendlies + 9 dismissers) is kept as dead-but-parked rollback (replace function body to revert). The `LUP_FILTERING_ENABLED` env var (item 10) remains the no-redeploy kill switch.
 10. **Kill switch** — `LUP_FILTERING_ENABLED` env var. Set to anything falsy to turn off all filtering instantly, no redeploy.
 
 ## Database tables
@@ -275,6 +275,7 @@ SPARSE_USER_DISMISS_FLOOR = 5      # lowered 2026-05-23 (was 10)
   - **D.4** activation footer + `activation_footer_sent_at` column
 - **Post-D (2026-05-17)** — allowlist activated for 4 friendlies, heads-up emails sent, taxonomy backfill, cooldowns shortened, `dailynest-lup-aggregator` cron provisioned.
 - **2026-05-23 expansion** — wired `email_viewed` and `item_edited` as positive signals; lowered `SPARSE_USER_DISMISS_FLOOR` from 10 → 5; expanded allowlist from 5 hand-picked friendlies to 14 users (added 9 active dismissers from /admin Top Dismissers table); added a "Top Dismissers · Last 7 Days" table inline on `/admin` so ops can scan dismissers without expanding individual user cards.
+- **2026-05-24 universal rollout** — gate function `_lup_user_in_allowlist` introduced returning True for all users. LUP_DIGEST_ALLOWLIST_INTENDED kept as dead-but-parked rollback per the CLAUDE.md convention. No advance announcement emails sent — activation footer is the in-product notice the first time filtering hits a user. Math protections, hysteresis, sparse-user floor (5), per-pattern revoke, and the LUP_FILTERING_ENABLED env-var kill switch all still apply.
 
 ## What's deferred (and why each one is acceptable)
 

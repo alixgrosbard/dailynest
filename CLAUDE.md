@@ -163,6 +163,7 @@ If the admin key is rotated, update it in **all five** services (web + 4 crons).
 - **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
 - **Health check:** https://dailynest.io/health and https://dailynest.io/admin/health?key=...
 - **Scheduler safety valve:** https://dailynest.io/admin/scheduler/reload?key=... (manually re-runs `_load_user_jobs()` if the interval scheduler ever wedges; see `memory/scheduler_resilience_pattern.md`)
+- **Marketing-suppression audit:** https://dailynest.io/admin/marketing-audit?key=... (Phase 2 Tier 6 + Tier 6.5 suppressions over the last N days; add `&days=14` to widen; max 90)
 - **Waitlist signup form:** https://join.dailynest.io
 - **Repo:** https://github.com/alixgrosbard/dailynest
 
@@ -191,6 +192,8 @@ For each one below, the gate function returns `True` for all users.
 - **`ON_DECK_ALLOWLIST`** — `digest_sender.py:2134-2138`. `_v2_on_deck_enabled` at `digest_sender.py:2140-2142` returns `True` for everyone. On Deck assignment links are in every digest.
 - **`SMART_DISMISS_ALLOWLIST`** — `digest_sender.py:2152-2156`. `_dismiss_enabled` at `digest_sender.py:2166-2181` returns `True` for everyone. Smart dismiss is on for all users.
 - **`EXPERIMENTAL_VERIFIER_EMAILS`** — `claude_parser.py:24`. The verifier pass runs for every user regardless of this list.
+- **`SmartScanner._user_in_promotions_allowlist`** — `smart_scanner.py`. Phase 2 marketing hard-suppress (Tier 6 + Tier 6.5) ramped to all users on 2026-05-24; the method returns `True` for everyone. The legacy LUP-friendlies-only body is preserved in a comment below the `return True` line so flipping back is a one-line revert. The env var `PROMOTIONS_HARD_SUPPRESS_ENABLED` remains the global kill switch.
+- **`LUP_DIGEST_ALLOWLIST_INTENDED`** — `digest_sender.py:168-186`. Gate function `_lup_user_in_allowlist` at `digest_sender.py:228` returns `True` for everyone. LUP applies to all users as of 2026-05-24. The frozenset of 14 emails (5 hand-picked friendlies + 9 active dismissers from 2026-05-23) remains for rollback. To revert: replace the function body with `return (email or '').lower().strip() in LUP_DIGEST_ALLOWLIST_INTENDED`.
 
 If you actually want to retire one, delete both the constant and the gate function in the same change. Don't half-retire.
 

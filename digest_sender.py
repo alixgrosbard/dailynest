@@ -185,7 +185,7 @@ LUP_DIGEST_ALLOWLIST_INTENDED = frozenset({
     'boyoung.kim@gmail.com',
     'sbradshaw8@gmail.com',
 })
-LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # safety pause lifted 2026-05-16
+LUP_DIGEST_ALLOWLIST = LUP_DIGEST_ALLOWLIST_INTENDED  # dead-but-parked 2026-05-24 — universal rollout via _lup_user_in_allowlist(). Frozenset kept as rollback artifact.
 
 
 # Bug 2 — event clustering allowlist. First-ship was Rachel (the
@@ -223,6 +223,28 @@ def _lup_filtering_globally_enabled() -> bool:
     allowlist)."""
     v = (os.environ.get('LUP_FILTERING_ENABLED') or '').strip().lower()
     return v not in ('false', '0', 'no', 'off')
+
+
+def _lup_user_in_allowlist(email: str) -> bool:
+    """Universal rollout 2026-05-24 — LUP applies to every user.
+
+    Returns True for all callers. The frozenset
+    LUP_DIGEST_ALLOWLIST_INTENDED is kept above as a dead-but-parked
+    rollback artifact (per the project convention documented in
+    CLAUDE.md "Dead-but-parked allowlists" — same pattern as
+    DASHBOARD_V3_ALLOWLIST, DIGEST_V3_ALLOWLIST, etc.).
+
+    To contract back to a specific cohort: replace the body of this
+    function with `return (email or '').lower().strip() in LUP_DIGEST_ALLOWLIST_INTENDED`.
+    To contract back to nothing (full halt): replace with `return False`,
+    or use the LUP_FILTERING_ENABLED env-var kill switch in Render
+    instead (no redeploy required).
+
+    Email arg is unused in the current universal-rollout state but
+    kept in the signature so the rollback path is a one-line body
+    swap without changing call sites.
+    """
+    return True
 
 # 7 state values that get persisted to digest_history.digest_state for
 # later open-rate slicing. NULL means rendered before the feature flag
@@ -2454,7 +2476,7 @@ class DigestSender:
         try:
             user = self.db.get_user(self.user_id) or {}
             email = (user.get('email') or '').lower().strip()
-            if email not in LUP_DIGEST_ALLOWLIST:
+            if not _lup_user_in_allowlist(email):
                 return actions, events
         except Exception as e:
             print(f"[LUP filter] user-lookup failed (passthrough): {e}")
@@ -2509,7 +2531,7 @@ class DigestSender:
         try:
             user = self.db.get_user(self.user_id) or {}
             email = (user.get('email') or '').lower().strip()
-            if email not in LUP_DIGEST_ALLOWLIST:
+            if not _lup_user_in_allowlist(email):
                 return ''
         except Exception as e:
             print(f"[LUP footer] user-lookup failed: {e}")
