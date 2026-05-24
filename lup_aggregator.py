@@ -188,7 +188,8 @@ def _load_positive_item_keys(
         )
         for row in cur.fetchall():
             keys.add((row[0], row[1]))
-        # Source 2 — Phase C Assign + Calendar engagement events.
+        # Source 2 — Positive engagement events (assign, calendar, email view, edit).
+        # Event-type list MUST stay in sync with the whitelist in log_engagement_event (database.py).
         cur.execute(
             """SELECT DISTINCT item_kind, item_id FROM engagement_events
                WHERE user_id = ?

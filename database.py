@@ -5806,9 +5806,12 @@ class Database:
         source: str = None,
     ) -> Optional[int]:
         """Append a row to engagement_events. Used by the Assign
-        handlers (Phase C) and eventually the +Calendar URL wrapper
-        (deferred). The B.2 aggregator reads this table as a positive
-        counter-signal alongside attribution_corrections.
+        handlers (event_type='assigned'), the +Calendar route at /add
+        (event_type='calendar_added'), and the /track click telemetry
+        bridge for See email (event_type='email_viewed') and dashboard
+        Edit (event_type='item_edited'). The aggregator reads this
+        table as a positive counter-signal alongside
+        attribution_corrections.
 
         Returns the row id on success, None on failure. Logging
         engagement is best-effort — a failure here MUST NOT block
