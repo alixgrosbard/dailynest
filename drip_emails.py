@@ -521,7 +521,7 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
     text_body = (
         "How to use your digest.\n\n"
         "You've gotten a couple now. Each item in your digest has buttons "
-        "under it. Three are worth knowing about.\n\n"
+        "under it. Four are worth knowing about.\n\n"
         "EDIT - When we tag the wrong kid or wrong date. DailyNest gets "
         "smarter every time you tap it.\n\n"
         "WHO'S GOT IT? - Hand the item to a co-parent, sitter, or "
@@ -529,6 +529,8 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
         "pickup.\n\n"
         "+ CALENDAR - One tap, the event goes to Google Calendar. No "
         "copying, no typing.\n\n"
+        "DISMISS - Not relevant? Tap it. DailyNest learns what to keep "
+        "out of your digest next time.\n\n"
         "Try tapping one on your next digest.\n\n"
         "MORE YOU CAN DO IN SETTINGS\n"
         "Edit your kids' names, schools, grades, classes, and nicknames: "
@@ -553,6 +555,8 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
          'covering pickup.'},
         {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
          'Calendar. No copying, no typing.'},
+        {'label': 'Dismiss', 'desc': 'Not relevant? Tap it. DailyNest learns '
+         'what to keep out of your digest next time.'},
     ]
 
     settings_items = [
@@ -569,7 +573,7 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
     content = (
         _brand_headline("You've gotten a couple now. <em>Here's how to use them.</em>")
         + _body_para("Each item in your digest has buttons under it. "
-                     "Three are worth knowing about.")
+                     "Four are worth knowing about.")
         + _sublist_block(affordances)
         + _body_para("Try tapping one on your next digest.", margin='26px')
         + _body_para('<strong>More you can do in settings.</strong>', margin='6px')
@@ -649,7 +653,7 @@ def _drip_10(greeting: str = '') -> dict:
         "A quick refresher.\n\n"
         "You've been on DailyNest for a while. Here are a few things in "
         "your digest you might not be using yet.\n\n"
-        "Each item has three buttons under it.\n\n"
+        "Each item has four buttons under it.\n\n"
         "EDIT - When we tag the wrong kid or wrong date. DailyNest gets "
         "smarter every time you tap it.\n\n"
         "WHO'S GOT IT? - Hand the item to a co-parent, sitter, or "
@@ -657,6 +661,8 @@ def _drip_10(greeting: str = '') -> dict:
         "pickup.\n\n"
         "+ CALENDAR - One tap, the event goes to Google Calendar. No "
         "copying, no typing.\n\n"
+        "DISMISS - Not relevant? Tap it. DailyNest learns what to keep "
+        "out of your digest next time.\n\n"
         "MORE YOU CAN DO IN SETTINGS\n"
         "Edit your kids' names, schools, grades, classes, and nicknames: "
         "https://dailynest.io/settings/children\n"
@@ -680,6 +686,8 @@ def _drip_10(greeting: str = '') -> dict:
          'covering pickup.'},
         {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
          'Calendar. No copying, no typing.'},
+        {'label': 'Dismiss', 'desc': 'Not relevant? Tap it. DailyNest learns '
+         'what to keep out of your digest next time.'},
     ]
 
     settings_items = [
@@ -699,7 +707,7 @@ def _drip_10(greeting: str = '') -> dict:
             "You've been on DailyNest for a while. Here are a few things "
             "in your digest you might not be using yet."
         )
-        + _body_para("Each item has three buttons under it.")
+        + _body_para("Each item has four buttons under it.")
         + _sublist_block(affordances)
         + _body_para('<strong>More you can do in settings.</strong>', margin='6px')
         + _settings_list_block(settings_items)
