@@ -7,7 +7,7 @@
 
 ## The problem
 
-DailyNest today scans one Gmail per customer. Many households have two parents where school email is split unevenly across both inboxes — one parent gets the PTA list, the other gets the soccer coach, neither has the full picture. The existing `digest_recipients` feature lets a customer share their digest with a partner, but the partner can't *contribute* their inbox back. So today, the cleanest two-parent setup requires both to sign up separately and forward to each other, which nobody does.
+DailyNest today scans one Gmail per customer. Many households have two parents where kid-related email (school, activities, appointments) is split unevenly across both inboxes — one parent gets the PTA list, the other gets the soccer coach, neither has the full picture. The existing `digest_recipients` feature lets a customer share their digest with a partner, but the partner can't *contribute* their inbox back. So today, the cleanest two-parent setup requires both to sign up separately and forward to each other, which nobody does.
 
 This spec describes a "household" model where one DailyNest subscription can pair two real user accounts. Each parent contributes their Gmail. Events, action items, dismissals, kids, calendar adds — all of it — are shared at the household level.
 
@@ -17,7 +17,7 @@ This spec describes a "household" model where one DailyNest subscription can pai
 - She enters her partner's name + email. DailyNest sends them an invite email.
 - Partner clicks → trust page → Google OAuth → they're in. They now have their own DailyNest dashboard, but it shows the *same* events and action items as Alix's because they share a household.
 - Both inboxes get scanned every day. Both parents (and any existing co-parent recipients) get the same digest at the same household time.
-- Pricing: paired non-grandfathered households are $300/yr or $28/mo. Existing grandfathered customers pair at no upcharge.
+- Pricing: paired non-grandfathered households are $25/month (billed annually at $300) or $28/month. Existing grandfathered customers pair at no upcharge.
 - Existing single users are unaffected. On the migration that ships this, everyone becomes a "1-person household" silently; the dashboard and digest look identical until/unless they pair.
 
 ## What we explicitly do NOT build in v1
@@ -46,7 +46,7 @@ Household {Alix, Jeff}
                                                                 │
                             ┌───────────────────┬───────────────┼────────────────────┐
                             ▼                   ▼               ▼                    ▼
-                          Alix                Jeff      nanny@... (existing       grandma@... (existing
+                          Alix                Jeff      caretaker@... (existing   grandma@... (existing
                                                        digest_recipients)         digest_recipients)
 ```
 
@@ -55,7 +55,7 @@ Key properties:
 - **One scheduled APScheduler job per household**, not per user. The job loops over both users' tokens, scans both inboxes, then runs the rest of the pipeline on the merged corpus.
 - **Both users have a real dashboard** but they're looking at the same underlying state.
 - **`user_tokens` stays per-user** (each user owns their own Gmail OAuth). No change to that table.
-- **`digest_recipients` keeps its current semantic** — it's for extras (nannies, grandparents, co-parents who aren't paired). The partner does NOT need a `digest_recipients` row; they receive the digest because they're a household member. Existing nanny/grandparent recipients keep flowing.
+- **`digest_recipients` keeps its current semantic** — it's for anyone you want to receive the digest by email (partner, caretaker, grandparent). The paired partner does NOT need a `digest_recipients` row; they receive the digest because they're a household member. Existing recipients keep flowing.
 - **Existing single users get auto-migrated** to a 1-person household on the deploy that ships this. No user-facing impact for unpaired users.
 
 ## Data model
@@ -133,7 +133,7 @@ Tables that get the new column:
 ### Stays user-keyed (unchanged)
 
 - `user_tokens` — each user owns their own Gmail OAuth.
-- `processed_emails` — Gmail message IDs are inbox-scoped; deduping the *same* message is per-user. The dedup at the *event* level (collapsing "Mom's copy" and "Dad's copy" of the same school email) happens later in the pipeline.
+- `processed_emails` — Gmail message IDs are inbox-scoped; deduping the *same* message is per-user. The dedup at the *event* level (collapsing "Mom's copy" and "Dad's copy" of the same kid-related email) happens later in the pipeline.
 - `user_drips` — drip nurture is per-user.
 - `referrals` — per-user.
 - `discovered_kids`, `discovery_telemetry` — onboarding-time artifacts, per-user.
@@ -152,12 +152,12 @@ Tables that get the new column:
 
    | | Add a recipient (existing) | Add my partner (new) |
    |---|---|---|
-   | **Who you add** | Anyone — nanny, grandparent, co-parent | Your partner (only one allowed, must be a person with their own Gmail) |
    | **What they do** | Receive your digest by email | Contribute their inbox AND receive the digest |
+   | **Who it's usually for** | Caretaker, grandparent, partner (if they just want to receive the digest) | Your partner (when you want to share an account and merge inboxes) |
    | **Do they have an account?** | No | Yes — they get their own dashboard |
    | **Does it change your bill?** | No | Yes (unless grandfathered) — see Existing customer upgrade flow below |
 
-   To reinforce this on the dashboard: add a small "?" tooltip next to "Add a recipient" with copy: "Want to add another parent's inbox? Use Add my partner instead." Add the mirror tooltip on "Add my partner": "Want to share the digest with a nanny or grandparent? Use Add a recipient instead."
+   To reinforce this on the dashboard: add a small "?" tooltip next to "Add a recipient" with copy: "Want your partner's inbox to feed the digest too, and share an account? Use Add my partner instead." Add the mirror tooltip on "Add my partner": "Just want someone to receive your daily digest by email? Use Add a recipient instead — works for a partner, caretaker, or grandparent."
 
 2. Clicking "Add my partner" opens a modal:
    - Heading: "Add your partner."
@@ -175,12 +175,17 @@ Tables that get the new column:
 
 4. Partner gets the email:
    - Subject: "Alix added you to her DailyNest household."
-   - Body (calm, short): "Alix uses DailyNest to keep track of school emails about your kids — pickup changes, picture days, permission slips. She added you so DailyNest can include your inbox too. You'll both get one daily summary."
+   - Body (calm, short): "Alix uses DailyNest to keep on top of kid emails — school, activities, appointments. Pickup changes, picture days, permission slips, soccer schedules. She added you so DailyNest can include your inbox too. You'll both get one daily summary."
    - One blue pill CTA: "Connect my Gmail." → links to `https://dailynest.io/pair/<token>`.
 
 5. Partner lands on `/pair/<token>`:
    - Server validates token: exists, not expired, not accepted, not cancelled. If invalid, show a friendly "this invite is no longer active" page.
-   - Render trust page: short paragraph explaining what DailyNest will and won't access. One CTA: "Continue with Google." Token is stored in session.
+   - Render trust page with this copy:
+     - Heading: "Alix invited you to her DailyNest household."
+     - Body: "DailyNest will scan your inbox for kid-related email — school, activities, appointments, picture days, permission slips. It only reads, never sends. You can revoke access anytime. You'll see the same daily digest Alix does."
+     - One CTA: "Continue with Google." Token is stored in session.
+   - Expired invite page: "This invite expired. Ask Alix to send you a new one."
+   - Invalid or cancelled invite page: "This invite is no longer active."
 
 6. Google OAuth runs the existing flow (`auth.py`). In `handle_oauth_callback`, we detect the pair token in session and route into a new branch:
    - Look up the invite row, verify still valid.
@@ -233,7 +238,7 @@ def run_digest_for_household(household_id):
             continue
         raw_emails.extend(smart_scanner.scan_inbox(user, creds))
 
-    # Raw-level dedup: collapse duplicates of the same school email across inboxes
+    # Raw-level dedup: collapse duplicates of the same kid-related email across inboxes
     raw_emails = dedup_raw_emails(raw_emails)  # by (normalized_subject, sender, sent_date)
 
     parsed = claude_parser.extract_events_actions(raw_emails, household_id)
@@ -244,7 +249,7 @@ def run_digest_for_household(household_id):
 
 ### Dedup
 
-Two parents often receive the same school email (cc'd, school-list, forwarded). Two layers of dedup:
+Two parents often receive the same kid-related email — cc'd, school-list, soccer-team-list, forwarded by a teacher. Two layers of dedup:
 
 1. **Raw-email level (new):** Before sending to Claude, collapse duplicates by `(normalized_subject, sender, sent_date)`. This saves AI cost and prevents two action items from one underlying event. Each `processed_emails` row still tracks "did *this* user's inbox already see *this* message ID" — that doesn't change.
 2. **Event level (existing):** `claude_parser.py` already dedupes events by title+date inside a single run. Continues to work.
@@ -264,7 +269,7 @@ The threaded job-dispatch wrapper from launch night (`_threaded` in `web_server.
 
 `digest_sender.py:send_household_digest(household_id)`:
 
-1. Fetches household members (each user's account email is automatically a delivery target) + `digest_recipients` for the household (nannies, grandparents, co-parents).
+1. Fetches household members (each user's account email is automatically a delivery target) + `digest_recipients` for the household (partner, caretaker, grandparent — whoever was added).
 2. Builds the digest HTML once (state is shared so content is identical for everyone in the household).
 3. Sends one Resend email per recipient (existing pattern).
 4. Subject line logic continues to use the household's `digest_time` to compute morning/midday/evening framing.
@@ -288,19 +293,20 @@ The modal shows partner inputs PLUS a pricing line that explains what their bill
 | User type | Pricing line shown in modal |
 |---|---|
 | **Grandfathered** (pre-2026-04-28) | "Included at no extra cost as a founding member." |
-| **Trial user** | "No charge during your trial. After your trial ends, your plan will be $300/yr instead of $240/yr." |
-| **Active annual** ($240/yr) | "Your plan will move from $240/yr to $300/yr. We'll charge the prorated difference (about $X — calculated from months remaining) when your partner accepts the invite." |
-| **Active monthly** ($25/mo or $28/mo) | "Your plan will move from $25/mo to $28/mo starting your next billing cycle." |
+| **Trial user** | "No charge during your trial. After your trial ends, your plan will be $25/month (billed annually at $300) instead of $20/month (billed annually at $240)." |
+| **Active annual** | "Your plan will move from $20/month (billed annually at $240) to $25/month (billed annually at $300). We'll charge the prorated difference (about $X — calculated from months remaining in your year) when your partner accepts the invite." |
 
-The prorated amount for annual customers is computed server-side: `round($60 × months_remaining_in_cycle / 12, 2)`. So a customer 9 months into their year would see ~$15. The actual Stripe charge uses `proration_behavior='create_prorations'` which produces an invoice item at modify-time.
+All existing customers are on an annual plan (individual tier has no monthly option currently), so the table covers every existing-customer case. The prorated amount for annual customers is computed server-side: `round($60 × months_remaining_in_cycle / 12, 2)` — the $60 figure is the annual delta between individual ($240) and household ($300). So a customer 9 months into their year would see ~$15. The actual Stripe charge uses `proration_behavior='create_prorations'` which produces an invoice item at modify-time.
+
+If a customer wants to switch to monthly billing ($28/month) instead of staying on annual when they upgrade, they do that via the Stripe customer portal after the upgrade lands. v1 doesn't offer a "switch to monthly" option inside the modal — that's deferred.
 
 ### When the actual charge happens
 
-Pricing changes at **the moment of pair-accept**, not at invite send. If the partner ghosts the email, the inviter's plan stays at $240/yr. No surprise charges for an invite that didn't go anywhere. This is enforced by: invite-send writes a `household_invites` row but doesn't touch Stripe; the OAuth callback for the pair token is the trigger that calls `billing.upgrade_to_household`.
+Pricing changes at **the moment of pair-accept**, not at invite send. If the partner ghosts the email, the inviter's plan stays at $20/month (billed annually at $240). No surprise charges for an invite that didn't go anywhere. This is enforced by: invite-send writes a `household_invites` row but doesn't touch Stripe; the OAuth callback for the pair token is the trigger that calls `billing.upgrade_to_household`.
 
 ### Two existing single customers who want to merge into one household
 
-This is the case where two parents both already pay $240/yr separately and now want to consolidate. In v1, this is **admin-handled** — they email support@dailynest.io and an admin endpoint:
+This is the case where two parents both already pay $20/month (billed annually at $240) separately and now want to consolidate. In v1, this is **admin-handled** — they email support@dailynest.io and an admin endpoint:
 
 1. Picks the "winner" account (usually the one with the longer-running subscription or more data).
 2. Reassigns the other user's `household_id` to point to the winner's household.
@@ -320,12 +326,12 @@ The announcement email must lead with the distinction from the recipient feature
 
 > Subject: Now you can add your partner's inbox
 >
-> If you and your partner both get school emails — pickup changes, soccer schedules, picture day reminders — DailyNest can now see both of your inboxes and roll everything into one daily digest.
+> If you and your partner both get kid emails — school, activities, appointments, pickup changes, soccer schedules, picture day reminders — DailyNest can now see both of your inboxes and roll everything into one daily digest.
 >
-> This is different from adding a recipient. A recipient gets a copy of your digest (good for nannies and grandparents). A partner shares their inbox AND gets their own DailyNest account. You'll both see the same events, action items, and dismissals.
+> This is different from adding a recipient. A recipient gets a copy of your digest by email (good for a caretaker, grandparent, or partner who just wants the daily summary). A partner shares their inbox AND gets their own DailyNest account. You'll both see the same events, action items, and dismissals.
 >
 > [If grandfathered: As a founding customer, this is included at no extra cost.]
-> [If not grandfathered: The household tier is $300/yr (or $28/mo). If you're on an annual plan, we'll charge the prorated difference when your partner accepts.]
+> [If not grandfathered: The household tier is $25/month (billed annually at $300) or $28/month. Since you're on the annual plan, we'll charge the prorated difference (a few dollars depending on how much of your year is left) when your partner accepts.]
 >
 > [Open my dashboard] [Learn more]
 
@@ -335,11 +341,13 @@ Final copy refined during implementation; this draft locks the message structure
 
 ### Three Stripe price configurations
 
-| Tier | Annual price | Monthly price | Used by |
+All customer-facing pricing is described per-month, even when the underlying billing is annual.
+
+| Tier | Annual billing | Monthly billing | Used by |
 |---|---|---|---|
-| `individual` (existing) | $240/yr | n/a | Unpaired new customers (current default) |
-| `household` (NEW) | $300/yr | $28/mo | Paired non-grandfathered households |
-| `grandfathered` (existing) | preserved | preserved | Pre-2026-04-28 users, even when paired |
+| `individual` (existing) | $20/month (billed annually at $240) | n/a | Unpaired new customers (current default) |
+| `household` (NEW) | $25/month (billed annually at $300) | $28/month | Paired non-grandfathered households |
+| `grandfathered` (existing) | preserved at original rate | preserved at original rate | Pre-2026-04-28 users, even when paired |
 
 The household tier needs two new Stripe price IDs (annual + monthly) created in the Stripe dashboard. Stored as `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` and `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` env vars on the web service.
 
@@ -440,9 +448,9 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 
 2. **End-to-end pairing test.** Use a test Gmail. Alix sends invite → check email arrived → click pair link → OAuth → verify partner row created in users with the correct `household_id` and `role='partner'`, invite marked accepted. Next scheduled digest is received by both users and pulls from both inboxes.
 
-3. **Dedup test.** Send the same school email to both test inboxes (one cc'd to the other). Run the digest. Verify only one event extracted and one Claude parse call billed.
+3. **Dedup test.** Send the same kid-related email (e.g., a fake PTA permission slip) to both test inboxes — one cc'd to the other. Run the digest. Verify only one event extracted and one Claude parse call billed.
 
-4. **Billing test on Stripe test mode.** Stripe test customer on $240/yr individual → trigger pair-accept → verify subscription items modify to household $300/yr with correct proration. Then run the grandfathered branch: set `billing_tier='grandfathered'` before accept → confirm Stripe is NOT touched.
+4. **Billing test on Stripe test mode.** Stripe test customer on individual annual ($240/yr in Stripe = $20/month customer-facing) → trigger pair-accept → verify subscription items modify to household annual ($300/yr in Stripe = $25/month customer-facing) with correct proration. Then run the grandfathered branch: set `billing_tier='grandfathered'` before accept → confirm Stripe is NOT touched.
 
 5. **Scheduler test.** Boot the app after migration with one paired household. Verify exactly one APScheduler job exists for the household (job ID `digest_household_<id>`). No leftover per-user jobs.
 
@@ -481,7 +489,7 @@ If anything breaks, the new columns and tables can stay in place; code is revert
 ## Success criteria
 
 - An existing customer can invite a partner and the partner can complete pairing in under 5 minutes from email to first digest.
-- A paired household receives one daily digest containing events extracted from both inboxes, with no duplication of the same underlying school email.
-- The Stripe charge for a paired non-grandfathered household at next renewal is $300/yr (or $28/mo). Grandfathered households pair without any charge change.
+- A paired household receives one daily digest containing events extracted from both inboxes, with no duplication of the same underlying email.
+- The Stripe charge for a paired non-grandfathered household is the household tier ($25/month billed annually at $300, OR $28/month — whichever cadence the customer is on). Grandfathered households pair without any charge change.
 - Migration runs on prod without user-facing impact — unpaired users see identical dashboards and digests before and after.
 - Admin can unpair a household by hitting one endpoint, and the partner user is removed cleanly with billing reverted.
