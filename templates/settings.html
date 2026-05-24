@@ -370,9 +370,15 @@ function toggleWeeklyDay() {
         <span class="pref-value">{{ billing.current_period_end }}</span>
     </div>
     <div style="margin-top: 14px;">
+        {% if user.role != 'partner' %}
         <form action="{{ url_for('billing_portal') }}" method="POST" style="display: inline;">
             <button type="submit" class="btn btn-secondary" style="font-size: 13px;">Manage subscription</button>
         </form>
+        {% else %}
+        <p class="text-muted" style="font-size: 13px; margin: 0;">
+            Billing is managed by your household's primary account. To change the subscription, ask them or email <a href="mailto:support@dailynest.io">support@dailynest.io</a>.
+        </p>
+        {% endif %}
     </div>
     {% elif billing.status == 'trial_expired' %}
     <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px;">

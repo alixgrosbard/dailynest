@@ -3493,6 +3493,21 @@ def household_invite():
     return jsonify({'ok': True, 'invite_id': invite['id']}), 200
 
 
+@app.route('/household/banner/dismiss', methods=['POST'])
+def dismiss_partner_banner():
+    """One-time dismiss for the post-deploy 'Add another inbox' announcement banner."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    db = Database()
+    from datetime import datetime as _dt
+    db.update_user(
+        user_id,
+        partner_announcement_dismissed_at=_dt.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+    )
+    return jsonify({'ok': True})
+
+
 @app.route('/pair/<token>', methods=['GET'])
 def pair_landing(token):
     """Trust page partner sees after clicking the invite email link.

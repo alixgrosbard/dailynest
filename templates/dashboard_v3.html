@@ -586,6 +586,57 @@
     .dash3-quiet-footer a:hover, .dash3-quiet-footer button:hover { color: var(--coral, #E8726A); }
 </style>
 
+{% if household_member_count == 1 and user_role == 'primary' and not user.partner_announcement_dismissed_at %}
+<div class="dn-banner" id="partner-banner">
+  <div class="dn-banner-body">
+    <strong>Add another inbox.</strong>
+    DailyNest can now see both parents' inboxes and roll everything into one digest.
+    Different from adding a recipient — partners share their inbox and get their own account.
+  </div>
+  <div class="dn-banner-actions">
+    <button type="button" class="dn-banner-cta"
+            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+      Add another inbox
+    </button>
+    <button type="button" id="partner-banner-dismiss" class="dn-banner-dismiss">Dismiss</button>
+  </div>
+</div>
+<script>
+document.getElementById('partner-banner-dismiss').addEventListener('click', function() {
+  fetch('/household/banner/dismiss', {method: 'POST', credentials: 'same-origin'})
+    .then(function() { var b = document.getElementById('partner-banner'); if (b) b.style.display = 'none'; });
+});
+</script>
+<style>
+.dn-banner {
+  background: var(--cream-deep, #E4DCD0);
+  border: 1px solid var(--line, #E4DCD0);
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.dn-banner-body { flex: 1; font-size: 14px; line-height: 1.5; color: var(--text, #1A1A1F); }
+.dn-banner-body strong { color: var(--ink, #1A1A1F); }
+.dn-banner-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.dn-banner-cta {
+  background: var(--blue, #4A7AE5); color: #fff; border: none;
+  font-family: Nunito, sans-serif; font-weight: 700; font-size: 13px;
+  padding: 8px 16px; border-radius: 999px; cursor: pointer;
+}
+.dn-banner-cta:hover { filter: brightness(1.08); }
+.dn-banner-dismiss {
+  background: transparent; color: var(--text-mute, #6e6e78); border: none;
+  font-size: 13px; cursor: pointer; padding: 8px 12px;
+}
+@media (max-width: 640px) {
+  .dn-banner { flex-direction: column; align-items: flex-start; }
+}
+</style>
+{% endif %}
+
 <!-- ===== HERO (de-carded) ===== -->
 <div class="dash3-hero">
     <div class="dash3-hero-eyebrow">

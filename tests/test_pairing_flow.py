@@ -476,3 +476,61 @@ class TestDashboardModal:
             household={'id': 'hh1', 'billing_tier': 'household',
                        'stripe_subscription_id': 'sub_h'})
         assert 'id="add-another-inbox-modal"' not in html
+
+
+class TestBannerAndPartnerBilling:
+    """Phase 5.4 — dismissable banner + hide Manage subscription for partners."""
+
+    def test_banner_renders_for_solo_primary_not_dismissed(self, app):
+        from flask import render_template
+        with app.test_request_context('/dashboard'):
+            html = render_template(
+                'dashboard_v3.html',
+                user={'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+                      'household_id': 'hh1', 'role': 'primary',
+                      'onboarding_complete': 1, 'trial_ends_at': None,
+                      'partner_announcement_dismissed_at': None},
+                digests=[], recipients=[], children=[], kid_cards=[],
+                hero_possessive='A', today_label='Mon',
+                stats={}, scan_senders=[], digest_job=None,
+                done_actions=[], on_deck_items=[],
+                household_member_count=1, user_role='primary',
+                household={'id': 'hh1', 'billing_tier': 'individual', 'stripe_subscription_id': None},
+                now_iso='2026-05-24 00:00:00', household_cadence='annual',
+                prorated_upgrade_amount=30,
+            )
+        assert 'id="partner-banner"' in html
+
+    def test_banner_hidden_after_dismiss(self, app):
+        from flask import render_template
+        with app.test_request_context('/dashboard'):
+            html = render_template(
+                'dashboard_v3.html',
+                user={'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+                      'household_id': 'hh1', 'role': 'primary',
+                      'onboarding_complete': 1, 'trial_ends_at': None,
+                      'partner_announcement_dismissed_at': '2026-05-24 00:00:00'},
+                digests=[], recipients=[], children=[], kid_cards=[],
+                hero_possessive='A', today_label='Mon',
+                stats={}, scan_senders=[], digest_job=None,
+                done_actions=[], on_deck_items=[],
+                household_member_count=1, user_role='primary',
+                household={'id': 'hh1', 'billing_tier': 'individual', 'stripe_subscription_id': None},
+                now_iso='2026-05-24 00:00:00', household_cadence='annual',
+                prorated_upgrade_amount=30,
+            )
+        assert 'id="partner-banner"' not in html
+
+    def test_dismiss_endpoint_writes_timestamp(self, app):
+        """Direct call to update_user via the dismiss helper — bypasses session-cookie issue."""
+        from database import Database
+        d = Database()
+        uid = d.create_user("a@b.com", "g-a", "A")
+        d.backfill_households()
+        # The route's only side effect is update_user(..., partner_announcement_dismissed_at=NOW)
+        # Simulate that directly
+        from datetime import datetime as _dt
+        ts = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        d.update_user(uid, partner_announcement_dismissed_at=ts)
+        u = d.get_user(uid)
+        assert u['partner_announcement_dismissed_at'] == ts

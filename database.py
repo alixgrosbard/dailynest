@@ -1319,6 +1319,16 @@ class Database:
                 conn.commit()
                 print("[DB Migration] Added household membership columns to users")
 
+            # Phase 5.4: one-time dismiss for the post-deploy "Add another
+            # inbox" announcement banner shown on the dashboard. NULL = not
+            # yet dismissed; a TIMESTAMP value hides the banner forever.
+            try:
+                cursor.execute("SELECT partner_announcement_dismissed_at FROM users LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE users ADD COLUMN partner_announcement_dismissed_at TIMESTAMP")
+                conn.commit()
+                print("[DB Migration] Added partner_announcement_dismissed_at column to users")
+
             # Multi-account household: add household_id to every per-user state
             # table so future reads can filter by household. Backfill from user_id
             # is Task 1.5; for now the column is NULL on existing rows.
@@ -1995,7 +2005,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
