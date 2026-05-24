@@ -406,3 +406,73 @@ class TestDashboardPill:
                 user_role='partner',
             )
         assert self.PILL_MARKER not in html
+
+
+class TestDashboardModal:
+    """Verifies the 4 pricing-line branches in the 'Add another inbox' modal."""
+
+    def _render_dashboard(self, app, **ctx_overrides):
+        from flask import render_template
+        defaults = {
+            'user': {'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+                     'household_id': 'hh1', 'role': 'primary',
+                     'onboarding_complete': 1, 'trial_ends_at': None},
+            'digests': [], 'recipients': [], 'children': [], 'kid_cards': [],
+            'hero_possessive': 'A', 'today_label': 'Monday',
+            'stats': {}, 'scan_senders': [], 'digest_job': None,
+            'done_actions': [], 'on_deck_items': [],
+            'household_member_count': 1, 'user_role': 'primary',
+            'household': {'id': 'hh1', 'billing_tier': 'individual',
+                          'stripe_subscription_id': None},
+            'now_iso': '2026-05-24 00:00:00',
+            'household_cadence': 'annual',
+            'prorated_upgrade_amount': 30,
+        }
+        defaults.update(ctx_overrides)
+        with app.test_request_context('/dashboard'):
+            return render_template('dashboard_v3.html', **defaults)
+
+    def test_modal_renders_for_solo_primary(self, app):
+        html = self._render_dashboard(app)
+        assert 'id="add-another-inbox-modal"' in html
+        assert 'Add another inbox.' in html
+        assert 'Partner first name' in html
+        assert 'Partner email' in html
+        assert 'Send invitation' in html
+
+    def test_grandfathered_pricing_line(self, app):
+        html = self._render_dashboard(app, household={
+            'id': 'hh1', 'billing_tier': 'grandfathered', 'stripe_subscription_id': 'sub_g',
+        })
+        assert 'Included at no extra cost as a founding member.' in html
+
+    def test_trial_pricing_line(self, app):
+        # trial_ends_at in the future
+        html = self._render_dashboard(app, user={
+            'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+            'household_id': 'hh1', 'role': 'primary',
+            'onboarding_complete': 1,
+            'trial_ends_at': '2030-01-01 00:00:00',  # well in the future vs now_iso default
+        })
+        assert 'No charge during your trial' in html
+        assert '$25/month (billed annually)' in html
+
+    def test_monthly_active_pricing_line(self, app):
+        html = self._render_dashboard(app,
+            household={'id': 'hh1', 'billing_tier': 'individual',
+                       'stripe_subscription_id': 'sub_m'},
+            household_cadence='monthly')
+        assert 'from $24/month to $28/month' in html
+
+    def test_annual_active_pricing_line(self, app):
+        # Default fixture: individual + annual cadence + no trial → annual upgrade copy
+        html = self._render_dashboard(app)
+        assert 'from $20/month (billed annually) to $25/month (billed annually)' in html
+        assert '$30' in html  # prorated_upgrade_amount placeholder
+
+    def test_modal_hidden_for_paired_household(self, app):
+        html = self._render_dashboard(app,
+            household_member_count=2,
+            household={'id': 'hh1', 'billing_tier': 'household',
+                       'stripe_subscription_id': 'sub_h'})
+        assert 'id="add-another-inbox-modal"' not in html

@@ -2310,6 +2310,18 @@ def dashboard():
     household = db.fetch_household(user['household_id']) if user.get('household_id') else None
     user_role = user.get('role') or 'primary'
 
+    # Modal context (Task 5.3) — pricing branch + cadence + now timestamp
+    from datetime import datetime as _dt
+    now_iso = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    household_cadence = 'annual'  # safe default
+    prorated_upgrade_amount = 30  # midpoint placeholder; Stripe computes the real proration at modify-time
+    if household and household.get('stripe_subscription_id'):
+        try:
+            from billing import _resolve_current_cadence
+            household_cadence = _resolve_current_cadence(household['stripe_subscription_id']) or 'annual'
+        except Exception:
+            pass
+
     return render_template(template_name,
                           user=user,
                           digests=digests,
@@ -2325,7 +2337,10 @@ def dashboard():
                           on_deck_items=on_deck_items,
                           household_member_count=household_member_count,
                           household=household,
-                          user_role=user_role)
+                          user_role=user_role,
+                          now_iso=now_iso,
+                          household_cadence=household_cadence,
+                          prorated_upgrade_amount=prorated_upgrade_amount)
 
 
 def _build_on_deck_items(db, user_id):
