@@ -5688,13 +5688,16 @@ def track_click_route():
                 source=source,
                 user_agent=ua,
             )
-            # LUP positive-signal bridge — every "See email" and dashboard
-            # "Edit" click means the user cared about this item, which
-            # should prevent its features from being learned as filter-
-            # worthy. Best-effort; failure here must never break the
-            # 302 redirect. user_id was already checked in the outer gate;
-            # item_kind and item_id are checked here, since /track tolerates
-            # missing kind/id and would otherwise write orphan rows.
+            # LUP positive-signal bridge — every "See email" and digest
+            # "Edit" click (the digest-side Edit affordance that flows
+            # through /track; dashboard inline edits post directly to
+            # /coming-up/.../edit and don't trigger this path) means the
+            # user cared about this item, which should prevent its
+            # features from being learned as filter-worthy. Best-effort;
+            # failure here must never break the 302 redirect. user_id was
+            # already checked in the outer gate; item_kind and item_id
+            # are checked here, since /track tolerates missing kind/id
+            # and would otherwise write orphan rows.
             POSITIVE_AFFORDANCE_TO_EVENT = {
                 'see_email': 'email_viewed',
                 'edit': 'item_edited',
@@ -11819,6 +11822,122 @@ def admin_email_body(email):
     except Exception as e:
         import traceback
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
+
+
+@app.route('/admin/marketing-audit')
+def admin_marketing_audit():
+    """Audit Phase 2 marketing suppression (Tier 6 + Tier 6.5).
+
+    Shows what the new filter has been blocking, over a rolling N-day
+    window. Three sections:
+      1. Per-tier totals (Tier 6 = CATEGORY_PROMOTIONS, 6.5 = subject regex)
+      2. Top suppressed sender domains (with which tier caught them)
+      3. Per-user counts (so you can spot users with weirdly few/many)
+
+    Source: classification_outcomes rows where classifier_decision is
+    'auto_suppressed_promotions' or 'auto_suppressed_promotions_subject'.
+
+    Usage:
+      /admin/marketing-audit?key=...           (last 7 days)
+      /admin/marketing-audit?key=...&days=14   (last 14 days, max 90)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', '7'))
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 90))
+
+    decisions = ('auto_suppressed_promotions', 'auto_suppressed_promotions_subject')
+    placeholders = ','.join('?' * len(decisions))
+    cutoff = f"-{days} days"
+
+    db = Database()
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            f"""SELECT classifier_decision, COUNT(*) AS n
+                FROM classification_outcomes
+                WHERE classifier_decision IN ({placeholders})
+                  AND created_at >= datetime('now', ?)
+                GROUP BY classifier_decision
+                ORDER BY n DESC""",
+            (*decisions, cutoff),
+        )
+        per_tier = cur.fetchall()
+
+        cur.execute(
+            f"""SELECT sender_domain, classifier_decision, COUNT(*) AS n
+                FROM classification_outcomes
+                WHERE classifier_decision IN ({placeholders})
+                  AND created_at >= datetime('now', ?)
+                GROUP BY sender_domain, classifier_decision
+                ORDER BY n DESC
+                LIMIT 100""",
+            (*decisions, cutoff),
+        )
+        top_domains = cur.fetchall()
+
+        cur.execute(
+            f"""SELECT co.user_id, u.email, COUNT(*) AS n
+                FROM classification_outcomes co
+                LEFT JOIN users u ON u.id = co.user_id
+                WHERE co.classifier_decision IN ({placeholders})
+                  AND co.created_at >= datetime('now', ?)
+                GROUP BY co.user_id, u.email
+                ORDER BY n DESC
+                LIMIT 100""",
+            (*decisions, cutoff),
+        )
+        per_user = cur.fetchall()
+
+    import html as _html
+
+    def _table(rows, headers):
+        if not rows:
+            return '<p style="color:#888;font-family:sans-serif">No rows in window.</p>'
+        ths = ''.join(
+            f'<th style="text-align:left;padding:6px 14px;border-bottom:2px solid #4A7AE5;font-family:sans-serif">{_html.escape(str(h))}</th>'
+            for h in headers
+        )
+        trs = []
+        for r in rows:
+            tds = ''.join(
+                f'<td style="padding:5px 14px;border-bottom:1px solid #EFE8DD">{_html.escape(str(c) if c is not None else "")}</td>'
+                for c in r
+            )
+            trs.append(f'<tr>{tds}</tr>')
+        return (
+            f'<table style="border-collapse:collapse;font-family:monospace;font-size:13px;background:#fff;'
+            f'border:1px solid #E4DCD0;border-radius:8px;margin-bottom:24px">'
+            f'<thead><tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table>'
+        )
+
+    body = (
+        f'<h1 style="font-family:Fraunces,Georgia,serif;color:#E8726A;font-weight:400">'
+        f'Marketing suppression audit <em style="color:#4A7AE5">— last {days} days.</em></h1>'
+        f'<p style="font-family:sans-serif;color:#3A3A3C;max-width:760px">'
+        f'Counts come from <code>classification_outcomes</code> where '
+        f'<code>classifier_decision</code> is <code>auto_suppressed_promotions</code> '
+        f'(Tier 6, Gmail CATEGORY_PROMOTIONS label) or '
+        f'<code>auto_suppressed_promotions_subject</code> (Tier 6.5, subject regex). '
+        f'Add <code>&amp;days=N</code> to widen the window (1-90).</p>'
+        f'<h2 style="font-family:sans-serif;color:#1A1A1F">Totals by tier</h2>'
+        f'{_table(per_tier, ["classifier_decision", "count"])}'
+        f'<h2 style="font-family:sans-serif;color:#1A1A1F">Top suppressed sender domains</h2>'
+        f'{_table(top_domains, ["sender_domain", "tier", "count"])}'
+        f'<h2 style="font-family:sans-serif;color:#1A1A1F">Per-user counts</h2>'
+        f'{_table(per_user, ["user_id", "email", "count"])}'
+    )
+    return (
+        f'<!DOCTYPE html><html><head><meta charset="utf-8">'
+        f'<title>Marketing audit — DailyNest</title></head>'
+        f'<body style="margin:32px;background:#FDF8F3">{body}</body></html>'
+    )
 
 
 @app.route('/admin/last-digest/<email>')
