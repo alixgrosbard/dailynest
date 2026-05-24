@@ -148,3 +148,26 @@ class TestHouseholdInvites:
         latest = temp_db.fetch_household_invite_by_token(invites[-1]['token'])
         assert latest['cancelled_at'] is None
         assert latest['accepted_at'] is None
+
+
+class TestUserHouseholdColumns:
+    def test_user_has_household_columns_after_init(self, temp_db):
+        uid = temp_db.create_user("a@b.com", "g-1", "A")
+        user = temp_db.get_user(uid)
+        # Newly-created users start with NULL household_id (filled by migration or pair-accept)
+        assert 'household_id' in user
+        assert 'role' in user
+        assert 'invited_by_user_id' in user
+        assert 'invite_accepted_at' in user
+
+    def test_update_user_can_set_household_id(self, temp_db):
+        uid = temp_db.create_user("a@b.com", "g-1", "A")
+        hh_id = temp_db.insert_household(
+            primary_user_id=uid, billing_tier='individual',
+            stripe_subscription_id=None, timezone='America/New_York',
+            digest_time='07:00', digest_frequency='daily', digest_days='everyday',
+        )
+        temp_db.update_user(uid, household_id=hh_id, role='primary')
+        user = temp_db.get_user(uid)
+        assert user['household_id'] == hh_id
+        assert user['role'] == 'primary'

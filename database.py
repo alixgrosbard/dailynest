@@ -1304,6 +1304,21 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] explainer_dismissed_at warning: {e}")
 
+            # Multi-account household membership columns (Phase 1).
+            # household_id is backfilled by Task 1.5; for now, new users start
+            # NULL and acquire one either via the backfill or via invite-accept.
+            # role defaults to 'primary' so legacy single-account users keep
+            # behaving as primaries once they're attached to a household.
+            try:
+                cursor.execute("SELECT household_id FROM users LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE users ADD COLUMN household_id TEXT")
+                cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary'")
+                cursor.execute("ALTER TABLE users ADD COLUMN invited_by_user_id TEXT")
+                cursor.execute("ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP")
+                conn.commit()
+                print("[DB Migration] Added household membership columns to users")
+
             # === End On Deck wiring ===========================================
 
             # Chief of Staff: hourly briefing snapshots
@@ -1945,7 +1960,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
