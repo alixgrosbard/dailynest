@@ -240,13 +240,13 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
     greeting_name = partner_first_name or "there"
     pair_url = f"{base_url.rstrip('/')}/pair/{token}"
 
-    subject = f"{display_name} added you to her DailyNest household."
+    subject = f"{display_name} added you to their DailyNest household."
 
     headline = (
         "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
         "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
         "margin:0 0 22px 0;\">"
-        f"{display_name} added you to her "
+        f"{display_name} added you to their "
         "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
         "DailyNest household.</em>"
         "</h1>"
@@ -265,7 +265,7 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
         + _para(
             f"{display_name} uses DailyNest to keep on top of kid emails. "
             "School, activities, appointments. Pickup changes, "
-            "picture days, permission slips, soccer schedules. She added "
+            "picture days, permission slips, soccer schedules. They added "
             "you so DailyNest can include your inbox too. You'll both get "
             "one daily summary."
         )

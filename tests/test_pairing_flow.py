@@ -588,3 +588,27 @@ class TestPairAcceptCopiesSchedule:
         partner = d.get_user_by_email('jeff@example.com')
         assert partner['digest_time'] == '19:00'
         assert partner['timezone'] == 'America/Los_Angeles'
+
+
+class TestInviteEmailGenderNeutral:
+    def test_subject_uses_their_not_her(self, monkeypatch):
+        import email_service
+        captured = {}
+        monkeypatch.setattr(
+            email_service, "send_email",
+            lambda to=None, subject=None, html_body=None, **kw: captured.update({'subject': subject, 'html': html_body}) or {'id': 'r1'},
+        )
+        email_service.send_household_invite(
+            inviter_name="Mark", partner_first_name="Sarah",
+            partner_email="sarah@example.com", token="t1", base_url="https://dailynest.io",
+        )
+        assert "their DailyNest" in captured['subject']
+        assert "her DailyNest" not in captured['subject']
+        # The HTML headline puts "DailyNest household" inside an <em>, so
+        # "their DailyNest" isn't a contiguous substring. Verify the word
+        # "their" is in the body and no gendered pronouns remain.
+        assert "their" in captured['html'] or "Their" in captured['html']
+        assert "her DailyNest" not in captured['html']
+        # Body paragraph used to say "She added you" — gender-neutralized to "They added you"
+        assert "She added you" not in captured['html']
+        assert "They added you" in captured['html']
