@@ -1098,9 +1098,68 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
             {% endif %}
         </p>
 
+        <div id="add-another-inbox-result" style="display:none;font-size:14px;line-height:1.5;margin:0 0 16px;padding:12px 14px;border-radius:8px;"></div>
+
         <button type="submit" class="dn-modal-cta">Send invitation</button>
     </form>
 </dialog>
+
+<script>
+(function() {
+    var modal = document.getElementById('add-another-inbox-modal');
+    var form = document.getElementById('add-another-inbox-form');
+    var result = document.getElementById('add-another-inbox-result');
+    var submit = form ? form.querySelector('button[type="submit"]') : null;
+    if (!form || !result || !submit) return;
+
+    form.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        result.style.display = 'none';
+        result.textContent = '';
+        submit.disabled = true;
+        submit.textContent = 'Sending...';
+
+        var data = new FormData(form);
+        fetch(form.action, {
+            method: 'POST',
+            body: data,
+            credentials: 'same-origin',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+        }).then(function(resp) {
+            return resp.json().then(function(body) { return {ok: resp.ok, status: resp.status, body: body}; });
+        }).then(function(r) {
+            if (r.ok && r.body && r.body.ok) {
+                result.style.display = 'block';
+                result.style.background = '#E6F4EA';
+                result.style.color = '#1B5E20';
+                result.textContent = "Invite sent. Your partner will get an email shortly.";
+                setTimeout(function() {
+                    if (modal && modal.close) modal.close();
+                    form.reset();
+                    submit.disabled = false;
+                    submit.textContent = 'Send invitation';
+                    result.style.display = 'none';
+                }, 2500);
+            } else {
+                result.style.display = 'block';
+                result.style.background = '#FDEDED';
+                result.style.color = '#5F2120';
+                var msg = (r.body && r.body.message) || (r.body && r.body.error) || ("Something went wrong (HTTP " + r.status + "). Try again or email support@dailynest.io.");
+                result.textContent = msg;
+                submit.disabled = false;
+                submit.textContent = 'Send invitation';
+            }
+        }).catch(function(err) {
+            result.style.display = 'block';
+            result.style.background = '#FDEDED';
+            result.style.color = '#5F2120';
+            result.textContent = "Couldn't reach the server. Check your connection and try again.";
+            submit.disabled = false;
+            submit.textContent = 'Send invitation';
+        });
+    });
+})();
+</script>
 
 <style>
 .dn-modal {
