@@ -7559,3 +7559,47 @@ class Database:
                      WHERE household_id IS NULL
                        AND user_id IS NOT NULL
                 """)
+
+    def fetch_active_users_for_household(self, household_id):
+        """Return all active (is_active=1) users belonging to a household.
+
+        Sorted primary-first, then by creation time, so the inviter is always [0].
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT * FROM users
+                 WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
+                 ORDER BY (role = 'primary') DESC, created_at ASC
+            """, (household_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def fetch_household_recipients(self, household_id):
+        """Return all delivery targets for a household digest.
+
+        Combines household members' own emails + every row in digest_recipients
+        keyed to this household. Deduplicates by email (case-insensitive).
+        Returns list of dicts with keys: email, display_name.
+
+        Note: the digest_recipients column is `name`, aliased here to
+        `display_name` to match the household-recipient contract callers expect.
+        """
+        seen = {}
+        members = self.fetch_active_users_for_household(household_id)
+        for m in members:
+            key = (m['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': m['email'], 'display_name': m.get('display_name') or ''}
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT email, name AS display_name
+                  FROM digest_recipients
+                 WHERE household_id = ?
+            """, (household_id,)).fetchall()
+        for r in rows:
+            key = (r['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': r['email'], 'display_name': r['display_name'] or ''}
+        return list(seen.values())

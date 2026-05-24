@@ -250,3 +250,46 @@ class TestBackfill:
                 "SELECT household_id FROM children WHERE user_id = ?", (uid,)
             ).fetchone()
             assert row['household_id'] == hh_id
+
+
+class TestHouseholdQueries:
+    def test_fetch_active_users_for_household_returns_one_for_solo(self, temp_db):
+        uid = temp_db.create_user("solo@example.com", "g-s", "Solo")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        members = temp_db.fetch_active_users_for_household(hh_id)
+        assert len(members) == 1
+        assert members[0]['id'] == uid
+
+    def test_fetch_active_users_for_household_excludes_inactive(self, temp_db):
+        u1 = temp_db.create_user("active@example.com", "g-a", "A")
+        u2 = temp_db.create_user("inactive@example.com", "g-i", "I")
+        temp_db.backfill_households()
+        # Force both into one household to simulate a pair
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner', is_active=0)
+        members = temp_db.fetch_active_users_for_household(hh_id)
+        ids = [m['id'] for m in members]
+        assert u1 in ids
+        assert u2 not in ids
+
+    def test_fetch_household_recipients_returns_member_emails(self, temp_db):
+        u1 = temp_db.create_user("a@example.com", "g-a", "A")
+        u2 = temp_db.create_user("b@example.com", "g-b", "B")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner')
+        # Plus an existing digest_recipient on that household.
+        # NOTE: real method on Database is add_recipient(user_id, email, name, ...)
+        # not add_digest_recipient — column is `name`, not `display_name`.
+        temp_db.add_recipient(u1, "grandma@example.com", "Grandma")
+        # Re-run backfill so the new digest_recipient row picks up household_id
+        temp_db.backfill_households()
+
+        recipients = temp_db.fetch_household_recipients(hh_id)
+        emails = sorted([r['email'] for r in recipients])
+        assert "a@example.com" in emails
+        assert "b@example.com" in emails
+        assert "grandma@example.com" in emails
+        # No duplicates
+        assert len(emails) == len(set(emails))
