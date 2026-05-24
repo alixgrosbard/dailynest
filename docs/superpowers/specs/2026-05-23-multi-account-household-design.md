@@ -1,0 +1,412 @@
+# Multi-Account Household Design
+
+**Date:** 2026-05-23
+**Status:** Spec — awaiting Alix's review
+**Author:** Claude (with Alix as PM)
+**Estimated effort:** ~2 weeks of focused engineering
+
+## The problem
+
+DailyNest today scans one Gmail per customer. Many households have two parents where school email is split unevenly across both inboxes — one parent gets the PTA list, the other gets the soccer coach, neither has the full picture. The existing `digest_recipients` feature lets a customer share their digest with a partner, but the partner can't *contribute* their inbox back. So today, the cleanest two-parent setup requires both to sign up separately and forward to each other, which nobody does.
+
+This spec describes a "household" model where one DailyNest subscription can pair two real user accounts. Each parent contributes their Gmail. Events, action items, dismissals, kids, calendar adds — all of it — are shared at the household level.
+
+## Plain-English summary
+
+- Existing customer (Alix) clicks **"Add my partner"** on her dashboard.
+- She enters her partner's name + email. DailyNest sends them an invite email.
+- Partner clicks → trust page → Google OAuth → they're in. They now have their own DailyNest dashboard, but it shows the *same* events and action items as Alix's because they share a household.
+- Both inboxes get scanned every day. Both parents (and any existing co-parent recipients) get the same digest at the same household time.
+- Pricing: paired non-grandfathered households are $300/yr or $28/mo. Existing grandfathered customers pair at no upcharge.
+- Existing single users are unaffected. On the migration that ships this, everyone becomes a "1-person household" silently; the dashboard and digest look identical until/unless they pair.
+
+## What we explicitly do NOT build in v1
+
+The following are real product needs but are deferred. v1 ships the foundation; these become Phase 2.
+
+- **Per-item attribution pills** ("from Mom's inbox" / "from Dad's inbox") on digest items. The source data will be in the database but not shown in the UI.
+- **Self-serve unpair.** If a household wants to break up, they email support@dailynest.io and an admin endpoint handles it.
+- **Graceful partner OAuth-revoke handling.** If the partner's token fails, the digest sends from only the working inbox + an admin alert fires. No user-facing banner in v1.
+- **Per-parent digest delivery time.** Households share one delivery time.
+- **Same-email-as-existing-customer pairing.** If Alix tries to invite an email that already has its own DailyNest account, the invite is blocked with a "email support@" message; admin handles the merge.
+- **LUP cross-pairing.** Learned User Patterns stays per-user in v1. Both users contribute their own dismiss patterns. Revisit after paired households exist in production.
+
+## Architecture overview
+
+A new entity called a **Household** sits between users and their data. A household has 1 or 2 paired users; each user contributes one Gmail inbox via their own OAuth tokens. All "what's happening with the kids" state — events, action items, kids, categories, watched senders — is owned by the household, not by individual users.
+
+```
+Household {Alix, Jeff}
+   ├─ Alix's Gmail → smart_scanner → claude_parser ──┐
+   │                                                  ├─→ shared events + actions
+   └─ Jeff's Gmail → smart_scanner → claude_parser ──┘    (deduped, household-scoped)
+                                                                │
+                                                                ▼
+                                              digest_sender (one digest)
+                                                                │
+                            ┌───────────────────┬───────────────┼────────────────────┐
+                            ▼                   ▼               ▼                    ▼
+                          Alix                Jeff      nanny@... (existing       grandma@... (existing
+                                                       digest_recipients)         digest_recipients)
+```
+
+Key properties:
+
+- **One scheduled APScheduler job per household**, not per user. The job loops over both users' tokens, scans both inboxes, then runs the rest of the pipeline on the merged corpus.
+- **Both users have a real dashboard** but they're looking at the same underlying state.
+- **`user_tokens` stays per-user** (each user owns their own Gmail OAuth). No change to that table.
+- **`digest_recipients` keeps its current semantic** — it's for extras (nannies, grandparents, co-parents who aren't paired). The partner does NOT need a `digest_recipients` row; they receive the digest because they're a household member. Existing nanny/grandparent recipients keep flowing.
+- **Existing single users get auto-migrated** to a 1-person household on the deploy that ships this. No user-facing impact for unpaired users.
+
+## Data model
+
+### New table: `households`
+
+```sql
+CREATE TABLE IF NOT EXISTS households (
+    id TEXT PRIMARY KEY,                       -- UUID hex
+    created_at TIMESTAMP NOT NULL,
+    primary_user_id TEXT NOT NULL,             -- the user who owns billing (the inviter)
+    billing_tier TEXT NOT NULL DEFAULT 'individual',  -- 'individual' | 'household' | 'grandfathered'
+    stripe_subscription_id TEXT,               -- moves here from users on pairing
+    timezone TEXT NOT NULL DEFAULT 'America/New_York',
+    digest_time TEXT NOT NULL DEFAULT '07:00',
+    digest_frequency TEXT NOT NULL DEFAULT 'daily',
+    digest_days TEXT NOT NULL DEFAULT 'everyday',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (primary_user_id) REFERENCES users(id)
+);
+```
+
+Note: `digest_time`, `timezone`, `digest_frequency`, `digest_days` move from a per-user concept to a per-household concept. The first deploy backfills these from each user's current settings. The corresponding columns on `users` stay in place (we don't drop columns — that's the codebase pattern) but become unused going forward. Future code reads these settings from `households`.
+
+### New table: `household_invites`
+
+```sql
+CREATE TABLE IF NOT EXISTS household_invites (
+    id TEXT PRIMARY KEY,                       -- UUID hex
+    household_id TEXT NOT NULL,
+    inviter_user_id TEXT NOT NULL,
+    partner_email TEXT NOT NULL,
+    partner_first_name TEXT,
+    token TEXT NOT NULL UNIQUE,                -- random URL-safe token, 32 chars
+    created_at TIMESTAMP NOT NULL,
+    expires_at TIMESTAMP NOT NULL,             -- created_at + 7 days
+    accepted_at TIMESTAMP,
+    accepted_user_id TEXT,                     -- which user row got created on accept
+    cancelled_at TIMESTAMP,                    -- set if a newer invite replaces this one
+    FOREIGN KEY (household_id) REFERENCES households(id),
+    FOREIGN KEY (inviter_user_id) REFERENCES users(id)
+);
+```
+
+### Changes to `users`
+
+```sql
+ALTER TABLE users ADD COLUMN household_id TEXT;       -- FK to households.id
+ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary';  -- 'primary' | 'partner'
+ALTER TABLE users ADD COLUMN invited_by_user_id TEXT;
+ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP;
+```
+
+### State tables: add `household_id` column
+
+These tables today key state by `user_id`. The migration adds a `household_id` column and backfills it from each user's household. The `user_id` column **stays** (you still want to know "which human added this kid" or "who dismissed this") but read queries shift to `WHERE household_id = ?`.
+
+Tables that get the new column:
+
+- `children`
+- `pending_events`
+- `action_items`
+- `digest_history`
+- `digest_jobs`
+- `content_categories`
+- `watched_senders`
+- `child_history`
+- `digest_recipients`
+- `digest_parents`
+- `item_assignments`
+- `kid_profiles`
+- `extracted_entities`
+- `learned_senders` (LUP — stays per-user functionally in v1 but household_id is set so a future Phase 2 can adopt it)
+
+### Stays user-keyed (unchanged)
+
+- `user_tokens` — each user owns their own Gmail OAuth.
+- `processed_emails` — Gmail message IDs are inbox-scoped; deduping the *same* message is per-user. The dedup at the *event* level (collapsing "Mom's copy" and "Dad's copy" of the same school email) happens later in the pipeline.
+- `user_drips` — drip nurture is per-user.
+- `referrals` — per-user.
+- `discovered_kids`, `discovery_telemetry` — onboarding-time artifacts, per-user.
+- `dismiss_signals` — per-user (LUP).
+- `claude_calls`, `email_events`, `affordance_clicks` — telemetry; can stay user-keyed.
+- `briefing_snapshots`, `draft_events`, `social_posts` — admin tables, not customer state.
+- `waitlist`, `demo_funnel_leads` — pre-account.
+
+## Pairing flow
+
+### UX
+
+1. On the dashboard (v3, the only one rendered now), in the action pills row, add a pill: **"Add my partner"**, placed between "Add a recipient" and "Send a test digest". The pill is only rendered when `household.member_count == 1`. Once paired (count == 2), it's hidden and replaced with a small inline status block on the Settings page.
+
+2. Clicking opens a small modal:
+   - Heading: "Add your partner."
+   - Body: "They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both."
+   - Inputs: Partner first name, Partner email.
+   - CTA: "Send invitation" (blue pill).
+
+3. On submit:
+   - `POST /household/invite` validates the email isn't already a DailyNest customer.
+   - Cancels any prior pending invite for this household (`cancelled_at = now`).
+   - Inserts a new `household_invites` row, generates a 32-char URL-safe token.
+   - Sends a branded email via Resend using the existing v2 shell.
+
+4. Partner gets the email:
+   - Subject: "Alix added you to her DailyNest household."
+   - Body (calm, short): "Alix uses DailyNest to keep track of school emails about your kids — pickup changes, picture days, permission slips. She added you so DailyNest can include your inbox too. You'll both get one daily summary."
+   - One blue pill CTA: "Connect my Gmail." → links to `https://dailynest.io/pair/<token>`.
+
+5. Partner lands on `/pair/<token>`:
+   - Server validates token: exists, not expired, not accepted, not cancelled. If invalid, show a friendly "this invite is no longer active" page.
+   - Render trust page: short paragraph explaining what DailyNest will and won't access. One CTA: "Continue with Google." Token is stored in session.
+
+6. Google OAuth runs the existing flow (`auth.py`). In `handle_oauth_callback`, we detect the pair token in session and route into a new branch:
+   - Look up the invite row, verify still valid.
+   - Check the OAuthed email is **not** already a DailyNest user (race condition guard).
+   - Create a `users` row: `household_id = invite.household_id`, `role = 'partner'`, `invited_by_user_id = invite.inviter_user_id`, `invite_accepted_at = now`.
+   - Store their Gmail credentials via `token_manager.store_tokens`.
+   - Mark the invite `accepted_at`, `accepted_user_id`. (No `digest_recipients` row needed — they receive the digest because they're a household member.)
+   - Trigger billing transition (see Billing section).
+   - Redirect to a "You're in" landing → then to the partner's own `/dashboard`.
+
+### Backend additions
+
+**New routes** in `web_server.py`:
+
+- `POST /household/invite` (auth required, current user must be `role='primary'` and household must have only 1 member). Sends the invite email.
+- `GET /pair/<token>` (no auth). Renders the trust page or the "invite expired/invalid" page.
+- `POST /pair/<token>/accept` (no auth). Stores token in session, redirects to `/auth/login` to start Google OAuth.
+- `POST /admin/household/unpair?key=...&household_id=...` — admin-only. Removes the partner user, reverts billing to individual tier.
+
+**New email template** in `email_service.py`:
+
+- `send_household_invite(inviter_name, partner_first_name, partner_email, token)` — Resend send using the existing branded v2 HTML shell.
+
+**`auth.py` changes:**
+
+- `handle_oauth_callback` checks for `session.get('pair_token')`. If present, route to the partner-creation branch (see step 6 above). Otherwise, existing flow.
+
+### Edge cases handled in v1
+
+- Invite token expires after 7 days.
+- Inviter sends a second invite while one is pending: the old one is cancelled (set `cancelled_at`), new one is sent.
+- Partner email is already a DailyNest customer: block with friendly message ("This email already has a DailyNest account — email support@dailynest.io to merge"). v1 does the merge manually.
+- Partner's Google OAuth fails or they decline: invite stays valid, they can retry.
+- Both household members navigate to the same edit screen and save: last-write-wins (current behavior, no new locking).
+
+## Digest pipeline changes
+
+### Entry point
+
+Rename `main.py:run_digest_for_user(user_id)` → `main.py:run_digest_for_household(household_id)`.
+
+```python
+def run_digest_for_household(household_id):
+    users = db.fetch_active_users_for_household(household_id)
+    raw_emails = []
+    for user in users:
+        creds = token_manager.get_credentials(user.id)
+        if creds is None or not creds.valid_after_refresh():
+            log_inbox_degraded(household_id, user.id, reason='token_invalid')
+            continue
+        raw_emails.extend(smart_scanner.scan_inbox(user, creds))
+
+    # Raw-level dedup: collapse duplicates of the same school email across inboxes
+    raw_emails = dedup_raw_emails(raw_emails)  # by (normalized_subject, sender, sent_date)
+
+    parsed = claude_parser.extract_events_actions(raw_emails, household_id)
+    db.upsert_pending_events(household_id, parsed.events)
+    db.upsert_action_items(household_id, parsed.actions)
+    digest_sender.send_household_digest(household_id)
+```
+
+### Dedup
+
+Two parents often receive the same school email (cc'd, school-list, forwarded). Two layers of dedup:
+
+1. **Raw-email level (new):** Before sending to Claude, collapse duplicates by `(normalized_subject, sender, sent_date)`. This saves AI cost and prevents two action items from one underlying event. Each `processed_emails` row still tracks "did *this* user's inbox already see *this* message ID" — that doesn't change.
+2. **Event level (existing):** `claude_parser.py` already dedupes events by title+date inside a single run. Continues to work.
+
+### Scheduler
+
+`scheduler.py` switches from per-user jobs to per-household jobs.
+
+- Job ID format: `digest_household_<household_id>`.
+- `_load_user_jobs()` → `_load_household_jobs()`. Reads from `households.digest_time` + `households.timezone`.
+- On the deploy that ships this, all existing per-user jobs are cleared and recreated as per-household.
+- `update_user_schedule(user_id)` becomes `update_household_schedule(household_id)`.
+
+The threaded job-dispatch wrapper from launch night (`_threaded` in `web_server.py:_start_scheduler`) stays — same resilience pattern.
+
+### Digest send
+
+`digest_sender.py:send_household_digest(household_id)`:
+
+1. Fetches household members + `digest_recipients` (which includes the partner, who was auto-added on pair-accept).
+2. Builds the digest HTML once (state is shared so content is identical for everyone in the household).
+3. Sends one Resend email per recipient (existing pattern).
+4. Subject line logic continues to use the household's `digest_time` to compute morning/midday/evening framing.
+
+## Billing
+
+### Three Stripe price configurations
+
+| Tier | Annual price | Monthly price | Used by |
+|---|---|---|---|
+| `individual` (existing) | $240/yr | n/a | Unpaired new customers (current default) |
+| `household` (NEW) | $300/yr | $28/mo | Paired non-grandfathered households |
+| `grandfathered` (existing) | preserved | preserved | Pre-2026-04-28 users, even when paired |
+
+The household tier needs two new Stripe price IDs (annual + monthly) created in the Stripe dashboard. Stored as `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` and `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` env vars on the web service.
+
+### On pair acceptance — non-grandfathered
+
+`billing.py:upgrade_to_household(household_id)`:
+
+1. Look up the household's current `stripe_subscription_id`.
+2. Determine whether the current subscription is annual or monthly. Map to the corresponding household price.
+3. Call `stripe.Subscription.modify(sub_id, items=[{...new household price...}], proration_behavior='create_prorations')`. Stripe handles the math.
+4. Update `households.billing_tier = 'household'`.
+
+If pairing happens mid-trial: skip the modify call entirely. The new household tier kicks in at trial-end.
+
+### On pair acceptance — grandfathered
+
+If `households.billing_tier == 'grandfathered'`, skip the Stripe call entirely. Preserve the existing subscription. The household pairs at no upcharge. (This matches the existing grandfathered-flag pattern.)
+
+### Stripe customer portal
+
+The "Manage billing" link on the dashboard renders only for users whose `id == household.primary_user_id`. Partners don't see it.
+
+### Subscription cancellation
+
+If the primary user cancels via the Stripe portal, the existing webhook handler in `billing.py` sets the customer's `is_active = 0`. We extend it to also set `households.is_active = 0` for that user's household, blocking both members from the app. Both users see a "Your DailyNest subscription ended" interstitial. The partner sees: "Alix's subscription ended. To reactivate, ask Alix or email support@dailynest.io."
+
+If the partner wants to keep DailyNest after a household ends, that's a manual support request in v1.
+
+### Billing boundary
+
+Pricing change happens at **moment of pair-accept**, not invite send. If the partner never accepts, the household stays at individual tier. The `household_invites.accepted_at` row is the source of truth for the boundary.
+
+## Migration
+
+A single backfill that runs once on deploy, following the existing inline-migration pattern in `database.py:_init_db()`. The skeleton:
+
+```python
+# Migration: add households table + repoint state tables
+try:
+    cursor.execute("SELECT household_id FROM users LIMIT 1")
+except sqlite3.OperationalError:
+    # 1. New tables
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS households (...)
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS household_invites (...)
+    """)
+
+    # 2. New user columns
+    cursor.execute("ALTER TABLE users ADD COLUMN household_id TEXT")
+    cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary'")
+    cursor.execute("ALTER TABLE users ADD COLUMN invited_by_user_id TEXT")
+    cursor.execute("ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP")
+
+    # 3. One-shot backfill: every existing user becomes a 1-person household
+    cursor.execute("SELECT id, stripe_subscription_id, timezone, digest_time, digest_frequency, digest_days, grandfathered, is_active FROM users")
+    for row in cursor.fetchall():
+        hh_id = uuid.uuid4().hex
+        tier = 'grandfathered' if row['grandfathered'] else 'individual'
+        cursor.execute("""
+            INSERT INTO households (id, created_at, primary_user_id, billing_tier,
+                                    stripe_subscription_id, timezone, digest_time,
+                                    digest_frequency, digest_days, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (hh_id, now(), row['id'], tier, row['stripe_subscription_id'],
+              row['timezone'] or 'America/New_York',
+              row['digest_time'] or '07:00',
+              row['digest_frequency'] or 'daily',
+              row['digest_days'] or 'everyday',
+              row['is_active']))
+        cursor.execute("UPDATE users SET household_id = ?, role = 'primary' WHERE id = ?", (hh_id, row['id']))
+
+    # 4. Add household_id to state tables and backfill from users
+    state_tables = [
+        'children', 'pending_events', 'action_items', 'digest_history',
+        'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+        'digest_recipients', 'digest_parents', 'item_assignments',
+        'kid_profiles', 'extracted_entities', 'learned_senders'
+    ]
+    for table in state_tables:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN household_id TEXT")
+        cursor.execute(f"""
+            UPDATE {table}
+               SET household_id = (SELECT household_id FROM users WHERE users.id = {table}.user_id)
+        """)
+```
+
+After this runs, every user has exactly one household with exactly one member. Subsequent code reads from `household_id` for all state queries. Existing dashboards and digests are byte-identical to before.
+
+### Rollback story
+
+If anything breaks, the new columns and tables can stay in place; code is reverted to read by `user_id` again (the old column is intact on every state table). The deploy is safe to revert without a database rollback.
+
+## Testing
+
+1. **Local migration dry-run.** Snapshot prod SQLite, run migration on a copy, verify every user has `household_id`, every state-table row has `household_id`, counts match. Run a digest for one user before vs after migration — output should be byte-identical (1-person household ≡ pre-migration user).
+
+2. **End-to-end pairing test.** Use a test Gmail. Alix sends invite → check email arrived → click pair link → OAuth → verify partner row created in users with the correct `household_id` and `role='partner'`, invite marked accepted. Next scheduled digest is received by both users and pulls from both inboxes.
+
+3. **Dedup test.** Send the same school email to both test inboxes (one cc'd to the other). Run the digest. Verify only one event extracted and one Claude parse call billed.
+
+4. **Billing test on Stripe test mode.** Stripe test customer on $240/yr individual → trigger pair-accept → verify subscription items modify to household $300/yr with correct proration. Then run the grandfathered branch: set `billing_tier='grandfathered'` before accept → confirm Stripe is NOT touched.
+
+5. **Scheduler test.** Boot the app after migration with one paired household. Verify exactly one APScheduler job exists for the household (job ID `digest_household_<id>`). No leftover per-user jobs.
+
+6. **Cancellation test.** Cancel primary user's Stripe sub via portal → webhook fires → confirm both users in the household go inactive together.
+
+7. **Token-revoke test.** Manually invalidate the partner's stored Gmail token. Run digest. Verify it sends with only the primary's inbox data and an admin alert fires (log line is fine for v1 since user-facing banner is out of scope).
+
+8. **Phase 0 safety run.** Before pointing all traffic at the new code path, deploy with the migration but keep the existing per-user digest entry point. Run for 24 hours, confirm no regression. Then flip the scheduler to per-household jobs.
+
+## Open questions to answer during implementation planning
+
+- Exact Stripe price IDs and the spelling of the new env vars.
+- Whether the "Add my partner" pill copy is "Add my partner" or "Connect another inbox" (UX wording call — defer to a Figma round if needed).
+- Whether `learned_senders` (LUP) gets its `household_id` populated immediately or stays NULL until Phase 2 promotes LUP to household-scoped.
+- Whether the partner's role can be self-promoted to primary (e.g., "transfer billing to me"). Likely deferred to Phase 2.
+
+## File-level change summary (rough)
+
+| File | Change |
+|---|---|
+| `database.py` | New `households` + `household_invites` tables. Migration block. New CRUD: `insert_household`, `fetch_household`, `fetch_active_users_for_household`, `fetch_household_recipients`, `update_household_schedule`, invite CRUD. |
+| `auth.py` | Branch in `handle_oauth_callback` for pair-token path. |
+| `web_server.py` | New routes: `POST /household/invite`, `GET /pair/<token>`, `POST /pair/<token>/accept`, `POST /admin/household/unpair`. Dashboard pill condition. |
+| `email_service.py` | `send_household_invite` Resend template. |
+| `main.py` | Rename `run_digest_for_user` → `run_digest_for_household`. Loop over household members. |
+| `smart_scanner.py` | Accepts `(user, creds)` — already does, but the call site changes. |
+| `claude_parser.py` | Raw-email dedup pass before extraction. State writes shift to `household_id`. |
+| `digest_sender.py` | `send_household_digest(household_id)`. Recipient list builder accepts household. |
+| `scheduler.py` | Per-household jobs; rename helpers. |
+| `billing.py` | `upgrade_to_household`, Stripe modify call, grandfathered short-circuit, household-aware webhook. |
+| `templates/dashboard_v3.html` | "Add my partner" pill (conditional on household.member_count == 1). |
+| `templates/pair.html` (NEW) | Trust page partner sees at `/pair/<token>`. |
+| `templates/pair_youre_in.html` (NEW) | Post-OAuth landing for partner. |
+| `templates/pair_invalid.html` (NEW) | Expired/invalid invite page. |
+
+## Success criteria
+
+- An existing customer can invite a partner and the partner can complete pairing in under 5 minutes from email to first digest.
+- A paired household receives one daily digest containing events extracted from both inboxes, with no duplication of the same underlying school email.
+- The Stripe charge for a paired non-grandfathered household at next renewal is $300/yr (or $28/mo). Grandfathered households pair without any charge change.
+- Migration runs on prod without user-facing impact — unpaired users see identical dashboards and digests before and after.
+- Admin can unpair a household by hitting one endpoint, and the partner user is removed cleanly with billing reverted.
