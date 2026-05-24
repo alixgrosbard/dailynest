@@ -1835,6 +1835,22 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_form_created ON pending_form_submissions(created_at)")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS households (
+                    id TEXT PRIMARY KEY,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    primary_user_id TEXT NOT NULL,
+                    billing_tier TEXT NOT NULL DEFAULT 'individual',
+                    stripe_subscription_id TEXT,
+                    timezone TEXT NOT NULL DEFAULT 'America/New_York',
+                    digest_time TEXT NOT NULL DEFAULT '07:00',
+                    digest_frequency TEXT NOT NULL DEFAULT 'daily',
+                    digest_days TEXT NOT NULL DEFAULT 'everyday',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    FOREIGN KEY (primary_user_id) REFERENCES users(id)
+                )
+            """)
+
             conn.commit()
 
     # ============ USER MANAGEMENT ============
@@ -7317,3 +7333,29 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # ============ HOUSEHOLDS ============
+
+    def insert_household(self, primary_user_id, billing_tier, stripe_subscription_id,
+                         timezone, digest_time, digest_frequency, digest_days):
+        """Create a new household row. Returns the household id (uuid hex)."""
+        hh_id = uuid.uuid4().hex
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO households (id, primary_user_id, billing_tier,
+                                        stripe_subscription_id, timezone, digest_time,
+                                        digest_frequency, digest_days)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (hh_id, primary_user_id, billing_tier, stripe_subscription_id,
+                  timezone, digest_time, digest_frequency, digest_days))
+            conn.commit()
+        return hh_id
+
+    def fetch_household(self, household_id):
+        """Return household row as dict, or None if missing."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM households WHERE id = ?", (household_id,)
+            ).fetchone()
+        return dict(row) if row else None
