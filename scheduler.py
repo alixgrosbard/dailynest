@@ -1,6 +1,21 @@
 """
 Multi-user scheduler for DailyNest.
-Manages digest scheduling for multiple users.
+
+Schedules ONE digest job per household — not per user. For solo households
+(everyone today, post-Phase-1 backfill) the run shortcuts to the legacy
+per-user path inside run_digest_for_household, so the digest output is
+byte-identical. For paired (2+ member) households, only one job exists at
+the household's shared digest_time, calling run_digest_for_household which
+scans both inboxes, dedups, and sends to every household recipient.
+
+Job id format: `digest_household_<household_id>` (and `digest_household_<id>_2`
+for twice-daily). Legacy per-user `digest_<user_id>` ids are torn down on
+boot so they can't fire alongside the new household job.
+
+Week Ahead jobs remain per-user for now — they're a future refactor. Likewise
+the per-weekday Mon/Wed/Fri split into multiple cron jobs is a Phase 2
+follow-up; today a household with `digest_days='weekdays'` gets ONE cron
+with `day_of_week='mon-fri'`.
 """
 
 import threading
@@ -18,8 +33,8 @@ from token_manager import TokenManager
 
 class MultiUserScheduler:
     """
-    Scheduler that handles digest jobs for multiple users.
-    Each user can have their own digest time and timezone.
+    Scheduler that handles digest jobs for multiple households.
+    Each household has its own digest time and timezone.
     """
 
     def __init__(self, db: Database = None):
@@ -34,23 +49,24 @@ class MultiUserScheduler:
         self._last_reload_count = 0
 
     def start(self):
-        """Start the scheduler and load all user jobs."""
+        """Start the scheduler and load all household jobs."""
         if self._running:
             return
 
         self.scheduler.start()
         self._running = True
-        self._load_user_jobs()
+        self._load_household_jobs()
 
-        # Re-read user schedules from the database every 30 minutes so that
-        # changes made via Settings or admin endpoints are picked up even if
-        # the in-memory refresh failed (e.g. request hit a different worker).
+        # Re-read household schedules from the database every 30 minutes so
+        # that changes made via Settings or admin endpoints are picked up
+        # even if the in-memory refresh failed (e.g. request hit a different
+        # worker).
         from apscheduler.triggers.interval import IntervalTrigger
         self.scheduler.add_job(
-            func=self._load_user_jobs,
+            func=self._load_household_jobs,
             trigger=IntervalTrigger(minutes=30),
             id='reload_user_schedules',
-            name='Reload user schedules from DB',
+            name='Reload household schedules from DB',
             replace_existing=True,
         )
 
@@ -63,27 +79,51 @@ class MultiUserScheduler:
             self._running = False
             print("Scheduler stopped.")
 
-    def _load_user_jobs(self):
-        """Load digest jobs for all active users who have completed onboarding."""
-        users = self.db.get_active_users()
+    # ----------------------------------------------------------------- #
+    # BOOT-TIME LOADERS                                                  #
+    # ----------------------------------------------------------------- #
+
+    def _load_household_jobs(self):
+        """Load digest jobs for all active households.
+
+        Runs at boot and every 30 minutes via the reload interval. Tears
+        down any stale legacy per-user `digest_<user_id>` jobs first so
+        the household job is the single source of truth.
+        """
+        # 1. Sweep stale per-user jobs first. If we don't do this before
+        #    registering the new household jobs, a residual per-user cron
+        #    from a previous deploy would fire alongside the household one.
+        self._cleanup_legacy_per_user_jobs()
+
+        households = self.db.get_active_households()
         scheduled_count = 0
 
-        print(f"[Scheduler] Found {len(users)} active users")
-        for user in users:
-            onboarded = user.get('onboarding_complete')
-            print(f"[Scheduler] User {user.get('email')}: onboarding_complete={onboarded}, digest_time={user.get('digest_time')}")
-            if not onboarded:
-                continue
+        print(f"[Scheduler] Found {len(households)} active households")
+        for household in households:
+            hh_id = household.get('id')
             try:
-                self.schedule_user_digest(user)
+                # Only schedule a household whose primary user has actually
+                # completed onboarding. Mirrors the v1 per-user gate so we
+                # don't fire digests for users still mid-signup.
+                primary_uid = household.get('primary_user_id')
+                primary = self.db.get_user(primary_uid) if primary_uid else None
+                if not primary or not primary.get('onboarding_complete'):
+                    continue
+                self._schedule_household_digest(household)
                 scheduled_count += 1
-                print(f"[Scheduler] Scheduled digest for {user.get('email')}")
             except Exception as e:
-                print(f"[Scheduler] FAILED to schedule for {user.get('email')}: {e}")
+                print(f"[Scheduler] FAILED to schedule for household {hh_id}: {e}")
                 import traceback
                 traceback.print_exc()
 
-        print(f"[Scheduler] Scheduled digests for {scheduled_count} users")
+        print(f"[Scheduler] Scheduled digests for {scheduled_count} households")
+
+        # Schedule per-user Week Ahead jobs (still per-user — household
+        # refactor for the Sunday recap is a future task).
+        try:
+            self._load_week_ahead_jobs()
+        except Exception as e:
+            print(f"[Scheduler] Week Ahead loader failed: {e}")
 
         # Stamp the successful-reload timestamp BEFORE catch-up so the
         # admin health badge can distinguish "scheduler is alive" from
@@ -94,58 +134,129 @@ class MultiUserScheduler:
         self._last_reload_count = scheduled_count
 
         # Catch up on any missed digests (e.g. after restart or downtime)
-        self._catch_up_missed_digests(users)
+        self._catch_up_missed_household_digests(households)
 
-    def _catch_up_missed_digests(self, users: list):
-        """Check each user and fire digest immediately if they missed their last one."""
-        for user in users:
-            if not user.get('onboarding_complete'):
+    # Backwards-compatible alias. The admin reload endpoint and any older
+    # call sites still reference _load_user_jobs by name.
+    def _load_user_jobs(self):
+        """DEPRECATED alias — delegates to _load_household_jobs.
+
+        Kept so /admin/scheduler/reload (which calls sched._load_user_jobs())
+        keeps working post-deploy without a coordinated edit. Don't add new
+        call sites; use _load_household_jobs directly.
+        """
+        return self._load_household_jobs()
+
+    def _load_week_ahead_jobs(self):
+        """No-op placeholder. Week Ahead was retired in favor of Sunday
+        Lookahead (which auto-replaces the Sunday daily digest at the user's
+        chosen digest_time). Kept as a hook so a future per-household Sunday
+        recap refactor has an obvious home.
+        """
+        return
+
+    def _cleanup_legacy_per_user_jobs(self):
+        """Remove any in-memory `digest_<user_id>` jobs left over from before
+        the household refactor.
+
+        We can't distinguish a "legacy per-user job" from a "household job
+        whose id happens to start with digest_" purely by prefix, but the new
+        household format is `digest_household_<id>`, so anything matching
+        `digest_<uuid>` or `digest_<uuid>_2` that is NOT
+        `digest_household_...` is legacy and gets torn down.
+
+        Also clears `week_ahead_<user_id>` jobs (Week Ahead retired May 2026;
+        documented in the prior scheduler.py comment).
+        """
+        try:
+            for job in list(self.scheduler.get_jobs()):
+                jid = job.id or ''
+                if jid.startswith('digest_household_'):
+                    continue  # current-format household job, keep
+                if jid.startswith('digest_') and jid != 'digest_household_':
+                    # legacy per-user digest cron — remove
+                    try:
+                        self.scheduler.remove_job(jid)
+                        print(f"[Scheduler] Removed legacy per-user job {jid}")
+                    except Exception:
+                        pass
+                elif jid.startswith('week_ahead_'):
+                    # Week Ahead retired — see comment above
+                    try:
+                        self.scheduler.remove_job(jid)
+                        print(f"[Scheduler] Removed retired week_ahead job {jid}")
+                    except Exception:
+                        pass
+        except Exception as e:
+            print(f"[Scheduler] _cleanup_legacy_per_user_jobs error: {e}")
+
+    # ----------------------------------------------------------------- #
+    # CATCH-UP                                                           #
+    # ----------------------------------------------------------------- #
+
+    def _catch_up_missed_household_digests(self, households: list):
+        """For each active household: fire a digest immediately if it
+        missed its last scheduled one.
+
+        Mirrors the v1 per-user catch-up but keyed on the household's shared
+        digest_time / timezone / billing-cancel state. For solo households
+        this preserves byte-identical behavior; for paired households the
+        catch-up dispatches run_digest_for_household, not run_digest_for_user.
+        """
+        for household in households:
+            hh_id = household.get('id')
+            primary_uid = household.get('primary_user_id')
+            if not primary_uid:
                 continue
+
             try:
-                user_id = user['id']
-                email = user.get('email', user_id)
+                primary = self.db.get_user(primary_uid)
+                if not primary or not primary.get('onboarding_complete'):
+                    continue
+                email_for_log = primary.get('email', primary_uid)
 
                 # Only explicit cancellations skip catch-up. Trial-expired,
                 # past-due, and never-finished-Stripe-Checkout users still
                 # get their digest — we'd rather over-send than gate value
                 # on payment state during early growth.
                 from billing import get_subscription_status
-                billing = get_subscription_status(user_id)
+                billing = get_subscription_status(primary_uid)
                 if billing.get('status', '') == 'canceled':
                     continue
 
-                # Get their last successful digest
-                last_job = self.db.get_latest_digest_job(user_id)
+                # The latest digest job is still scoped per-user in the
+                # digest_jobs table (one row per attempt). For a paired
+                # household run we attribute to the primary, so this query
+                # works in both cases.
+                last_job = self.db.get_latest_digest_job(primary_uid)
                 if last_job and last_job.get('status') == 'running':
                     continue  # Already in progress
 
                 # Figure out when they should have last received a digest.
-                # Default 07:00 (7 AM) for users who never picked a time —
-                # matches the onboarding form's recommended morning slot.
-                digest_time = user.get('digest_time', '07:00').split(',')[0].strip()
-                timezone_str = user.get('timezone', 'America/New_York')
+                digest_time = (household.get('digest_time') or '07:00').split(',')[0].strip()
+                timezone_str = household.get('timezone') or 'America/New_York'
                 tz = pytz.timezone(timezone_str)
                 now_user = datetime.now(tz)
 
-                h, m = map(int, digest_time.split(':'))
+                try:
+                    h, m = map(int, digest_time.split(':'))
+                except (ValueError, TypeError):
+                    h, m = 7, 0
                 scheduled_today = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
 
                 # If today's cron has not yet fired, wait for it. Catching up
                 # now would cause a double-send when the cron fires later
-                # today. Backstory: May 8 c8ea5a7 cohort got both a 17:29
-                # catch_up and a 19:00 scheduled digest the same evening.
+                # today. (May 8 c8ea5a7 cohort got both a 17:29 catch_up and
+                # a 19:00 scheduled digest the same evening.)
                 if now_user < scheduled_today:
-                    print(f"[Scheduler] Catch-up skipping for user_id={user_id} ({email}): today's cron at {digest_time} has not yet fired")
                     continue
 
                 expected_last = scheduled_today
 
-                # Check if they got a successful digest since then
                 if last_job:
                     last_time = last_job.get('created_at')
                     if isinstance(last_time, str):
                         last_time = datetime.fromisoformat(last_time)
-                    # DB timestamps are UTC — convert to user's timezone
                     if last_time.tzinfo is None:
                         last_time = pytz.utc.localize(last_time).astimezone(tz)
                     if last_job.get('status') == 'success' and last_time >= expected_last:
@@ -157,42 +268,51 @@ class MultiUserScheduler:
                 # uses max_instances=1 by default, and a synchronous catch-up
                 # here previously wedged the entire interval reload (along
                 # with every other interval job behind it).
-                print(f"[Scheduler] Catching up missed digest for {email}")
-                job_id = self.db.create_digest_job(user_id, trigger_source='catch_up')
-                from main import run_digest_for_user
+                print(f"[Scheduler] Catching up missed digest for household {hh_id} ({email_for_log})")
+                job_id = self.db.create_digest_job(primary_uid, trigger_source='catch_up')
+                from main import run_digest_for_household
                 threading.Thread(
-                    target=run_digest_for_user,
-                    args=(user_id,),
+                    target=run_digest_for_household,
+                    args=(hh_id,),
                     kwargs={'job_id': job_id},
                     daemon=True,
                 ).start()
-                print(f"[Scheduler] Catch-up digest dispatched for {email}")
+                print(f"[Scheduler] Catch-up digest dispatched for household {hh_id}")
 
             except Exception as e:
-                print(f"[Scheduler] Catch-up failed for {user.get('email', '?')}: {e}")
+                print(f"[Scheduler] Catch-up failed for household {hh_id}: {e}")
                 import traceback
                 traceback.print_exc()
 
-    def schedule_user_digest(self, user: dict):
-        """Schedule a digest job for a specific user."""
-        user_id = user['id']
-        # Default 07:00 (7 AM) for users who never picked a time. Matches
-        # the onboarding form's recommended morning slot — flipped from
-        # 7 PM to 7 AM May 3 2026 (memory: onboarding_default_time_7am.md)
-        # because the path-of-least-resistance was driving 7 PM, which
-        # contradicts DailyNest's morning-briefing positioning.
-        digest_time = user.get('digest_time', '07:00')
-        timezone_str = user.get('timezone', 'America/New_York')
-        digest_frequency = user.get('digest_frequency', 'daily')
-        digest_days = user.get('digest_days', 'everyday')
+    # ----------------------------------------------------------------- #
+    # HOUSEHOLD SCHEDULING                                               #
+    # ----------------------------------------------------------------- #
+
+    def _schedule_household_digest(self, household: dict):
+        """Schedule (or re-schedule) a digest cron for one household.
+
+        Idempotent: tears down the existing `digest_household_<id>` and
+        `digest_household_<id>_2` jobs before adding the new ones. Also
+        tears down any leftover per-user `digest_<member_id>` jobs for
+        members of this household so they can't fire alongside.
+        """
+        hh_id = household.get('id')
+        if not hh_id:
+            return
+
+        # Default 07:00 (7 AM) for households with no time set.
+        digest_time = household.get('digest_time') or '07:00'
+        timezone_str = household.get('timezone') or 'America/New_York'
+        digest_frequency = household.get('digest_frequency') or 'daily'
+        digest_days = household.get('digest_days') or 'everyday'
 
         try:
             tz = pytz.timezone(timezone_str)
         except Exception as e:
-            print(f"Error parsing timezone for user {user_id}: {e}")
+            print(f"[Scheduler] Error parsing timezone for household {hh_id}: {e}")
             return
 
-        # Parse times: single time "19:00" or twice-daily "07:00,19:00"
+        # Parse times: single "19:00" or twice-daily "07:00,19:00"
         times = [t.strip() for t in digest_time.split(',')]
         parsed_times = []
         for t in times:
@@ -200,47 +320,303 @@ class MultiUserScheduler:
                 h, m = map(int, t.split(':'))
                 parsed_times.append((h, m))
             except (ValueError, TypeError):
-                print(f"Error parsing time '{t}' for user {user_id}")
+                print(f"[Scheduler] Error parsing time '{t}' for household {hh_id}")
                 continue
 
         if not parsed_times:
-            parsed_times = [(7, 0)]  # fallback to 7 AM (matches onboarding default)
+            parsed_times = [(7, 0)]
 
-        job_id = f'digest_{user_id}'
-        job_id_2 = f'digest_{user_id}_2'
+        job_id = f'digest_household_{hh_id}'
+        job_id_2 = f'digest_household_{hh_id}_2'
 
-        # Remove existing jobs if any
+        # Remove existing household jobs if any (idempotent reschedule)
         for jid in [job_id, job_id_2]:
             if self.scheduler.get_job(jid):
                 self.scheduler.remove_job(jid)
 
-        # Determine day_of_week for the cron trigger
+        # Also tear down any legacy per-user jobs for this household's
+        # members so they can't fire alongside the new household job.
+        try:
+            members = self.db.fetch_active_users_for_household(hh_id)
+        except Exception:
+            members = []
+        for member in members:
+            for legacy_jid in (
+                f'digest_{member["id"]}',
+                f'digest_{member["id"]}_2',
+                f'week_ahead_{member["id"]}',
+            ):
+                if self.scheduler.get_job(legacy_jid):
+                    try:
+                        self.scheduler.remove_job(legacy_jid)
+                    except Exception:
+                        pass
+
+        # Determine day_of_week for the cron trigger.
         if digest_frequency == 'weekly':
-            # Use the user's chosen day from digest_days; fall back to Monday for
-            # legacy weekly users whose digest_days is 'everyday' or unset.
             valid_days = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
             day_of_week = digest_days if digest_days in valid_days else 'mon'
         elif digest_days == 'weekdays':
             day_of_week = 'mon-fri'
         else:
-            # Default to every day — 'everyday', unset, or any unexpected value
             day_of_week = '*'
 
-        # Schedule primary job with first time
-        # misfire_grace_time: if the scheduler was down when the job should have
-        # fired, run it anyway as long as we're within 60 minutes of the scheduled time.
+        # Schedule primary job with first time.
+        # misfire_grace_time: if the scheduler was down when the job should
+        # have fired, run it anyway as long as we're within 60 minutes of
+        # the scheduled time.
+        hour, minute = parsed_times[0]
+        self.scheduler.add_job(
+            func=self._run_household_digest,
+            trigger=CronTrigger(hour=hour, minute=minute, day_of_week=day_of_week, timezone=tz),
+            args=[hh_id],
+            id=job_id,
+            name=f"Digest for household {hh_id}",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
+        # For twice_daily, schedule a second job.
+        if digest_frequency == 'twice_daily':
+            if len(parsed_times) >= 2:
+                hour2, minute2 = parsed_times[1]
+            else:
+                hour2, minute2 = (hour + 8) % 24, minute
+            self.scheduler.add_job(
+                func=self._run_household_digest,
+                trigger=CronTrigger(hour=hour2, minute=minute2, day_of_week=day_of_week, timezone=tz),
+                args=[hh_id],
+                id=job_id_2,
+                name=f"Digest (2nd) for household {hh_id}",
+                replace_existing=True,
+                misfire_grace_time=3600,
+            )
+
+        print(
+            f"[Scheduler] Scheduled household {hh_id} at {digest_time} "
+            f"{timezone_str} ({digest_frequency}, {digest_days})"
+        )
+
+    # ----------------------------------------------------------------- #
+    # JOB CALLABLES                                                      #
+    # ----------------------------------------------------------------- #
+
+    def _run_household_digest(self, household_id: str):
+        """APScheduler-fired callable. Runs one digest for one household.
+
+        For a solo household, run_digest_for_household internally shortcuts
+        to run_digest_for_user (byte-identical to the v1 path). For a paired
+        household it merges + dedups across all member inboxes and sends to
+        the full recipient roster.
+        """
+        try:
+            print(f"\n[Scheduler] Running digest for household {household_id}")
+
+            household = self.db.fetch_household(household_id)
+            if not household:
+                print(f"[Scheduler] Household {household_id} not found, skipping")
+                return
+
+            primary_uid = household.get('primary_user_id')
+            if not primary_uid:
+                print(f"[Scheduler] Household {household_id} has no primary, skipping")
+                return
+
+            # Only explicit cancellations skip the digest. Trial-expired
+            # and past-due users still receive it — we'd rather over-send
+            # than gate value on payment state during early growth.
+            from billing import get_subscription_status
+            billing = get_subscription_status(primary_uid)
+            if billing.get('status', '') == 'canceled':
+                print(f"[Scheduler] Skipping household {household_id}: subscription canceled")
+                return
+
+            # Create a tracked digest job attributed to the primary
+            # (digest_jobs is per-user; the primary owns household-level
+            # writes).
+            job_id = self.db.create_digest_job(primary_uid, trigger_source='scheduled')
+
+            # Import here to avoid circular dependency
+            from main import run_digest_for_household
+            run_digest_for_household(household_id, job_id=job_id)
+
+        except Exception as e:
+            print(f"[Scheduler] Error running digest for household {household_id}: {e}")
+            import traceback
+            traceback.print_exc()
+            try:
+                # Best-effort: mark the job failed so the digest_jobs row
+                # doesn't sit in 'running' forever.
+                if 'job_id' in locals() and job_id:
+                    self.db.complete_digest_job(job_id, status='failed', error=str(e))
+            except Exception:
+                pass
+
+    def _run_user_digest(self, user_id: str):
+        """DEPRECATED — legacy per-user callable.
+
+        Kept so any in-flight APScheduler jobs scheduled by the previous
+        deploy keep firing through their natural lifecycle until cleanup
+        sweeps them. New jobs always go through _run_household_digest.
+        """
+        try:
+            print(f"[Scheduler] Legacy _run_user_digest called for user {user_id}")
+            user = self.db.get_user(user_id)
+            if not user:
+                return
+            hh_id = user.get('household_id')
+            if hh_id:
+                # Forward to the household path so dedup still applies if
+                # the user is paired.
+                return self._run_household_digest(hh_id)
+
+            # Pre-migration fallback: no household_id (shouldn't happen
+            # post-deploy thanks to backfill_households + create_user
+            # auto-create). Run the legacy per-user path.
+            from billing import get_subscription_status
+            billing = get_subscription_status(user_id)
+            if billing.get('status', '') == 'canceled':
+                return
+            recipients = self.db.get_user_recipients(user_id)
+            recipient_emails = [r['email'] for r in recipients]
+            if user.get('email') and user['email'] not in recipient_emails:
+                recipient_emails.insert(0, user['email'])
+            if not recipient_emails:
+                return
+            job_id = self.db.create_digest_job(user_id, trigger_source='scheduled')
+            from main import run_digest_for_user
+            run_digest_for_user(user_id, recipient_emails=recipient_emails, job_id=job_id)
+        except Exception as e:
+            print(f"[Scheduler] Legacy _run_user_digest error for {user_id}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    def _run_week_ahead(self, user_id: str):
+        """Run the Week Ahead email for a specific user. (Retired path,
+        kept for any in-flight legacy job objects.)
+        """
+        try:
+            from billing import get_subscription_status
+            billing = get_subscription_status(user_id)
+            if billing.get('status', '') == 'canceled':
+                return
+            from main import run_week_ahead_for_user
+            run_week_ahead_for_user(user_id)
+        except Exception as e:
+            print(f"[Scheduler] Error running Week Ahead for user {user_id}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    # ----------------------------------------------------------------- #
+    # EXTERNAL ENTRY POINTS                                              #
+    # ----------------------------------------------------------------- #
+
+    def update_user_schedule(self, user_id: str):
+        """Backwards-compat wrapper. Resolves the user's household and
+        delegates to update_household_schedule.
+
+        Web routes (`/billing/success`, `/admin/scheduler/reload`, etc.) still
+        call this. We keep the signature stable.
+
+        For pre-migration users with NULL household_id (should not exist
+        post-deploy thanks to backfill_households + auto-create in
+        create_user), falls back to the legacy per-user path so they don't
+        silently lose their schedule.
+        """
+        user = self.db.get_user(user_id)
+        if not user:
+            return
+        if not user.get('is_active') or not user.get('onboarding_complete'):
+            return
+
+        hh_id = user.get('household_id')
+        if hh_id:
+            return self.update_household_schedule(hh_id)
+
+        # Fallback: pre-migration user without a household. Schedule legacy
+        # per-user job to avoid silently dropping their cron.
+        return self._schedule_user_digest_legacy(user)
+
+    def update_household_schedule(self, household_id: str):
+        """Schedule (or re-schedule) a household's digest cron.
+
+        Reads the household row for time/timezone/frequency/days and
+        registers `digest_household_<id>` (and `_2` for twice-daily). Tears
+        down any legacy per-user jobs for the household's members so they
+        can't fire alongside.
+
+        No-ops silently if the household doesn't exist or isn't active.
+        """
+        household = self.db.fetch_household(household_id)
+        if not household:
+            return
+        # Don't schedule inactive households (post-cancel webhook)
+        is_active = household.get('is_active')
+        if is_active is not None and not is_active:
+            return
+        # Only schedule if primary has onboarded.
+        primary_uid = household.get('primary_user_id')
+        primary = self.db.get_user(primary_uid) if primary_uid else None
+        if not primary or not primary.get('onboarding_complete'):
+            return
+        self._schedule_household_digest(household)
+
+    def _schedule_user_digest_legacy(self, user: dict):
+        """Pre-migration fallback for users with NULL household_id. Schedules
+        the old-format `digest_<user_id>` cron calling _run_user_digest (which
+        itself forwards back to the household path once household_id is
+        populated).
+
+        Should not be reached in practice post-deploy — backfill_households
+        runs on every boot and create_user auto-creates one. Kept defensively.
+        """
+        user_id = user['id']
+        digest_time = user.get('digest_time') or '07:00'
+        timezone_str = user.get('timezone') or 'America/New_York'
+        digest_frequency = user.get('digest_frequency') or 'daily'
+        digest_days = user.get('digest_days') or 'everyday'
+
+        try:
+            tz = pytz.timezone(timezone_str)
+        except Exception:
+            return
+
+        times = [t.strip() for t in digest_time.split(',')]
+        parsed_times = []
+        for t in times:
+            try:
+                h, m = map(int, t.split(':'))
+                parsed_times.append((h, m))
+            except (ValueError, TypeError):
+                continue
+        if not parsed_times:
+            parsed_times = [(7, 0)]
+
+        job_id = f'digest_{user_id}'
+        job_id_2 = f'digest_{user_id}_2'
+        for jid in [job_id, job_id_2]:
+            if self.scheduler.get_job(jid):
+                self.scheduler.remove_job(jid)
+
+        if digest_frequency == 'weekly':
+            valid_days = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
+            day_of_week = digest_days if digest_days in valid_days else 'mon'
+        elif digest_days == 'weekdays':
+            day_of_week = 'mon-fri'
+        else:
+            day_of_week = '*'
+
         hour, minute = parsed_times[0]
         self.scheduler.add_job(
             func=self._run_user_digest,
             trigger=CronTrigger(hour=hour, minute=minute, day_of_week=day_of_week, timezone=tz),
             args=[user_id],
             id=job_id,
-            name=f"Digest for {user.get('email', user_id)}",
+            name=f"Legacy per-user digest for {user.get('email', user_id)}",
             replace_existing=True,
             misfire_grace_time=3600,
         )
 
-        # For twice_daily, schedule second job with second time (or +8 hours fallback)
         if digest_frequency == 'twice_daily':
             if len(parsed_times) >= 2:
                 hour2, minute2 = parsed_times[1]
@@ -251,126 +627,57 @@ class MultiUserScheduler:
                 trigger=CronTrigger(hour=hour2, minute=minute2, day_of_week=day_of_week, timezone=tz),
                 args=[user_id],
                 id=job_id_2,
-                name=f"Digest (2nd) for {user.get('email', user_id)}",
+                name=f"Legacy per-user digest (2nd) for {user.get('email', user_id)}",
                 replace_existing=True,
                 misfire_grace_time=3600,
             )
 
-        # Legacy Week Ahead job (Sun 6 PM hardcoded) is RETIRED. Sunday
-        # Lookahead — a forward-looking format that auto-replaces the
-        # Sunday daily digest at the user's chosen digest_time — is the
-        # current product. We defensively remove any in-memory Week Ahead
-        # job carried over from a previous deploy so the duplicate 6 PM
-        # send doesn't keep firing for already-loaded users.
-        week_ahead_job_id = f'week_ahead_{user_id}'
-        if self.scheduler.get_job(week_ahead_job_id):
-            self.scheduler.remove_job(week_ahead_job_id)
-
-        print(f"Scheduled digest for {user.get('email', user_id)} at {digest_time} {timezone_str} ({digest_frequency}, {digest_days})")
-
-    def _run_user_digest(self, user_id: str):
-        """Run digest for a specific user, sending to all active recipients."""
-        try:
-            print(f"\n[Scheduler] Running digest for user {user_id}")
-
-            # Only explicit cancellations skip the digest. Trial-expired
-            # and past-due users still receive it — we'd rather over-send
-            # than gate value on payment state during early growth.
-            from billing import get_subscription_status
-            billing = get_subscription_status(user_id)
-            status = billing.get('status', '')
-            if status == 'canceled':
-                user = self.db.get_user(user_id)
-                print(f"[Scheduler] Skipping digest for {user.get('email', user_id)}: subscription canceled")
-                return
-
-            # Get all active recipients for this user
-            recipients = self.db.get_user_recipients(user_id)
-            recipient_emails = [r['email'] for r in recipients]
-
-            # Also include the user's own email as a recipient
-            user = self.db.get_user(user_id)
-            if user and user.get('email'):
-                user_email = user['email']
-                if user_email not in recipient_emails:
-                    recipient_emails.insert(0, user_email)
-
-            if not recipient_emails:
-                print(f"[Scheduler] No recipients for user {user_id}, skipping digest")
-                return
-
-            # Create a tracked job for the scheduled digest
-            job_id = self.db.create_digest_job(user_id, trigger_source='scheduled')
-
-            # Import here to avoid circular dependency
-            from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=recipient_emails, job_id=job_id)
-
-        except Exception as e:
-            print(f"[Scheduler] Error running digest for user {user_id}: {e}")
-            import traceback
-            traceback.print_exc()
-
-    def _run_week_ahead(self, user_id: str):
-        """Run the Week Ahead email for a specific user."""
-        try:
-            print(f"\n[Scheduler] Running Week Ahead for user {user_id}")
-
-            # Only explicit cancellations skip Week Ahead.
-            from billing import get_subscription_status
-            billing = get_subscription_status(user_id)
-            status = billing.get('status', '')
-            if status == 'canceled':
-                user = self.db.get_user(user_id)
-                print(f"[Scheduler] Skipping Week Ahead for {user.get('email', user_id)}: subscription canceled")
-                return
-
-            from main import run_week_ahead_for_user
-            run_week_ahead_for_user(user_id)
-
-        except Exception as e:
-            print(f"[Scheduler] Error running Week Ahead for user {user_id}: {e}")
-            import traceback
-            traceback.print_exc()
-
-    def update_user_schedule(self, user_id: str):
-        """Called when user updates their digest time."""
-        user = self.db.get_user(user_id)
-        if user and user.get('is_active') and user.get('onboarding_complete'):
-            self.schedule_user_digest(user)
-
-    def update_household_schedule(self, household_id: str):
-        """Household-level façade over update_user_schedule.
-
-        v1 LIMITATION (DELIBERATE): for a 1-person household — which is everyone
-        today — this is byte-identical to update_user_schedule(primary_user_id).
-        The proper per-household job rewrite (new job_id format
-        `digest_household_<household_id>`, one job per household calling
-        run_digest_for_household, legacy job cleanup) happens in Phase 5 when
-        paired households actually exist.
-
-        No-ops silently if the household doesn't exist or has no primary.
-
-        See: docs/superpowers/plans/2026-05-24-multi-account-household.md (Task 2.4).
+    # ----- legacy per-user method kept for any caller that monkeypatches ---
+    def schedule_user_digest(self, user: dict):
+        """DEPRECATED — kept as a thin compat shim. Routes household-aware
+        users through update_household_schedule; falls back to the legacy
+        per-user path for NULL-household_id users.
         """
-        household = self.db.fetch_household(household_id)
-        if not household:
-            return
-        primary_user_id = household.get('primary_user_id')
-        if not primary_user_id:
-            return
-        self.update_user_schedule(primary_user_id)
+        hh_id = user.get('household_id') if user else None
+        if hh_id:
+            return self.update_household_schedule(hh_id)
+        if user:
+            return self._schedule_user_digest_legacy(user)
 
     def remove_user_schedule(self, user_id: str):
-        """Called when user is deactivated or deleted."""
+        """Called when user is deactivated or deleted. Tears down both the
+        legacy per-user jobs AND — if this user was the primary on a 1-person
+        household — the household job.
+        """
+        # Legacy per-user job ids
         for prefix in ['digest_', 'week_ahead_']:
             job_id = f'{prefix}{user_id}'
             if self.scheduler.get_job(job_id):
                 self.scheduler.remove_job(job_id)
-        # Also remove secondary digest job
         job_id_2 = f'digest_{user_id}_2'
         if self.scheduler.get_job(job_id_2):
             self.scheduler.remove_job(job_id_2)
+
+        # If this user was on a household, also remove the household job
+        # ONLY if no active members remain. For paired households where the
+        # other member is still active, we leave the household job in place
+        # (it'll re-resolve recipients on the next run).
+        try:
+            user = self.db.get_user(user_id)
+        except Exception:
+            user = None
+        if user:
+            hh_id = user.get('household_id')
+            if hh_id:
+                try:
+                    remaining = self.db.fetch_active_users_for_household(hh_id)
+                except Exception:
+                    remaining = []
+                if not remaining:
+                    for jid in (f'digest_household_{hh_id}', f'digest_household_{hh_id}_2'):
+                        if self.scheduler.get_job(jid):
+                            self.scheduler.remove_job(jid)
+
         print(f"Removed schedule for user {user_id}")
 
     def get_scheduled_jobs(self) -> list:

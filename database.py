@@ -2151,6 +2151,22 @@ class Database:
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_active_households(self) -> List[Dict]:
+        """Return all active households (is_active=1 or NULL).
+
+        Used by the scheduler to iterate by household — ONE digest job per
+        household, not per user. For solo households the run still shortcuts
+        to run_digest_for_user via run_digest_for_household, so the digest
+        output is byte-identical to the legacy per-user path.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT * FROM households
+                 WHERE (is_active IS NULL OR is_active = 1)
+            """).fetchall()
+        return [dict(r) for r in rows]
+
     # ============ SURVEY (school weekly recap cadence) ============
 
     def mark_survey_answered(self, user_id: str, answer: str,

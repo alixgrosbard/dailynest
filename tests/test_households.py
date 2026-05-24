@@ -321,56 +321,76 @@ class TestHouseholdQueries:
         assert "unsubbed@example.com" not in emails
 
 
-class TestSchedulerHouseholdFacade:
-    """Phase 2 scheduler façade — delegates to update_user_schedule for the primary."""
+class TestSchedulerPerHousehold:
+    """Scheduler iterates by household, not by user — one digest job per household.
 
-    def test_household_schedule_delegates_to_primary_user(self, temp_db, monkeypatch):
+    For 1-person households (everyone today, post-backfill), the new
+    `digest_household_<id>` job replaces the legacy `digest_<user_id>` job
+    and calls run_digest_for_household, which shortcuts internally to
+    run_digest_for_user for solo households — byte-identical output.
+    """
+
+    def _make_fake_scheduler(self, monkeypatch, calls):
+        import scheduler as scheduler_mod
+
+        class _FakeScheduler:
+            def __init__(self):
+                self._jobs = {}
+            def get_job(self, job_id): return self._jobs.get(job_id)
+            def remove_job(self, job_id):
+                calls.append(('remove_job', job_id))
+                self._jobs.pop(job_id, None)
+            def add_job(self, *a, **kw):
+                jid = kw.get('id') or (a[0] if a else None)
+                calls.append(('add_job', jid))
+                self._jobs[jid] = object()
+            def get_jobs(self): return list(self._jobs.values())
+            def start(self): pass
+            def shutdown(self, *a, **kw): pass
+
+        fake = _FakeScheduler()
+        monkeypatch.setattr(scheduler_mod, "BackgroundScheduler", lambda *a, **kw: fake)
+        return scheduler_mod, fake
+
+    def test_solo_household_schedules_one_household_job(self, temp_db, monkeypatch):
         uid = temp_db.create_user("primary@example.com", "g-p", "Primary")
+        temp_db.update_user(uid, onboarding_complete=1)
         temp_db.backfill_households()
         hh_id = temp_db.get_user(uid)['household_id']
 
-        # Stub the scheduler constructor's APScheduler so we don't actually start jobs.
-        import scheduler as scheduler_mod
         calls = []
-
-        class _FakeScheduler:
-            def get_job(self, _): return None
-            def remove_job(self, _): pass
-            def add_job(self, *a, **kw): calls.append(('add_job', kw.get('id')))
-            def start(self): pass
-            def shutdown(self, *a, **kw): pass
-
-        monkeypatch.setattr(scheduler_mod, "BackgroundScheduler", lambda *a, **kw: _FakeScheduler())
-
+        scheduler_mod, _ = self._make_fake_scheduler(monkeypatch, calls)
         sched = scheduler_mod.MultiUserScheduler(db=temp_db)
-        # Spy on update_user_schedule directly to assert the delegation
-        delegated_to = []
-        original = sched.update_user_schedule
-        def _spy(user_id):
-            delegated_to.append(user_id)
-            return original(user_id)
-        monkeypatch.setattr(sched, "update_user_schedule", _spy)
-
         sched.update_household_schedule(hh_id)
-        assert delegated_to == [uid]
+
+        added = [jid for action, jid in calls if action == 'add_job']
+        # Exactly one digest_household_<hh_id> job; no legacy per-user job
+        assert f"digest_household_{hh_id}" in added
+        assert not any(jid == f"digest_{uid}" for jid in added)
 
     def test_household_schedule_noop_for_missing_household(self, temp_db, monkeypatch):
-        import scheduler as scheduler_mod
-
-        class _FakeScheduler:
-            def get_job(self, _): return None
-            def remove_job(self, _): pass
-            def add_job(self, *a, **kw): pass
-            def start(self): pass
-            def shutdown(self, *a, **kw): pass
-
-        monkeypatch.setattr(scheduler_mod, "BackgroundScheduler", lambda *a, **kw: _FakeScheduler())
+        calls = []
+        scheduler_mod, _ = self._make_fake_scheduler(monkeypatch, calls)
         sched = scheduler_mod.MultiUserScheduler(db=temp_db)
-        delegated_to = []
-        monkeypatch.setattr(sched, "update_user_schedule", lambda uid: delegated_to.append(uid))
-
         sched.update_household_schedule("nonexistent-household-id")
-        assert delegated_to == []
+        added = [jid for action, jid in calls if action == 'add_job']
+        assert added == []
+
+    def test_update_user_schedule_delegates_to_household(self, temp_db, monkeypatch):
+        """The legacy entry point (called from web routes) resolves to household."""
+        uid = temp_db.create_user("primary@example.com", "g-p", "Primary")
+        temp_db.update_user(uid, onboarding_complete=1)
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+
+        calls = []
+        scheduler_mod, _ = self._make_fake_scheduler(monkeypatch, calls)
+        sched = scheduler_mod.MultiUserScheduler(db=temp_db)
+        sched.update_user_schedule(uid)
+        added = [jid for action, jid in calls if action == 'add_job']
+        # Compat shim should schedule the household-level job, not a per-user one
+        assert f"digest_household_{hh_id}" in added
+        assert not any(jid == f"digest_{uid}" for jid in added)
 
 
 class TestHouseholdMemberCount:
