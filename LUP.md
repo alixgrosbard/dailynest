@@ -8,11 +8,11 @@ Replaces the killed "A1" sender-blocking system. A1 broke trust by acting on a s
 
 Every night at **3am UTC**, a Render cron pings the web service. The web service walks every user, looks at the items they've seen (exposures) and dismissed (dismisses) over the last 90 days, groups those by **feature** (grade, activity type, kid match, item type), and decides per-feature whether the user's dismiss rate is high enough to start filtering. Patterns move through three states: **Observed → Candidate → Active**. Only `Active` patterns filter anything from a digest. The very first time a pattern goes Active, the user's next digest carries a one-line "Heads up — we noticed you skip X. Undo anytime in Settings." footer. They can revoke any pattern from `/settings/learning`.
 
-## Current state (2026-05-17)
+## Current state (2026-05-23)
 
 | Setting | Value |
 |---|---|
-| Feature gate | `LUP_DIGEST_ALLOWLIST` (currently 4 friendlies: Alix, Becky, Jordan, Rachel) |
+| Feature gate | `LUP_DIGEST_ALLOWLIST` (14 users — original 5 hand-picked friendlies + 9 active dismissers added 2026-05-23 from /admin Top Dismissers table) |
 | Kill switch | `LUP_FILTERING_ENABLED` env var on Render web service |
 | Nightly aggregator | `dailynest-lup-aggregator` Render cron, daily 03:00 UTC |
 | Observed → Candidate cooldown | 3 days |
@@ -21,7 +21,7 @@ Every night at **3am UTC**, a Render cron pings the web service. The web service
 | Min raw dismiss rate (Candidate) | 50% |
 | Min raw dismiss rate (Active) | 80% |
 | Min baseline multiplier | 2× user's overall dismiss rate |
-| Sparse-user floor | 10 total dismisses (below this, no promotion ever) |
+| Sparse-user floor | 5 total dismisses (below this, no promotion ever). Lowered 2026-05-23 from 10. |
 
 ## Architecture, end to end
 
@@ -34,9 +34,9 @@ Every night at **3am UTC**, a Render cron pings the web service. The web service
 │   • Dismisses  ← dismiss_signals table                               │
 │       (one row per Dismiss click in the digest)                      │
 │   • Positives  ← engagement_events (event_type IN                    │
-│       ('assigned','calendar_added')) UNIONed with                    │
-│       attribution_corrections (Fix-It edits where                    │
-│       field_changed != 'removed')                                    │
+│       ('assigned','calendar_added','email_viewed',                   │
+│       'item_edited')) UNIONed with attribution_corrections           │
+│       (Fix-It edits where field_changed != 'removed')                │
 └─────────────────────────────────────────────────────────────────────┘
                             │
                             ▼
@@ -162,14 +162,14 @@ These are the **trust floor**. Without them, a "fundraising filter" could hide a
 Going from innermost (math) outward (user):
 
 1. **Math thresholds** — see promotion gates above.
-2. **Sparse-user gate** — no promotion below 10 dismisses.
+2. **Sparse-user gate** — no promotion below 5 dismisses (lowered 2026-05-23 from 10).
 3. **Math protections** — priority / kid_match / deadline items can never be filtered even when a pattern matches.
 4. **Hysteresis demotion** — rate slip drops back to Observed.
 5. **Cool-down** — minimum days in Observed before promotion.
 6. **Activation footer** — every newly-Active pattern announces itself in the user's next digest, exactly once.
 7. **Settings page** — `/settings/learning` shows all active and candidate patterns with one-tap revoke.
 8. **Revoke is terminal** — `update_pattern_state` blocks re-promotion of a revoked pattern.
-9. **Allowlist** — `LUP_DIGEST_ALLOWLIST` gates filtering + footer + audit-page rendering. Currently 4 friendlies.
+9. **Allowlist** — `LUP_DIGEST_ALLOWLIST` gates filtering + footer. Currently 14 users (5 hand-picked friendlies + 9 active dismissers as of 2026-05-23). Note: the `/settings/learning` audit page is NOT actually allowlist-gated — non-allowlisted users see an empty page since they have no Active patterns, so behavior is preserved but the doc was previously aspirational.
 10. **Kill switch** — `LUP_FILTERING_ENABLED` env var. Set to anything falsy to turn off all filtering instantly, no redeploy.
 
 ## Database tables
@@ -260,7 +260,7 @@ COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 3 # shortened 2026-05-17 (was 7)
 COOLDOWN_DAYS_OBSERVED_TO_ACTIVE = 6    # shortened 2026-05-17 (was 14)
 ACTIVE_RAW_RATE = 0.80
 HYSTERESIS_RATE = 0.70
-SPARSE_USER_DISMISS_FLOOR = 10
+SPARSE_USER_DISMISS_FLOOR = 5      # lowered 2026-05-23 (was 10)
 ```
 
 ## Where each phase shipped (history)
@@ -274,14 +274,13 @@ SPARSE_USER_DISMISS_FLOOR = 10
   - **D.3** `/settings/learning/<id>/revoke` endpoint + buttons
   - **D.4** activation footer + `activation_footer_sent_at` column
 - **Post-D (2026-05-17)** — allowlist activated for 4 friendlies, heads-up emails sent, taxonomy backfill, cooldowns shortened, `dailynest-lup-aggregator` cron provisioned.
+- **2026-05-23 expansion** — wired `email_viewed` and `item_edited` as positive signals; lowered `SPARSE_USER_DISMISS_FLOOR` from 10 → 5; expanded allowlist from 5 hand-picked friendlies to 14 users (added 9 active dismissers from /admin Top Dismissers table); `/admin/lup/top-dismissers` endpoint for ongoing audit.
 
 ## What's deferred (and why each one is acceptable)
 
 | Item | Why deferred |
 |---|---|
-| `calendar_added` WRITE path | Aggregator READ path already exists (`_load_positive_item_keys` consumes `engagement_events.event_type = 'calendar_added'`). What's missing: the actual user click on "+Calendar" doesn't yet log an event. Requires URL wrapping on calendar-add links. Until shipped, calendar-adds aren't a positive signal. |
 | Cron run-id resumability | Each cron invocation generates a fresh `run_id`. If the aggregator crashes mid-run, the next invocation starts over instead of resuming. Acceptable because cron retries the next night anyway; problem is mostly cost (re-running already-completed users). |
-| Aggregator monitoring + alerting | Failures surface only via manual `/admin/lup/status` check. No automatic email if `failed > 0` or `stuck_in_progress > 0`. |
 | `activity_type_source` audit column | One-time backfill marker. Currently can't distinguish parser-classified rows from `backfill_v1` rows. Acceptable since backfill is idempotent and a one-off. |
 | Active-state exposure hysteresis | Engineer flagged: an Active pattern whose exposure dips below 8 instantly demotes. Could oscillate. Real but rare. |
 | 60-day re-promote cooldown after revoke | PM flagged: currently revoke is terminal forever. Some users might want "we'll re-evaluate in 60 days". Acceptable for now — terminal is the safer default. |
