@@ -703,6 +703,12 @@
     {% endif %}
 
     <div class="lp-pricing-card">
+        {% if hero_variant != 'mothers-day' %}
+        <div class="lp-toggle lp-tier-toggle" role="tablist" aria-label="Inbox tier" style="margin-bottom: 8px;">
+            <button type="button" id="lp-tier-individual" class="active" role="tab" aria-selected="true">Scan one inbox</button>
+            <button type="button" id="lp-tier-household" role="tab" aria-selected="false">Scan both parents' inboxes</button>
+        </div>
+        {% endif %}
         <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
             <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
             <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
@@ -721,6 +727,11 @@
             <li>One-tap calendar sync</li>
             <li>Unlimited recipients (co-parents, sitters, grandparents)</li>
             <li>Read-only Gmail access</li>
+            {% if hero_variant != 'mothers-day' %}
+            <li class="lp-feature-household" style="display:none;">Both parents get their own DailyNest account</li>
+            <li class="lp-feature-household" style="display:none;">Shared events, action items, and calendar adds</li>
+            <li class="lp-feature-household" style="display:none;">One household digest, no extra cost when your partner joins later</li>
+            {% endif %}
         </ul>
         <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
@@ -773,39 +784,75 @@
 
     var btnA = document.getElementById('lp-toggle-annual');
     var btnM = document.getElementById('lp-toggle-monthly');
+    var btnI = document.getElementById('lp-tier-individual');
+    var btnH = document.getElementById('lp-tier-household');
     var amt = document.getElementById('lp-price-amount');
     var per = document.getElementById('lp-price-per');
     var cad = document.getElementById('lp-price-cadence');
     var cardCta = document.getElementById('lp-card-cta');
     var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
 
-    function setAnnual() {
-        btnA.classList.add('active');
-        btnA.setAttribute('aria-selected', 'true');
-        btnM.classList.remove('active');
-        btnM.setAttribute('aria-selected', 'false');
-        amt.textContent = '$20';
-        per.textContent = '/month';
-        cad.textContent = '$240/year, billed annually. Save 17% vs. monthly.';
-        if (cardCta) cardCta.setAttribute('href', cardCtaBase);
+    var state = {tier: 'individual', cadence: 'annual'};
+
+    function priceFor(tier, cadence) {
+        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: '$300/year, billed annually. Save 11% vs. monthly.'};
+        if (tier === 'household' && cadence === 'monthly') return {amt: '$28', cad: 'Billed monthly. Cancel anytime.'};
+        if (tier === 'individual' && cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
+        // default: individual annual
+        return {amt: '$20', cad: '$240/year, billed annually. Save 17% vs. monthly.'};
     }
-    function setMonthly() {
-        btnM.classList.add('active');
-        btnM.setAttribute('aria-selected', 'true');
-        btnA.classList.remove('active');
-        btnA.setAttribute('aria-selected', 'false');
-        amt.textContent = '$24';
-        per.textContent = '/month';
-        cad.textContent = 'Billed monthly. Cancel anytime.';
+
+    function renderPrice() {
+        var p = priceFor(state.tier, state.cadence);
+        if (amt) amt.textContent = p.amt;
+        if (per) per.textContent = '/month';
+        if (cad) cad.textContent = p.cad;
+
+        // Show household-only features when household tier is selected
+        var hhFeatures = document.querySelectorAll('.lp-feature-household');
+        for (var i = 0; i < hhFeatures.length; i++) {
+            hhFeatures[i].style.display = (state.tier === 'household') ? '' : 'none';
+        }
+
+        // CTA href
         if (cardCta) {
+            var params = [];
+            if (state.tier === 'household') params.push('plan=household');
+            if (state.cadence === 'monthly' && state.tier === 'household') params.push('cadence=monthly');
+            if (state.cadence === 'monthly' && state.tier === 'individual') params.push('plan=monthly');
+            // Preserve existing cohort param if present in the base href
             var sep = cardCtaBase.indexOf('?') === -1 ? '?' : '&';
-            cardCta.setAttribute('href', cardCtaBase + sep + 'plan=monthly');
+            var href = cardCtaBase + (params.length ? (sep + params.join('&')) : '');
+            cardCta.setAttribute('href', href);
         }
     }
-    if (btnA && btnM) {
-        btnA.addEventListener('click', setAnnual);
-        btnM.addEventListener('click', setMonthly);
+
+    function setTier(tier) {
+        state.tier = tier;
+        if (btnI) btnI.classList.toggle('active', tier === 'individual');
+        if (btnH) btnH.classList.toggle('active', tier === 'household');
+        if (btnI) btnI.setAttribute('aria-selected', tier === 'individual');
+        if (btnH) btnH.setAttribute('aria-selected', tier === 'household');
+        renderPrice();
     }
+    function setCadence(cadence) {
+        state.cadence = cadence;
+        if (btnA) btnA.classList.toggle('active', cadence === 'annual');
+        if (btnM) btnM.classList.toggle('active', cadence === 'monthly');
+        if (btnA) btnA.setAttribute('aria-selected', cadence === 'annual');
+        if (btnM) btnM.setAttribute('aria-selected', cadence === 'monthly');
+        renderPrice();
+    }
+
+    if (btnI && btnH) {
+        btnI.addEventListener('click', function() { setTier('individual'); });
+        btnH.addEventListener('click', function() { setTier('household'); });
+    }
+    if (btnA && btnM) {
+        btnA.addEventListener('click', function() { setCadence('annual'); });
+        btnM.addEventListener('click', function() { setCadence('monthly'); });
+    }
+    renderPrice();  // initialize
 })();
 </script>
 {% endblock %}
