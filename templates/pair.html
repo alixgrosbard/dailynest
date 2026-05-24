@@ -11,8 +11,7 @@
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
     You'll see the same daily digest {{ inviter_name }} does.
   </p>
-  <!-- Task 3.4 will swap to url_for('pair_accept', token=token) -->
-  <form action="/pair/{{ token }}/accept" method="post" style="margin:0;">
+  <form action="{{ url_for('pair_accept', token=token) }}" method="post" style="margin:0;">
     <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
             font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
             padding:14px 28px;border-radius:999px;cursor:pointer;">

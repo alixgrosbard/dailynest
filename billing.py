@@ -21,6 +21,16 @@ STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
 stripe.api_key = STRIPE_SECRET_KEY
 
 
+def upgrade_to_household(household_id):
+    """Phase 4 (Task 4.2) wires this to Stripe. v1 stub is a no-op + log so
+    the pairing flow (Task 3.4) can complete end-to-end without breaking."""
+    import logging
+    logging.info(
+        "upgrade_to_household stub called household=%s — Stripe wiring lands in Task 4.2",
+        household_id,
+    )
+
+
 def _resolve_price_id(plan: str = None) -> str:
     """Pick the Stripe Price ID based on the plan choice.
 

@@ -212,3 +212,126 @@ class TestPairLandingPage:
         body = resp.get_data(as_text=True)
         assert resp.status_code == 200
         assert 'expired' in body.lower()
+
+
+class TestPairAcceptRoute:
+    """The accept route stashes the pair token in session + redirects to /auth/login."""
+
+    def test_accept_route_redirects_to_oauth_for_valid_invite(self, client, app):
+        from database import Database
+        d = Database()
+        uid = d.create_user("primary@example.com", "g-p", "Primary")
+        d.backfill_households()
+        hh_id = d.get_user(uid)['household_id']
+        invite = d.create_household_invite(hh_id, uid, "p@example.com", "P")
+
+        resp = client.post(f'/pair/{invite["token"]}/accept', follow_redirects=False)
+        # Should redirect somewhere on the auth path
+        assert resp.status_code == 302
+        # The session cookie pattern doesn't round-trip in this test env (see
+        # test_pairing_flow.py inviter test for the reason). We assert on the
+        # redirect target only — that it leads into the login/OAuth flow.
+        location = resp.headers.get('Location', '')
+        assert '/auth' in location or 'login' in location.lower()
+
+    def test_accept_route_for_used_invite_redirects_back_to_landing(self, client, app):
+        from database import Database
+        d = Database()
+        uid = d.create_user("primary@example.com", "g-p", "Primary")
+        d.backfill_households()
+        hh_id = d.get_user(uid)['household_id']
+        invite = d.create_household_invite(hh_id, uid, "p@example.com", "P")
+        # Mark the invite cancelled (simulates "user clicked old link after a new one was sent")
+        with d._connection() as conn:
+            conn.execute(
+                "UPDATE household_invites SET cancelled_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (invite['id'],),
+            )
+        resp = client.post(f'/pair/{invite["token"]}/accept', follow_redirects=False)
+        assert resp.status_code == 302
+        assert f"/pair/{invite['token']}" in resp.headers.get('Location', '')
+
+
+class TestHandlePairCallback:
+    """Direct unit tests of auth._handle_pair_callback (bypasses HTTP)."""
+
+    def test_creates_partner_in_household_and_marks_invite_accepted(self, app):
+        from database import Database
+        import auth
+        d = Database()
+        primary_uid = d.create_user("primary@example.com", "g-pp", "Primary")
+        d.backfill_households()
+        hh_id = d.get_user(primary_uid)['household_id']
+        invite = d.create_household_invite(hh_id, primary_uid, "jeff@example.com", "Jeff")
+
+        # Synthetic OAuth payload
+        user_info = {'email': 'jeff@example.com', 'id': 'g-jeff', 'name': 'Jeff Test'}
+        # FakeCredentials from conftest is a dummy that store_tokens accepts
+        from google.oauth2.credentials import Credentials as _Creds
+        credentials = _Creds(
+            token='t', refresh_token='r', token_uri='https://oauth2.googleapis.com/token',
+            client_id='c', client_secret='s', scopes=['s'],
+        )
+
+        with app.test_request_context('/auth/callback'):
+            from flask import session as _sess
+            result = auth._handle_pair_callback(invite['token'], user_info, credentials)
+
+        assert result['email'] == 'jeff@example.com'
+        assert result['is_new_user'] is True
+        assert result['is_partner_pair'] is True
+
+        partner = d.get_user_by_email('jeff@example.com')
+        assert partner is not None
+        assert partner['household_id'] == hh_id
+        assert partner['role'] == 'partner'
+        assert partner['invited_by_user_id'] == primary_uid
+        assert partner['invite_accepted_at']
+
+        refreshed_invite = d.fetch_household_invite_by_token(invite['token'])
+        assert refreshed_invite['accepted_at'] is not None
+        assert refreshed_invite['accepted_user_id'] == partner['id']
+
+    def test_raises_when_email_already_a_customer(self, app):
+        from database import Database
+        import auth
+        d = Database()
+        primary_uid = d.create_user("primary@example.com", "g-pp", "Primary")
+        d.create_user("jeff@example.com", "g-already-here", "Already Here")
+        d.backfill_households()
+        hh_id = d.get_user(primary_uid)['household_id']
+        invite = d.create_household_invite(hh_id, primary_uid, "jeff@example.com", "Jeff")
+
+        user_info = {'email': 'jeff@example.com', 'id': 'g-jeff', 'name': 'Jeff Test'}
+        from google.oauth2.credentials import Credentials as _Creds
+        credentials = _Creds(
+            token='t', refresh_token='r', token_uri='https://oauth2.googleapis.com/token',
+            client_id='c', client_secret='s', scopes=['s'],
+        )
+
+        with app.test_request_context('/auth/callback'):
+            with pytest.raises(ValueError) as exc_info:
+                auth._handle_pair_callback(invite['token'], user_info, credentials)
+            assert "already has a DailyNest account" in str(exc_info.value)
+
+    def test_raises_when_invite_cancelled(self, app):
+        from database import Database
+        import auth
+        d = Database()
+        primary_uid = d.create_user("primary@example.com", "g-pp", "Primary")
+        d.backfill_households()
+        hh_id = d.get_user(primary_uid)['household_id']
+        first = d.create_household_invite(hh_id, primary_uid, "a@example.com", "A")
+        # Sending a second invite cancels the first
+        d.create_household_invite(hh_id, primary_uid, "b@example.com", "B")
+
+        user_info = {'email': 'partner@example.com', 'id': 'g-partner', 'name': 'Partner'}
+        from google.oauth2.credentials import Credentials as _Creds
+        credentials = _Creds(
+            token='t', refresh_token='r', token_uri='https://oauth2.googleapis.com/token',
+            client_id='c', client_secret='s', scopes=['s'],
+        )
+        with app.test_request_context('/auth/callback'):
+            with pytest.raises(ValueError) as exc_info:
+                auth._handle_pair_callback(first['token'], user_info, credentials)
+            assert "no longer active" in str(exc_info.value).lower()

@@ -350,6 +350,12 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     user_info = user_info_service.userinfo().get().execute()
     print(f"[Auth] Got user info: {user_info.get('email')}")
 
+    # Household-pairing branch: if a pair token is in the session, this OAuth flow
+    # is a partner accepting an invite — not a new customer signup or re-login.
+    pair_token = session.pop('pair_token', None)
+    if pair_token:
+        return _handle_pair_callback(pair_token, user_info, credentials)
+
     # Store or update user in database
     db = Database()
     token_manager = TokenManager(db)
@@ -493,3 +499,96 @@ def get_user_credentials(user_id: str = None) -> Credentials:
     db = Database()
     token_manager = TokenManager(db)
     return token_manager.get_credentials(user_id)
+
+
+def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict:
+    """OAuth-callback branch for household-pairing flow.
+
+    Validates the invite token, creates a partner user in the inviter's household,
+    stores their Gmail tokens, marks the invite accepted, triggers the billing
+    upgrade (Phase 4 wires this), and sets the session.
+
+    Returns the same shape as handle_oauth_callback so the route handler doesn't
+    need to switch on which branch ran.
+
+    Raises ValueError on invalid/expired/used invite OR if the OAuthed email is
+    already a DailyNest customer (race-condition guard).
+    """
+    db = Database()
+    invite = db.fetch_household_invite_by_token(pair_token)
+    if not invite or invite.get('accepted_at') or invite.get('cancelled_at'):
+        raise ValueError("This DailyNest invite is no longer active. Ask the inviter to send a new one.")
+
+    # Expiry check (defensive — accept route also blocks expired before redirecting)
+    try:
+        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
+        if expires_at < datetime.utcnow():
+            raise ValueError("This DailyNest invite expired. Ask the inviter to send a new one.")
+    except (ValueError, TypeError) as e:
+        # If it's the explicit "expired" ValueError above, re-raise; otherwise
+        # treat unparseable expiry as non-expiring.
+        if "expired" in str(e):
+            raise
+
+    partner_email = (user_info.get('email') or '').strip().lower()
+    if not partner_email:
+        raise ValueError("Google didn't return an email address.")
+
+    # Race-condition guard: don't silently merge an existing customer into someone else's household
+    if db.get_user_by_email(partner_email):
+        raise ValueError("This email already has a DailyNest account. Contact support@dailynest.io to merge.")
+
+    # Create the partner user
+    google_id = user_info.get('id')
+    display_name = user_info.get('name') or invite.get('partner_first_name') or partner_email.split('@')[0]
+    partner_uid = db.create_user(
+        email=partner_email,
+        google_id=google_id,
+        display_name=display_name,
+    )
+    now_iso = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    db.update_user(
+        partner_uid,
+        household_id=invite['household_id'],
+        role='partner',
+        invited_by_user_id=invite['inviter_user_id'],
+        invite_accepted_at=now_iso,
+        is_active=1,
+        onboarding_complete=1,  # partner inherits the inviter's onboarding state
+    )
+
+    # Store the partner's Gmail tokens
+    token_manager = TokenManager(db)
+    token_manager.store_tokens(partner_uid, credentials)
+
+    # Mark the invite accepted (state-guarded — refuses already-accepted/cancelled)
+    if not db.mark_household_invite_accepted(invite['id'], partner_uid):
+        # Lost a race: another worker accepted while we were creating the user.
+        # Roll back by marking the freshly-created user inactive so the household
+        # doesn't have a ghost partner.
+        db.update_user(partner_uid, is_active=0)
+        raise ValueError("This invite was just used by someone else. If that wasn't you, contact support@dailynest.io.")
+
+    # Set the partner's session
+    session.permanent = True
+    session['user_id'] = partner_uid
+    session['email'] = partner_email
+    session['display_name'] = display_name
+
+    # Trigger billing upgrade (Phase 4 wires the actual Stripe modify)
+    try:
+        from billing import upgrade_to_household
+        upgrade_to_household(invite['household_id'])
+    except Exception as e:
+        import logging
+        logging.exception("upgrade_to_household failed for household=%s: %s", invite['household_id'], e)
+        # Don't block pairing on a Stripe error — the partner is in.
+
+    return {
+        'user_id': partner_uid,
+        'email': partner_email,
+        'display_name': display_name,
+        'is_new_user': True,
+        'onboarding_complete': True,
+        'is_partner_pair': True,  # signal to the callback route that it should redirect to /pair/youre-in
+    }

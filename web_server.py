@@ -1583,6 +1583,12 @@ def auth_callback():
         return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)
+        # Household-pairing branch: a partner just accepted an invite. Route
+        # them to the dedicated post-pair landing page instead of the normal
+        # signup/dashboard destination. Skip the welcome-digest fire too —
+        # they inherit the inviter's digest, not a fresh first send.
+        if result.get('is_partner_pair'):
+            return redirect(url_for('pair_youre_in'))
         # Fire a welcome digest in the background for any user who hasn't
         # received one yet. Doesn't gate on onboarding/billing completion
         # — we want them to see the product working before they decide
@@ -3494,6 +3500,34 @@ def _resolve_inviter_name(db, invite):
     """First-name of the inviter for the trust page heading."""
     inviter = db.get_user(invite['inviter_user_id'])
     return (inviter.get('display_name') if inviter else None) or 'Your partner'
+
+
+@app.route('/pair/<token>/accept', methods=['POST'])
+def pair_accept(token):
+    """Stash the pair token in session + kick off Google OAuth.
+
+    The OAuth callback in auth.py reads session['pair_token'] and routes to the
+    partner-creation branch if present.
+    """
+    db = Database()
+    invite = db.fetch_household_invite_by_token(token)
+    if not invite or invite.get('accepted_at') or invite.get('cancelled_at'):
+        return redirect(url_for('pair_landing', token=token))
+    try:
+        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
+        if expires_at < datetime.utcnow():
+            return redirect(url_for('pair_landing', token=token))
+    except (ValueError, TypeError):
+        pass
+
+    session['pair_token'] = token
+    return redirect(url_for('auth_login'))
+
+
+@app.route('/pair/youre-in')
+def pair_youre_in():
+    """Post-OAuth landing the partner lands on after successful pairing."""
+    return render_template('pair_youre_in.html')
 
 
 @app.route('/digest/<int:digest_id>')
