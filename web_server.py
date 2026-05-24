@@ -5692,8 +5692,9 @@ def track_click_route():
             # "Edit" click means the user cared about this item, which
             # should prevent its features from being learned as filter-
             # worthy. Best-effort; failure here must never break the
-            # 302 redirect. Item_kind/id must be set or log_engagement_event
-            # would write an orphan row (we already verified user_id above).
+            # 302 redirect. user_id was already checked in the outer gate;
+            # item_kind and item_id are checked here, since /track tolerates
+            # missing kind/id and would otherwise write orphan rows.
             POSITIVE_AFFORDANCE_TO_EVENT = {
                 'see_email': 'email_viewed',
                 'edit': 'item_edited',
@@ -5709,7 +5710,7 @@ def track_click_route():
                         source=source or 'digest',
                     )
                 except Exception as ee:
-                    print(f"[/track] log_engagement_event failed: {ee}")
+                    print(f"[/track] log_engagement_event({engagement_event_type}) failed: {ee}")
         except Exception as e:
             print(f"[/track] log failed: {e}")
     return redirect(safe_next, code=302)
