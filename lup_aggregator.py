@@ -365,7 +365,7 @@ COOLDOWN_DAYS_OBSERVED_TO_CANDIDATE = 3   # min days since first observation
 COOLDOWN_DAYS_OBSERVED_TO_ACTIVE = 6      # stricter for Active promotion (2× Candidate)
 ACTIVE_RAW_RATE = 0.80       # ≥80% raw rate required for Active (vs 50% Candidate)
 HYSTERESIS_RATE = 0.70       # demote Candidate/Active→Observed only at <70%
-SPARSE_USER_DISMISS_FLOOR = 10  # below this, no promotion ever
+SPARSE_USER_DISMISS_FLOOR = 5   # below this, no promotion ever. Lowered 2026-05-23 from 10 (was excluding ~half of all dismissers given current signal volume).
 
 
 def _explain_no_promotion(
