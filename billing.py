@@ -113,29 +113,42 @@ def _set_household_tier(db, household_id, tier):
         )
 
 
-def _resolve_price_id(plan: str = None) -> str:
-    """Pick the Stripe Price ID based on the plan choice.
+def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
+    """Pick the Stripe Price ID based on plan + cadence.
 
-    plan='monthly' → STRIPE_PRICE_ID_MONTHLY (if set).
-    Anything else (None, 'annual', empty, missing env var) → STRIPE_PRICE_ID.
-    Falls back to the annual price when monthly is requested but not configured,
-    so a misconfigured env var doesn't 500 the checkout flow.
+    plan='household' + cadence='monthly'  → STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+    plan='household' + (annual / unset)   → STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+    plan='monthly'  (legacy single-tier)  → STRIPE_PRICE_ID_MONTHLY
+    everything else (incl. 'annual', None) → STRIPE_PRICE_ID (individual annual)
+
+    Falls back to the individual annual price when a requested env var is missing,
+    so a misconfigured deploy doesn't 500 the checkout flow.
     """
-    if (plan or '').strip().lower() == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
+    p = (plan or '').strip().lower()
+    c = (cadence or '').strip().lower()
+    if p == 'household':
+        if c == 'monthly' and STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID:
+            return STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+        if STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID:
+            return STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+        # Misconfigured deploy — fall through to individual annual rather than 500
+        return STRIPE_PRICE_ID
+    if p == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
         return STRIPE_PRICE_ID_MONTHLY
     return STRIPE_PRICE_ID
 
 
 def create_checkout_session(user_id: str, user_email: str, base_url: str,
-                            plan: str = None, cohort: str = None) -> str:
+                            plan: str = None, cadence: str = None, cohort: str = None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
-    `plan` accepts 'annual' (default) or 'monthly' to pick the price ID.
+    `plan` accepts 'annual' (default), 'monthly' (legacy individual), or 'household'.
+    `cadence` accepts 'annual' (default) or 'monthly' — only meaningful when plan='household'.
     `cohort` is the marketing cohort flag (e.g. 'mothersday_2026'); if set
     to a recognized value, the trial period is extended.
     Returns the checkout URL to redirect the user to.
     """
-    price_id = _resolve_price_id(plan)
+    price_id = _resolve_price_id(plan, cadence)
     # Cohort-aware trial length. Mother's Day cohort gets 30 days; default 14.
     trial_days = 30 if cohort == 'mothersday_2026' else 14
     session = stripe.checkout.Session.create(

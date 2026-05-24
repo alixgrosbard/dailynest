@@ -162,3 +162,45 @@ class TestSubscriptionCancellationDeactivatesHousehold:
         monkeypatch.setattr(billing, "Database", lambda: temp_db)
         # Should not raise; just logs
         billing._on_subscription_cancelled({'customer': 'cus_does_not_exist'})
+
+
+class TestCheckoutPriceResolver:
+    """billing._resolve_price_id with the new household + cadence matrix."""
+
+    def test_individual_annual_default(self, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID_MONTHLY", "price_ind_monthly")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "price_hh_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "price_hh_monthly")
+        assert billing._resolve_price_id() == "price_ind_annual"
+        assert billing._resolve_price_id(plan='annual') == "price_ind_annual"
+
+    def test_individual_monthly(self, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID_MONTHLY", "price_ind_monthly")
+        assert billing._resolve_price_id(plan='monthly') == "price_ind_monthly"
+
+    def test_household_annual(self, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "price_hh_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "price_hh_monthly")
+        assert billing._resolve_price_id(plan='household') == "price_hh_annual"
+        assert billing._resolve_price_id(plan='household', cadence='annual') == "price_hh_annual"
+
+    def test_household_monthly(self, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "price_hh_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "price_hh_monthly")
+        assert billing._resolve_price_id(plan='household', cadence='monthly') == "price_hh_monthly"
+
+    def test_household_falls_back_to_individual_annual_when_env_unset(self, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "")
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "")
+        # Misconfigured deploy: don't 500, fall back to known-good price
+        assert billing._resolve_price_id(plan='household') == "price_ind_annual"

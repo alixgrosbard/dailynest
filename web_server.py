@@ -1398,12 +1398,23 @@ def auth_login():
     from Jordan Kafenbaum, 2026-05-05.
     """
     plan_choice = (request.args.get('plan') or '').strip().lower()
+    cadence_choice = (request.args.get('cadence') or '').strip().lower()
+
     if plan_choice == 'monthly':
+        # Legacy single-tier monthly param (pre-household tier toggle)
         session['signup_plan'] = 'monthly'
+        session.pop('signup_cadence', None)
+    elif plan_choice == 'household':
+        session['signup_plan'] = 'household'
+        if cadence_choice == 'monthly':
+            session['signup_cadence'] = 'monthly'
+        else:
+            session.pop('signup_cadence', None)
     elif plan_choice in ('annual', 'yearly', 'year'):
         # Explicit annual choice — clear any prior monthly stash so a
         # user who toggled monthly then back to annual ends up on annual.
         session.pop('signup_plan', None)
+        session.pop('signup_cadence', None)
 
     # Safari ITP silent-recovery (May 2026): if the user has a valid
     # remember cookie OR the dn_authed marker, attempt prompt=none
@@ -2004,6 +2015,7 @@ def onboard_schedule():
             checkout_url = create_checkout_session(
                 user_id, user.get('email', ''), request.host_url,
                 plan=session.get('signup_plan'),
+                cadence=session.get('signup_cadence'),
                 cohort=session.get('signup_cohort'),
             )
             return redirect(checkout_url)
@@ -3750,9 +3762,11 @@ def billing_checkout():
     db = Database()
     user = db.get_user(user_id)
     plan_choice = (request.form.get('plan') or session.get('signup_plan') or '').strip().lower()
+    cadence_choice = (request.form.get('cadence') or session.get('signup_cadence') or '').strip().lower()
     try:
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
-                                      plan=plan_choice,
+                                      plan=plan_choice or None,
+                                      cadence=cadence_choice or None,
                                       cohort=user.get('signup_cohort') or session.get('signup_cohort'))
         return redirect(url)
     except Exception as e:
@@ -3849,6 +3863,27 @@ def billing_success():
         except Exception as e:
             print(f"[Billing] Could not link customer via success URL: {e}")
             # Webhook will pick this up. User can still proceed.
+
+    # If this signup chose the household tier on the landing page, flip the
+    # household billing_tier so future pair-invites see it as already on the
+    # household plan (and the upgrade_to_household no-op skips correctly).
+    # Runs only after Stripe confirms payment above so a failed checkout
+    # doesn't flip the tier.
+    if session.get('signup_plan') == 'household':
+        try:
+            user = db.get_user(user_id)
+            hh_id = user.get('household_id') if user else None
+            if hh_id:
+                with db._connection() as conn:
+                    conn.execute(
+                        "UPDATE households SET billing_tier = 'household' WHERE id = ?",
+                        (hh_id,),
+                    )
+                print(f"[Billing] Flipped household {hh_id} to billing_tier='household' (signup choice)")
+        except Exception as e:
+            print(f"[Billing] Could not flip household tier for user {user_id}: {e}")
+        session.pop('signup_plan', None)
+        session.pop('signup_cadence', None)
 
     # Send first digest in background with job tracking
     billing_job_id = db.create_digest_job(user_id, trigger_source='billing_success')
