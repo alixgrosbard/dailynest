@@ -415,3 +415,27 @@ def _deactivate_household(db, household_id: str):
             "UPDATE households SET is_active = 0 WHERE id = ?",
             (household_id,),
         )
+
+
+def revert_to_individual(household_id, db=None):
+    """Move a household subscription from household tier back to individual.
+
+    Used by the admin unpair endpoint. Grandfathered tier stays grandfathered.
+    For households without a Stripe subscription (trial users), just flips
+    billing_tier locally — Stripe doesn't need a call.
+    """
+    from database import Database
+    if db is None:
+        db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh or hh.get('billing_tier') == 'grandfathered':
+        return
+
+    sub_id = hh.get('stripe_subscription_id')
+    if sub_id and STRIPE_PRICE_ID:
+        # Mirror upgrade_to_household's cadence handling
+        current_cadence = _resolve_current_cadence(sub_id)
+        target_price_id = STRIPE_PRICE_ID_MONTHLY if current_cadence == 'monthly' and STRIPE_PRICE_ID_MONTHLY else STRIPE_PRICE_ID
+        proration = 'create_prorations' if current_cadence == 'annual' else 'none'
+        _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
+    _set_household_tier(db, household_id, 'individual')

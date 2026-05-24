@@ -7166,6 +7166,129 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/household/unpair', methods=['POST'])
+def admin_household_unpair():
+    """Admin: remove the partner from a household, revert billing to individual.
+
+    Usage: POST /admin/household/unpair?key=<admin_key>&household_id=<hh_id>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    household_id = request.args.get('household_id', '')
+    if not household_id:
+        return {'error': 'household_id required'}, 400
+
+    db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh:
+        return {'error': 'household not found'}, 404
+
+    primary_user_id = hh.get('primary_user_id')
+    members = db.fetch_active_users_for_household(household_id)
+    removed_ids = []
+    for m in members:
+        if m['id'] != primary_user_id:
+            db.update_user(m['id'], is_active=0)
+            removed_ids.append(m['id'])
+
+    from billing import revert_to_individual
+    try:
+        revert_to_individual(household_id, db=db)
+    except Exception as e:
+        import logging
+        logging.exception("revert_to_individual failed household=%s: %s", household_id, e)
+
+    return {
+        'ok': True,
+        'household_id': household_id,
+        'partner_user_ids_removed': removed_ids,
+    }, 200
+
+
+@app.route('/admin/household/merge', methods=['POST'])
+def admin_household_merge():
+    """Admin: collapse two existing 1-person households into one paired household.
+
+    The 'winner' becomes the household primary; the 'loser' becomes the partner.
+    Loser's Stripe subscription is nulled out on the user row (admin must
+    cancel it manually in the Stripe dashboard to issue any refund).
+
+    Usage: POST /admin/household/merge?key=<admin_key>
+                                       &winner_user_id=<uid>&loser_user_id=<uid>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    winner_uid = request.args.get('winner_user_id', '')
+    loser_uid = request.args.get('loser_user_id', '')
+    if not winner_uid or not loser_uid or winner_uid == loser_uid:
+        return {'error': 'winner_user_id and loser_user_id required and must differ'}, 400
+
+    db = Database()
+    winner = db.get_user(winner_uid)
+    loser = db.get_user(loser_uid)
+    if not winner or not loser:
+        return {'error': 'user not found'}, 404
+
+    winner_hh_id = winner.get('household_id')
+    loser_hh_id = loser.get('household_id')
+    if not winner_hh_id or not loser_hh_id:
+        return {'error': 'one or both users have no household — re-run backfill first'}, 500
+    if winner_hh_id == loser_hh_id:
+        return {'error': 'users already share a household'}, 400
+
+    # Move loser into winner's household. Null out their Stripe IDs so the admin
+    # can cancel that sub manually in Stripe (refund handling lives there too).
+    db.update_user(
+        loser_uid,
+        household_id=winner_hh_id,
+        role='partner',
+    )
+    # The update_user allowlist doesn't include stripe_subscription_id / stripe_customer_id;
+    # null them out via raw SQL.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET stripe_subscription_id = NULL, stripe_customer_id = NULL WHERE id = ?",
+            (loser_uid,),
+        )
+
+        # Repoint loser's state-table rows to winner's household
+        state_tables = [
+            'children', 'pending_events', 'action_items', 'digest_history',
+            'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+            'digest_recipients', 'digest_parents', 'item_assignments',
+            'kid_profiles', 'extracted_entities', 'learned_senders',
+        ]
+        for table in state_tables:
+            conn.execute(
+                f"UPDATE {table} SET household_id = ? WHERE household_id = ?",
+                (winner_hh_id, loser_hh_id),
+            )
+        # Mark the loser's old household inactive (don't delete — audit trail)
+        conn.execute("UPDATE households SET is_active = 0 WHERE id = ?", (loser_hh_id,))
+
+    # Flip winner's tier to household (unless grandfathered)
+    from billing import upgrade_to_household
+    try:
+        upgrade_to_household(winner_hh_id, db=db)
+    except Exception as e:
+        import logging
+        logging.exception("upgrade_to_household failed household=%s: %s", winner_hh_id, e)
+
+    return {
+        'ok': True,
+        'winner_household_id': winner_hh_id,
+        'partner_user_id': loser_uid,
+        'old_loser_household_id': loser_hh_id,
+        'reminder': 'Manually cancel the loser Stripe subscription in the Stripe dashboard if any',
+    }, 200
+
+
 @app.route('/admin/lup/send-heads-up')
 def admin_lup_send_heads_up():
     """One-off branded send for the LUP feature heads-up announcement.
