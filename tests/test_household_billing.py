@@ -103,3 +103,62 @@ class TestUpgradeToHousehold:
                             lambda *a, **kw: called.append(a))
         billing.upgrade_to_household("nonexistent-household-id", db=temp_db)
         assert called == []
+
+
+class TestSubscriptionCancellationDeactivatesHousehold:
+    def test_primary_cancel_deactivates_both_household_members(self, temp_db, monkeypatch):
+        # Create primary + partner sharing one household
+        primary_uid = temp_db.create_user("p@example.com", "g-p", "P")
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE users SET stripe_subscription_id = ?, stripe_customer_id = ? WHERE id = ?",
+                ('sub_p', 'cus_p', primary_uid),
+            )
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(primary_uid)['household_id']
+        partner_uid = temp_db.create_user("partner@example.com", "g-partner", "Partner")
+        temp_db.update_user(partner_uid, household_id=hh_id, role='partner', is_active=1)
+
+        # Patch Database() inside the webhook handler to return our temp_db
+        import billing
+        monkeypatch.setattr(billing, "Database", lambda: temp_db)
+
+        # Simulate the webhook payload shape Stripe sends
+        billing._on_subscription_cancelled({'customer': 'cus_p', 'id': 'sub_p'})
+
+        primary_after = temp_db.get_user(primary_uid)
+        partner_after = temp_db.get_user(partner_uid)
+        assert primary_after['is_active'] == 0
+        assert partner_after['is_active'] == 0
+        hh_after = temp_db.fetch_household(hh_id)
+        assert hh_after['is_active'] == 0
+        # Existing stripe_subscription_id clear behavior is preserved
+        assert primary_after['stripe_subscription_id'] is None
+
+    def test_cancel_for_user_without_household_doesnt_crash(self, temp_db, monkeypatch):
+        """Defensive: pre-migration users (with no household_id) should still work."""
+        uid = temp_db.create_user("legacy@example.com", "g-legacy", "Legacy")
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE users SET stripe_subscription_id = ?, stripe_customer_id = ? WHERE id = ?",
+                ('sub_legacy', 'cus_legacy', uid),
+            )
+        # Do NOT call backfill_households — simulate a stale row with no household_id
+        # (paranoid case; backfill runs on every _init_db so this shouldn't happen in prod)
+
+        import billing
+        monkeypatch.setattr(billing, "Database", lambda: temp_db)
+
+        # Should not raise
+        billing._on_subscription_cancelled({'customer': 'cus_legacy', 'id': 'sub_legacy'})
+
+        user_after = temp_db.get_user(uid)
+        assert user_after['stripe_subscription_id'] is None
+        # is_active untouched because there's no household to deactivate
+        assert user_after['is_active'] == 1
+
+    def test_cancel_for_unknown_customer_id_is_noop(self, temp_db, monkeypatch):
+        import billing
+        monkeypatch.setattr(billing, "Database", lambda: temp_db)
+        # Should not raise; just logs
+        billing._on_subscription_cancelled({'customer': 'cus_does_not_exist'})

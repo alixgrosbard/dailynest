@@ -362,10 +362,43 @@ def _on_subscription_updated(subscription):
 
 
 def _on_subscription_cancelled(subscription):
-    """Handle subscription cancellation."""
+    """Handle subscription cancellation.
+
+    For pre-household users (no household_id): just clear their stripe_subscription_id.
+    For household members: clear the primary's stripe_subscription_id, then deactivate
+    every active household member AND set households.is_active = 0. Partners can't keep
+    using DailyNest after the primary stops paying.
+    """
     customer_id = subscription.get('customer')
     db = Database()
     user = db.get_user_by_stripe_customer(customer_id)
-    if user:
-        db.update_user_billing(user['id'], stripe_subscription_id=None)
-    print(f'[Billing] Subscription cancelled: customer={customer_id}')
+    if not user:
+        print(f'[Billing] Subscription cancelled but no user found: customer={customer_id}')
+        return
+
+    # Existing per-user cleanup
+    db.update_user_billing(user['id'], stripe_subscription_id=None)
+
+    # Household-aware cleanup: if this user belongs to a household, deactivate the whole thing
+    household_id = user.get('household_id')
+    if household_id:
+        _deactivate_household(db, household_id)
+
+    print(f'[Billing] Subscription cancelled: customer={customer_id} household={household_id or "none"}')
+
+
+def _deactivate_household(db, household_id: str):
+    """Set is_active=0 on the household row + every active member.
+
+    Idempotent. Used by the cancel-subscription webhook. After this runs, all
+    household members are blocked from using DailyNest until the primary reactivates.
+    """
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET is_active = 0 WHERE household_id = ?",
+            (household_id,),
+        )
+        conn.execute(
+            "UPDATE households SET is_active = 0 WHERE id = ?",
+            (household_id,),
+        )
