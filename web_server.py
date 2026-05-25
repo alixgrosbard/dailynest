@@ -2778,6 +2778,29 @@ def settings():
         print(f"[Settings] senders_meta failed: {e}")
         senders_meta = None
 
+    # Household context — mirrors the dashboard route so /settings can also
+    # surface the household section + the shared "Add another inbox" modal.
+    household = db.fetch_household(user['household_id']) if user.get('household_id') else None
+    household_member_count = (
+        db.count_household_members(user['household_id'])
+        if user.get('household_id') else 1
+    )
+    household_members = (
+        db.fetch_active_users_for_household(user['household_id'])
+        if user.get('household_id') else []
+    )
+    user_role = user.get('role') or 'primary'
+    from datetime import datetime as _dt
+    now_iso = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    household_cadence = 'annual'  # default; only used by the modal's pricing branch
+    prorated_upgrade_amount = 30  # midpoint placeholder; Stripe computes the real proration at modify-time
+    if household and household.get('stripe_subscription_id'):
+        try:
+            from billing import _resolve_current_cadence
+            household_cadence = _resolve_current_cadence(household['stripe_subscription_id']) or 'annual'
+        except Exception:
+            pass
+
     return render_template('settings.html',
                           user=user,
                           children=children,
@@ -2785,7 +2808,14 @@ def settings():
                           senders_meta=senders_meta,
                           recipients=recipients,
                           user_priorities=user_priorities,
-                          billing=billing)
+                          billing=billing,
+                          household=household,
+                          household_member_count=household_member_count,
+                          household_members=household_members,
+                          user_role=user_role,
+                          now_iso=now_iso,
+                          household_cadence=household_cadence,
+                          prorated_upgrade_amount=prorated_upgrade_amount)
 
 
 @app.route('/settings/digest', methods=['POST'])

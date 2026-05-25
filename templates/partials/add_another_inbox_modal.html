@@ -1,0 +1,160 @@
+{# "Add another inbox" modal — shared by /dashboard and /settings.
+
+   Includes the <dialog>, the JS fetch interceptor that shows inline
+   success/error instead of letting the browser navigate to the raw
+   /household/invite JSON response, and the scoped CSS.
+
+   Caller must pass: user, household, household_member_count, user_role,
+   now_iso, household_cadence, prorated_upgrade_amount. The dashboard
+   route and the settings route both compute these from db.fetch_household
+   + the requesting user.
+
+   Caller is responsible for the outer conditional —
+   {% if household_member_count == 1 and user_role == 'primary' %}
+   — so the modal is only rendered for solo primaries (the only role that
+   can actually invite). #}
+
+<dialog id="add-another-inbox-modal" class="dn-modal">
+    <form method="post" action="{{ url_for('household_invite') }}" id="add-another-inbox-form">
+        <button type="button" class="dn-modal-close"
+                onclick="document.getElementById('add-another-inbox-modal').close()"
+                aria-label="Close">&times;</button>
+        <h2 class="dn-modal-h2">Add another inbox.</h2>
+        <p class="dn-modal-body">
+            They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both.
+        </p>
+        <p class="dn-modal-body-small">
+            This is different from adding a recipient. Partners share their inbox AND get their own DailyNest account. Recipients just receive your daily digest by email.
+        </p>
+
+        <label class="dn-modal-label">Partner first name
+            <input type="text" name="partner_first_name" required maxlength="64">
+        </label>
+        <label class="dn-modal-label">Partner email
+            <input type="email" name="partner_email" required>
+        </label>
+
+        <p class="dn-modal-pricing">
+            {% if household and household.billing_tier == 'grandfathered' %}
+                Included at no extra cost as a founding member.
+            {% elif user.trial_ends_at and user.trial_ends_at > now_iso %}
+                No charge during your trial. After your trial ends, your plan will be $25/month (billed annually) instead of $20/month (billed annually).
+            {% elif household_cadence == 'monthly' %}
+                Your plan will move from $24/month to $28/month starting your next billing cycle.
+            {% else %}
+                Your plan will move from $20/month (billed annually) to $25/month (billed annually). We'll charge the prorated difference (about ${{ prorated_upgrade_amount }}) when your partner accepts the invite.
+            {% endif %}
+        </p>
+
+        <div id="add-another-inbox-result" style="display:none;font-size:14px;line-height:1.5;margin:0 0 16px;padding:12px 14px;border-radius:8px;"></div>
+
+        <button type="submit" class="dn-modal-cta">Send invitation</button>
+    </form>
+</dialog>
+
+<script>
+(function() {
+    var modal = document.getElementById('add-another-inbox-modal');
+    var form = document.getElementById('add-another-inbox-form');
+    var result = document.getElementById('add-another-inbox-result');
+    var submit = form ? form.querySelector('button[type="submit"]') : null;
+    if (!form || !result || !submit) return;
+
+    form.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        result.style.display = 'none';
+        result.textContent = '';
+        submit.disabled = true;
+        submit.textContent = 'Sending...';
+
+        var data = new FormData(form);
+        fetch(form.action, {
+            method: 'POST',
+            body: data,
+            credentials: 'same-origin',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+        }).then(function(resp) {
+            return resp.json().then(function(body) { return {ok: resp.ok, status: resp.status, body: body}; });
+        }).then(function(r) {
+            if (r.ok && r.body && r.body.ok) {
+                result.style.display = 'block';
+                result.style.background = '#E6F4EA';
+                result.style.color = '#1B5E20';
+                result.textContent = "Invite sent. Your partner will get an email shortly.";
+                setTimeout(function() {
+                    if (modal && modal.close) modal.close();
+                    form.reset();
+                    submit.disabled = false;
+                    submit.textContent = 'Send invitation';
+                    result.style.display = 'none';
+                }, 2500);
+            } else {
+                result.style.display = 'block';
+                result.style.background = '#FDEDED';
+                result.style.color = '#5F2120';
+                var msg = (r.body && r.body.message) || (r.body && r.body.error) || ("Something went wrong (HTTP " + r.status + "). Try again or email support@dailynest.io.");
+                result.textContent = msg;
+                submit.disabled = false;
+                submit.textContent = 'Send invitation';
+            }
+        }).catch(function(err) {
+            result.style.display = 'block';
+            result.style.background = '#FDEDED';
+            result.style.color = '#5F2120';
+            result.textContent = "Couldn't reach the server. Check your connection and try again.";
+            submit.disabled = false;
+            submit.textContent = 'Send invitation';
+        });
+    });
+})();
+</script>
+
+<style>
+.dn-modal {
+    border: none;
+    border-radius: 16px;
+    padding: 32px;
+    background: var(--paper, #FFFFFF);
+    max-width: 480px;
+    width: 90%;
+    font-family: Nunito, sans-serif;
+    color: var(--text, #1A1A1F);
+    position: relative;
+    box-shadow: 0 12px 48px rgba(26, 26, 31, 0.18);
+}
+.dn-modal::backdrop { background: rgba(26, 26, 31, 0.4); }
+.dn-modal-close {
+    position: absolute; top: 12px; right: 16px;
+    background: none; border: none;
+    font-size: 24px; line-height: 1; cursor: pointer;
+    color: var(--text-mute, #6e6e78);
+    padding: 4px 8px;
+}
+.dn-modal-h2 {
+    font-family: Fraunces, Georgia, serif;
+    font-weight: 600; font-size: 24px; line-height: 1.2;
+    margin: 0 0 14px;
+    color: var(--ink, #1A1A1F);
+}
+.dn-modal-body { font-size: 15px; line-height: 1.5; margin: 0 0 10px; }
+.dn-modal-body-small { font-size: 13px; line-height: 1.5; color: var(--text-mute, #6e6e78); margin: 0 0 22px; }
+.dn-modal-label { display: block; font-weight: 700; font-size: 13px; margin-bottom: 14px; color: var(--text, #1A1A1F); }
+.dn-modal-label input {
+    display: block; width: 100%; padding: 10px 12px; margin-top: 4px;
+    border: 1px solid var(--line, #E4DCD0); border-radius: 8px;
+    font: inherit; box-sizing: border-box;
+}
+.dn-modal-pricing {
+    font-size: 13px; line-height: 1.5; color: var(--text, #1A1A1F);
+    background: var(--cream-deep, #E4DCD0);
+    padding: 12px 14px; border-radius: 8px;
+    margin: 16px 0 22px;
+}
+.dn-modal-cta {
+    background: var(--blue, #4A7AE5); color: #fff; border: none;
+    font-family: Nunito, sans-serif; font-weight: 700; font-size: 15px;
+    padding: 12px 22px; border-radius: 999px;
+    cursor: pointer; width: 100%;
+}
+.dn-modal-cta:hover { filter: brightness(1.08); }
+</style>

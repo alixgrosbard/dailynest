@@ -332,6 +332,60 @@ function toggleWeeklyDay() {
     {% endif %}
 </div>
 
+<!-- Household — list members + entry point to "Add another inbox" so this
+     surface lives permanently in Settings, not only as a dashboard banner. -->
+<div class="section-label">Household</div>
+<div class="card">
+    <div class="card-header-row">
+        <h2 style="font-size: 17px;">Your household</h2>
+        {% if household_member_count == 1 and user_role == 'primary' %}
+        <button type="button" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;"
+                onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+            + Add another inbox
+        </button>
+        {% endif %}
+    </div>
+
+    {% if household_members %}
+        {% for member in household_members %}
+        <div class="list-item">
+            <div>
+                <strong>{{ member.email }}</strong>
+                {% if member.id == user.id %}
+                    <span class="badge badge-teal">You</span>
+                {% endif %}
+                {% if member.role == 'primary' %}
+                    <span class="text-muted" style="font-size: 12px;"> primary</span>
+                {% elif member.role == 'partner' %}
+                    <span class="text-muted" style="font-size: 12px;"> partner</span>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <div class="list-item">
+            <div>
+                <strong>{{ user.email }}</strong>
+                <span class="badge badge-teal">You</span>
+            </div>
+        </div>
+    {% endif %}
+
+    {% if household_member_count == 1 and user_role == 'primary' %}
+        <p class="text-muted" style="padding: 10px 0 0; font-size: 14px; line-height: 1.5;">
+            Add your partner's inbox so DailyNest sees both. You'll share one daily digest with kid emails from both of you.
+        </p>
+    {% elif household_member_count >= 2 %}
+        <p class="text-muted" style="padding: 10px 0 0; font-size: 14px; line-height: 1.5;">
+            Both inboxes feed your daily digest. To unpair, email <a href="mailto:support@dailynest.io">support@dailynest.io</a>.
+        </p>
+    {% endif %}
+</div>
+
+{% if household_member_count == 1 and user_role == 'primary' %}
+    {% include 'partials/add_another_inbox_modal.html' %}
+{% endif %}
+
 <!-- Billing -->
 <div class="section-label">Billing</div>
 <div class="card">
