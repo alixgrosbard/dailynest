@@ -5015,6 +5015,24 @@ class Database:
     # Signals capture sender + item_kind so we can later auto-suppress
     # low-signal senders or rerank based on dismiss patterns.
 
+    def is_event_dismissed(self, event_id: str) -> bool:
+        """True if the event has been dismissed (dismissed_at IS NOT NULL).
+        Symmetric with is_action_dismissed. main.py uses this after
+        add_pending_event returns a dedup-resolved id to decide whether
+        to drop the in-memory event from parsed_data['events']."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT dismissed_at FROM pending_events WHERE event_id = ?",
+                    (event_id,),
+                )
+                row = cursor.fetchone()
+                return row is not None and row[0] is not None
+        except Exception as e:
+            print(f"[DB] is_event_dismissed failed for {event_id}: {e}")
+            return False
+
     def dismiss_event(self, user_id: str, event_id: str) -> bool:
         """Soft-delete an event from the user's digest by setting
         dismissed_at = now(). Idempotent. Returns True on success."""

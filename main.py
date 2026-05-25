@@ -726,6 +726,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _tb.print_exc()
                 continue
 
+        # Dismiss filter: when the parser re-extracts a previously-dismissed
+        # event, add_pending_event's fuzzy dedup correctly resolves it back
+        # to the existing event_id (keeps Dismiss URLs valid across runs).
+        # Without this filter the in-memory event survives into the digest
+        # render — the user's Dismiss click would be silently overwritten on
+        # every subsequent run. Symmetric with the is_action_dismissed
+        # filter above on parsed_data['action_items'].
+        try:
+            kept_events = []
+            dropped_dismissed = 0
+            for e in parsed_data.get('events', []) or []:
+                eid = e.get('event_id')
+                if eid and db.is_event_dismissed(eid):
+                    dropped_dismissed += 1
+                    continue
+                kept_events.append(e)
+            if dropped_dismissed:
+                parsed_data['events'] = kept_events
+                print(
+                    f"[Digest] dropped {dropped_dismissed} previously-"
+                    f"dismissed event(s) for uid={user_id}"
+                )
+        except Exception as e:
+            print(f"[Digest] dismissed-event filter failed (non-fatal): {e}")
+
         # Persist schedule_changes to pending_events with memory_type
         # 'schedule_change' so each row in the red-flag schedule-change
         # block gets a stable event_id. Unlocks the full affordance
@@ -810,6 +835,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 )
                 _tb.print_exc()
                 continue
+
+        # Same dismiss filter as the events block above, applied to
+        # schedule_changes. These also flow through add_pending_event so
+        # a dismissed schedule_change re-extracted from a follow-up email
+        # would otherwise re-render forever.
+        try:
+            kept_sc = []
+            dropped_sc_dismissed = 0
+            for s in parsed_data.get('schedule_changes', []) or []:
+                sid = s.get('event_id')
+                if sid and db.is_event_dismissed(sid):
+                    dropped_sc_dismissed += 1
+                    continue
+                kept_sc.append(s)
+            if dropped_sc_dismissed:
+                parsed_data['schedule_changes'] = kept_sc
+                print(
+                    f"[Digest] dropped {dropped_sc_dismissed} previously-"
+                    f"dismissed schedule_change(s) for uid={user_id}"
+                )
+        except Exception as e:
+            print(
+                f"[Digest] dismissed-schedule_change filter failed "
+                f"(non-fatal): {e}"
+            )
 
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:

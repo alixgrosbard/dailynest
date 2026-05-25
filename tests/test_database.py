@@ -283,6 +283,129 @@ class TestPendingEventDedupRecovery:
         assert self._row_count(temp_db, uid) == 1
 
 
+class TestEventDismissReextraction:
+    """Regression for the dismiss-doesn't-stick bug.
+
+    Symptom: a user clicks Dismiss on a future event in the digest,
+    but the same event reappears in the next day's digest. The parser
+    re-extracts the event from the original (or a follow-up) email on
+    every run; add_pending_event's fuzzy dedup correctly resolves it
+    back to the existing dismissed event_id (so dismiss URLs stay
+    valid); but main.py never asks "is this resolved id dismissed?",
+    so the in-memory event survives into parsed_data['events'] and
+    renders.
+
+    Action items have always had the equivalent filter
+    (db.is_action_dismissed) at main.py:631. Events lacked both the
+    db method and the filter call. These tests cover both.
+    """
+
+    def test_is_event_dismissed_returns_false_for_fresh_event(self, temp_db):
+        uid = temp_db.create_user("ied1@x.com", "g-ied-1", "IED1")
+        eid = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Spring Concert",
+            start_time="2026-06-01",
+            user_id=uid,
+            child_name="Jack",
+        )
+        assert temp_db.is_event_dismissed(eid) is False
+
+    def test_is_event_dismissed_returns_true_after_dismiss(self, temp_db):
+        uid = temp_db.create_user("ied2@x.com", "g-ied-2", "IED2")
+        eid = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Field Day",
+            start_time="2026-06-05",
+            user_id=uid,
+            child_name="Lucie",
+        )
+        temp_db.dismiss_event(uid, eid)
+        assert temp_db.is_event_dismissed(eid) is True
+
+    def test_is_event_dismissed_unknown_id_returns_false(self, temp_db):
+        assert temp_db.is_event_dismissed("no-such-event-id") is False
+
+    def test_is_event_dismissed_returns_false_after_undismiss(self, temp_db):
+        uid = temp_db.create_user("ied3@x.com", "g-ied-3", "IED3")
+        eid = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Game",
+            start_time="2026-06-10",
+            user_id=uid,
+        )
+        temp_db.dismiss_event(uid, eid)
+        assert temp_db.is_event_dismissed(eid) is True
+        temp_db.undismiss_event(uid, eid)
+        assert temp_db.is_event_dismissed(eid) is False
+
+    def test_reextraction_after_dismiss_resolves_to_dismissed_id(self, temp_db):
+        """Full bug-shape repro: persist → dismiss → re-persist with a
+        fresh uuid (what main.py does on every digest run). The dedup
+        must return the existing event_id, AND that id must report as
+        dismissed — together these are the precondition that lets the
+        main.py filter drop the event from parsed_data['events']."""
+        uid = temp_db.create_user("rex@x.com", "g-rex", "Rex")
+
+        first_persisted = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Selby bus contract deadline",
+            start_time="2026-06-01",
+            user_id=uid,
+            child_name="Family",
+        )
+
+        assert temp_db.dismiss_event(uid, first_persisted)
+
+        second_persisted = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Selby bus contract deadline",
+            start_time="2026-06-01",
+            user_id=uid,
+            child_name="Family",
+        )
+
+        assert second_persisted == first_persisted, (
+            "Dedup should return the existing event_id so a downstream "
+            "is_event_dismissed filter has something to consult; got a "
+            "fresh uuid instead."
+        )
+        assert temp_db.is_event_dismissed(second_persisted), (
+            "After dismiss + re-extraction, the dedup-resolved event_id "
+            "must report as dismissed so main.py can filter it out of "
+            "parsed_data['events']."
+        )
+
+    def test_reextraction_after_dismiss_works_for_schedule_change(self, temp_db):
+        """Same bug shape for memory_type='schedule_change' rows.
+        These also flow through add_pending_event in main.py and need
+        the same post-persist filter."""
+        uid = temp_db.create_user("rex-sc@x.com", "g-rex-sc", "RexSC")
+
+        first_persisted = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Early dismissal at 12:30",
+            start_time="2026-05-29",
+            user_id=uid,
+            child_name="Jack",
+            memory_type='schedule_change',
+        )
+
+        assert temp_db.dismiss_event(uid, first_persisted)
+
+        second_persisted = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Early dismissal at 12:30",
+            start_time="2026-05-29",
+            user_id=uid,
+            child_name="Jack",
+            memory_type='schedule_change',
+        )
+
+        assert second_persisted == first_persisted
+        assert temp_db.is_event_dismissed(second_persisted)
+
+
 class TestDigestHistory:
     """Digest logging and retrieval."""
 
