@@ -1398,12 +1398,23 @@ def auth_login():
     from Jordan Kafenbaum, 2026-05-05.
     """
     plan_choice = (request.args.get('plan') or '').strip().lower()
+    cadence_choice = (request.args.get('cadence') or '').strip().lower()
+
     if plan_choice == 'monthly':
+        # Legacy single-tier monthly param (pre-household tier toggle)
         session['signup_plan'] = 'monthly'
+        session.pop('signup_cadence', None)
+    elif plan_choice == 'household':
+        session['signup_plan'] = 'household'
+        if cadence_choice == 'monthly':
+            session['signup_cadence'] = 'monthly'
+        else:
+            session.pop('signup_cadence', None)
     elif plan_choice in ('annual', 'yearly', 'year'):
         # Explicit annual choice — clear any prior monthly stash so a
         # user who toggled monthly then back to annual ends up on annual.
         session.pop('signup_plan', None)
+        session.pop('signup_cadence', None)
 
     # Safari ITP silent-recovery (May 2026): if the user has a valid
     # remember cookie OR the dn_authed marker, attempt prompt=none
@@ -1583,6 +1594,12 @@ def auth_callback():
         return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)
+        # Household-pairing branch: a partner just accepted an invite. Route
+        # them to the dedicated post-pair landing page instead of the normal
+        # signup/dashboard destination. Skip the welcome-digest fire too —
+        # they inherit the inviter's digest, not a fresh first send.
+        if result.get('is_partner_pair'):
+            return redirect(url_for('pair_youre_in'))
         # Fire a welcome digest in the background for any user who hasn't
         # received one yet. Doesn't gate on onboarding/billing completion
         # — we want them to see the product working before they decide
@@ -1998,6 +2015,7 @@ def onboard_schedule():
             checkout_url = create_checkout_session(
                 user_id, user.get('email', ''), request.host_url,
                 plan=session.get('signup_plan'),
+                cadence=session.get('signup_cadence'),
                 cohort=session.get('signup_cohort'),
             )
             return redirect(checkout_url)
@@ -2153,9 +2171,27 @@ def dashboard():
     user_id = session['user_id']
 
     user = db.get_user(user_id)
-    digests = db.get_user_digest_history(user_id, limit=5)
-    recipients = db.get_user_recipients(user_id)
-    children = db.get_user_children(user_id)
+
+    # Resolve the "owning user" for shared household state. For partners,
+    # all household-scoped reads (kids, recipients, on-deck items, digest
+    # history) come from the primary's user_id, so the partner's dashboard
+    # renders the same data the primary sees. For primaries (everyone in
+    # production today), this is just user_id.
+    household_for_state = (
+        db.fetch_household(user['household_id']) if user.get('household_id') else None
+    )
+    if (
+        user.get('role') == 'partner'
+        and household_for_state
+        and household_for_state.get('primary_user_id')
+    ):
+        state_owner_uid = household_for_state['primary_user_id']
+    else:
+        state_owner_uid = user_id
+
+    digests = db.get_user_digest_history(state_owner_uid, limit=5)
+    recipients = db.get_user_recipients(state_owner_uid)
+    children = db.get_user_children(state_owner_uid)
 
     # Build a possessive list of kid names for the hero headline:
     # one kid → "Jack's week.", two → "Jack and Lucie's week.",
@@ -2182,11 +2218,11 @@ def dashboard():
         if not cname:
             continue
         slug = cname.split()[0].lower()
-        profile = db.get_kid_profile(user_id, cname)
+        profile = db.get_kid_profile(state_owner_uid, cname)
         # Durable + milestone history only — these are the moments that
         # belong on the kid's permanent timeline. Transactional rows
         # (actions, brings) are explicitly excluded.
-        kid_history = db.get_child_history(user_id, child_name=cname, limit=200)
+        kid_history = db.get_child_history(state_owner_uid, child_name=cname, limit=200)
         durable = [
             h for h in kid_history
             if (h.get('memory_type') or 'durable') in ('durable', 'milestone')
@@ -2194,7 +2230,7 @@ def dashboard():
         moments_year = sum(
             1 for h in durable if (h.get('item_date') or '')[:4] == today_year
         )
-        ent_counts = db.count_entities_for_child(user_id, cname)
+        ent_counts = db.count_entities_for_child(state_owner_uid, cname)
         people_count = ent_counts.get('person', 0)
         latest_line = ''
         if durable:
@@ -2224,14 +2260,15 @@ def dashboard():
             'latest_line': latest_line,
         })
 
-    # Build stats
+    # Build stats — household-scoped reads pull from the primary so the
+    # partner dashboard reflects the shared mailbox state.
     with db._connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?", (state_owner_uid,))
         emails_processed = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM pending_events WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM pending_events WHERE user_id = ?", (state_owner_uid,))
         events_found = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM digest_history WHERE user_id = ?", (user_id,))
+        cursor.execute("SELECT COUNT(*) FROM digest_history WHERE user_id = ?", (state_owner_uid,))
         digests_sent = cursor.fetchone()[0]
 
     referral_count = db.get_user_referral_count(user_id)
@@ -2244,10 +2281,12 @@ def dashboard():
         'referrals': referral_count,
     }
 
-    # Fetch the most recent scan results for "What We Scanned" transparency
+    # Fetch the most recent scan results for "What We Scanned" transparency.
+    # Pulled from the household primary so a partner sees the same scan
+    # transparency as the primary.
     scan_senders = []
     try:
-        latest_scan = db.get_latest_scan_results(user_id)
+        latest_scan = db.get_latest_scan_results(state_owner_uid)
         if latest_scan and latest_scan.get('results'):
             results = latest_scan['results']
             seen = set()
@@ -2265,15 +2304,15 @@ def dashboard():
         print(f"[Dashboard] Error loading scan results: {e}")
 
     # Get latest digest job status for error display
-    latest_digest_job = db.get_latest_digest_job(user_id)
+    latest_digest_job = db.get_latest_digest_job(state_owner_uid)
     # If a specific job was requested (from trigger-digest redirect), use that
     requested_job_id = request.args.get('digest_job')
     if requested_job_id:
         requested_job = db.get_digest_job(requested_job_id)
-        if requested_job and requested_job.get('user_id') == user_id:
+        if requested_job and requested_job.get('user_id') in (user_id, state_owner_uid):
             latest_digest_job = requested_job
 
-    done_actions = db.get_done_actions(user_id, limit=20)
+    done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
     # Dashboard v3 went to every user May 7 2026 after a 4-day allowlist
     # test (alixgrosbard, beckykatzdavis, jpkafenbaum). The constant is
@@ -2292,9 +2331,29 @@ def dashboard():
     today_label = ''
     if use_v3:
         today_label = datetime.now().strftime('%A, %b %-d')
-        on_deck_items = _build_on_deck_items(db, user_id)
+        on_deck_items = _build_on_deck_items(db, state_owner_uid)
 
     template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
+
+    # Household context for the "Add another inbox" pill, modal, banner (Phase 5)
+    household_member_count = (
+        db.count_household_members(user['household_id'])
+        if user.get('household_id') else 1
+    )
+    household = db.fetch_household(user['household_id']) if user.get('household_id') else None
+    user_role = user.get('role') or 'primary'
+
+    # Modal context (Task 5.3) — pricing branch + cadence + now timestamp
+    from datetime import datetime as _dt
+    now_iso = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    household_cadence = 'annual'  # safe default
+    prorated_upgrade_amount = 30  # midpoint placeholder; Stripe computes the real proration at modify-time
+    if household and household.get('stripe_subscription_id'):
+        try:
+            from billing import _resolve_current_cadence
+            household_cadence = _resolve_current_cadence(household['stripe_subscription_id']) or 'annual'
+        except Exception:
+            pass
 
     return render_template(template_name,
                           user=user,
@@ -2308,7 +2367,13 @@ def dashboard():
                           scan_senders=scan_senders,
                           digest_job=latest_digest_job,
                           done_actions=done_actions,
-                          on_deck_items=on_deck_items)
+                          on_deck_items=on_deck_items,
+                          household_member_count=household_member_count,
+                          household=household,
+                          user_role=user_role,
+                          now_iso=now_iso,
+                          household_cadence=household_cadence,
+                          prorated_upgrade_amount=prorated_upgrade_amount)
 
 
 def _build_on_deck_items(db, user_id):
@@ -3398,6 +3463,147 @@ def settings_recipients():
     return render_template('settings_recipients.html', recipients=recipients)
 
 
+@app.route('/household/invite', methods=['POST'])
+def household_invite():
+    """Send a partner-invite email. The current user must be primary of a 1-person household."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        return jsonify({'error': 'user_not_found'}), 404
+    if (user.get('role') or 'primary') != 'primary':
+        return jsonify({'error': 'only_primary_can_invite'}), 403
+
+    household_id = user.get('household_id')
+    if not household_id:
+        return jsonify({'error': 'no_household'}), 400
+
+    # Block if household already has 2 (or more) active members
+    members = db.fetch_active_users_for_household(household_id)
+    if len(members) >= 2:
+        return jsonify({
+            'error': 'household_full',
+            'message': "Your household already has a partner. To make changes, email support@dailynest.io."
+        }), 409
+
+    partner_email = (request.form.get('partner_email') or '').strip().lower()
+    partner_first_name = (request.form.get('partner_first_name') or '').strip()
+    if not partner_email or '@' not in partner_email:
+        return jsonify({'error': 'invalid_email'}), 400
+
+    # Block if the partner email already has a DailyNest account
+    if db.get_user_by_email(partner_email):
+        return jsonify({
+            'error': 'already_customer',
+            'message': "This email already has a DailyNest account. To merge accounts, email support@dailynest.io."
+        }), 409
+
+    invite = db.create_household_invite(
+        household_id=household_id,
+        inviter_user_id=user_id,
+        partner_email=partner_email,
+        partner_first_name=partner_first_name,
+    )
+
+    from email_service import send_household_invite as _send_invite
+    base_url = request.url_root.rstrip('/')
+    try:
+        _send_invite(
+            inviter_name=user.get('display_name') or 'Your partner',
+            partner_first_name=partner_first_name,
+            partner_email=partner_email,
+            token=invite['token'],
+            base_url=base_url,
+        )
+    except Exception as e:
+        import logging
+        logging.exception("household_invite_email_failed: %s", e)
+        # Don't fail the request — the user can retry; the invite row exists.
+
+    return jsonify({'ok': True, 'invite_id': invite['id']}), 200
+
+
+@app.route('/household/banner/dismiss', methods=['POST'])
+def dismiss_partner_banner():
+    """One-time dismiss for the post-deploy 'Add another inbox' announcement banner."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    db = Database()
+    from datetime import datetime as _dt
+    db.update_user(
+        user_id,
+        partner_announcement_dismissed_at=_dt.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+    )
+    return jsonify({'ok': True})
+
+
+@app.route('/pair/<token>', methods=['GET'])
+def pair_landing(token):
+    """Trust page partner sees after clicking the invite email link.
+
+    Renders pair.html for a valid pending invite, pair_invalid.html with
+    a reason variant otherwise. No auth required.
+    """
+    db = Database()
+    invite = db.fetch_household_invite_by_token(token)
+    if not invite:
+        return render_template('pair_invalid.html', reason='invalid', inviter_name=None)
+
+    if invite.get('cancelled_at') or invite.get('accepted_at'):
+        return render_template('pair_invalid.html', reason='used',
+                               inviter_name=_resolve_inviter_name(db, invite))
+
+    try:
+        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
+    except (ValueError, TypeError):
+        expires_at = None
+    if expires_at and expires_at < datetime.utcnow():
+        return render_template('pair_invalid.html', reason='expired',
+                               inviter_name=_resolve_inviter_name(db, invite))
+
+    return render_template('pair.html',
+                           inviter_name=_resolve_inviter_name(db, invite),
+                           token=token)
+
+
+def _resolve_inviter_name(db, invite):
+    """First-name of the inviter for the trust page heading."""
+    inviter = db.get_user(invite['inviter_user_id'])
+    return (inviter.get('display_name') if inviter else None) or 'Your partner'
+
+
+@app.route('/pair/<token>/accept', methods=['POST'])
+def pair_accept(token):
+    """Stash the pair token in session + kick off Google OAuth.
+
+    The OAuth callback in auth.py reads session['pair_token'] and routes to the
+    partner-creation branch if present.
+    """
+    db = Database()
+    invite = db.fetch_household_invite_by_token(token)
+    if not invite or invite.get('accepted_at') or invite.get('cancelled_at'):
+        return redirect(url_for('pair_landing', token=token))
+    try:
+        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
+        if expires_at < datetime.utcnow():
+            return redirect(url_for('pair_landing', token=token))
+    except (ValueError, TypeError):
+        pass
+
+    session['pair_token'] = token
+    return redirect(url_for('auth_login'))
+
+
+@app.route('/pair/youre-in')
+def pair_youre_in():
+    """Post-OAuth landing the partner lands on after successful pairing."""
+    return render_template('pair_youre_in.html')
+
+
 @app.route('/digest/<int:digest_id>')
 @onboarding_required
 def view_digest(digest_id):
@@ -3577,9 +3783,11 @@ def billing_checkout():
     db = Database()
     user = db.get_user(user_id)
     plan_choice = (request.form.get('plan') or session.get('signup_plan') or '').strip().lower()
+    cadence_choice = (request.form.get('cadence') or session.get('signup_cadence') or '').strip().lower()
     try:
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
-                                      plan=plan_choice,
+                                      plan=plan_choice or None,
+                                      cadence=cadence_choice or None,
                                       cohort=user.get('signup_cohort') or session.get('signup_cohort'))
         return redirect(url)
     except Exception as e:
@@ -3676,6 +3884,27 @@ def billing_success():
         except Exception as e:
             print(f"[Billing] Could not link customer via success URL: {e}")
             # Webhook will pick this up. User can still proceed.
+
+    # If this signup chose the household tier on the landing page, flip the
+    # household billing_tier so future pair-invites see it as already on the
+    # household plan (and the upgrade_to_household no-op skips correctly).
+    # Runs only after Stripe confirms payment above so a failed checkout
+    # doesn't flip the tier.
+    if session.get('signup_plan') == 'household':
+        try:
+            user = db.get_user(user_id)
+            hh_id = user.get('household_id') if user else None
+            if hh_id:
+                with db._connection() as conn:
+                    conn.execute(
+                        "UPDATE households SET billing_tier = 'household' WHERE id = ?",
+                        (hh_id,),
+                    )
+                print(f"[Billing] Flipped household {hh_id} to billing_tier='household' (signup choice)")
+        except Exception as e:
+            print(f"[Billing] Could not flip household tier for user {user_id}: {e}")
+        session.pop('signup_plan', None)
+        session.pop('signup_cadence', None)
 
     # Send first digest in background with job tracking
     billing_job_id = db.create_digest_job(user_id, trigger_source='billing_success')
@@ -6956,6 +7185,129 @@ def admin_preview_drips():
             results.append({'drip': drip_number, 'status': f'error: {e}'})
 
     return {'target': email_target, 'results': results}
+
+
+@app.route('/admin/household/unpair', methods=['POST'])
+def admin_household_unpair():
+    """Admin: remove the partner from a household, revert billing to individual.
+
+    Usage: POST /admin/household/unpair?key=<admin_key>&household_id=<hh_id>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    household_id = request.args.get('household_id', '')
+    if not household_id:
+        return {'error': 'household_id required'}, 400
+
+    db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh:
+        return {'error': 'household not found'}, 404
+
+    primary_user_id = hh.get('primary_user_id')
+    members = db.fetch_active_users_for_household(household_id)
+    removed_ids = []
+    for m in members:
+        if m['id'] != primary_user_id:
+            db.update_user(m['id'], is_active=0)
+            removed_ids.append(m['id'])
+
+    from billing import revert_to_individual
+    try:
+        revert_to_individual(household_id, db=db)
+    except Exception as e:
+        import logging
+        logging.exception("revert_to_individual failed household=%s: %s", household_id, e)
+
+    return {
+        'ok': True,
+        'household_id': household_id,
+        'partner_user_ids_removed': removed_ids,
+    }, 200
+
+
+@app.route('/admin/household/merge', methods=['POST'])
+def admin_household_merge():
+    """Admin: collapse two existing 1-person households into one paired household.
+
+    The 'winner' becomes the household primary; the 'loser' becomes the partner.
+    Loser's Stripe subscription is nulled out on the user row (admin must
+    cancel it manually in the Stripe dashboard to issue any refund).
+
+    Usage: POST /admin/household/merge?key=<admin_key>
+                                       &winner_user_id=<uid>&loser_user_id=<uid>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    winner_uid = request.args.get('winner_user_id', '')
+    loser_uid = request.args.get('loser_user_id', '')
+    if not winner_uid or not loser_uid or winner_uid == loser_uid:
+        return {'error': 'winner_user_id and loser_user_id required and must differ'}, 400
+
+    db = Database()
+    winner = db.get_user(winner_uid)
+    loser = db.get_user(loser_uid)
+    if not winner or not loser:
+        return {'error': 'user not found'}, 404
+
+    winner_hh_id = winner.get('household_id')
+    loser_hh_id = loser.get('household_id')
+    if not winner_hh_id or not loser_hh_id:
+        return {'error': 'one or both users have no household — re-run backfill first'}, 500
+    if winner_hh_id == loser_hh_id:
+        return {'error': 'users already share a household'}, 400
+
+    # Move loser into winner's household. Null out their Stripe IDs so the admin
+    # can cancel that sub manually in Stripe (refund handling lives there too).
+    db.update_user(
+        loser_uid,
+        household_id=winner_hh_id,
+        role='partner',
+    )
+    # The update_user allowlist doesn't include stripe_subscription_id / stripe_customer_id;
+    # null them out via raw SQL.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET stripe_subscription_id = NULL, stripe_customer_id = NULL WHERE id = ?",
+            (loser_uid,),
+        )
+
+        # Repoint loser's state-table rows to winner's household
+        state_tables = [
+            'children', 'pending_events', 'action_items', 'digest_history',
+            'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+            'digest_recipients', 'digest_parents', 'item_assignments',
+            'kid_profiles', 'extracted_entities', 'learned_senders',
+        ]
+        for table in state_tables:
+            conn.execute(
+                f"UPDATE {table} SET household_id = ? WHERE household_id = ?",
+                (winner_hh_id, loser_hh_id),
+            )
+        # Mark the loser's old household inactive (don't delete — audit trail)
+        conn.execute("UPDATE households SET is_active = 0 WHERE id = ?", (loser_hh_id,))
+
+    # Flip winner's tier to household (unless grandfathered)
+    from billing import upgrade_to_household
+    try:
+        upgrade_to_household(winner_hh_id, db=db)
+    except Exception as e:
+        import logging
+        logging.exception("upgrade_to_household failed household=%s: %s", winner_hh_id, e)
+
+    return {
+        'ok': True,
+        'winner_household_id': winner_hh_id,
+        'partner_user_id': loser_uid,
+        'old_loser_household_id': loser_hh_id,
+        'reminder': 'Manually cancel the loser Stripe subscription in the Stripe dashboard if any',
+    }, 200
 
 
 @app.route('/admin/lup/send-heads-up')

@@ -16,34 +16,139 @@ from database import Database
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
 STRIPE_PRICE_ID = os.environ.get('STRIPE_PRICE_ID', '')                  # annual default
 STRIPE_PRICE_ID_MONTHLY = os.environ.get('STRIPE_PRICE_ID_MONTHLY', '')  # monthly opt-in
+STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID', '')
+STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID', '')
 STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
 
 stripe.api_key = STRIPE_SECRET_KEY
 
 
-def _resolve_price_id(plan: str = None) -> str:
-    """Pick the Stripe Price ID based on the plan choice.
+def upgrade_to_household(household_id, db=None):
+    """Transition a household to the household billing tier.
 
-    plan='monthly' → STRIPE_PRICE_ID_MONTHLY (if set).
-    Anything else (None, 'annual', empty, missing env var) → STRIPE_PRICE_ID.
-    Falls back to the annual price when monthly is requested but not configured,
-    so a misconfigured env var doesn't 500 the checkout flow.
+    - Grandfathered households: no Stripe change, billing_tier stays 'grandfathered'.
+    - Households with no Stripe subscription yet (trial users pre-checkout): flip
+      tier to 'household' but don't touch Stripe. The household price kicks in
+      naturally when the user goes through checkout at trial-end.
+    - Otherwise: modify the existing Stripe subscription onto the household price,
+      with proration for annual customers (`create_prorations`) and no proration
+      for monthly customers (`none` — new rate kicks in next cycle).
     """
-    if (plan or '').strip().lower() == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
+    from database import Database
+    if db is None:
+        db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh:
+        return
+
+    if hh.get('billing_tier') == 'grandfathered':
+        return  # founders-pricing preserved across pairing
+
+    sub_id = hh.get('stripe_subscription_id')
+    if not sub_id:
+        # Trial user — flip the tier; Stripe untouched until checkout creates the sub
+        _set_household_tier(db, household_id, 'household')
+        return
+
+    target_price_id = _resolve_household_price_id(hh)
+    if not target_price_id:
+        import logging
+        logging.error(
+            "upgrade_to_household: no STRIPE_HOUSEHOLD_*_PRICE_ID configured (household=%s); leaving tier untouched",
+            household_id,
+        )
+        return
+
+    # Determine current cadence so we pick the right proration policy:
+    # annual gets prorated immediately, monthly defers to next cycle (friendlier).
+    current_cadence = _resolve_current_cadence(sub_id)
+    proration = 'create_prorations' if current_cadence == 'annual' else 'none'
+
+    _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
+    _set_household_tier(db, household_id, 'household')
+
+
+def _resolve_household_price_id(household) -> str:
+    """Pick the right household price ID (annual vs monthly) based on the customer's
+    current Stripe subscription cadence. Defaults to annual when in doubt."""
+    sub_id = household.get('stripe_subscription_id')
+    cadence = _resolve_current_cadence(sub_id) if sub_id else 'annual'
+    if cadence == 'monthly':
+        return STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+    return STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+
+
+def _resolve_current_cadence(stripe_subscription_id) -> str:
+    """Return 'annual' or 'monthly' for a Stripe subscription. Defaults to 'annual'
+    if we can't determine it (safer choice — proration is the friendlier default)."""
+    try:
+        sub = stripe.Subscription.retrieve(stripe_subscription_id)
+        interval = sub['items']['data'][0]['price']['recurring']['interval']
+        return 'monthly' if interval == 'month' else 'annual'
+    except Exception:
+        return 'annual'
+
+
+def _stripe_subscription_modify(stripe_subscription_id, target_price_id,
+                                proration_behavior='create_prorations'):
+    """Thin wrapper around stripe.Subscription.modify so tests can patch it.
+
+    Replaces (not appends) the single subscription item with the new price.
+    """
+    sub = stripe.Subscription.retrieve(stripe_subscription_id)
+    existing_item_id = sub['items']['data'][0]['id']
+    stripe.Subscription.modify(
+        stripe_subscription_id,
+        items=[{'id': existing_item_id, 'price': target_price_id}],
+        proration_behavior=proration_behavior,
+    )
+
+
+def _set_household_tier(db, household_id, tier):
+    """Write households.billing_tier."""
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE households SET billing_tier = ? WHERE id = ?",
+            (tier, household_id),
+        )
+
+
+def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
+    """Pick the Stripe Price ID based on plan + cadence.
+
+    plan='household' + cadence='monthly'  → STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+    plan='household' + (annual / unset)   → STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+    plan='monthly'  (legacy single-tier)  → STRIPE_PRICE_ID_MONTHLY
+    everything else (incl. 'annual', None) → STRIPE_PRICE_ID (individual annual)
+
+    Falls back to the individual annual price when a requested env var is missing,
+    so a misconfigured deploy doesn't 500 the checkout flow.
+    """
+    p = (plan or '').strip().lower()
+    c = (cadence or '').strip().lower()
+    if p == 'household':
+        if c == 'monthly' and STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID:
+            return STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+        if STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID:
+            return STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
+        # Misconfigured deploy — fall through to individual annual rather than 500
+        return STRIPE_PRICE_ID
+    if p == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
         return STRIPE_PRICE_ID_MONTHLY
     return STRIPE_PRICE_ID
 
 
 def create_checkout_session(user_id: str, user_email: str, base_url: str,
-                            plan: str = None, cohort: str = None) -> str:
+                            plan: str = None, cadence: str = None, cohort: str = None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
-    `plan` accepts 'annual' (default) or 'monthly' to pick the price ID.
+    `plan` accepts 'annual' (default), 'monthly' (legacy individual), or 'household'.
+    `cadence` accepts 'annual' (default) or 'monthly' — only meaningful when plan='household'.
     `cohort` is the marketing cohort flag (e.g. 'mothersday_2026'); if set
     to a recognized value, the trial period is extended.
     Returns the checkout URL to redirect the user to.
     """
-    price_id = _resolve_price_id(plan)
+    price_id = _resolve_price_id(plan, cadence)
     # Cohort-aware trial length. Mother's Day cohort gets 30 days; default 14.
     trial_days = 30 if cohort == 'mothersday_2026' else 14
     session = stripe.checkout.Session.create(
@@ -270,10 +375,67 @@ def _on_subscription_updated(subscription):
 
 
 def _on_subscription_cancelled(subscription):
-    """Handle subscription cancellation."""
+    """Handle subscription cancellation.
+
+    For pre-household users (no household_id): just clear their stripe_subscription_id.
+    For household members: clear the primary's stripe_subscription_id, then deactivate
+    every active household member AND set households.is_active = 0. Partners can't keep
+    using DailyNest after the primary stops paying.
+    """
     customer_id = subscription.get('customer')
     db = Database()
     user = db.get_user_by_stripe_customer(customer_id)
-    if user:
-        db.update_user_billing(user['id'], stripe_subscription_id=None)
-    print(f'[Billing] Subscription cancelled: customer={customer_id}')
+    if not user:
+        print(f'[Billing] Subscription cancelled but no user found: customer={customer_id}')
+        return
+
+    # Existing per-user cleanup
+    db.update_user_billing(user['id'], stripe_subscription_id=None)
+
+    # Household-aware cleanup: if this user belongs to a household, deactivate the whole thing
+    household_id = user.get('household_id')
+    if household_id:
+        _deactivate_household(db, household_id)
+
+    print(f'[Billing] Subscription cancelled: customer={customer_id} household={household_id or "none"}')
+
+
+def _deactivate_household(db, household_id: str):
+    """Set is_active=0 on the household row + every active member.
+
+    Idempotent. Used by the cancel-subscription webhook. After this runs, all
+    household members are blocked from using DailyNest until the primary reactivates.
+    """
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET is_active = 0 WHERE household_id = ?",
+            (household_id,),
+        )
+        conn.execute(
+            "UPDATE households SET is_active = 0 WHERE id = ?",
+            (household_id,),
+        )
+
+
+def revert_to_individual(household_id, db=None):
+    """Move a household subscription from household tier back to individual.
+
+    Used by the admin unpair endpoint. Grandfathered tier stays grandfathered.
+    For households without a Stripe subscription (trial users), just flips
+    billing_tier locally — Stripe doesn't need a call.
+    """
+    from database import Database
+    if db is None:
+        db = Database()
+    hh = db.fetch_household(household_id)
+    if not hh or hh.get('billing_tier') == 'grandfathered':
+        return
+
+    sub_id = hh.get('stripe_subscription_id')
+    if sub_id and STRIPE_PRICE_ID:
+        # Mirror upgrade_to_household's cadence handling
+        current_cadence = _resolve_current_cadence(sub_id)
+        target_price_id = STRIPE_PRICE_ID_MONTHLY if current_cadence == 'monthly' and STRIPE_PRICE_ID_MONTHLY else STRIPE_PRICE_ID
+        proration = 'create_prorations' if current_cadence == 'annual' else 'none'
+        _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
+    _set_household_tier(db, household_id, 'individual')

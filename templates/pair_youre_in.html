@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}You're in — DailyNest household{% endblock %}
+{% block content %}
+<div class="container" style="max-width:520px;margin:64px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 16px;">
+    You're <em style="font-style:italic;color:var(--blue);">in.</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
+    Your inbox is now connected. The next daily digest will include kid emails from both of you.
+  </p>
+  <a href="{{ url_for('dashboard') }}" class="cta" style="display:inline-block;
+            background:var(--blue);color:#fff;text-decoration:none;
+            font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+            padding:14px 28px;border-radius:999px;">
+    Open my dashboard
+  </a>
+</div>
+{% endblock %}

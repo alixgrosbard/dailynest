@@ -6,6 +6,7 @@ Uses SQLite for simplicity - no external database needed.
 
 import os
 import re
+import secrets
 import sqlite3
 import json
 import uuid
@@ -1303,6 +1304,61 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] explainer_dismissed_at warning: {e}")
 
+            # Multi-account household membership columns (Phase 1).
+            # household_id is backfilled by Task 1.5; for now, new users start
+            # NULL and acquire one either via the backfill or via invite-accept.
+            # role defaults to 'primary' so legacy single-account users keep
+            # behaving as primaries once they're attached to a household.
+            try:
+                cursor.execute("SELECT household_id FROM users LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE users ADD COLUMN household_id TEXT")
+                cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary'")
+                cursor.execute("ALTER TABLE users ADD COLUMN invited_by_user_id TEXT")
+                cursor.execute("ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP")
+                conn.commit()
+                print("[DB Migration] Added household membership columns to users")
+
+            # Phase 5.4: one-time dismiss for the post-deploy "Add another
+            # inbox" announcement banner shown on the dashboard. NULL = not
+            # yet dismissed; a TIMESTAMP value hides the banner forever.
+            try:
+                cursor.execute("SELECT partner_announcement_dismissed_at FROM users LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE users ADD COLUMN partner_announcement_dismissed_at TIMESTAMP")
+                conn.commit()
+                print("[DB Migration] Added partner_announcement_dismissed_at column to users")
+
+            # Multi-account household: add household_id to every per-user state
+            # table so future reads can filter by household. Backfill from user_id
+            # is Task 1.5; for now the column is NULL on existing rows.
+            _STATE_TABLES_FOR_HOUSEHOLD = [
+                'children', 'pending_events', 'action_items', 'digest_history',
+                'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+                'digest_recipients', 'digest_parents', 'item_assignments',
+                'kid_profiles', 'extracted_entities', 'learned_senders',
+            ]
+            for _table in _STATE_TABLES_FOR_HOUSEHOLD:
+                try:
+                    cursor.execute(f"SELECT household_id FROM {_table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    cursor.execute(f"ALTER TABLE {_table} ADD COLUMN household_id TEXT")
+                # idempotent index for the new lookup column
+                try:
+                    cursor.execute(
+                        f"CREATE INDEX IF NOT EXISTS idx_{_table}_household ON {_table}(household_id)"
+                    )
+                except sqlite3.OperationalError:
+                    pass
+
+            # Index the new users.household_id from Task 1.3 (folded in per code-review nit)
+            try:
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_users_household ON users(household_id)"
+                )
+            except sqlite3.OperationalError:
+                pass
+
             # === End On Deck wiring ===========================================
 
             # Chief of Staff: hourly briefing snapshots
@@ -1835,7 +1891,52 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_form_created ON pending_form_submissions(created_at)")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS households (
+                    id TEXT PRIMARY KEY,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    primary_user_id TEXT NOT NULL,
+                    billing_tier TEXT NOT NULL DEFAULT 'individual',
+                    stripe_subscription_id TEXT,
+                    timezone TEXT NOT NULL DEFAULT 'America/New_York',
+                    digest_time TEXT NOT NULL DEFAULT '07:00',
+                    digest_frequency TEXT NOT NULL DEFAULT 'daily',
+                    digest_days TEXT NOT NULL DEFAULT 'everyday',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    FOREIGN KEY (primary_user_id) REFERENCES users(id)
+                )
+            """)
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS household_invites (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    inviter_user_id TEXT NOT NULL,
+                    partner_email TEXT NOT NULL,
+                    partner_first_name TEXT,
+                    token TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMP NOT NULL,
+                    accepted_at TIMESTAMP,
+                    accepted_user_id TEXT,
+                    cancelled_at TIMESTAMP,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    FOREIGN KEY (inviter_user_id) REFERENCES users(id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_invites_token ON household_invites(token)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_invites_household ON household_invites(household_id)"
+            )
+
             conn.commit()
+
+        # One-shot backfill — idempotent, only acts on rows with NULL
+        # household_id. Runs every boot so existing deployments pick it up
+        # automatically; on an empty db it's a no-op.
+        self.backfill_households()
 
     # ============ USER MANAGEMENT ============
 
@@ -1864,6 +1965,37 @@ class Database:
                  utm_source, utm_medium, utm_campaign, utm_content,
                  landing_path, referer_url)
             )
+
+        # Auto-create a 1-person household so the post-deploy signup path
+        # has correct household state from day one (mirrors backfill_households
+        # for existing users). Without this, new signups land with
+        # household_id = NULL and the "Add another inbox" flow returns
+        # {'error': 'no_household'} as a raw JSON page until the next process
+        # restart re-runs the auto-backfill.
+        try:
+            hh_id = self.insert_household(
+                primary_user_id=user_id,
+                billing_tier='individual',
+                stripe_subscription_id=None,
+                timezone='America/New_York',
+                digest_time='07:00',
+                digest_frequency='daily',
+                digest_days='everyday',
+            )
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE users SET household_id = ?, role = 'primary' WHERE id = ?",
+                    (hh_id, user_id),
+                )
+        except Exception as e:
+            # Defensive: if household creation fails, the user row still
+            # exists and the next _init_db() backfill will catch them.
+            import logging
+            logging.exception(
+                "create_user: failed to auto-create household for %s: %s",
+                user_id, e,
+            )
+
         return user_id
 
     def get_user(self, user_id: str) -> Optional[Dict]:
@@ -1904,7 +2036,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -2018,6 +2150,22 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_active_households(self) -> List[Dict]:
+        """Return all active households (is_active=1 or NULL).
+
+        Used by the scheduler to iterate by household — ONE digest job per
+        household, not per user. For solo households the run still shortcuts
+        to run_digest_for_user via run_digest_for_household, so the digest
+        output is byte-identical to the legacy per-user path.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT * FROM households
+                 WHERE (is_active IS NULL OR is_active = 1)
+            """).fetchall()
+        return [dict(r) for r in rows]
 
     # ============ SURVEY (school weekly recap cadence) ============
 
@@ -7317,3 +7465,250 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # ============ HOUSEHOLDS ============
+
+    def insert_household(self, primary_user_id, billing_tier, stripe_subscription_id,
+                         timezone, digest_time, digest_frequency, digest_days):
+        """Create a new household row. Returns the household id (uuid hex)."""
+        hh_id = uuid.uuid4().hex
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO households (id, primary_user_id, billing_tier,
+                                        stripe_subscription_id, timezone, digest_time,
+                                        digest_frequency, digest_days)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (hh_id, primary_user_id, billing_tier, stripe_subscription_id,
+                  timezone, digest_time, digest_frequency, digest_days))
+        return hh_id
+
+    def fetch_household(self, household_id):
+        """Return household row as dict, or None if missing."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM households WHERE id = ?", (household_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_household_invite(self, household_id, inviter_user_id, partner_email,
+                                partner_first_name):
+        """Create an invite, auto-cancelling any prior pending invite for the same household.
+
+        UPDATE (cancel-prior) + INSERT (new invite) share a single `_connection()`
+        block on purpose — they execute in one implicit SQLite transaction so a
+        crash between them can't leave a household with all invites cancelled but
+        no replacement. Do NOT split into two `with` blocks.
+
+        Returns the new invite as a dict.
+        """
+        invite_id = uuid.uuid4().hex
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.utcnow() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+
+        with self._connection() as conn:
+            # Cancel any prior pending invite for this household
+            conn.execute("""
+                UPDATE household_invites
+                   SET cancelled_at = CURRENT_TIMESTAMP
+                 WHERE household_id = ?
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
+            """, (household_id,))
+
+            conn.execute("""
+                INSERT INTO household_invites (id, household_id, inviter_user_id,
+                                               partner_email, partner_first_name,
+                                               token, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (invite_id, household_id, inviter_user_id, partner_email,
+                  partner_first_name, token, expires_at))
+
+        return self.fetch_household_invite_by_token(token)
+
+    def fetch_household_invite_by_token(self, token):
+        """Return invite row by token, or None."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM household_invites WHERE token = ?", (token,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def mark_household_invite_accepted(self, invite_id, accepted_user_id):
+        """Mark invite as accepted. Returns True on success, False if the invite
+        doesn't exist OR has already been accepted OR has been cancelled.
+
+        The state guard (AND accepted_at IS NULL AND cancelled_at IS NULL) closes
+        a race where a partner clicks an old invite link after the inviter sent
+        a replacement.
+        """
+        with self._connection() as conn:
+            cur = conn.execute("""
+                UPDATE household_invites
+                   SET accepted_at = CURRENT_TIMESTAMP,
+                       accepted_user_id = ?
+                 WHERE id = ?
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
+            """, (accepted_user_id, invite_id))
+            return cur.rowcount > 0
+
+    def backfill_households(self):
+        """Idempotent backfill: every user without a household_id gets a
+        1-person household. Also populates household_id on all per-user state
+        tables for rows where it's still NULL.
+
+        Safe to run multiple times; the WHERE household_id IS NULL guard means
+        users that already have a household are left alone, and state-table
+        rows that already have a household_id are not overwritten. This runs
+        automatically at the end of _init_db() so existing deployments get
+        backfilled on the next process boot.
+        """
+        state_tables = [
+            'children', 'pending_events', 'action_items', 'digest_history',
+            'digest_jobs', 'content_categories', 'watched_senders', 'child_history',
+            'digest_recipients', 'digest_parents', 'item_assignments',
+            'kid_profiles', 'extracted_entities', 'learned_senders',
+        ]
+
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            users_without_household = conn.execute("""
+                SELECT id, stripe_subscription_id, timezone, digest_time,
+                       digest_frequency, digest_days, grandfathered, is_active
+                  FROM users
+                 WHERE household_id IS NULL
+            """).fetchall()
+
+            if users_without_household:
+                print(f"[DB Migration] Backfilling {len(users_without_household)} users into 1-person households")
+
+            for user in users_without_household:
+                hh_id = uuid.uuid4().hex
+                tier = 'grandfathered' if (user['grandfathered'] or 0) else 'individual'
+                conn.execute("""
+                    INSERT INTO households (id, primary_user_id, billing_tier,
+                                            stripe_subscription_id, timezone, digest_time,
+                                            digest_frequency, digest_days, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    hh_id, user['id'], tier,
+                    user['stripe_subscription_id'],
+                    user['timezone'] or 'America/New_York',
+                    user['digest_time'] or '07:00',
+                    user['digest_frequency'] or 'daily',
+                    user['digest_days'] or 'everyday',
+                    user['is_active'] if user['is_active'] is not None else 1,
+                ))
+                conn.execute(
+                    "UPDATE users SET household_id = ?, role = 'primary' WHERE id = ?",
+                    (hh_id, user['id'])
+                )
+
+            # Populate household_id on state tables for rows still missing it.
+            # Each table has user_id; we join through users to inherit the
+            # household_id the loop above (or a prior run) assigned.
+            for table in state_tables:
+                conn.execute(f"""
+                    UPDATE {table}
+                       SET household_id = (SELECT household_id FROM users WHERE users.id = {table}.user_id)
+                     WHERE household_id IS NULL
+                       AND user_id IS NOT NULL
+                """)
+
+            # Reconcile 1-person households whose tier/stripe_sub drifted from
+            # the user's state. This matters because create_user now auto-creates
+            # a household with billing_tier='individual', stripe_subscription_id=NULL.
+            # If a user is then marked grandfathered, or a stripe_subscription_id
+            # is filled in directly, the household row should track that. Only
+            # touch SOLO households (size = 1) so we never overwrite a paired
+            # tier or sub_id with primary-only data.
+            conn.row_factory = sqlite3.Row
+            solo_to_fix = conn.execute("""
+                SELECT u.id AS user_id, u.household_id, u.grandfathered,
+                       u.stripe_subscription_id AS user_sub,
+                       h.billing_tier AS hh_tier,
+                       h.stripe_subscription_id AS hh_sub,
+                       (SELECT COUNT(*) FROM users u2
+                         WHERE u2.household_id = u.household_id
+                           AND (u2.is_active IS NULL OR u2.is_active = 1)) AS member_count
+                  FROM users u
+                  JOIN households h ON h.id = u.household_id
+                 WHERE u.household_id IS NOT NULL
+                   AND u.role = 'primary'
+            """).fetchall()
+            for row in solo_to_fix:
+                if row['member_count'] != 1:
+                    continue  # don't touch paired households
+                desired_tier = 'grandfathered' if (row['grandfathered'] or 0) else row['hh_tier']
+                # Only promote individual → grandfathered automatically.
+                # Never demote household → individual here.
+                if row['hh_tier'] == 'individual' and desired_tier == 'grandfathered':
+                    conn.execute(
+                        "UPDATE households SET billing_tier = 'grandfathered' WHERE id = ?",
+                        (row['household_id'],),
+                    )
+                # Mirror the user's stripe_subscription_id when the household
+                # row is still NULL (the common case immediately after a
+                # /billing/success that bypassed this reconciliation).
+                if row['hh_sub'] is None and row['user_sub'] is not None:
+                    conn.execute(
+                        "UPDATE households SET stripe_subscription_id = ? WHERE id = ?",
+                        (row['user_sub'], row['household_id']),
+                    )
+
+    def count_household_members(self, household_id):
+        """Count active members of a household."""
+        with self._connection() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS c FROM users
+                 WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
+            """, (household_id,)).fetchone()
+        return row[0] if row else 0
+
+    def fetch_active_users_for_household(self, household_id):
+        """Return all active (is_active=1) users belonging to a household.
+
+        Sorted primary-first, then by creation time, so the inviter is always [0].
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT * FROM users
+                 WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
+                 ORDER BY (role = 'primary') DESC, created_at ASC
+            """, (household_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def fetch_household_recipients(self, household_id):
+        """Return all delivery targets for a household digest.
+
+        Combines household members' own emails + every row in digest_recipients
+        keyed to this household. Deduplicates by email (case-insensitive).
+        Returns list of dicts with keys: email, display_name.
+
+        Note: the digest_recipients column is `name`, aliased here to
+        `display_name` to match the household-recipient contract callers expect.
+        """
+        seen = {}
+        members = self.fetch_active_users_for_household(household_id)
+        for m in members:
+            key = (m['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': m['email'], 'display_name': m.get('display_name') or ''}
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT email, name AS display_name
+                  FROM digest_recipients
+                 WHERE household_id = ?
+                   AND (is_active IS NULL OR is_active = 1)
+            """, (household_id,)).fetchall()
+        for r in rows:
+            key = (r['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': r['email'], 'display_name': r['display_name'] or ''}
+        return list(seen.values())

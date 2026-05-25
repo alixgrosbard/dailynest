@@ -218,6 +218,70 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
     print(f"[Invite] Partner invite sent to {to_email} (invited by {inviter_email})")
 
 
+def send_household_invite(inviter_name: str, partner_first_name: str,
+                          partner_email: str, token: str, base_url: str):
+    """Send the branded household-pairing invite to the partner's email.
+
+    Different from send_partner_invite, which is for the recipient-flow
+    (adding someone who just receives the digest by email). This invite
+    begins the household-pairing flow: the partner clicks the CTA →
+    OAuths their Gmail → becomes a real household member with their
+    own connected inbox folded into the household's digest.
+
+    Brand v2 styling via the shared `_branded_shell` helper so the
+    invite looks like every other transactional surface (cream bg,
+    Fraunces display headline, blue pill CTA, branded footer).
+    """
+    from drip_emails import (
+        _branded_shell, _greeting_block, _para, _cta_button,
+    )
+
+    display_name = inviter_name or "Your partner"
+    greeting_name = partner_first_name or "there"
+    pair_url = f"{base_url.rstrip('/')}/pair/{token}"
+
+    subject = f"{display_name} added you to their DailyNest household."
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        f"{display_name} added you to their "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "DailyNest household.</em>"
+        "</h1>"
+    )
+
+    trust_line = (
+        "<p style=\"font-family:'Nunito',Arial,sans-serif;font-size:13px;"
+        "line-height:1.5;color:#7A7A82;margin:12px 0 0 0;\">"
+        "Read-only Gmail access. You can revoke anytime."
+        "</p>"
+    )
+
+    content = (
+        headline
+        + _greeting_block(f"Hi {greeting_name},")
+        + _para(
+            f"{display_name} uses DailyNest to keep on top of kid emails. "
+            "School, activities, appointments. Pickup changes, "
+            "picture days, permission slips, soccer schedules. They added "
+            "you so DailyNest can include your inbox too. You'll both get "
+            "one daily summary."
+        )
+        + _cta_button(pair_url, "Connect my Gmail")
+        + trust_line
+    )
+
+    html_body = _branded_shell(content)
+
+    return send_email(
+        to=partner_email,
+        subject=subject,
+        html_body=html_body,
+    )
+
+
 def _build_rescue_v2_html(first_name: str, body_paragraph: str, finish_url: str) -> str:
     """Render the v2 brand-styled rescue email shared by the abandoned-billing
     and incomplete-onboarding auto-sends. Cream background, Fraunces serif
@@ -729,3 +793,66 @@ def _build_lup_announcement_v2_text(first_name: str) -> str:
         "DailyNest\n"
         "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
     )
+
+
+def _build_household_announcement_html(user, household):
+    """Branded v2 HTML for the household-pairing announcement email.
+
+    Sent once to every existing primary customer when the feature ships. Pricing
+    line varies by user state (grandfathered vs paid annual).
+    """
+    from drip_emails import (
+        _branded_shell, _greeting_block, _para, _cta_button, _signoff_alix,
+    )
+
+    is_grandfathered = (household and household.get('billing_tier') == 'grandfathered')
+    first_name = (user.get('display_name') or 'there').split()[0]
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        "Now you can add "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "another inbox.</em>"
+        "</h1>"
+    )
+
+    pricing_block = (
+        _para("As a founding customer, this is included at no extra cost.")
+        if is_grandfathered else
+        _para(
+            "The household tier is $25/month (billed annually) or $28/month. "
+            "Since you're on the annual plan, we'll charge the prorated difference "
+            "(a few dollars depending on how much of your year is left) when your "
+            "partner accepts."
+        )
+    )
+
+    content = (
+        headline
+        + _greeting_block(f"Hi {first_name},")
+        + _para(
+            "If you and your partner both get kid emails. School, activities, "
+            "appointments, pickup changes, soccer schedules, picture day reminders. "
+            "DailyNest can now see both of your inboxes and roll everything into one "
+            "daily digest."
+        )
+        + _para(
+            "This is different from adding a recipient. A recipient gets a copy of your "
+            "digest by email (good for a caretaker, grandparent, or partner who just wants "
+            "the daily summary). A partner shares their inbox AND gets their own DailyNest "
+            "account. You'll both see the same events, action items, and dismissals."
+        )
+        + pricing_block
+        + _cta_button("https://dailynest.io/dashboard", "Open my dashboard")
+        + _signoff_alix()
+    )
+    return _branded_shell(content)
+
+
+def send_household_announcement(user, household):
+    """Send the one-time household-pairing announcement to a primary user."""
+    html = _build_household_announcement_html(user, household)
+    subject = "Now you can add another inbox"
+    return send_email(to=user['email'], subject=subject, html_body=html)

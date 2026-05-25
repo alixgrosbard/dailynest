@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}This DailyNest invite is no longer active{% endblock %}
+{% block content %}
+<div class="container" style="max-width:520px;margin:64px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:28px;line-height:1.25;color:var(--ink);margin:0 0 14px;">
+    {% if reason == 'expired' %}
+      This invite expired.
+    {% else %}
+      This invite is no longer active.
+    {% endif %}
+  </h1>
+  <p style="font-size:16px;line-height:1.55;color:var(--text);margin:0;">
+    {% if reason == 'expired' %}
+      Ask {{ inviter_name or 'whoever invited you' }} to send you a new one.
+    {% else %}
+      The link may have been replaced by a newer invite or already used.
+    {% endif %}
+  </p>
+</div>
+{% endblock %}

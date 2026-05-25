@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ inviter_name }} invited you to their DailyNest household{% endblock %}
+{% block content %}
+<div class="container" style="max-width:560px;margin:48px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 18px;">
+    {{ inviter_name }} invited you to their <em style="font-style:italic;color:var(--blue);">DailyNest household.</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 18px;">
+    DailyNest will scan your inbox for kid-related email. School, activities, appointments, picture days, permission slips. It only reads, never sends. You can revoke access anytime.
+  </p>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
+    You'll see the same daily digest {{ inviter_name }} does.
+  </p>
+  <form action="{{ url_for('pair_accept', token=token) }}" method="post" style="margin:0;">
+    <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
+            font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+            padding:14px 28px;border-radius:999px;cursor:pointer;">
+      Continue with Google
+    </button>
+  </form>
+  <p style="font-size:13px;color:var(--text-mute);margin:22px 0 0;">
+    Read-only Gmail access. Cancel anytime from your DailyNest dashboard.
+  </p>
+</div>
+{% endblock %}

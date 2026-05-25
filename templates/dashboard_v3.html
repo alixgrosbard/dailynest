@@ -104,6 +104,29 @@
         background: #F8F0E6;
         color: #6e6e78;
     }
+    .dash3-action-pill .pill-help {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        margin-left: 8px;
+        border-radius: 50%;
+        background: var(--cream-deep, #E4DCD0);
+        color: var(--text-mute, #6e6e78);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: help;
+        user-select: none;
+        flex: 0 0 16px;
+    }
+    .dash3-action-pill .pill-help:hover,
+    .dash3-action-pill .pill-help:focus {
+        background: var(--blue, #4A7AE5);
+        color: #fff;
+        outline: none;
+    }
     .dash3-action-form { display: inline; margin: 0; }
     .dash3-action-form button {
         background: white;
@@ -563,6 +586,57 @@
     .dash3-quiet-footer a:hover, .dash3-quiet-footer button:hover { color: var(--coral, #E8726A); }
 </style>
 
+{% if household_member_count == 1 and user_role == 'primary' and not user.partner_announcement_dismissed_at %}
+<div class="dn-banner" id="partner-banner">
+  <div class="dn-banner-body">
+    <strong>Add another inbox.</strong>
+    DailyNest can now see both parents' inboxes and roll everything into one digest.
+    Different from adding a recipient. Partners share their inbox and get their own account.
+  </div>
+  <div class="dn-banner-actions">
+    <button type="button" class="dn-banner-cta"
+            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+      Add another inbox
+    </button>
+    <button type="button" id="partner-banner-dismiss" class="dn-banner-dismiss">Dismiss</button>
+  </div>
+</div>
+<script>
+document.getElementById('partner-banner-dismiss').addEventListener('click', function() {
+  fetch('/household/banner/dismiss', {method: 'POST', credentials: 'same-origin'})
+    .then(function() { var b = document.getElementById('partner-banner'); if (b) b.style.display = 'none'; });
+});
+</script>
+<style>
+.dn-banner {
+  background: var(--cream-deep, #E4DCD0);
+  border: 1px solid var(--line, #E4DCD0);
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.dn-banner-body { flex: 1; font-size: 14px; line-height: 1.5; color: var(--text, #1A1A1F); }
+.dn-banner-body strong { color: var(--ink, #1A1A1F); }
+.dn-banner-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.dn-banner-cta {
+  background: var(--blue, #4A7AE5); color: #fff; border: none;
+  font-family: Nunito, sans-serif; font-weight: 700; font-size: 13px;
+  padding: 8px 16px; border-radius: 999px; cursor: pointer;
+}
+.dn-banner-cta:hover { filter: brightness(1.08); }
+.dn-banner-dismiss {
+  background: transparent; color: var(--text-mute, #6e6e78); border: none;
+  font-size: 13px; cursor: pointer; padding: 8px 12px;
+}
+@media (max-width: 640px) {
+  .dn-banner { flex-direction: column; align-items: flex-start; }
+}
+</style>
+{% endif %}
+
 <!-- ===== HERO (de-carded) ===== -->
 <div class="dash3-hero">
     <div class="dash3-hero-eyebrow">
@@ -595,6 +669,8 @@
     <a href="{{ url_for('settings_recipients') }}" class="dash3-action-pill {% if not recipients or recipients|length == 0 %}coral{% endif %}">
         <span class="pill-glyph" aria-hidden="true">+</span>
         Add a recipient
+        <span class="pill-help" tabindex="0" role="img" aria-label="What's the difference between this and Add another inbox?"
+              title="Want your partner's inbox to feed the digest too, and share an account? Use Add another inbox instead.">?</span>
     </a>
     <form action="{{ url_for('trigger_digest') }}" method="POST" class="dash3-action-form">
         <button type="submit">
@@ -602,6 +678,16 @@
             Send a test digest
         </button>
     </form>
+    {% if household_member_count == 1 and user_role == 'primary' %}
+    <button type="button" class="dash3-action-pill"
+            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();"
+            style="font:inherit;cursor:pointer;border:none;background:#fff;">
+        <span class="pill-glyph" aria-hidden="true">+</span>
+        Add another inbox
+        <span class="pill-help" tabindex="0" role="img" aria-label="What's the difference between this and Add a recipient?"
+              title="Just want someone to receive your daily digest by email? Use Add a recipient instead. Works for a partner, caretaker, or grandparent.">?</span>
+    </button>
+    {% endif %}
     <a href="{{ url_for('settings') }}" class="dash3-action-pill subtle">
         <span class="pill-glyph" aria-hidden="true">&#9881;</span>
         Settings
@@ -978,5 +1064,152 @@
     } catch (e) {}
 })();
 </script>
+
+{% if household_member_count == 1 and user_role == 'primary' %}
+<dialog id="add-another-inbox-modal" class="dn-modal">
+    <form method="post" action="{{ url_for('household_invite') }}" id="add-another-inbox-form">
+        <button type="button" class="dn-modal-close"
+                onclick="document.getElementById('add-another-inbox-modal').close()"
+                aria-label="Close">&times;</button>
+        <h2 class="dn-modal-h2">Add another inbox.</h2>
+        <p class="dn-modal-body">
+            They'll connect their Gmail so DailyNest sees both inboxes. You'll share one daily digest with everything from both.
+        </p>
+        <p class="dn-modal-body-small">
+            This is different from adding a recipient. Partners share their inbox AND get their own DailyNest account. Recipients just receive your daily digest by email.
+        </p>
+
+        <label class="dn-modal-label">Partner first name
+            <input type="text" name="partner_first_name" required maxlength="64">
+        </label>
+        <label class="dn-modal-label">Partner email
+            <input type="email" name="partner_email" required>
+        </label>
+
+        <p class="dn-modal-pricing">
+            {% if household and household.billing_tier == 'grandfathered' %}
+                Included at no extra cost as a founding member.
+            {% elif user.trial_ends_at and user.trial_ends_at > now_iso %}
+                No charge during your trial. After your trial ends, your plan will be $25/month (billed annually) instead of $20/month (billed annually).
+            {% elif household_cadence == 'monthly' %}
+                Your plan will move from $24/month to $28/month starting your next billing cycle.
+            {% else %}
+                Your plan will move from $20/month (billed annually) to $25/month (billed annually). We'll charge the prorated difference (about ${{ prorated_upgrade_amount }}) when your partner accepts the invite.
+            {% endif %}
+        </p>
+
+        <div id="add-another-inbox-result" style="display:none;font-size:14px;line-height:1.5;margin:0 0 16px;padding:12px 14px;border-radius:8px;"></div>
+
+        <button type="submit" class="dn-modal-cta">Send invitation</button>
+    </form>
+</dialog>
+
+<script>
+(function() {
+    var modal = document.getElementById('add-another-inbox-modal');
+    var form = document.getElementById('add-another-inbox-form');
+    var result = document.getElementById('add-another-inbox-result');
+    var submit = form ? form.querySelector('button[type="submit"]') : null;
+    if (!form || !result || !submit) return;
+
+    form.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        result.style.display = 'none';
+        result.textContent = '';
+        submit.disabled = true;
+        submit.textContent = 'Sending...';
+
+        var data = new FormData(form);
+        fetch(form.action, {
+            method: 'POST',
+            body: data,
+            credentials: 'same-origin',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+        }).then(function(resp) {
+            return resp.json().then(function(body) { return {ok: resp.ok, status: resp.status, body: body}; });
+        }).then(function(r) {
+            if (r.ok && r.body && r.body.ok) {
+                result.style.display = 'block';
+                result.style.background = '#E6F4EA';
+                result.style.color = '#1B5E20';
+                result.textContent = "Invite sent. Your partner will get an email shortly.";
+                setTimeout(function() {
+                    if (modal && modal.close) modal.close();
+                    form.reset();
+                    submit.disabled = false;
+                    submit.textContent = 'Send invitation';
+                    result.style.display = 'none';
+                }, 2500);
+            } else {
+                result.style.display = 'block';
+                result.style.background = '#FDEDED';
+                result.style.color = '#5F2120';
+                var msg = (r.body && r.body.message) || (r.body && r.body.error) || ("Something went wrong (HTTP " + r.status + "). Try again or email support@dailynest.io.");
+                result.textContent = msg;
+                submit.disabled = false;
+                submit.textContent = 'Send invitation';
+            }
+        }).catch(function(err) {
+            result.style.display = 'block';
+            result.style.background = '#FDEDED';
+            result.style.color = '#5F2120';
+            result.textContent = "Couldn't reach the server. Check your connection and try again.";
+            submit.disabled = false;
+            submit.textContent = 'Send invitation';
+        });
+    });
+})();
+</script>
+
+<style>
+.dn-modal {
+    border: none;
+    border-radius: 16px;
+    padding: 32px;
+    background: var(--paper, #FFFFFF);
+    max-width: 480px;
+    width: 90%;
+    font-family: Nunito, sans-serif;
+    color: var(--text, #1A1A1F);
+    position: relative;
+    box-shadow: 0 12px 48px rgba(26, 26, 31, 0.18);
+}
+.dn-modal::backdrop { background: rgba(26, 26, 31, 0.4); }
+.dn-modal-close {
+    position: absolute; top: 12px; right: 16px;
+    background: none; border: none;
+    font-size: 24px; line-height: 1; cursor: pointer;
+    color: var(--text-mute, #6e6e78);
+    padding: 4px 8px;
+}
+.dn-modal-h2 {
+    font-family: Fraunces, Georgia, serif;
+    font-weight: 600; font-size: 24px; line-height: 1.2;
+    margin: 0 0 14px;
+    color: var(--ink, #1A1A1F);
+}
+.dn-modal-body { font-size: 15px; line-height: 1.5; margin: 0 0 10px; }
+.dn-modal-body-small { font-size: 13px; line-height: 1.5; color: var(--text-mute, #6e6e78); margin: 0 0 22px; }
+.dn-modal-label { display: block; font-weight: 700; font-size: 13px; margin-bottom: 14px; color: var(--text, #1A1A1F); }
+.dn-modal-label input {
+    display: block; width: 100%; padding: 10px 12px; margin-top: 4px;
+    border: 1px solid var(--line, #E4DCD0); border-radius: 8px;
+    font: inherit; box-sizing: border-box;
+}
+.dn-modal-pricing {
+    font-size: 13px; line-height: 1.5; color: var(--text, #1A1A1F);
+    background: var(--cream-deep, #E4DCD0);
+    padding: 12px 14px; border-radius: 8px;
+    margin: 16px 0 22px;
+}
+.dn-modal-cta {
+    background: var(--blue, #4A7AE5); color: #fff; border: none;
+    font-family: Nunito, sans-serif; font-weight: 700; font-size: 15px;
+    padding: 12px 22px; border-radius: 999px;
+    cursor: pointer; width: 100%;
+}
+.dn-modal-cta:hover { filter: brightness(1.08); }
+</style>
+{% endif %}
 
 {% endblock %}

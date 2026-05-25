@@ -958,3 +958,83 @@ class TestGenerateAndSend:
         result = sender.generate_and_send("parent@example.com", sample_parsed_data, 3)
         assert result is True
         sender.gmail.send_email.assert_called_once()
+
+
+class TestRunDigestForHousehold:
+    """Phase 2 entry point — household-aware digest dispatch.
+
+    After Fix A (the merge-then-extract refactor):
+      - Solo households shortcut to the legacy per-user path (byte-identical).
+      - Paired households scan every member inbox, merge + dedup the pool,
+        then drive ONE digest run via the primary_user_id (the merge path).
+      - Empty households are a noop.
+
+    These tests verify the orchestration via call-counting; the merged
+    behavior end-to-end lives in tests/test_household_merge_digest.py.
+    """
+
+    def test_solo_household_calls_per_user_once(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("solo@example.com", "g-s", "Solo")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+
+        calls = []
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        monkeypatch.setattr(main, "run_digest_for_user",
+                            lambda user_id, **kw: calls.append((user_id, kw)))
+        main.run_digest_for_household(hh_id)
+
+        # Solo path → exactly one per-user call, no _preloaded_emails kwarg.
+        assert len(calls) == 1
+        assert calls[0][0] == uid
+        assert '_preloaded_emails' not in calls[0][1]
+
+    def test_paired_household_calls_per_user_once_with_merged_corpus(self, temp_db, monkeypatch):
+        """Paired households drive ONE digest run on the primary user,
+        feeding it the merged emails via _preloaded_emails."""
+        u1 = temp_db.create_user("a@example.com", "g-a", "A")
+        u2 = temp_db.create_user("b@example.com", "g-b", "B")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(u1)['household_id']
+        temp_db.update_user(u2, household_id=hh_id, role='partner', is_active=1)
+
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        # Stub the per-member scan + merge; just return a known corpus
+        # tagged to primary so the call counter below has a stable shape.
+        monkeypatch.setattr(
+            main, "_collect_household_raw_emails",
+            lambda hh, db, force_saturday_recap=False: (
+                [{'subject': 'Picture Day', 'sender': 's@x',
+                  'sent_date': '2026-05-24', 'message_id': 'm1', 'body': 'b'}],
+                temp_db.fetch_active_users_for_household(hh),
+                u1,
+            ),
+        )
+        calls = []
+        monkeypatch.setattr(
+            main, "run_digest_for_user",
+            lambda user_id, **kw: calls.append((user_id, kw)),
+        )
+        main.run_digest_for_household(hh_id)
+
+        # ONE per-user call, on the primary, carrying the merged corpus.
+        assert len(calls) == 1
+        assert calls[0][0] == u1
+        assert calls[0][1].get('_preloaded_emails') is not None
+        assert len(calls[0][1]['_preloaded_emails']) == 1
+
+    def test_household_with_no_active_members_is_noop(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("inactive@example.com", "g-i", "I")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        temp_db.update_user(uid, is_active=0)
+
+        calls = []
+        import main
+        monkeypatch.setattr(main, "Database", lambda: temp_db)
+        monkeypatch.setattr(main, "run_digest_for_user",
+                            lambda user_id, **kw: calls.append(user_id))
+        main.run_digest_for_household(hh_id)
+        assert calls == []
