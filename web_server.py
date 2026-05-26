@@ -11576,6 +11576,192 @@ def admin_blog_debug():
         return {'error': f'debug failed: {e}'}, 500
 
 
+PRODUCTION_LOG_DATABASE_ID = '48bcff01715c4a9ea511b1b083b98561'
+
+
+@app.route('/admin/regression-checks')
+def admin_regression_checks():
+    """Run every 'Recurrence check' SQL from the DailyNest Production Log
+    Notion DB and render pass/fail. A check is healthy when its SELECT
+    returns 0; any positive count means the bug has recurred and the
+    row flips red.
+
+    SELECT-only for safety — anything else is rejected without touching
+    the DB. Each query runs against the live SQLite via Database()._connection().
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        from notion_api import NotionClient
+        notion = NotionClient()
+        rows = notion.query_database_pages(PRODUCTION_LOG_DATABASE_ID)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Notion fetch failed: {e}'}, 500
+
+    db = Database()
+    checks = []
+    for row in rows:
+        props = row.get('properties', {}) or {}
+        sql = (props.get('Recurrence check') or '').strip()
+        if not sql:
+            continue
+        check = {
+            'title': row.get('title') or '(untitled)',
+            'url': row.get('url') or '',
+            'commit': props.get('Commit') or '',
+            'status': props.get('Status') or '',
+            'date': props.get('Date') or '',
+            'sql': sql,
+            'count': None,
+            'error': None,
+            'healthy': False,
+        }
+        if not sql.lstrip().upper().startswith('SELECT'):
+            check['error'] = 'Query must start with SELECT'
+            checks.append(check)
+            continue
+        try:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(sql)
+                result = cur.fetchone()
+                check['count'] = int(result[0]) if result and result[0] is not None else 0
+                check['healthy'] = check['count'] == 0
+        except Exception as e:
+            check['error'] = f'{type(e).__name__}: {e}'
+        checks.append(check)
+
+    checks.sort(key=lambda c: (c['healthy'], (c['date'] or ''), c['title'].lower()), reverse=False)
+    # Failing first, then by date descending within healthy group
+    checks.sort(key=lambda c: (c['healthy'], -1 if not c['date'] else 0, c['date'] or '', c['title'].lower()))
+
+    total = len(checks)
+    failing = sum(1 for c in checks if not c['healthy'])
+    return render_template_string(
+        REGRESSION_CHECKS_TEMPLATE,
+        checks=checks,
+        total=total,
+        failing=failing,
+        admin_key=admin_key,
+    )
+
+
+REGRESSION_CHECKS_TEMPLATE = """
+<!doctype html>
+<html><head>
+<meta charset="utf-8">
+<title>Regression checks &middot; DailyNest admin</title>
+<style>
+  body { background: #FDF8F3; color: #1A1A1F; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 32px; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  .sub { color: #6B6B72; font-size: 14px; margin-bottom: 24px; }
+  .summary { background: #fff; border: 1px solid #E4DCD0; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px; }
+  .summary .big { font-size: 24px; font-weight: 700; }
+  .summary .red { color: #C44536; }
+  .summary .green { color: #2F855A; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #E4DCD0; border-radius: 12px; overflow: hidden; }
+  th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #F0E8DC; vertical-align: top; font-size: 14px; }
+  th { background: #F7F0E6; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: #6B6B72; }
+  tr:last-child td { border-bottom: none; }
+  tr.row-fail td { background: #FDF1EE; }
+  tr.row-pass td { background: #F0F8F3; }
+  tr.row-err td { background: #FFF4E0; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge-pass { background: #C7EDD1; color: #1F5535; }
+  .badge-fail { background: #F8C9C2; color: #6E1F18; }
+  .badge-err { background: #FFE2A8; color: #6B4A00; }
+  .count { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 18px; }
+  .count.zero { color: #2F855A; }
+  .count.nonzero { color: #C44536; }
+  .title-link { color: #1A1A1F; text-decoration: none; font-weight: 600; }
+  .title-link:hover { text-decoration: underline; }
+  .commit { font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 12px; color: #6B6B72; }
+  .sql { font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 11px; color: #4A4A52; white-space: pre-wrap; word-break: break-word; background: rgba(0,0,0,0.03); padding: 6px 8px; border-radius: 4px; max-width: 480px; }
+  .err { color: #C44536; font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 12px; }
+  .empty { background: #fff; border: 1px solid #E4DCD0; border-radius: 12px; padding: 32px; text-align: center; color: #6B6B72; }
+  .back { display: inline-block; margin-top: 24px; color: #4A7AE5; text-decoration: none; font-weight: 600; }
+</style>
+</head><body>
+<div class="wrap">
+  <h1>Regression checks</h1>
+  <div class="sub">Each row's <em>Recurrence check</em> SQL runs against the live SQLite. A check is healthy when it returns 0.</div>
+
+  <div class="summary">
+    {% if failing == 0 %}
+      <span class="big green">{{ total }} checks &middot; all healthy</span>
+    {% else %}
+      <span class="big red">{{ failing }} failing</span>
+      <span style="color:#6B6B72;"> / {{ total }} total</span>
+    {% endif %}
+  </div>
+
+  {% if checks %}
+  <table>
+    <thead>
+      <tr>
+        <th style="width:32%">Check</th>
+        <th style="width:8%">Status</th>
+        <th style="width:10%">Result</th>
+        <th>SQL / Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in checks %}
+      <tr class="{% if c.error %}row-err{% elif c.healthy %}row-pass{% else %}row-fail{% endif %}">
+        <td>
+          <a class="title-link" href="{{ c.url }}" target="_blank" rel="noopener">{{ c.title }}</a><br>
+          <span class="commit">
+            {% if c.commit %}{{ c.commit }}{% endif %}
+            {% if c.date %} &middot; {{ c.date }}{% endif %}
+            {% if c.status %} &middot; {{ c.status }}{% endif %}
+          </span>
+        </td>
+        <td>
+          {% if c.error %}
+            <span class="badge badge-err">error</span>
+          {% elif c.healthy %}
+            <span class="badge badge-pass">pass</span>
+          {% else %}
+            <span class="badge badge-fail">fail</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if c.count is not none %}
+            <span class="count {% if c.count == 0 %}zero{% else %}nonzero{% endif %}">{{ c.count }}</span>
+          {% else %}
+            <span class="count">&mdash;</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if c.error %}
+            <div class="err">{{ c.error }}</div>
+            <div class="sql">{{ c.sql }}</div>
+          {% else %}
+            <div class="sql">{{ c.sql }}</div>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">
+    No rows in the Production Log have a <strong>Recurrence check</strong> filled in yet. Add a SQL query to a row's Recurrence check property and it will appear here.
+  </div>
+  {% endif %}
+
+  <a class="back" href="/admin?key={{ admin_key }}">&larr; back to admin</a>
+</div>
+</body></html>
+"""
+
+
 @app.route('/admin/blog/publish-reminders')
 def admin_blog_publish_reminders():
     """
