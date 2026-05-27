@@ -1931,6 +1931,134 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_household_invites_household ON household_invites(household_id)"
             )
 
+            # === SMS Capture (feature/sms-capture) ============================
+            # Per-household dedicated Twilio number, per-user verified cell.
+            # Full design lives in SMS_CAPTURE.md. Household scoping mirrors
+            # the pattern at lines 1332-1349 above.
+
+            # Extend households with SMS provisioning columns. The number
+            # itself is per-household (Decision E in SMS_CAPTURE.md).
+            try:
+                cursor.execute("SELECT sms_twilio_number FROM households LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE households ADD COLUMN sms_twilio_number TEXT")
+                cursor.execute("ALTER TABLE households ADD COLUMN sms_display_name TEXT")
+                cursor.execute("ALTER TABLE households ADD COLUMN sms_provisioned_at TIMESTAMP")
+                conn.commit()
+                print("[DB Migration] Added SMS provisioning columns to households")
+
+            # Per-(household, user) verified phone row. Each household member
+            # who activates SMS gets one row. verified_phone is the user's
+            # cell that we'll match against inbound `From`.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_numbers (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    verified_phone TEXT NOT NULL UNIQUE,
+                    verified_at TIMESTAMP,
+                    dismissed_at TIMESTAMP,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    FOREIGN KEY (user_id) REFERENCES users(id),
+                    UNIQUE (household_id, user_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_numbers_household ON sms_numbers(household_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_numbers_verified_phone ON sms_numbers(verified_phone)"
+            )
+
+            # Every inbound (and outbound) SMS/MMS message. Idempotent on
+            # Twilio message SID so retries are no-ops.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_messages (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT,
+                    user_id TEXT,
+                    twilio_message_sid TEXT NOT NULL UNIQUE,
+                    from_phone TEXT NOT NULL,
+                    to_phone TEXT NOT NULL,
+                    body TEXT,
+                    media_count INTEGER NOT NULL DEFAULT 0,
+                    media_urls_json TEXT,
+                    direction TEXT NOT NULL DEFAULT 'inbound',
+                    source TEXT NOT NULL DEFAULT '1to1',
+                    group_id TEXT,
+                    received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    processed_at TIMESTAMP,
+                    error TEXT,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    FOREIGN KEY (user_id) REFERENCES users(id),
+                    FOREIGN KEY (group_id) REFERENCES sms_groups(id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_messages_household ON sms_messages(household_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_messages_sid ON sms_messages(twilio_message_sid)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_messages_from ON sms_messages(from_phone)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_messages_group ON sms_messages(group_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_messages_received ON sms_messages(received_at)"
+            )
+
+            # Structured extractions produced by Claude / Whisper from each
+            # inbound message. One message can produce 0, 1, or many
+            # extractions; each can later link to a pending_events or
+            # action_items row via target_id.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_extractions (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT,
+                    message_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    target_id TEXT,
+                    extracted_text TEXT NOT NULL,
+                    confidence REAL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    FOREIGN KEY (message_id) REFERENCES sms_messages(id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_extractions_household ON sms_extractions(household_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_extractions_message ON sms_extractions(message_id)"
+            )
+
+            # Group chats the household's number is in. One row per group.
+            # join_message_sent_at gates the one-time trust-establishing
+            # announcement so it doesn't re-fire on repeat detection.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_groups (
+                    id TEXT PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    group_signature TEXT NOT NULL,
+                    display_name TEXT,
+                    joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    join_message_sent_at TIMESTAMP,
+                    last_message_at TIMESTAMP,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    FOREIGN KEY (household_id) REFERENCES households(id),
+                    UNIQUE (household_id, group_signature)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_groups_household ON sms_groups(household_id)"
+            )
+
+            # === End SMS Capture ==============================================
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
