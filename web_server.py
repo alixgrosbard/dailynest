@@ -11611,6 +11611,7 @@ def admin_regression_checks():
         if not sql:
             continue
         check = {
+            'page_id': row.get('id') or '',
             'title': row.get('title') or '(untitled)',
             'url': row.get('url') or '',
             'commit': props.get('Commit') or '',
@@ -11652,6 +11653,175 @@ def admin_regression_checks():
         failing=failing,
         admin_key=admin_key,
     )
+
+
+@app.route('/admin/regression-checks/drilldown')
+def admin_regression_check_drilldown():
+    """Show the actual offending rows for a single regression check.
+
+    Takes the Notion page_id, re-fetches that row's Recurrence check
+    SQL, transforms COUNT(*) -> * (with LIMIT 100), runs it, renders
+    the matching rows. Lets the user see WHICH households/events
+    triggered the alert, not just that an alert exists.
+
+    Falls back gracefully when the SQL doesn't have a COUNT(*) we can
+    rewrite (e.g., the LUP cron-alive check uses CASE WHEN ... — no
+    rows to drill into; the alert means 'cron stopped').
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    page_id = (request.args.get('page_id') or '').strip()
+    if not page_id:
+        return {'error': 'missing page_id'}, 400
+
+    try:
+        from notion_api import NotionClient
+        notion = NotionClient()
+        rows = notion.query_database_pages(PRODUCTION_LOG_DATABASE_ID)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Notion fetch failed: {e}'}, 500
+
+    target = next(
+        (r for r in rows if (r.get('id') or '').replace('-', '') == page_id.replace('-', '')),
+        None,
+    )
+    if not target:
+        return {'error': f'page_id {page_id} not found in Production Log'}, 404
+
+    props = target.get('properties', {}) or {}
+    count_sql = (props.get('Recurrence check') or '').strip()
+    title = target.get('title') or '(untitled)'
+    notion_url = target.get('url') or ''
+
+    # Transform the COUNT-style query into a row-returning query.
+    # Pattern 1: SELECT COUNT(*) FROM (...)        -> SELECT * FROM (...) LIMIT 100
+    # Pattern 2: SELECT COUNT(*) FROM table WHERE  -> SELECT * FROM table WHERE ... LIMIT 100
+    # Pattern 3: WITH ... SELECT COUNT(*) ...      -> WITH ... SELECT * ... LIMIT 100
+    # Anything that doesn't have COUNT(*) we can rewrite -> show a helpful message.
+    import re as _re
+    drill_sql = None
+    transform_note = None
+    count_pat = _re.compile(r'COUNT\s*\(\s*\*?\s*\)', _re.IGNORECASE)
+    if count_pat.search(count_sql):
+        drill_sql = count_pat.sub('*', count_sql, count=1)
+        if not _re.search(r'\bLIMIT\s+\d+', drill_sql, _re.IGNORECASE):
+            drill_sql = drill_sql.rstrip(' ;\t\n') + '\nLIMIT 100'
+    else:
+        transform_note = (
+            "This check doesn't use COUNT(*) so there are no individual "
+            "rows to drill into. The alert itself is the signal (e.g., "
+            "'the cron stopped running')."
+        )
+
+    rows_data = None
+    columns = None
+    error = None
+    if drill_sql:
+        first_kw = drill_sql.lstrip().split(None, 1)[0].upper() if drill_sql.lstrip() else ''
+        if first_kw not in ('SELECT', 'WITH'):
+            error = 'Transformed query must start with SELECT or WITH'
+        else:
+            try:
+                db = Database()
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(drill_sql)
+                    fetched = cur.fetchall()
+                    columns = [d[0] for d in (cur.description or [])]
+                    rows_data = [list(r) for r in fetched]
+            except Exception as e:
+                error = f'{type(e).__name__}: {e}'
+
+    return render_template_string(
+        REGRESSION_DRILLDOWN_TEMPLATE,
+        title=title,
+        notion_url=notion_url,
+        count_sql=count_sql,
+        drill_sql=drill_sql,
+        transform_note=transform_note,
+        rows=rows_data,
+        columns=columns,
+        error=error,
+        admin_key=admin_key,
+    )
+
+
+REGRESSION_DRILLDOWN_TEMPLATE = """
+<!doctype html>
+<html><head>
+<meta charset="utf-8">
+<title>Drill-down &middot; {{ title }} &middot; DailyNest admin</title>
+<style>
+  body { background: #FDF8F3; color: #1A1A1F; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 32px; }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .sub { color: #6B6B72; font-size: 14px; margin-bottom: 24px; }
+  .meta { background: #fff; border: 1px solid #E4DCD0; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; }
+  .meta .label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: #6B6B72; margin: 8px 0 4px; }
+  .meta .sql { font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 12px; color: #4A4A52; white-space: pre-wrap; word-break: break-word; background: rgba(0,0,0,0.03); padding: 8px 10px; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #E4DCD0; border-radius: 12px; overflow: hidden; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #F0E8DC; font-size: 12px; font-family: ui-monospace, SF Mono, Menlo, monospace; vertical-align: top; }
+  th { background: #F7F0E6; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: #6B6B72; font-family: -apple-system, sans-serif; font-size: 11px; }
+  tr:last-child td { border-bottom: none; }
+  .empty { background: #F0F8F3; border: 1px solid #C7EDD1; border-radius: 12px; padding: 24px; text-align: center; color: #1F5535; font-weight: 600; }
+  .note { background: #FFF4E0; border: 1px solid #FFE2A8; border-radius: 12px; padding: 16px 20px; color: #6B4A00; font-size: 13px; }
+  .err { background: #FDF1EE; border: 1px solid #F8C9C2; border-radius: 12px; padding: 16px 20px; color: #6E1F18; font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 12px; white-space: pre-wrap; }
+  .back { display: inline-block; margin: 16px 0 24px; color: #4A7AE5; text-decoration: none; font-weight: 600; font-size: 14px; }
+  .notion-link { color: #4A7AE5; text-decoration: none; font-weight: 600; font-size: 13px; }
+  .notion-link:hover { text-decoration: underline; }
+  .row-count { font-size: 12px; color: #6B6B72; margin: 16px 0 8px; }
+</style>
+</head><body>
+<div class="wrap">
+  <a class="back" href="/admin/regression-checks?key={{ admin_key }}">&larr; back to all checks</a>
+  <h1>{{ title }}</h1>
+  <div class="sub">
+    Showing the actual rows that triggered this alert.
+    {% if notion_url %} <a class="notion-link" href="{{ notion_url }}" target="_blank" rel="noopener">View in Notion &rarr;</a>{% endif %}
+  </div>
+
+  <div class="meta">
+    <div class="label">Original check (COUNT)</div>
+    <div class="sql">{{ count_sql }}</div>
+    {% if drill_sql %}
+      <div class="label">Drill-down (rows)</div>
+      <div class="sql">{{ drill_sql }}</div>
+    {% endif %}
+  </div>
+
+  {% if transform_note %}
+    <div class="note">{{ transform_note }}</div>
+  {% elif error %}
+    <div class="err">{{ error }}</div>
+  {% elif rows is none %}
+    <div class="err">No data loaded.</div>
+  {% elif rows | length == 0 %}
+    <div class="empty">No offending rows right now &mdash; this check is currently passing.</div>
+  {% else %}
+    <div class="row-count">{{ rows | length }} row{% if rows | length != 1 %}s{% endif %}{% if rows | length == 100 %} (capped at 100){% endif %}</div>
+    <table>
+      <thead>
+        <tr>
+          {% for col in columns %}<th>{{ col }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr>
+            {% for cell in r %}<td>{% if cell is none %}<span style="color:#B0B0B5">&mdash;</span>{% else %}{{ cell }}{% endif %}</td>{% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+</body></html>
+"""
 
 
 REGRESSION_CHECKS_TEMPLATE = """
@@ -11736,7 +11906,13 @@ REGRESSION_CHECKS_TEMPLATE = """
         </td>
         <td>
           {% if c.count is not none %}
-            <span class="count {% if c.count == 0 %}zero{% else %}nonzero{% endif %}">{{ c.count }}</span>
+            {% if c.count > 0 and c.page_id %}
+              <a href="/admin/regression-checks/drilldown?key={{ admin_key }}&page_id={{ c.page_id }}"
+                 class="count nonzero" style="text-decoration:none;border-bottom:1px dashed currentColor;">{{ c.count }}</a>
+              <div style="font-size:11px;margin-top:2px;"><a href="/admin/regression-checks/drilldown?key={{ admin_key }}&page_id={{ c.page_id }}" style="color:#4A7AE5;text-decoration:none;">View rows &rarr;</a></div>
+            {% else %}
+              <span class="count {% if c.count == 0 %}zero{% else %}nonzero{% endif %}">{{ c.count }}</span>
+            {% endif %}
           {% else %}
             <span class="count">&mdash;</span>
           {% endif %}
