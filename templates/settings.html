@@ -386,6 +386,68 @@ function toggleWeeklyDay() {
     {% include 'partials/add_another_inbox_modal.html' %}
 {% endif %}
 
+{# Texting — permanent section, only renders when the feature is live #}
+{% if sms_capture_available %}
+<div class="section-label">Texting</div>
+<div class="card">
+    <div class="card-header-row">
+        <h2 style="font-size: 17px;">Your DailyNest number</h2>
+        {% if not sms_number or not sms_number.verified_at %}
+        <button type="button" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;"
+                onclick="const m=document.getElementById('sms-activate-modal'); if(m && m.showModal) m.showModal();">
+            + Activate texting
+        </button>
+        {% endif %}
+    </div>
+
+    {% set displayed_number = (household and household.sms_twilio_number) or sms_global_number %}
+    {% if displayed_number %}
+    <div class="list-item">
+        <div>
+            <strong>Text us at</strong>
+            <span class="text-muted" style="font-size: 14px; margin-left: 8px;">{{ displayed_number }}</span>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if sms_number and sms_number.verified_at %}
+        <div class="list-item">
+            <div>
+                <strong>Your verified cell</strong>
+                <span class="text-muted" style="font-size: 14px; margin-left: 8px;">{{ sms_number.verified_phone }}</span>
+            </div>
+        </div>
+        <p class="text-muted" style="padding: 10px 0 0; font-size: 14px; line-height: 1.5;">
+            Send flyers, voice memos, or screenshots — we fold them into your next brief.
+        </p>
+        <form id="sms-revoke-form" action="{{ url_for('sms_revoke') }}" method="POST" style="margin-top: 14px;">
+            <button type="submit" class="btn btn-secondary" style="font-size: 13px;">Remove my number</button>
+        </form>
+        <script>
+        (function() {
+            var form = document.getElementById('sms-revoke-form');
+            if (!form) return;
+            form.addEventListener('submit', function(ev) {
+                ev.preventDefault();
+                if (!confirm("Remove your DailyNest texting number? You'll need to re-verify to text us again.")) return;
+                fetch(form.action, {method: 'POST', credentials: 'same-origin',
+                                    headers: {'X-Requested-With': 'XMLHttpRequest'}})
+                    .then(function() { window.location.reload(); });
+            });
+        })();
+        </script>
+    {% else %}
+        <p class="text-muted" style="padding: 10px 0 0; font-size: 14px; line-height: 1.5;">
+            Activate texting to send DailyNest flyers, voice memos, or screenshots. We fold them into your daily brief.
+        </p>
+    {% endif %}
+</div>
+
+{% if not sms_number or not sms_number.verified_at %}
+    {% include 'partials/sms_activate_modal.html' %}
+{% endif %}
+{% endif %}
+
 <!-- Billing -->
 <div class="section-label">Billing</div>
 <div class="card">

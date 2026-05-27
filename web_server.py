@@ -4,6 +4,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 """
 
 import html
+import logging
 import os
 import re
 import secrets
@@ -2343,6 +2344,12 @@ def dashboard():
     household = db.fetch_household(user['household_id']) if user.get('household_id') else None
     user_role = user.get('role') or 'primary'
 
+    # SMS Capture context (commit 5/7 of feature/sms-capture). The pill,
+    # drawer and banner stay hidden until TWILIO_VERIFY_SERVICE_SID is set
+    # in env — no point surfacing a control that can't complete activation.
+    sms_capture_available = bool(os.environ.get('TWILIO_VERIFY_SERVICE_SID'))
+    sms_number = db.get_sms_number_for_user(user_id) if sms_capture_available else None
+
     # Modal context (Task 5.3) — pricing branch + cadence + now timestamp
     from datetime import datetime as _dt
     now_iso = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
@@ -2373,7 +2380,9 @@ def dashboard():
                           user_role=user_role,
                           now_iso=now_iso,
                           household_cadence=household_cadence,
-                          prorated_upgrade_amount=prorated_upgrade_amount)
+                          prorated_upgrade_amount=prorated_upgrade_amount,
+                          sms_capture_available=sms_capture_available,
+                          sms_number=sms_number)
 
 
 def _build_on_deck_items(db, user_id):
@@ -2801,6 +2810,13 @@ def settings():
         except Exception:
             pass
 
+    # SMS Capture context — same gate as the dashboard route. The global
+    # number is the env-configured shared Twilio number used until each
+    # household has its own provisioned in `households.sms_twilio_number`.
+    sms_capture_available = bool(os.environ.get('TWILIO_VERIFY_SERVICE_SID'))
+    sms_number = db.get_sms_number_for_user(user_id) if sms_capture_available else None
+    sms_global_number = os.environ.get('TWILIO_PHONE_NUMBER') if sms_capture_available else None
+
     return render_template('settings.html',
                           user=user,
                           children=children,
@@ -2815,7 +2831,10 @@ def settings():
                           user_role=user_role,
                           now_iso=now_iso,
                           household_cadence=household_cadence,
-                          prorated_upgrade_amount=prorated_upgrade_amount)
+                          prorated_upgrade_amount=prorated_upgrade_amount,
+                          sms_capture_available=sms_capture_available,
+                          sms_number=sms_number,
+                          sms_global_number=sms_global_number)
 
 
 @app.route('/settings/digest', methods=['POST'])
@@ -3569,6 +3588,131 @@ def dismiss_partner_banner():
         partner_announcement_dismissed_at=_dt.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
     )
     return jsonify({'ok': True})
+
+
+# === SMS Capture activation routes (commit 5/7 of feature/sms-capture) ===
+# All four routes are gated on TWILIO_VERIFY_SERVICE_SID being set in env.
+# When unset (pre-rollout), every route returns 503 so the UI shows a clean
+# "not yet available" message instead of leaking 500s.
+
+_SMS_E164_RE = re.compile(r'^\+[1-9]\d{7,14}$')
+
+
+def _sms_capture_ready():
+    return bool(os.environ.get('TWILIO_VERIFY_SERVICE_SID'))
+
+
+@app.route('/sms/activate', methods=['POST'])
+def sms_activate():
+    """Step 1 of activation: user submits their cell, we send a Twilio
+    Verify code to it and persist the unverified row."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    if not _sms_capture_ready():
+        return jsonify({'ok': False, 'error': 'not_available',
+                        'message': "Texting setup isn't ready yet — try again later."}), 503
+
+    raw_phone = (request.form.get('phone') or '').strip()
+    # Normalize: strip everything but digits and a leading +, then re-add + if missing
+    normalized = re.sub(r'[^0-9+]', '', raw_phone)
+    if normalized and not normalized.startswith('+'):
+        # Assume US if 10 digits
+        if len(normalized) == 10:
+            normalized = '+1' + normalized
+        elif len(normalized) == 11 and normalized.startswith('1'):
+            normalized = '+' + normalized
+    if not _SMS_E164_RE.match(normalized):
+        return jsonify({'ok': False, 'error': 'invalid_phone',
+                        'message': "That doesn't look like a valid US number. Try a 10-digit number."}), 400
+
+    db = Database()
+    user = db.get_user(user_id)
+    household_id = user.get('household_id')
+    if not household_id:
+        return jsonify({'ok': False, 'error': 'no_household',
+                        'message': "Your account isn't set up yet — please refresh and try again."}), 400
+
+    db.upsert_sms_number(household_id, user_id, normalized)
+
+    try:
+        import twilio_client
+        twilio_client.start_phone_verification(normalized)
+    except Exception as e:
+        logging.exception("sms_activate Twilio Verify start failed: %s", e)
+        return jsonify({'ok': False, 'error': 'verify_send_failed',
+                        'message': "We couldn't send the code. Please try again in a minute."}), 502
+
+    return jsonify({'ok': True, 'phone': normalized,
+                    'message': "Code sent. Enter it below to finish."})
+
+
+@app.route('/sms/verify', methods=['POST'])
+def sms_verify():
+    """Step 2 of activation: user submits the 6-digit code, we check it
+    with Twilio Verify, and on success stamp verified_at."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    if not _sms_capture_ready():
+        return jsonify({'ok': False, 'error': 'not_available'}), 503
+
+    code = (request.form.get('code') or '').strip()
+    if not code or not code.isdigit() or len(code) < 4 or len(code) > 10:
+        return jsonify({'ok': False, 'error': 'invalid_code',
+                        'message': "Enter the code from your text."}), 400
+
+    db = Database()
+    row = db.get_sms_number_for_user(user_id)
+    if not row or not row.get('verified_phone') or row['verified_phone'].startswith('dismissed:'):
+        return jsonify({'ok': False, 'error': 'no_pending_activation',
+                        'message': "Start over from your dashboard."}), 400
+
+    try:
+        import twilio_client
+        approved = twilio_client.check_phone_verification(row['verified_phone'], code)
+    except Exception as e:
+        logging.exception("sms_verify Twilio check failed: %s", e)
+        return jsonify({'ok': False, 'error': 'verify_check_failed',
+                        'message': "Couldn't check that code. Try again."}), 502
+
+    if not approved:
+        return jsonify({'ok': False, 'error': 'code_rejected',
+                        'message': "That code didn't match. Check the text and try again."}), 400
+
+    db.mark_sms_verified(user_id)
+    return jsonify({'ok': True, 'phone': row['verified_phone'],
+                    'message': "You're set. Text the DailyNest number anytime."})
+
+
+@app.route('/sms/banner/dismiss', methods=['POST'])
+def sms_banner_dismiss():
+    """Hide the SMS activation banner for this user. Same fail-soft
+    behavior as the household banner dismissal."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    db = Database()
+    user = db.get_user(user_id)
+    household_id = user.get('household_id') if user else None
+    if not household_id:
+        return jsonify({'ok': False, 'error': 'no_household'}), 400
+    db.mark_sms_dismissed(household_id, user_id)
+    return jsonify({'ok': True})
+
+
+@app.route('/sms/revoke', methods=['POST'])
+def sms_revoke():
+    """Settings revoke button: drop the user's verified phone and start
+    over. Keeps the household's Twilio number intact (other members may
+    still use it)."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'auth_required'}), 401
+    db = Database()
+    db.revoke_sms_for_user(user_id)
+    return jsonify({'ok': True})
+# === End SMS Capture routes ===
 
 
 @app.route('/pair/<token>', methods=['GET'])

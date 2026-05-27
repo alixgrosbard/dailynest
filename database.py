@@ -7858,3 +7858,104 @@ class Database:
             if key and key not in seen:
                 seen[key] = {'email': r['email'], 'display_name': r['display_name'] or ''}
         return list(seen.values())
+
+    # ============ SMS CAPTURE ============
+    # State is keyed (household_id, user_id). The per-household Twilio number
+    # itself lives on `households.sms_twilio_number`. Full design in SMS_CAPTURE.md.
+
+    def get_sms_number_for_user(self, user_id):
+        """Return the sms_numbers row for this user, or None if no activation
+        has been started yet."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM sms_numbers WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_sms_number(self, household_id, user_id, verified_phone):
+        """Create or refresh the sms_numbers row before sending a Twilio
+        Verify code. Resets verified_at to NULL if the phone is different
+        from the prior attempt — the user has to re-verify a changed number.
+
+        Returns the row id.
+        """
+        existing = self.get_sms_number_for_user(user_id)
+        if existing:
+            if existing.get('verified_phone') == verified_phone:
+                return existing['id']
+            with self._connection() as conn:
+                conn.execute("""
+                    UPDATE sms_numbers
+                       SET verified_phone = ?,
+                           verified_at = NULL,
+                           household_id = ?
+                     WHERE user_id = ?
+                """, (verified_phone, household_id, user_id))
+            return existing['id']
+
+        row_id = uuid.uuid4().hex
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO sms_numbers
+                    (id, household_id, user_id, verified_phone)
+                VALUES (?, ?, ?, ?)
+            """, (row_id, household_id, user_id, verified_phone))
+        return row_id
+
+    def mark_sms_verified(self, user_id):
+        """Stamp verified_at = now on the user's sms_numbers row. Returns
+        True if a row was updated. No-op if the row doesn't exist."""
+        with self._connection() as conn:
+            cur = conn.execute("""
+                UPDATE sms_numbers
+                   SET verified_at = CURRENT_TIMESTAMP
+                 WHERE user_id = ?
+                   AND verified_at IS NULL
+            """, (user_id,))
+            return cur.rowcount > 0
+
+    def mark_sms_dismissed(self, household_id, user_id):
+        """Stamp dismissed_at on the user's sms_numbers row. Creates a
+        placeholder row if none exists yet so a user can dismiss the
+        banner without having entered a phone. verified_phone is set to
+        a synthetic 'dismissed:<user_id>' value because the column is
+        NOT NULL UNIQUE — the placeholder never matches an inbound `From`.
+        """
+        existing = self.get_sms_number_for_user(user_id)
+        if existing:
+            with self._connection() as conn:
+                conn.execute("""
+                    UPDATE sms_numbers
+                       SET dismissed_at = CURRENT_TIMESTAMP
+                     WHERE user_id = ?
+                """, (user_id,))
+            return
+
+        row_id = uuid.uuid4().hex
+        placeholder_phone = f"dismissed:{user_id}"
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO sms_numbers
+                    (id, household_id, user_id, verified_phone, dismissed_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (row_id, household_id, user_id, placeholder_phone))
+
+    def revoke_sms_for_user(self, user_id):
+        """Hard-delete the user's sms_numbers row. Used by the Settings
+        revoke button — a fresh activation starts from a clean slate."""
+        with self._connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM sms_numbers WHERE user_id = ?", (user_id,)
+            )
+            return cur.rowcount > 0
+
+    def household_has_active_sms(self, household_id):
+        """True if any member of this household has a verified cell.
+        Used to decide whether to provision the household's Twilio number."""
+        with self._connection() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS c FROM sms_numbers
+                 WHERE household_id = ? AND verified_at IS NOT NULL
+            """, (household_id,)).fetchone()
+        return (row[0] if row else 0) > 0

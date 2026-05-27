@@ -637,6 +637,30 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 </style>
 {% endif %}
 
+{# SMS Capture activation banner — only when feature is live AND this user
+   hasn't verified yet AND hasn't dismissed. #}
+{% if sms_capture_available and (not sms_number or (not sms_number.verified_at and not sms_number.dismissed_at)) %}
+<div class="dn-banner" id="sms-banner">
+  <div class="dn-banner-body">
+    <strong>Text us anything.</strong>
+    Flyers, voice memos, screenshots — DailyNest folds them into your daily brief.
+  </div>
+  <div class="dn-banner-actions">
+    <button type="button" class="dn-banner-cta"
+            onclick="const m=document.getElementById('sms-activate-modal'); if(m && m.showModal) m.showModal();">
+      Activate texting
+    </button>
+    <button type="button" id="sms-banner-dismiss" class="dn-banner-dismiss">Dismiss</button>
+  </div>
+</div>
+<script>
+document.getElementById('sms-banner-dismiss').addEventListener('click', function() {
+  fetch('/sms/banner/dismiss', {method: 'POST', credentials: 'same-origin'})
+    .then(function() { var b = document.getElementById('sms-banner'); if (b) b.style.display = 'none'; });
+});
+</script>
+{% endif %}
+
 <!-- ===== HERO (de-carded) ===== -->
 <div class="dash3-hero">
     <div class="dash3-hero-eyebrow">
@@ -686,6 +710,16 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
         Add another inbox
         <span class="pill-help" tabindex="0" role="img" aria-label="What's the difference between this and Add a recipient?"
               title="Just want someone to receive your daily digest by email? Use Add a recipient instead. Works for a partner, caretaker, or grandparent.">?</span>
+    </button>
+    {% endif %}
+    {% if sms_capture_available and (not sms_number or not sms_number.verified_at) %}
+    <button type="button" class="dash3-action-pill"
+            onclick="const m=document.getElementById('sms-activate-modal'); if(m && m.showModal) m.showModal();"
+            style="font:inherit;cursor:pointer;border:none;background:#fff;">
+        <span class="pill-glyph" aria-hidden="true">+</span>
+        Activate texting
+        <span class="pill-help" tabindex="0" role="img" aria-label="Text DailyNest flyers, voice memos, or screenshots — they land in your daily brief."
+              title="Text DailyNest flyers, voice memos, or screenshots — they land in your daily brief.">?</span>
     </button>
     {% endif %}
     <a href="{{ url_for('settings') }}" class="dash3-action-pill subtle">
@@ -1067,6 +1101,10 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 
 {% if household_member_count == 1 and user_role == 'primary' %}
 {% include 'partials/add_another_inbox_modal.html' %}
+{% endif %}
+
+{% if sms_capture_available and (not sms_number or not sms_number.verified_at) %}
+{% include 'partials/sms_activate_modal.html' %}
 {% endif %}
 
 {% endblock %}

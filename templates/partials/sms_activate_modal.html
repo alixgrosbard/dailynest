@@ -1,0 +1,174 @@
+{# "Activate your DailyNest number" two-step modal — shared by /dashboard and /settings.
+
+   Step 1: phone entry  → POST /sms/activate  (triggers Twilio Verify SMS code)
+   Step 2: 6-digit code → POST /sms/verify    (marks verified_at on sms_numbers)
+
+   Reuses the .dn-modal* styles from add_another_inbox_modal.html — DO NOT
+   redefine here. Both modals share scoped styles; if you ship a CSS change,
+   change it once in the household modal.
+
+   Caller is responsible for the outer conditional —
+   {% if sms_capture_available and (not sms_number or not sms_number.verified_at) %}
+   — so we don't render a modal users can't actually use. #}
+
+<dialog id="sms-activate-modal" class="dn-modal">
+    <button type="button" class="dn-modal-close"
+            onclick="document.getElementById('sms-activate-modal').close()"
+            aria-label="Close">&times;</button>
+
+    <div id="sms-step-phone" data-step="phone">
+        <h2 class="dn-modal-h2">Text us anything.</h2>
+        <p class="dn-modal-body">
+            Send DailyNest flyers, voice memos, or screenshots. We fold them into your next daily brief.
+        </p>
+        <p class="dn-modal-body-small">
+            Enter the cell you want to text us from. We'll send a 6-digit code to confirm it's you.
+        </p>
+
+        <form id="sms-phone-form">
+            <label class="dn-modal-label">Your cell phone
+                <input type="tel" name="phone" id="sms-phone-input" required
+                       placeholder="(213) 555-0123"
+                       autocomplete="tel" inputmode="tel">
+            </label>
+            <div id="sms-result-phone" class="dn-modal-result" style="display:none;"></div>
+            <button type="submit" class="dn-modal-cta">Send me a code</button>
+        </form>
+    </div>
+
+    <div id="sms-step-code" data-step="code" style="display:none;">
+        <h2 class="dn-modal-h2">Enter your code.</h2>
+        <p class="dn-modal-body">
+            We just texted a 6-digit code to <strong id="sms-phone-echo"></strong>.
+        </p>
+
+        <form id="sms-code-form">
+            <label class="dn-modal-label">6-digit code
+                <input type="text" name="code" id="sms-code-input" required
+                       inputmode="numeric" pattern="[0-9]*"
+                       maxlength="6" autocomplete="one-time-code">
+            </label>
+            <div id="sms-result-code" class="dn-modal-result" style="display:none;"></div>
+            <button type="submit" class="dn-modal-cta">Confirm</button>
+        </form>
+        <p class="dn-modal-step-link">
+            <button type="button" id="sms-back-to-phone">Use a different number</button>
+        </p>
+    </div>
+</dialog>
+
+<script>
+(function() {
+    var modal = document.getElementById('sms-activate-modal');
+    var stepPhone = document.getElementById('sms-step-phone');
+    var stepCode = document.getElementById('sms-step-code');
+    var phoneForm = document.getElementById('sms-phone-form');
+    var codeForm = document.getElementById('sms-code-form');
+    var phoneInput = document.getElementById('sms-phone-input');
+    var codeInput = document.getElementById('sms-code-input');
+    var phoneEcho = document.getElementById('sms-phone-echo');
+    var resultPhone = document.getElementById('sms-result-phone');
+    var resultCode = document.getElementById('sms-result-code');
+    var backBtn = document.getElementById('sms-back-to-phone');
+    if (!modal || !phoneForm || !codeForm) return;
+
+    function showResult(el, ok, msg) {
+        el.style.display = 'block';
+        el.style.background = ok ? '#E6F4EA' : '#FDEDED';
+        el.style.color = ok ? '#1B5E20' : '#5F2120';
+        el.textContent = msg;
+    }
+    function hideResult(el) { el.style.display = 'none'; el.textContent = ''; }
+
+    function gotoCodeStep(phone) {
+        phoneEcho.textContent = phone;
+        stepPhone.style.display = 'none';
+        stepCode.style.display = 'block';
+        hideResult(resultCode);
+        codeInput.value = '';
+        codeInput.focus();
+    }
+    function gotoPhoneStep() {
+        stepPhone.style.display = 'block';
+        stepCode.style.display = 'none';
+        hideResult(resultPhone);
+        phoneInput.focus();
+    }
+    function postForm(action, formData, onResult) {
+        fetch(action, {
+            method: 'POST',
+            body: formData,
+            credentials: 'same-origin',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+        }).then(function(resp) {
+            return resp.json().then(function(body) {
+                onResult({ok: resp.ok, status: resp.status, body: body});
+            });
+        }).catch(function() {
+            onResult({ok: false, status: 0, body: {message: "Couldn't reach DailyNest. Check your connection and try again."}});
+        });
+    }
+
+    phoneForm.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        hideResult(resultPhone);
+        var btn = phoneForm.querySelector('button[type="submit"]');
+        var orig = btn.textContent;
+        btn.disabled = true; btn.textContent = 'Sending...';
+        postForm('/sms/activate', new FormData(phoneForm), function(r) {
+            btn.disabled = false; btn.textContent = orig;
+            if (r.ok && r.body && r.body.ok) {
+                gotoCodeStep(r.body.phone || phoneInput.value);
+            } else {
+                showResult(resultPhone, false, (r.body && r.body.message) || 'Something went wrong. Try again.');
+            }
+        });
+    });
+
+    codeForm.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        hideResult(resultCode);
+        var btn = codeForm.querySelector('button[type="submit"]');
+        var orig = btn.textContent;
+        btn.disabled = true; btn.textContent = 'Checking...';
+        postForm('/sms/verify', new FormData(codeForm), function(r) {
+            btn.disabled = false; btn.textContent = orig;
+            if (r.ok && r.body && r.body.ok) {
+                showResult(resultCode, true, r.body.message || "You're set.");
+                setTimeout(function() {
+                    if (modal && modal.close) modal.close();
+                    window.location.reload();
+                }, 1500);
+            } else {
+                showResult(resultCode, false, (r.body && r.body.message) || 'Code rejected. Try again.');
+            }
+        });
+    });
+
+    backBtn.addEventListener('click', gotoPhoneStep);
+})();
+</script>
+
+<style>
+.dn-modal-result {
+    font-size: 14px;
+    line-height: 1.5;
+    margin: 0 0 16px;
+    padding: 12px 14px;
+    border-radius: 8px;
+}
+.dn-modal-step-link {
+    font-size: 13px;
+    color: var(--text-mute, #6e6e78);
+    margin: 12px 0 0;
+    text-align: center;
+}
+.dn-modal-step-link button {
+    background: none;
+    border: none;
+    color: var(--blue, #4A7AE5);
+    cursor: pointer;
+    font: inherit;
+    padding: 4px;
+}
+</style>
