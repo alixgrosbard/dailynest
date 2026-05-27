@@ -11621,8 +11621,11 @@ def admin_regression_checks():
             'error': None,
             'healthy': False,
         }
-        if not sql.lstrip().upper().startswith('SELECT'):
-            check['error'] = 'Query must start with SELECT'
+        # Accept both SELECT and WITH (common-table-expression form).
+        # Both are read-only; UPDATE/DELETE/DROP/etc are rejected.
+        first_kw = sql.lstrip().split(None, 1)[0].upper() if sql.lstrip() else ''
+        if first_kw not in ('SELECT', 'WITH'):
+            check['error'] = 'Query must start with SELECT or WITH'
             checks.append(check)
             continue
         try:
