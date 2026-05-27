@@ -200,6 +200,47 @@ If the admin key is rotated, update it in **all five** services (web + 4 crons).
 
 `git push` to `main` → Render auto-deploys the web service (and re-runs the build for the cron service on its next scheduled run). There is no staging environment. Test locally first.
 
+## Notion logging protocol — after every meaningful change
+
+**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Alix has explicitly asked for this to happen automatically — don't wait to be told. Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`).
+
+**What warrants a Production Log entry:**
+- Bug fixes (Type: `Fix shipped`)
+- New features or new admin endpoints (Type: `Fix shipped`)
+- Schema migrations
+- Reverts (Type: `Revert`)
+- Data cleanups against the prod DB (Type: `Data cleanup`)
+- Diagnoses of recurring patterns without a single fix (Type: `Diagnosis`, Status: `Insight`)
+- Discoveries about how the system actually behaves (Type: `Discovery`)
+
+**What does NOT need an entry:**
+- Pure docs commits (CLAUDE.md edits, README tweaks)
+- Whitespace / formatting / rename-only changes
+- WIP commits on a feature branch that aren't yet merged to `main`
+- Memory file updates in `~/.claude/.../memory/`
+
+**Required fields per row:**
+- `What` — concise descriptive title (the user reads these in a table view, so lead with the noun)
+- `date:Date:start` — today (ISO `YYYY-MM-DD`)
+- `Type` — per above
+- `Status` — `Shipped` (deployed + working) / `Verifying` (deployed, watching) / `Verified` (confirmed in prod) / `Reverted` / `Insight`
+- `Commit` — git SHA(s); concat with ` + ` if multiple
+- `Theme` — JSON array, one or more of `["Discovery mechanism", "Classification", "Routing", "Data model", "Scheduler", "Onboarding", "Admin tools", "Methodology", "Dedup"]`
+- `AI Summary` — 1-2 sentences on WHY + WHAT (not how)
+- `Needs verification` — `__YES__` if you want to come back to this, otherwise `__NO__`
+
+**Optional but encouraged: `Recurrence check`**
+If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ... WHERE <bad state>` (or `WITH ... SELECT ...` CTE form) that returns `0` when healthy. The `/admin/regression-checks` page runs all of these automatically. Verify the query parses against the actual schema before publishing — don't reference columns from memory. Use `SELECT/WITH` only; UPDATE/DELETE/DROP are rejected.
+
+**Notion database IDs (paste-ready):**
+- **Production Log** — database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
+- **Blog posts** — data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`
+- **Email drips** — data source `4cb17bc4-08a7-4195-9422-66e2db625b30`
+
+**Roadmap (separate doc, hand-edited):** Alix keeps a free-text DailyNest roadmap inside her Notion workspace. **Do not auto-update the roadmap** — it's editorial and frequently restructured. If a shipped change makes a roadmap item obsolete or unblocks something, flag it to Alix and let her decide whether to update; don't write to it directly.
+
+**If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
+
 ## Conventions worth knowing
 
 - **Migrations** live inline inside `database.py:_init_db()`. Pattern: `CREATE TABLE IF NOT EXISTS` + `try/except SELECT col` for column additions. Don't add a separate migrations framework.
