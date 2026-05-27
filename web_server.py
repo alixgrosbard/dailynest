@@ -11698,24 +11698,50 @@ def admin_regression_check_drilldown():
     title = target.get('title') or '(untitled)'
     notion_url = target.get('url') or ''
 
-    # Transform the COUNT-style query into a row-returning query.
-    # Pattern 1: SELECT COUNT(*) FROM (...)        -> SELECT * FROM (...) LIMIT 100
-    # Pattern 2: SELECT COUNT(*) FROM table WHERE  -> SELECT * FROM table WHERE ... LIMIT 100
-    # Pattern 3: WITH ... SELECT COUNT(*) ...      -> WITH ... SELECT * ... LIMIT 100
-    # Anything that doesn't have COUNT(*) we can rewrite -> show a helpful message.
+    # Transform the COUNT-style query into a row-returning query by
+    # replacing the OUTERMOST top-level COUNT(*) with *. Paren-depth
+    # tracking is required: queries like the lopsided-kid check have
+    # an inner correlated subquery `(SELECT COUNT() FROM ...)` that
+    # MUST stay as a scalar — replacing the first textual COUNT()
+    # would expand it into all columns and SQLite would raise
+    # 'sub-select returns N columns - expected 1'. Same shape applies
+    # to HAVING COUNT(*) > 1 in the scheduler double-send check.
+    #
+    # If no COUNT(*) exists at depth 0 (e.g., LUP cron-alive uses
+    # CASE WHEN MAX(completed_at) ...) we show an explanatory note —
+    # for those checks the alert itself IS the signal.
     import re as _re
     drill_sql = None
     transform_note = None
-    count_pat = _re.compile(r'COUNT\s*\(\s*\*?\s*\)', _re.IGNORECASE)
-    if count_pat.search(count_sql):
-        drill_sql = count_pat.sub('*', count_sql, count=1)
+    _count_pat = _re.compile(r'COUNT\s*\(\s*\*?\s*\)', _re.IGNORECASE)
+    _out_chars = []
+    _i = 0
+    _depth = 0
+    _replaced = False
+    while _i < len(count_sql):
+        if not _replaced and _depth == 0:
+            _m = _count_pat.match(count_sql, _i)
+            if _m:
+                _out_chars.append('*')
+                _i = _m.end()
+                _replaced = True
+                continue
+        _ch = count_sql[_i]
+        if _ch == '(':
+            _depth += 1
+        elif _ch == ')':
+            _depth = max(0, _depth - 1)
+        _out_chars.append(_ch)
+        _i += 1
+    if _replaced:
+        drill_sql = ''.join(_out_chars)
         if not _re.search(r'\bLIMIT\s+\d+', drill_sql, _re.IGNORECASE):
             drill_sql = drill_sql.rstrip(' ;\t\n') + '\nLIMIT 100'
     else:
         transform_note = (
-            "This check doesn't use COUNT(*) so there are no individual "
-            "rows to drill into. The alert itself is the signal (e.g., "
-            "'the cron stopped running')."
+            "This check doesn't use a top-level COUNT(*) so there are "
+            "no individual rows to drill into. The alert itself is "
+            "the signal (e.g., 'the cron stopped running')."
         )
 
     rows_data = None
