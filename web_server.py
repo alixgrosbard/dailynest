@@ -11655,6 +11655,96 @@ def admin_regression_checks():
     )
 
 
+@app.route('/admin/backfill-fieldston')
+def admin_backfill_fieldston():
+    """One-off backfill for Heather Soffer (user ea4fa717) — Ethical
+    Culture Fieldston School household. Re-attributes ECFS school-wide
+    events that were misattributed to Charles (1st grade) instead of
+    Family. Sibling Luca (PreK) attends same school. Diagnosed
+    2026-05-27 via the lopsided-kid-attribution regression check.
+
+    Modes:
+      ?key=ADMIN_KEY                      -> error, must pass dry or execute
+      ?key=ADMIN_KEY&dry=1                -> list rows that WOULD change, no UPDATE
+      ?key=ADMIN_KEY&execute=1            -> run the UPDATE for real
+
+    Hardcoded user_id + hardcoded title patterns — no user input
+    reaches the SQL. Intentionally scoped narrowly so it's safe to
+    leave parked.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry = request.args.get('dry', '').strip() in ('1', 'true', 'yes')
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {
+            'error': 'must pass ?dry=1 to preview or ?execute=1 to run'
+        }, 400
+
+    target_user_id = 'ea4fa717-f58f-4ab8-8ea7-098f8e451004'
+    # WHERE clause shared between the dry-run SELECT and the UPDATE
+    # so they target identical rows. The title patterns map 1:1 to the
+    # rows visible in the 2026-05-27 drill-down — anything ambiguous
+    # (Veronica Vazquez trip, OT, baseball, "Charles --" titles) is
+    # deliberately excluded.
+    where_clause = """
+        user_id = ?
+        AND child_name = 'Charles'
+        AND (
+            title LIKE 'All School %'
+            OR title LIKE '%school closed%'
+            OR title = 'Closing assembly'
+            OR title = 'Family Friday'
+            OR title LIKE '%after-school programming'
+            OR title LIKE '%for all grades%'
+            OR title = 'Tech Working Group meeting on AI Companions and Chatbots'
+            OR title LIKE 'ECFS Technology + Community Committee%'
+            OR title = 'AI Companions & Chatbots: What Parents Need to Know'
+        )
+    """
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    affected_rows = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT event_id, title, source_sender, start_time, child_name "
+                f"FROM pending_events WHERE {where_clause} "
+                f"ORDER BY start_time",
+                (target_user_id,),
+            )
+            affected_rows = [dict(r) for r in cur.fetchall()]
+
+            if execute:
+                cur.execute(
+                    f"UPDATE pending_events SET child_name = 'Family' "
+                    f"WHERE {where_clause}",
+                    (target_user_id,),
+                )
+                conn.commit()
+                update_count = cur.rowcount
+            else:
+                update_count = None
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'backfill failed: {type(e).__name__}: {e}'}, 500
+
+    return {
+        'mode': 'execute' if execute else 'dry-run',
+        'user_id': target_user_id,
+        'matched_count': len(affected_rows),
+        'updated_count': update_count,
+        'rows': affected_rows,
+    }, 200
+
+
 @app.route('/admin/regression-checks/drilldown')
 def admin_regression_check_drilldown():
     """Show the actual offending rows for a single regression check.
