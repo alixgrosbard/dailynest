@@ -201,7 +201,10 @@ Everything else waits on Sitting 1.
 
 When Alix has Twilio Account SID:
 1. Set Render env vars (web service): `TWILIO_ACCOUNT_SID`,
-   `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `OPENAI_API_KEY`.
+   `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`,
+   `TWILIO_VERIFY_SERVICE_SID` (Verify service is created in Twilio
+   Console → Verify → Services → "Create new" — its SID starts with
+   `VA…`), `OPENAI_API_KEY`.
 2. Run `git checkout -b feature/sms-capture`.
 3. Start with commit 1 (SQL migration with `household_id` on every new
    table).

@@ -46,6 +46,10 @@ stripe==8.4.0
 # Notion API (Chief of Staff — content pipeline)
 notion-client==2.2.1
 
+# SMS Capture — Twilio for SMS/MMS + Verify, OpenAI for Whisper voice memos
+twilio==9.4.5
+openai==1.59.5
+
 # Testing
 pytest==8.1.1
 gunicorn==23.0.0
