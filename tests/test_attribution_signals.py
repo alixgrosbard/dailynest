@@ -209,6 +209,44 @@ def test_class_id_too_short_skipped():
     assert class_sigs == [], f"expected no class_id sigs for 1-char id, got {class_sigs}"
 
 
+def test_integer_grade_doesnt_crash():
+    """SQLite is type-loose: children.grade may be stored as int 5
+    instead of str '5th'. Pre-fix, extract_kid_signals called .strip()
+    on an int and the whole email's extraction was dropped (Rachel
+    Senio's 2026-05-28 backfill: 3 of 50 emails errored)."""
+    children = [
+        {'name': 'Emmie', 'grade': 5},          # int instead of str
+        {'name': 'Myla',  'class_identifier': 3},  # int instead of str
+    ]
+    email = {'subject': 'Hello', 'body': 'Emmie has a great day at school.'}
+    sigs = extract_kid_signals(email, children)
+    name_sigs = [s for s in sigs if s['kind'] == SIGNAL_KIND_KID_NAME]
+    assert len(name_sigs) == 1, f"Emmie kid_name signal expected, got {sigs}"
+    assert name_sigs[0]['kid_match'] == 'Emmie'
+
+
+def test_none_kid_fields_handled():
+    """None for grade/class is fine — should produce no class/grade
+    signals but not crash."""
+    children = [{'name': 'Sam', 'grade': None, 'class_identifier': None}]
+    email = {'subject': '', 'body': 'Sam has homework.'}
+    sigs = extract_kid_signals(email, children)
+    name_sigs = [s for s in sigs if s['kind'] == SIGNAL_KIND_KID_NAME]
+    assert len(name_sigs) == 1
+    assert name_sigs[0]['kid_match'] == 'Sam'
+
+
+def test_integer_kid_name_doesnt_crash():
+    """Pathological case: kid name stored as int. Coerce to str so
+    no .strip() crash; the result is just a numeric 'name'."""
+    children = [{'name': 12345}]
+    email = {'subject': '', 'body': '12345 is here.'}
+    # Should not crash. May or may not match (the int-as-string '12345'
+    # could match the body) — we just assert no exception.
+    sigs = extract_kid_signals(email, children)
+    assert isinstance(sigs, list)
+
+
 def test_max_signals_per_email_cap_respected():
     """Defensive cap prevents one chatty email from dominating signals."""
     children = [{'name': f'Kid{i}'} for i in range(50)]

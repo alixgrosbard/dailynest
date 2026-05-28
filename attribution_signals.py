@@ -62,6 +62,20 @@ def _word_pat(s: str) -> re.Pattern:
     return re.compile(r'\b' + re.escape(s) + r'\b', re.IGNORECASE)
 
 
+def _safe_strip(val) -> str:
+    """Coerce any value (str, int, None, etc.) into a stripped string.
+    SQLite is type-loose: a children row's grade or class_identifier
+    may be stored as an int (e.g. 5 vs "5th") even though the column
+    is TEXT. Without this helper, '.strip()' on the raw value raises
+    AttributeError and the per-email signal extraction silently drops
+    that email (Rachel Senio's 2026-05-28 backfill: 3 of 50 emails)."""
+    if val is None:
+        return ''
+    if isinstance(val, str):
+        return val.strip()
+    return str(val).strip()
+
+
 def _kid_for_grade_value(known_children: List[Dict], canonical_grade: str) -> Optional[str]:
     """Look up which registered kid (if any) maps to a canonical
     grade value. Returns kid's name when exactly one kid matches;
@@ -69,15 +83,15 @@ def _kid_for_grade_value(known_children: List[Dict], canonical_grade: str) -> Op
     canonical_lower = canonical_grade.lower()
     matches = []
     for kid in known_children:
-        kid_grade = (kid.get('grade') or '').strip().lower()
-        kid_class = (kid.get('class_identifier') or '').strip().lower()
+        kid_grade = _safe_strip(kid.get('grade')).lower()
+        kid_class = _safe_strip(kid.get('class_identifier')).lower()
         if (
             canonical_lower in (kid_grade, kid_class)
             # Also accept e.g. grade='1st' when canonical is '1st grade'
             or kid_grade and canonical_lower.startswith(kid_grade)
             or kid_class and canonical_lower.startswith(kid_class)
         ):
-            name = (kid.get('name') or '').strip()
+            name = _safe_strip(kid.get('name'))
             if name and name not in matches:
                 matches.append(name)
     if len(matches) == 1:
@@ -130,7 +144,7 @@ def extract_kid_signals(
 
     # 1. Kid first-name mentions (word-bounded, case-insensitive).
     for kid in known_children:
-        name = (kid.get('name') or '').strip()
+        name = _safe_strip(kid.get('name'))
         if not name:
             continue
         first = name.split()[0]
@@ -142,11 +156,11 @@ def extract_kid_signals(
     # 2. Class-identifier mentions (matches user's manually entered
     #    class_identifier field — e.g. "1S", "PK4", "K-Blue").
     for kid in known_children:
-        class_id = (kid.get('class_identifier') or '').strip()
+        class_id = _safe_strip(kid.get('class_identifier'))
         if not class_id or len(class_id) < 2:  # skip too-generic 1-char values
             continue
         if _word_pat(class_id).search(haystack_lower):
-            _add(SIGNAL_KIND_CLASS_ID, class_id, (kid.get('name') or '').strip() or None)
+            _add(SIGNAL_KIND_CLASS_ID, class_id, _safe_strip(kid.get('name')) or None)
 
     # 3. Grade keyword mentions (mapped to canonical form; matched
     #    against any registered kid's grade or class_identifier).
