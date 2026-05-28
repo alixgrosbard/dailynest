@@ -7,14 +7,29 @@
 <div class="page-header" style="padding-top: 8px;">
     <h1>Manage children</h1>
     <p>Add or remove children so DailyNest can organize emails by child.</p>
+    {% if roster_confirmed and roster_confirmed_date %}
+    <p class="text-muted" style="font-size: 13px; margin-top: 4px;">
+        Roster confirmed {{ roster_confirmed_date }} &middot;
+        <form action="{{ url_for('settings_unconfirm_roster') }}" method="POST" style="display: inline;">
+            <button type="submit" style="background: none; border: none; padding: 0; color: var(--blue); cursor: pointer; font: inherit; text-decoration: underline;">Mark incomplete</button>
+        </form>
+    </p>
+    {% endif %}
 </div>
 
-{% if show_grade_nudge %}
-<div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF;">
-    <h3 style="margin-top: 0;">One quick add: your kids' grades.</h3>
-    <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
-        Telling DailyNest what grade your child is in helps filter out events you may not be interested in.
-    </p>
+{% if children and not roster_confirmed %}
+<div class="card" style="background: #FFF4ED; border: 1.5px solid var(--coral, #E8726A);">
+    <div style="display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap;">
+        <div style="flex: 1; min-width: 240px;">
+            <h3 style="margin-top: 0; margin-bottom: 6px;">Have you added all your kids?</h3>
+            <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
+                Confirming your roster helps DailyNest route school and activity emails to the right child and quiets the discovery prompts.
+            </p>
+        </div>
+        <form action="{{ url_for('settings_confirm_roster') }}" method="POST" style="flex-shrink: 0;">
+            <button type="submit" class="btn btn-primary">I've added all my kids</button>
+        </form>
+    </div>
 </div>
 {% endif %}
 
@@ -55,6 +70,18 @@
         </div>
     </div>
     {% endfor %}
+    <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid #D6DFFF; display: flex; justify-content: flex-end;">
+        {% if roster_confirmed %}
+        <form action="{{ url_for('settings_dismiss_all_suggestions') }}" method="POST" style="display: inline;">
+            <button type="submit" class="btn btn-secondary">Ignore all</button>
+        </form>
+        {% else %}
+        <form action="{{ url_for('settings_dismiss_all_suggestions') }}" method="POST" style="display: inline;">
+            <input type="hidden" name="confirm_roster" value="1">
+            <button type="submit" class="btn btn-primary">None of these are mine &mdash; my roster's complete</button>
+        </form>
+        {% endif %}
+    </div>
 </div>
 {% endif %}
 
@@ -79,6 +106,17 @@
             {% endif %}
             {% if child.keywords %}
               <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Keywords: {{ child.keywords|join(', ') }}</div>
+            {% endif %}
+            {% if child.grade is none %}
+            <form action="{{ url_for('settings_set_child_grade', child_id=child.id) }}" method="POST" style="margin-top: 8px; display: flex; align-items: center; gap: 8px;">
+                <label for="grade-inline-{{ child.id }}" style="font-size: 13px; color: var(--coral-deep); font-weight: 600;">Add grade:</label>
+                <select id="grade-inline-{{ child.id }}" name="grade" onchange="this.form.submit()" style="font-size: 13px; padding: 4px 8px;">
+                    <option value="">Select…</option>
+                    {% for value, label in grade_labels %}
+                    <option value="{{ value }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </form>
             {% endif %}
         </div>
         <div style="display: flex; gap: 8px;">

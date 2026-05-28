@@ -2953,16 +2953,23 @@ def settings_children():
             s['inferred_school'] = None
         suggestions.append(s)
 
-    show_grade_nudge = bool(children) and any(
-        c.get('grade') is None for c in children
-    )
-
-    # roster_confirmed drives the suggestions copy variant. When the parent
-    # has ticked "I've added all my kids" in onboarding (or however the
-    # confirmation flow reaches them), the suggestions card uses softer copy
-    # that doesn't contradict the click. See settings_children.html.
+    # roster_confirmed drives the suggestions copy variant + which roster
+    # control we show at the top of the page. When the parent has ticked
+    # "I've added all my kids" (in onboarding OR in Settings), the
+    # suggestions card uses softer copy and the top of the page shows a
+    # subdued "Roster confirmed [date] · Mark incomplete" status line
+    # instead of the prominent coral confirm card.
     _user_row = db.get_user(user_id) or {}
-    roster_confirmed = bool(_user_row.get('roster_confirmed_at'))
+    _roster_ts = _user_row.get('roster_confirmed_at')
+    roster_confirmed = bool(_roster_ts)
+    roster_confirmed_date = None
+    if _roster_ts:
+        try:
+            from datetime import datetime
+            dt = datetime.strptime(str(_roster_ts)[:10], '%Y-%m-%d')
+            roster_confirmed_date = dt.strftime('%B %-d, %Y')
+        except Exception:
+            roster_confirmed_date = str(_roster_ts)[:10]
 
     return render_template(
         'settings_children.html',
@@ -2971,8 +2978,8 @@ def settings_children():
         prefill=prefill,
         grade_labels=GRADE_LABELS,
         grade_label_by_int=GRADE_LABEL_BY_INT,
-        show_grade_nudge=show_grade_nudge,
         roster_confirmed=roster_confirmed,
+        roster_confirmed_date=roster_confirmed_date,
     )
 
 
@@ -3050,6 +3057,78 @@ def dismiss_discovered_kid(suggestion_id):
         return redirect(url_for('settings_children'))
     db.mark_discovered_kid(suggestion_id, 'dismissed')
     flash(f"Got it, we won't suggest {suggestion['name']} again.", 'info')
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/settings/children/confirm-roster', methods=['POST'])
+@onboarding_required
+def settings_confirm_roster():
+    """Stamp users.roster_confirmed_at from Settings → Children. Mirrors
+    the onboarding "I've added all my kids" checkbox so users who took
+    the skip path during onboarding can still confirm later, and so the
+    confirmed state can be revisited via "Mark incomplete" → re-confirm.
+    """
+    db = Database()
+    user_id = session['user_id']
+    db.mark_roster_confirmed(user_id)
+    flash("Roster confirmed.", 'success')
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/settings/children/unconfirm-roster', methods=['POST'])
+@onboarding_required
+def settings_unconfirm_roster():
+    """Clear users.roster_confirmed_at — re-opens the louder discovery
+    state (suggestions card uses urgent copy, digest discovery banner
+    returns). Self-serve undo for "I've added all my kids", typically
+    used by parents who've had a new baby since confirming.
+    """
+    db = Database()
+    user_id = session['user_id']
+    db.unmark_roster_confirmed(user_id)
+    flash("Roster marked incomplete. We'll keep an eye out for new kids.", 'info')
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/settings/children/<child_id>/set-grade', methods=['POST'])
+@onboarding_required
+def settings_set_child_grade(child_id):
+    """Single-field grade update from the inline picker in the kid row.
+    Distinct from the full Edit form (update_child) so the picker can
+    auto-submit on change without dragging along every other field.
+    """
+    db = Database()
+    user_id = session['user_id']
+    # Ownership check — don't let a logged-in user POST to another user's kid.
+    children = db.get_user_children(user_id)
+    if not any(c['id'] == child_id for c in children):
+        flash('Child not found.', 'error')
+        return redirect(url_for('settings_children'))
+    grade = _parse_grade_field(request.form.get('grade'))
+    if grade is not None:
+        db.update_child(child_id, grade=grade)
+        flash("Grade saved.", 'success')
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/settings/children/dismiss-all-suggestions', methods=['POST'])
+@onboarding_required
+def settings_dismiss_all_suggestions():
+    """Bulk-dismiss every pending discovered-kid suggestion for this
+    user. If the form includes confirm_roster=1, also stamp
+    users.roster_confirmed_at — that's the "None of these are mine, my
+    roster's complete" path which clears both the suggestions card and
+    the digest discovery banner in one tap.
+    """
+    db = Database()
+    user_id = session['user_id']
+    confirm_roster = (request.form.get('confirm_roster') or '').strip().lower() in ('1', 'on', 'true', 'yes')
+    dismissed = db.dismiss_all_discovered_kids(user_id)
+    if confirm_roster:
+        db.mark_roster_confirmed(user_id)
+        flash(f"Got it. Roster confirmed, and we ignored {dismissed} suggestion{'s' if dismissed != 1 else ''}.", 'success')
+    else:
+        flash(f"Ignored {dismissed} suggestion{'s' if dismissed != 1 else ''}.", 'info')
     return redirect(url_for('settings_children'))
 
 

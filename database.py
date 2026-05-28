@@ -2084,6 +2084,22 @@ class Database:
             )
             return cursor.rowcount > 0
 
+    def unmark_roster_confirmed(self, user_id: str) -> bool:
+        """Clear users.roster_confirmed_at — used when a parent clicks
+        "Mark incomplete" in Settings → Children to re-open the louder
+        discovery state (e.g. they had a new baby and want the system
+        to prompt them again). Inverse of mark_roster_confirmed.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET roster_confirmed_at = NULL WHERE id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
     def delete_user(self, user_id: str) -> bool:
         """Delete a user and all associated data across every table, in a single transaction.
 
@@ -2940,6 +2956,24 @@ class Database:
                 (status, suggestion_id),
             )
             conn.commit()
+
+    def dismiss_all_discovered_kids(self, user_id: str) -> int:
+        """Bulk-mark every pending discovered-kid suggestion for this
+        user as dismissed. Used by the "Ignore all" / "None of these
+        are mine" button on Settings → Children. Returns the row count
+        for the caller's logging.
+        """
+        if not user_id:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE discovered_kids SET status = 'dismissed' "
+                "WHERE user_id = ? AND status = 'pending'",
+                (user_id,),
+            )
+            conn.commit()
+            return cursor.rowcount
 
     def get_discovered_kid(self, suggestion_id: str) -> Optional[Dict]:
         """Get a single discovered_kid row by id (any status)."""
