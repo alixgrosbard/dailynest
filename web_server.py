@@ -9588,7 +9588,11 @@ def admin_dedupe_timeline():
                 placed = False
                 for g in groups:
                     norm_g = _normalize_event_title(g[0].get('title') or '')
-                    if _events_are_similar(norm_g, norm_r):
+                    if _events_are_similar(
+                        norm_g, norm_r,
+                        raw_a=g[0].get('title') or '',
+                        raw_b=r.get('title') or '',
+                    ):
                         g.append(r)
                         placed = True
                         break
@@ -11664,6 +11668,113 @@ SENDER_BINDING_MIN_DISTINCT_EMAILS = 5     # don't bind on noise
 SENDER_BINDING_DOMINANCE_THRESHOLD = 0.70  # one kid claims 70%+ of resolvable signals
 
 
+@app.route('/admin/correct-event-title')
+def admin_correct_event_title():
+    """Hardcoded one-off corrections for pending_events titles that
+    silently collided via the now-fixed possessor-mismatch dedup bug
+    (Allison Rothbart 2026-05-28: Aurora vs Anaya). One row of UPDATE
+    per allowlisted event_id. Dry-run by default; ?execute=1 to run.
+
+    The allowlist is the canonical fixes Alix has personally verified;
+    no arbitrary event_id can be passed. Adding a fix here should be
+    a deliberate decision after the underlying source email has been
+    re-read and the correct title confirmed.
+
+    Modes:
+      ?key=ADMIN_KEY&event_id=X            -> error, must pass dry or execute
+      ?key=ADMIN_KEY&event_id=X&dry=1      -> show before/after, no UPDATE
+      ?key=ADMIN_KEY&event_id=X&execute=1  -> run the UPDATE
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    # Hardcoded fixes. event_id -> (new_title, new_child_name, reason).
+    # Keep tight — every entry was hand-verified.
+    EVENT_TITLE_FIXES = {
+        '50361b38-11b5-4296-ab81-eb46bddb48ee': (
+            "Anaya's 7th Birthday Party",
+            'Chloe',
+            "Allison Rothbart 2026-05-28: existing row title 'Aurora's 7th "
+            "Birthday Party' (April invite for a different kid on same date+time "
+            "slot) silently shadowed Anaya's invite. Possessor-mismatch dedup "
+            "guard now prevents recurrence (commit shipping same day).",
+        ),
+    }
+
+    event_id = (request.args.get('event_id') or '').strip()
+    if not event_id:
+        return {
+            'error': 'missing event_id',
+            'allowlist': list(EVENT_TITLE_FIXES.keys()),
+        }, 400
+
+    if event_id not in EVENT_TITLE_FIXES:
+        return {
+            'error': 'event_id not in fix allowlist',
+            'allowlist': list(EVENT_TITLE_FIXES.keys()),
+        }, 403
+
+    dry = request.args.get('dry', '').strip() in ('1', 'true', 'yes')
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {
+            'error': 'must pass ?dry=1 to preview or ?execute=1 to run'
+        }, 400
+
+    new_title, new_child, reason = EVENT_TITLE_FIXES[event_id]
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT event_id, title, child_name, start_time, "
+                "source_subject, source_sender "
+                "FROM pending_events WHERE event_id = ?",
+                (event_id,),
+            )
+            existing = cur.fetchone()
+            if not existing:
+                return {'error': f'event_id {event_id} not found'}, 404
+            existing_dict = dict(existing)
+
+            update_count = None
+            if execute:
+                cur.execute(
+                    "UPDATE pending_events SET title = ?, child_name = ? "
+                    "WHERE event_id = ?",
+                    (new_title, new_child, event_id),
+                )
+                conn.commit()
+                update_count = cur.rowcount
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    return {
+        'mode': 'execute' if execute else 'dry-run',
+        'event_id': event_id,
+        'before': {
+            'title': existing_dict['title'],
+            'child_name': existing_dict['child_name'],
+        },
+        'after': {
+            'title': new_title,
+            'child_name': new_child,
+        },
+        'start_time': existing_dict['start_time'],
+        'source_subject': existing_dict['source_subject'],
+        'source_sender': existing_dict['source_sender'],
+        'reason': reason,
+        'updated_count': update_count,
+    }, 200
+
+
 @app.route('/admin/sender-signals/backfill')
 def admin_sender_signals_backfill():
     """Phase 2 historical backfill: re-fetch a user's Gmail back to a
@@ -13434,7 +13545,9 @@ def admin_cleanup_pending_events(email):
                 norm = _normalize_event_title(title)
                 hit = None
                 for i, (kn, kd, ki, kt) in enumerate(seen):
-                    if kd == date and _events_are_similar(kn, norm):
+                    if kd == date and _events_are_similar(
+                        kn, norm, raw_a=kt or '', raw_b=title,
+                    ):
                         hit = i
                         break
                 if hit is None:

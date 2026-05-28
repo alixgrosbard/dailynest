@@ -283,6 +283,124 @@ class TestPendingEventDedupRecovery:
         assert self._row_count(temp_db, uid) == 1
 
 
+class TestPossessorMismatchDedupGuard:
+    """Regression for Allison Rothbart's 2026-05-28 report: digest
+    rendered 'Aurora's 7th Birthday Party' attributed to her kid Chloe,
+    but the actual Paperless Post invite was for ANAYA. Both kids'
+    birthdays fell on 2026-05-30 at 15:00 (different friends of Chloe,
+    same time slot — common in NYC).
+
+    Root cause: add_pending_event dedup matched the two rows via
+    _events_are_similar's 60%-word-overlap rule ("7th birthday party"
+    overlap was enough), then preserved the OLD title because it was
+    1 char longer ("Aurora's" = 7 chars > "Anaya's" = 6 chars).
+
+    Fix: _leading_possessor() extracts the leading possessive proper
+    noun from a raw title. _events_are_similar accepts optional raw_a /
+    raw_b and refuses to merge when both have leading possessors that
+    differ. Different-named owners are different events, full stop.
+    """
+
+    def test_aurora_and_anaya_birthday_no_longer_collide(self, temp_db):
+        from database import _events_are_similar, _normalize_event_title
+        a_raw = "Aurora's 7th Birthday Party"
+        b_raw = "Anaya's 7th Birthday Party"
+        a_norm = _normalize_event_title(a_raw)
+        b_norm = _normalize_event_title(b_raw)
+        # WITHOUT raw titles (legacy callers): old behavior, would merge
+        # — kept backward-compatible
+        assert _events_are_similar(a_norm, b_norm), (
+            "without raw_*, dedup still uses word-overlap (legacy callers)"
+        )
+        # WITH raw titles: must REFUSE merge
+        assert not _events_are_similar(
+            a_norm, b_norm, raw_a=a_raw, raw_b=b_raw,
+        ), "different possessors must not collapse"
+
+    def test_brownstone_variants_still_merge(self, temp_db):
+        """Legitimate dedup case must still fire. 'The Brownstone Annual
+        Benefit and Auction' vs 'Brownstone Annual Benefit and Auction'
+        — same event, different wording. Neither has a leading possessor."""
+        from database import _events_are_similar, _normalize_event_title
+        a_raw = "The Brownstone Annual Benefit and Auction"
+        b_raw = "Brownstone Annual Benefit and Auction"
+        assert _events_are_similar(
+            _normalize_event_title(a_raw),
+            _normalize_event_title(b_raw),
+            raw_a=a_raw, raw_b=b_raw,
+        ), "Brownstone variants must still merge"
+
+    def test_same_possessor_different_wording_still_merges(self, temp_db):
+        """'Aurora's 7th Birthday' and 'Aurora's 7th Birthday Party' both
+        belong to Aurora — must still merge."""
+        from database import _events_are_similar, _normalize_event_title
+        a_raw = "Aurora's 7th Birthday"
+        b_raw = "Aurora's 7th Birthday Party"
+        assert _events_are_similar(
+            _normalize_event_title(a_raw),
+            _normalize_event_title(b_raw),
+            raw_a=a_raw, raw_b=b_raw,
+        ), "same possessor must still merge"
+
+    def test_one_side_has_possessor_other_does_not_still_merges(self, temp_db):
+        """If only ONE title has a leading possessor, the guard does not
+        fire (we can't say they're different — could be the same event
+        described two ways)."""
+        from database import _events_are_similar, _normalize_event_title
+        a_raw = "Charles's school concert"
+        b_raw = "School concert"  # generic — no possessor
+        assert _events_are_similar(
+            _normalize_event_title(a_raw),
+            _normalize_event_title(b_raw),
+            raw_a=a_raw, raw_b=b_raw,
+        ), "one-sided possessor should not block merge"
+
+    def test_leading_possessor_extraction(self):
+        from database import _leading_possessor
+        assert _leading_possessor("Aurora's 7th Birthday") == 'aurora'
+        assert _leading_possessor("Anaya's bday") == 'anaya'
+        assert _leading_possessor("  Charles's school concert") == 'charles'
+        assert _leading_possessor("Mary-Jane's party") == 'mary-jane'
+        # Unicode curly quote also handled
+        assert _leading_possessor("Aurora’s 7th Birthday") == 'aurora'
+        # No leading possessor
+        assert _leading_possessor("School closed Memorial Day") is None
+        assert _leading_possessor("All School Shabbat Dinner") is None
+        assert _leading_possessor("") is None
+        assert _leading_possessor(None) is None
+
+    def test_add_pending_event_no_longer_merges_aurora_anaya(self, temp_db):
+        """Full end-to-end via add_pending_event: insert Aurora's
+        birthday first, then Anaya's on the SAME date — must produce
+        TWO distinct rows, not collapse to one."""
+        import uuid
+        uid = temp_db.create_user('possessor@x.com', 'g-poss', 'Possessor')
+        aurora_id = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Aurora's 7th Birthday Party",
+            start_time='2026-05-30 15:00',
+            user_id=uid,
+            child_name='Chloe',
+        )
+        anaya_id = temp_db.add_pending_event(
+            event_id=str(uuid.uuid4()),
+            title="Anaya's 7th Birthday Party",
+            start_time='2026-05-30 15:00',
+            user_id=uid,
+            child_name='Chloe',
+        )
+        assert aurora_id != anaya_id, (
+            'Aurora and Anaya parties must be distinct event_ids — '
+            'dedup-merge was the original bug'
+        )
+        aurora_row = temp_db.get_pending_event(aurora_id)
+        anaya_row = temp_db.get_pending_event(anaya_id)
+        assert aurora_row is not None
+        assert anaya_row is not None
+        assert aurora_row['title'] == "Aurora's 7th Birthday Party"
+        assert anaya_row['title'] == "Anaya's 7th Birthday Party"
+
+
 class TestEventDismissReextraction:
     """Regression for the dismiss-doesn't-stick bug.
 

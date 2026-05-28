@@ -45,14 +45,45 @@ def _normalize_event_title(title: str) -> str:
     return t
 
 
-def _events_are_similar(a: str, b: str) -> bool:
+def _leading_possessor(raw_title: str) -> Optional[str]:
+    """If a raw (un-normalized) title starts with 'Name's' return the
+    name in lowercase. Returns None for titles without a leading
+    possessive. Used by _events_are_similar to block dedup-collapse
+    of two distinct possessors who happen to share the rest of the
+    title shape — the canonical case is two kids' birthday parties
+    on the same date ("Aurora's 7th Birthday Party" vs "Anaya's 7th
+    Birthday Party" — Allison Rothbart's 2026-05-28 report).
+    """
+    if not raw_title:
+        return None
+    m = re.match(r"^\s*([A-Za-z][A-Za-z'-]*?)['’]s\b", raw_title.strip())
+    return m.group(1).lower() if m else None
+
+
+def _events_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> bool:
     """Same-date dedup heuristic for pending_events. Two normalized titles
     are 'similar' if one contains the other, or if 60%+ of their meaningful
     words overlap. Mirrors the in-memory _dedupe_events logic in
     claude_parser.py so cross-run insertions get caught the same way as
-    within-run extractions."""
+    within-run extractions.
+
+    raw_a / raw_b: the ORIGINAL (un-normalized) titles. Optional —
+    when both are passed, an additional possessor-mismatch guard fires
+    that blocks merges where the leading possessive proper noun differs
+    ("Aurora's 7th Birthday Party" vs "Anaya's 7th Birthday Party").
+    Pre-fix these collided because possessive 's stripping in
+    _normalize_event_title left {aurora, 7th, birthday, party} vs
+    {anaya, 7th, birthday, party} — 3/4 overlap >= 0.6 threshold.
+    """
     if not a or not b:
         return False
+    # Possessor-mismatch guard. Different leading "X's ..." titles
+    # are different events even when the rest of the wording matches.
+    if raw_a and raw_b:
+        pa = _leading_possessor(raw_a)
+        pb = _leading_possessor(raw_b)
+        if pa and pb and pa != pb:
+            return False
     if a == b:
         return True
     if a in b or b in a:
@@ -3908,7 +3939,12 @@ class Database:
                     (user_id, date_part)
                 )
                 for row in cursor.fetchall():
-                    if _events_are_similar(_normalize_event_title(row['title']), normalized_new):
+                    if _events_are_similar(
+                        _normalize_event_title(row['title']),
+                        normalized_new,
+                        raw_a=row['title'] or '',
+                        raw_b=title or '',
+                    ):
                         # Duplicate found — if the new version has a longer/better description
                         # OR a longer/more descriptive title, update the existing row.
                         # Also backfill source_subject / source_sender if the new
@@ -4033,7 +4069,12 @@ class Database:
                 (user_id, date_part),
             )
             for row in cursor.fetchall():
-                if _events_are_similar(_normalize_event_title(row['title']), normalized_new):
+                if _events_are_similar(
+                    _normalize_event_title(row['title']),
+                    normalized_new,
+                    raw_a=row['title'] or '',
+                    raw_b=title or '',
+                ):
                     return row['event_id']
         return None
 
@@ -6952,7 +6993,8 @@ class Database:
                 for row in cursor.fetchall():
                     existing_title = row[0] or ''
                     if _events_are_similar(
-                        _normalize_event_title(existing_title), normalized_new
+                        _normalize_event_title(existing_title), normalized_new,
+                        raw_a=existing_title, raw_b=item['title'] or '',
                     ):
                         is_duplicate = True
                         break
