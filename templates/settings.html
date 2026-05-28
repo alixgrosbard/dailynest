@@ -201,10 +201,10 @@ function toggleWeeklyDay() {
 <div class="section-label">Your Family</div>
 <div class="card">
     <div class="card-header-row">
-        <h2 style="font-size: 17px;">Kids' names</h2>
+        <h2 style="font-size: 17px;">Kids Profile</h2>
         <a href="{{ url_for('settings_children') }}" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;">Manage</a>
     </div>
-    <p class="text-muted" style="font-size: 14px; line-height: 1.5; margin-bottom: 12px;">Adding your kids keeps their events sharp — we'll skip other families' kids that show up in class emails.</p>
+    <p class="text-muted" style="font-size: 14px; line-height: 1.5; margin-bottom: 12px;">Enter information about your kids to ensure accurate routing.</p>
     {% if children %}
         {% for child in children %}
         <div class="list-item" style="display: flex; justify-content: space-between; align-items: center;">
