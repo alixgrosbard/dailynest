@@ -9,20 +9,36 @@
     <p>Add or remove children so DailyNest can organize emails by child.</p>
 </div>
 
-{% if children and not roster_confirmed %}
-<div class="card" style="background: #FFF4ED; border: 1.5px solid var(--coral, #E8726A);">
-    <div style="display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap;">
-        <div style="flex: 1; min-width: 240px;">
-            <h3 style="margin-top: 0; margin-bottom: 6px;">Have you added all your kids?</h3>
-            <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
-                Confirming your roster helps DailyNest route school and activity emails to the right child and quiets the discovery prompts.
-            </p>
+{% if children %}
+    {% if roster_confirmed %}
+    <div class="card" style="background: #ECF3FF; border: 1.5px solid var(--blue-soft, #D6DFFF);">
+        <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 240px;">
+                <h3 style="margin-top: 0; margin-bottom: 6px;">Kid Discovery is off</h3>
+                <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
+                    We've stopped scanning your inbox for unfamiliar kid names. Add more kids below if you have any; turn discovery back on if you want us to look again.
+                </p>
+            </div>
+            <form action="{{ url_for('settings_unconfirm_roster') }}" method="POST" style="flex-shrink: 0;">
+                <button type="submit" class="btn btn-secondary">Turn discovery on</button>
+            </form>
         </div>
-        <form action="{{ url_for('settings_confirm_roster') }}" method="POST" style="flex-shrink: 0;">
-            <button type="submit" class="btn btn-primary">I've added all my kids</button>
-        </form>
     </div>
-</div>
+    {% else %}
+    <div class="card" style="background: #FFF4ED; border: 1.5px solid var(--coral, #E8726A);">
+        <div style="display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 240px;">
+                <h3 style="margin-top: 0; margin-bottom: 6px;">Have you added all your kids?</h3>
+                <p style="font-size: 14px; margin-bottom: 0; line-height: 1.5;">
+                    Confirming turns off Kid Discovery so we'll stop scanning your inbox for unfamiliar kid names.
+                </p>
+            </div>
+            <form action="{{ url_for('settings_confirm_roster') }}" method="POST" style="flex-shrink: 0;">
+                <button type="submit" class="btn btn-primary">I've added all my kids</button>
+            </form>
+        </div>
+    </div>
+    {% endif %}
 {% endif %}
 
 {% if suggestions %}
