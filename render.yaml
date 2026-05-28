@@ -162,6 +162,32 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
+  # Phase 1 sender-binding aggregator. Reads sender_kid_signals
+  # (populated by smart_scanner during normal scans), proposes
+  # sender_kid_bindings entries when a sender's emails consistently
+  # point at one kid, persists those bindings (skipping any that
+  # would overwrite a user-correction). Daily at 04:00 UTC so it
+  # runs after the LUP aggregator (03:00) but well before any
+  # morning digest sends.
+  #
+  # Render gotcha: this is a NEW cron service. Adding the block here
+  # does not auto-create it on a Blueprint sync — go to the Render
+  # dashboard and add it via "+ New service" → Cron Job, pointing at
+  # the same repo + branch. Set the env vars below.
+  - type: cron
+    name: dailynest-sender-bindings
+    runtime: python
+    schedule: "0 4 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_sender_bindings.py
+    envVars:
+      - key: SENDER_BINDINGS_TRIGGER_URL
+        value: https://dailynest.io/admin/sender-bindings/aggregate
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
   # Watchdog — fires the stale-digest sweep every 10 minutes from a
   # separate process. The web service ALSO runs the same sweep
   # in-process via APScheduler; this cron is the belt-and-suspenders

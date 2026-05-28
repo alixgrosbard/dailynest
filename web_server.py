@@ -11657,6 +11657,120 @@ def admin_blog_debug():
 
 PRODUCTION_LOG_DATABASE_ID = '48bcff01715c4a9ea511b1b083b98561'
 
+# Aggregator thresholds for auto-binding senders to kids based on
+# extracted signals. Conservative defaults — false positives are worse
+# than misses since auto-bindings can quietly mis-route emails forever.
+SENDER_BINDING_MIN_DISTINCT_EMAILS = 5     # don't bind on noise
+SENDER_BINDING_DOMINANCE_THRESHOLD = 0.70  # one kid claims 70%+ of resolvable signals
+
+
+@app.route('/admin/sender-bindings/aggregate')
+def admin_sender_bindings_aggregate():
+    """Phase 1 signal aggregator: read sender_kid_signals for a user,
+    decide auto-bindings, write them to sender_kid_bindings (only when
+    dominance + volume thresholds met, never overwriting user-corrections).
+
+    Modes:
+      ?key=ADMIN_KEY&user_id=X            -> dry-run, show proposals only
+      ?key=ADMIN_KEY&user_id=X&execute=1  -> persist bindings
+      ?key=ADMIN_KEY&user_id=all          -> walk every active user
+      ?lookback=N                          -> override default 365 days
+
+    Auto-binding rules:
+      - Sender must have >= MIN_DISTINCT_EMAILS distinct email_ids
+        of evidence (5 by default) — prevents binding on noise.
+      - One kid must claim >= DOMINANCE_THRESHOLD share (70%) of
+        the resolvable signals — prevents binding on ties.
+      - User-corrected bindings are NEVER overwritten by auto runs
+        (the auto_bind_sender_from_signals method enforces this).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_id_param = (request.args.get('user_id') or '').strip()
+    if not user_id_param:
+        return {'error': 'missing user_id (or user_id=all for every active user)'}, 400
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    try:
+        lookback = max(7, min(730, int(request.args.get('lookback') or 365)))
+    except ValueError:
+        return {'error': 'invalid lookback (days, 7-730)'}, 400
+
+    db = Database()
+
+    if user_id_param == 'all':
+        try:
+            user_ids = [u['id'] for u in (db.get_active_users() or [])]
+        except Exception as e:
+            return {'error': f'failed to list users: {e}'}, 500
+    else:
+        user_ids = [user_id_param]
+
+    summary = {
+        'mode': 'execute' if execute else 'dry-run',
+        'lookback_days': lookback,
+        'user_count': len(user_ids),
+        'thresholds': {
+            'min_distinct_emails': SENDER_BINDING_MIN_DISTINCT_EMAILS,
+            'dominance_threshold': SENDER_BINDING_DOMINANCE_THRESHOLD,
+        },
+        'per_user': [],
+    }
+
+    for uid in user_ids:
+        try:
+            buckets = db.aggregate_sender_kid_signals(
+                user_id=uid, lookback_days=lookback,
+            )
+        except Exception as e:
+            summary['per_user'].append({'user_id': uid, 'error': str(e)})
+            continue
+
+        proposals = []
+        for b in buckets:
+            if b['dominant_kid'] is None:
+                continue
+            if b['distinct_emails'] < SENDER_BINDING_MIN_DISTINCT_EMAILS:
+                continue
+            if b['dominant_share'] < SENDER_BINDING_DOMINANCE_THRESHOLD:
+                continue
+            proposals.append({
+                'sender_domain': b['sender_domain'],
+                'kid': b['dominant_kid'],
+                'share': round(b['dominant_share'], 3),
+                'distinct_emails': b['distinct_emails'],
+                'total_signals': b['total_signals'],
+                'kid_counts': b['kid_counts'],
+            })
+
+        written = 0
+        skipped_user_correction = 0
+        if execute:
+            for p in proposals:
+                ok = db.auto_bind_sender_from_signals(
+                    user_id=uid,
+                    sender_domain=p['sender_domain'],
+                    kid_name=p['kid'],
+                    evidence_signal_count=p['total_signals'],
+                )
+                if ok:
+                    written += 1
+                else:
+                    skipped_user_correction += 1
+
+        summary['per_user'].append({
+            'user_id': uid,
+            'senders_with_signals': len(buckets),
+            'proposals': proposals,
+            'written': written if execute else None,
+            'skipped_user_correction': skipped_user_correction if execute else None,
+        })
+
+    return summary, 200
+
 
 def _run_all_regression_checks():
     """Pull every row's 'Recurrence check' SQL from the Production Log,

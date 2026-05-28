@@ -7,13 +7,8 @@
 <div class="page-header" style="padding-top: 8px;">
     <h1>Manage children</h1>
     <p>Add or remove children so DailyNest can organize emails by child.</p>
-    {% if roster_confirmed and roster_confirmed_date %}
-    <p class="text-muted" style="font-size: 13px; margin-top: 4px;">
-        Roster confirmed {{ roster_confirmed_date }} &middot;
-        <form action="{{ url_for('settings_unconfirm_roster') }}" method="POST" style="display: inline;">
-            <button type="submit" style="background: none; border: none; padding: 0; color: var(--blue); cursor: pointer; font: inherit; text-decoration: underline;">Mark incomplete</button>
-        </form>
-    </p>
+    {% if roster_confirmed %}
+    <p class="text-muted" style="font-size: 13px; margin-top: 4px;">Your kids are all set.</p>
     {% endif %}
 </div>
 

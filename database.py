@@ -1530,6 +1530,63 @@ class Database:
                 "ON sender_kid_bindings(user_id, domain, last_corrected_at DESC)"
             )
 
+            # sender_kid_bindings.source — 'correction' (user manually flipped
+            # an attribution, propagate_kid_correction wrote the binding) or
+            # 'auto' (the signals aggregator inferred it from email-history
+            # patterns). The aggregator must NEVER overwrite a 'correction'
+            # row — user-flipped wins. Migration is additive.
+            try:
+                cursor.execute("SELECT source FROM sender_kid_bindings LIMIT 1")
+            except sqlite3.OperationalError:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE sender_kid_bindings "
+                        "ADD COLUMN source TEXT DEFAULT 'correction'"
+                    )
+                    print("[DB Migration] Added source column to sender_kid_bindings")
+                except sqlite3.OperationalError as e:
+                    print(f"[DB Migration] sender_kid_bindings.source: {e}")
+
+            # sender_kid_signals — pre-binding signal table populated by the
+            # smart_scanner during its existing body-read pass (no extra
+            # Gmail or Claude calls). The signals aggregator reads from
+            # here to build sender_kid_bindings entries automatically
+            # instead of waiting for the user to manually correct
+            # misattributions.
+            #
+            # signal_kind: 'kid_name' (body contains kid first name),
+            #              'class_id' (body contains kid's class identifier),
+            #              'grade' (body contains grade keyword),
+            #              'salutation' ("Dear Pre-K Parents" pattern).
+            # signal_value: the matched text in canonical form (e.g. 'Pre-K',
+            #              '1S', 'Charles').
+            # kid_match: the registered kid this signal resolves to, or NULL
+            #              when ambiguous (e.g. salutation for a grade no
+            #              registered kid is in).
+            # UNIQUE on (user_id, email_id, sender_domain, signal_kind,
+            #              signal_value) so re-scans don't double-count.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sender_kid_signals (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id           TEXT NOT NULL,
+                    sender_domain     TEXT NOT NULL,
+                    email_id          TEXT NOT NULL,
+                    signal_kind       TEXT NOT NULL,
+                    signal_value      TEXT NOT NULL,
+                    kid_match         TEXT,
+                    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, email_id, sender_domain, signal_kind, signal_value)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sks_user_sender "
+                "ON sender_kid_signals(user_id, sender_domain, kid_match)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sks_recent "
+                "ON sender_kid_signals(user_id, created_at DESC)"
+            )
+
             # admin_actions audit trail. Every call to a tightly-scoped
             # admin endpoint logs here so we have forensic visibility
             # into who-touched-what when scope expands beyond the
@@ -5042,6 +5099,186 @@ class Database:
             except Exception as e:
                 print(f"[DB] ensure_owner_parent insert failed for {user_id}: {e}")
                 return None
+
+    # ============ ATTRIBUTION SIGNALS (Phase 1 — auto-binding) ============
+    # smart_scanner extracts kid-name / class_id / grade / salutation
+    # signals from email bodies during its existing read pass. The
+    # aggregator below rolls per-(user, sender) signals up into
+    # sender_kid_bindings entries automatically when one kid dominates,
+    # so the parser has routing priors without waiting for the user to
+    # manually correct misattributions.
+
+    def log_sender_kid_signals(
+        self,
+        user_id: str,
+        sender_domain: str,
+        email_id: str,
+        signals: List[Dict],
+    ) -> int:
+        """Persist signals extracted from one email. Returns rows inserted.
+        Idempotent via UNIQUE(user_id, email_id, sender_domain, signal_kind,
+        signal_value) — re-scans of the same email don't dupe."""
+        if not user_id or not sender_domain or not email_id or not signals:
+            return 0
+        inserted = 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for sig in signals:
+                    kind = (sig.get('kind') or '').strip()
+                    value = (sig.get('value') or '').strip()
+                    if not kind or not value:
+                        continue
+                    kid_match = sig.get('kid_match')
+                    try:
+                        cursor.execute(
+                            """INSERT OR IGNORE INTO sender_kid_signals
+                               (user_id, sender_domain, email_id, signal_kind,
+                                signal_value, kid_match)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            (user_id, sender_domain.lower(), email_id, kind,
+                             value, kid_match),
+                        )
+                        if cursor.rowcount > 0:
+                            inserted += 1
+                    except Exception as e:
+                        print(f"[log_sender_kid_signals] one-row fail: {e}")
+                conn.commit()
+        except Exception as e:
+            print(f"[log_sender_kid_signals] batch failed: {e}")
+        return inserted
+
+    def aggregate_sender_kid_signals(
+        self,
+        user_id: str,
+        sender_domain: Optional[str] = None,
+        lookback_days: int = 365,
+    ) -> List[Dict]:
+        """Roll signals up into per-(sender_domain) summaries.
+
+        Returns: list of dicts, one per sender_domain with at least one
+        recorded signal:
+            {
+                'sender_domain': str,
+                'total_signals': int,
+                'distinct_emails': int,
+                'kid_counts': {kid_name: int, ...},  # excludes NULL kid_match
+                'dominant_kid': str | None,
+                'dominant_share': float,             # 0.0-1.0 of resolvable
+                'ambiguous_signals': int,
+            }
+
+        sender_domain=None aggregates across all this user's senders.
+        sender_domain='foo.org' restricts to that one.
+        """
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                params = [user_id, f'-{int(lookback_days)} days']
+                where = (
+                    "WHERE user_id = ? AND date(created_at) >= date('now', ?)"
+                )
+                if sender_domain:
+                    where += " AND sender_domain = ?"
+                    params.append(sender_domain.lower())
+                cursor.execute(
+                    f"""SELECT sender_domain, signal_kind, signal_value,
+                              kid_match, COUNT(*) AS n,
+                              COUNT(DISTINCT email_id) AS distinct_emails
+                       FROM sender_kid_signals
+                       {where}
+                       GROUP BY sender_domain, signal_kind, signal_value, kid_match""",
+                    tuple(params),
+                )
+                rows = cursor.fetchall()
+        except Exception as e:
+            print(f"[aggregate_sender_kid_signals] failed: {e}")
+            return []
+
+        per_sender: Dict[str, Dict] = {}
+        for r in rows:
+            sd = r['sender_domain']
+            if sd not in per_sender:
+                per_sender[sd] = {
+                    'sender_domain': sd,
+                    'total_signals': 0,
+                    'distinct_emails': 0,
+                    'kid_counts': {},
+                    'dominant_kid': None,
+                    'dominant_share': 0.0,
+                    'ambiguous_signals': 0,
+                }
+            bucket = per_sender[sd]
+            bucket['total_signals'] += r['n']
+            bucket['distinct_emails'] = max(
+                bucket['distinct_emails'], r['distinct_emails']
+            )
+            if r['kid_match']:
+                bucket['kid_counts'][r['kid_match']] = (
+                    bucket['kid_counts'].get(r['kid_match'], 0) + r['n']
+                )
+            else:
+                bucket['ambiguous_signals'] += r['n']
+
+        for sd, bucket in per_sender.items():
+            kc = bucket['kid_counts']
+            resolved_total = sum(kc.values())
+            if resolved_total == 0:
+                continue
+            top_kid = max(kc, key=kc.get)
+            bucket['dominant_kid'] = top_kid
+            bucket['dominant_share'] = kc[top_kid] / resolved_total
+
+        return list(per_sender.values())
+
+    def auto_bind_sender_from_signals(
+        self,
+        user_id: str,
+        sender_domain: str,
+        kid_name: str,
+        evidence_signal_count: int,
+    ) -> bool:
+        """Write or update an auto-binding from the aggregator.
+
+        Respects the firewall: NEVER overwrites a row whose source is
+        'correction' (user-flipped wins always). Returns True if a row
+        was created/updated, False if skipped due to existing correction.
+        Stamped source='auto' so future aggregator runs can distinguish.
+        """
+        if not user_id or not sender_domain or not kid_name:
+            return False
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT source FROM sender_kid_bindings
+                       WHERE user_id = ? AND domain = ? AND kid_name = ?""",
+                    (user_id, sender_domain.lower(), kid_name),
+                )
+                existing = cursor.fetchone()
+                if existing and (existing['source'] or 'correction') == 'correction':
+                    return False
+                cursor.execute(
+                    """INSERT INTO sender_kid_bindings
+                       (user_id, domain, kid_name, correction_count,
+                        last_corrected_at, source)
+                       VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, 'auto')
+                       ON CONFLICT(user_id, domain, kid_name) DO UPDATE SET
+                         correction_count = excluded.correction_count,
+                         last_corrected_at = CURRENT_TIMESTAMP,
+                         source = 'auto'""",
+                    (user_id, sender_domain.lower(), kid_name,
+                     evidence_signal_count),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[auto_bind_sender_from_signals] failed: {e}")
+            return False
 
     # ============ DISMISS (smart per-event hide) ============
     # Soft-delete on pending_events + a separate signals table for the

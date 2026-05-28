@@ -213,6 +213,50 @@ class SmartScanner:
                 except Exception as e:
                     print(f"[SmartScanner] mark_email_processed failed for {em.get('id')}: {e}")
 
+            # Phase 1 attribution-signal extraction. Piggybacks on the
+            # body-already-in-memory pass — zero extra Gmail / Claude
+            # cost. Signals feed the sender-binding aggregator which
+            # populates sender_kid_bindings so the parser has routing
+            # priors without waiting for the user to manually correct
+            # misattributions. See attribution_signals.py.
+            try:
+                children = self.db.get_user_children(self.user_id) or []
+                if children:
+                    from attribution_signals import (
+                        extract_kid_signals, extract_sender_domain,
+                    )
+                    total_signals = 0
+                    for em in kid_emails:
+                        try:
+                            domain = extract_sender_domain(em.get('sender') or '')
+                            if not domain:
+                                continue
+                            sigs = extract_kid_signals(em, children)
+                            if not sigs:
+                                continue
+                            n = self.db.log_sender_kid_signals(
+                                user_id=self.user_id,
+                                sender_domain=domain,
+                                email_id=em.get('id') or '',
+                                signals=sigs,
+                            )
+                            total_signals += n
+                        except Exception as e:
+                            print(
+                                f"[SmartScanner] signal extract failed for "
+                                f"{em.get('id')}: {e}"
+                            )
+                    if total_signals:
+                        print(
+                            f"[SmartScanner] logged {total_signals} attribution "
+                            f"signals across {len(kid_emails)} kid-emails"
+                        )
+            except Exception as e:
+                # Non-fatal — signal extraction MUST NOT block the digest
+                # pipeline. Worst case we miss this batch's signals and
+                # the next scan picks them up (idempotent).
+                print(f"[SmartScanner] signal extraction batch failed (non-fatal): {e}")
+
         return kid_emails
 
     def scan_preview(self, hours_back: int = 168) -> Dict[str, Any]:
