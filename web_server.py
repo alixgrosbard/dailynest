@@ -11664,6 +11664,177 @@ SENDER_BINDING_MIN_DISTINCT_EMAILS = 5     # don't bind on noise
 SENDER_BINDING_DOMINANCE_THRESHOLD = 0.70  # one kid claims 70%+ of resolvable signals
 
 
+@app.route('/admin/sender-signals/backfill')
+def admin_sender_signals_backfill():
+    """Phase 2 historical backfill: re-fetch a user's Gmail back to a
+    cutoff date (default 2025-08-01 — start of the school year, where
+    intro emails with the richest attribution clues live), run signal
+    extraction on each, persist to sender_kid_signals.
+
+    smart_scanner's forward path (Phase 1) captures signals from
+    emails scanned AFTER it ships. This backfill catches the deep
+    history that's already in the user's Gmail — the September
+    "Welcome to 1st Grade with Mrs. Shugar" emails, the October
+    class-roster blasts, the December grade-targeted holiday notes —
+    which are where the parser learns who's who.
+
+    Modes:
+      ?key=ADMIN_KEY&user_id=X                  -> dry-run, counts only
+      ?key=ADMIN_KEY&user_id=X&execute=1        -> persist signals
+      &since=YYYY-MM-DD                          -> override default 2025-08-01
+      &max_emails=N                              -> cap per run (default 500)
+
+    Resumability is manual: if a run hits the cap, re-run with
+    &since=<later-date> to walk forward. The signal table has
+    UNIQUE(user_id, email_id, sender_domain, signal_kind, signal_value)
+    so re-runs are idempotent on overlap.
+
+    Quota note: Gmail API allows ~250 quota units/sec/user. Each
+    messages.get is 5 units → ~50 emails/sec ceiling. A 500-email
+    batch is ~10 sec of API time + signal extraction. Well within
+    gunicorn's 600s timeout.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_id = (request.args.get('user_id') or '').strip()
+    if not user_id:
+        return {'error': 'missing user_id'}, 400
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    since_raw = (request.args.get('since') or '2025-08-01').strip()
+    try:
+        max_emails = max(1, min(2000, int(request.args.get('max_emails') or 500)))
+    except ValueError:
+        return {'error': 'invalid max_emails (1-2000)'}, 400
+
+    try:
+        from datetime import datetime as _dt
+        since_dt = _dt.strptime(since_raw, '%Y-%m-%d')
+        since_ts = int(since_dt.timestamp())
+    except ValueError:
+        return {'error': f'invalid since date (use YYYY-MM-DD): {since_raw}'}, 400
+
+    db = Database()
+
+    user = db.get_user(user_id)
+    if not user:
+        return {'error': f'user {user_id} not found'}, 404
+    children = db.get_user_children(user_id) or []
+    if not children:
+        return {'error': f'user {user_id} has no registered kids; nothing to extract'}, 400
+
+    try:
+        from auth import get_user_credentials
+        creds = get_user_credentials(user_id)
+        if not creds:
+            return {
+                'error': f'no OAuth creds for user {user_id} — likely revoked or expired'
+            }, 400
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'creds load failed: {e}'}, 500
+
+    try:
+        from main import _build_gmail_client_from_creds
+        gmail = _build_gmail_client_from_creds(creds)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'gmail client build failed: {e}'}, 500
+
+    from attribution_signals import (
+        extract_kid_signals, extract_sender_domain,
+    )
+
+    summary = {
+        'mode': 'execute' if execute else 'dry-run',
+        'user_id': user_id,
+        'user_email': user.get('email'),
+        'since': since_raw,
+        'max_emails': max_emails,
+        'fetched_message_ids': 0,
+        'emails_with_signals': 0,
+        'total_signals_extracted': 0,
+        'total_signals_written': 0,
+        'errors': [],
+        'next_run_cutoff': None,  # set if we hit the cap
+    }
+
+    # 1. Page through Gmail message-list to collect IDs after the cutoff.
+    message_ids = []
+    page_token = None
+    try:
+        while len(message_ids) < max_emails:
+            resp = gmail.service.users().messages().list(
+                userId='me',
+                q=f'after:{since_ts}',
+                pageToken=page_token,
+                maxResults=min(100, max_emails - len(message_ids)),
+            ).execute()
+            for m in resp.get('messages', []) or []:
+                mid = m.get('id')
+                if mid:
+                    message_ids.append(mid)
+            page_token = resp.get('nextPageToken')
+            if not page_token:
+                break
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        summary['errors'].append(f'message list failed: {type(e).__name__}: {e}')
+        return summary, 500
+
+    summary['fetched_message_ids'] = len(message_ids)
+
+    # 2. Per-message: fetch full email, extract signals, persist.
+    latest_internal_date = None
+    for mid in message_ids:
+        try:
+            email_data = gmail._get_email_details(mid)
+            if not email_data:
+                continue
+            # Track latest date so caller knows where to resume
+            ts = email_data.get('internal_date') or email_data.get('date')
+            if ts and (latest_internal_date is None or ts > latest_internal_date):
+                latest_internal_date = ts
+
+            domain = extract_sender_domain(email_data.get('sender') or '')
+            if not domain:
+                continue
+            sigs = extract_kid_signals(email_data, children)
+            if not sigs:
+                continue
+            summary['emails_with_signals'] += 1
+            summary['total_signals_extracted'] += len(sigs)
+            if execute:
+                written = db.log_sender_kid_signals(
+                    user_id=user_id,
+                    sender_domain=domain,
+                    email_id=email_data.get('id') or '',
+                    signals=sigs,
+                )
+                summary['total_signals_written'] += written
+        except Exception as e:
+            summary['errors'].append(
+                f'message {mid}: {type(e).__name__}: {e}'
+            )
+
+    # If we hit the cap, suggest the next since= for resumability.
+    if len(message_ids) >= max_emails and latest_internal_date:
+        summary['next_run_cutoff'] = (
+            'Hit max_emails cap. Re-run with &since=YYYY-MM-DD set to a '
+            'date strictly later than the oldest message in this batch to '
+            'walk forward. (Idempotency on email_id makes duplicate '
+            'coverage harmless.)'
+        )
+
+    return summary, 200
+
+
 @app.route('/admin/sender-bindings/aggregate')
 def admin_sender_bindings_aggregate():
     """Phase 1 signal aggregator: read sender_kid_signals for a user,
