@@ -11655,27 +11655,59 @@ def admin_regression_checks():
     )
 
 
-@app.route('/admin/backfill-fieldston')
-def admin_backfill_fieldston():
-    """One-off backfill for Heather Soffer (user ea4fa717) — Ethical
-    Culture Fieldston School household. Re-attributes ECFS school-wide
-    events that were misattributed to Charles (1st grade) instead of
-    Family. Sibling Luca (PreK) attends same school. Diagnosed
-    2026-05-27 via the lopsided-kid-attribution regression check.
+@app.route('/admin/backfill-school-wide')
+def admin_backfill_school_wide():
+    """Generalized backfill: re-attribute school-wide events from a
+    specific kid -> Family for any user_id with the lopsided-kid-
+    attribution pattern. Originally built for Heather Soffer
+    (ea4fa717) on 2026-05-27; generalized to handle the other two
+    ECFS households (d78b042a, 46bbf7f3) that the multi-kid audit
+    surfaced.
+
+    Title patterns are universal indicators of school-wide content
+    (Memorial Day, all grades, Closing assembly, Family Friday, after-
+    school programming, All School X). The three Fieldston-specific
+    committee-title patterns are kept in the list because they're
+    harmless (won't match anything for non-Fieldston households) and
+    flipping them back to a generic schema later requires another
+    pattern review pass anyway.
+
+    Allowlisted user_ids only — no arbitrary user_id can be passed.
+    The allowlist below is the audited set of households where this
+    backfill is safe; expanding it should be a deliberate decision
+    after a per-household drill-down.
 
     Modes:
-      ?key=ADMIN_KEY                      -> error, must pass dry or execute
-      ?key=ADMIN_KEY&dry=1                -> list rows that WOULD change, no UPDATE
-      ?key=ADMIN_KEY&execute=1            -> run the UPDATE for real
-
-    Hardcoded user_id + hardcoded title patterns — no user input
-    reaches the SQL. Intentionally scoped narrowly so it's safe to
-    leave parked.
+      ?key=ADMIN_KEY&user_id=X                  -> error, must pass dry or execute
+      ?key=ADMIN_KEY&user_id=X&dry=1            -> list rows that WOULD change
+      ?key=ADMIN_KEY&user_id=X&execute=1        -> run the UPDATE for real
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    user_id = (request.args.get('user_id') or '').strip()
+    if not user_id:
+        return {'error': 'missing user_id'}, 400
+
+    BACKFILL_ALLOWLIST = {
+        # 2026-05-27 ECFS lopsided-attribution diagnosis.
+        'ea4fa717-f58f-4ab8-8ea7-098f8e451004': 'Heather Soffer (Charles + Luca, ECFS)',
+        'd78b042a': 'd78b042a (Emmie + Myla, Ethical Culture)',
+        '46bbf7f3': '46bbf7f3 (Charlie + Louie, Ethical Culture Fieldston School)',
+    }
+    # Match on prefix so the short forms surfaced by the audit query
+    # (substr 1,8) can be passed verbatim. Reject otherwise.
+    matched_key = next(
+        (k for k in BACKFILL_ALLOWLIST if k.startswith(user_id) or user_id.startswith(k)),
+        None,
+    )
+    if not matched_key:
+        return {
+            'error': 'user_id not in backfill allowlist',
+            'allowlist': list(BACKFILL_ALLOWLIST.keys()),
+        }, 403
 
     dry = request.args.get('dry', '').strip() in ('1', 'true', 'yes')
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
@@ -11684,15 +11716,14 @@ def admin_backfill_fieldston():
             'error': 'must pass ?dry=1 to preview or ?execute=1 to run'
         }, 400
 
-    target_user_id = 'ea4fa717-f58f-4ab8-8ea7-098f8e451004'
-    # WHERE clause shared between the dry-run SELECT and the UPDATE
-    # so they target identical rows. The title patterns map 1:1 to the
-    # rows visible in the 2026-05-27 drill-down — anything ambiguous
-    # (Veronica Vazquez trip, OT, baseball, "Charles --" titles) is
-    # deliberately excluded.
+    # WHERE clause shared between dry-run SELECT and UPDATE. Targets
+    # rows attributed to ANY specific kid (not already Family/Both/
+    # Unknown) where the title indicates school-wide content. Per-
+    # household kid name doesn't need to be hardcoded — the rule
+    # "school-wide title + attributed-to-a-specific-kid" is universal.
     where_clause = """
-        user_id = ?
-        AND child_name = 'Charles'
+        user_id LIKE ?
+        AND COALESCE(child_name, '') NOT IN ('', 'Family', 'Both', 'Unknown')
         AND (
             title LIKE 'All School %'
             OR title LIKE '%school closed%'
@@ -11705,6 +11736,7 @@ def admin_backfill_fieldston():
             OR title = 'AI Companions & Chatbots: What Parents Need to Know'
         )
     """
+    like_param = matched_key + '%'  # prefix-match user_id
 
     db = Database()
     import sqlite3 as _sqlite3
@@ -11714,10 +11746,10 @@ def admin_backfill_fieldston():
             conn.row_factory = _sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                f"SELECT event_id, title, source_sender, start_time, child_name "
+                f"SELECT event_id, title, source_sender, start_time, child_name, user_id "
                 f"FROM pending_events WHERE {where_clause} "
                 f"ORDER BY start_time",
-                (target_user_id,),
+                (like_param,),
             )
             affected_rows = [dict(r) for r in cur.fetchall()]
 
@@ -11725,7 +11757,7 @@ def admin_backfill_fieldston():
                 cur.execute(
                     f"UPDATE pending_events SET child_name = 'Family' "
                     f"WHERE {where_clause}",
-                    (target_user_id,),
+                    (like_param,),
                 )
                 conn.commit()
                 update_count = cur.rowcount
@@ -11738,11 +11770,30 @@ def admin_backfill_fieldston():
 
     return {
         'mode': 'execute' if execute else 'dry-run',
-        'user_id': target_user_id,
+        'user_id_param': user_id,
+        'matched_allowlist_key': matched_key,
+        'household_label': BACKFILL_ALLOWLIST[matched_key],
         'matched_count': len(affected_rows),
         'updated_count': update_count,
         'rows': affected_rows,
     }, 200
+
+
+# Backwards-compat alias for the original Heather-only endpoint. Anyone
+# who bookmarked the old URL still gets a working response.
+@app.route('/admin/backfill-fieldston')
+def admin_backfill_fieldston_alias():
+    """Legacy endpoint kept for URL bookmark compatibility. Redirects
+    to the generalized backfill with Heather's user_id pre-filled."""
+    admin_key = request.args.get('key', '')
+    dry = request.args.get('dry', '').strip()
+    execute = request.args.get('execute', '').strip()
+    params = [f'key={admin_key}', 'user_id=ea4fa717-f58f-4ab8-8ea7-098f8e451004']
+    if dry:
+        params.append(f'dry={dry}')
+    if execute:
+        params.append(f'execute={execute}')
+    return redirect('/admin/backfill-school-wide?' + '&'.join(params))
 
 
 @app.route('/admin/regression-checks/drilldown')
