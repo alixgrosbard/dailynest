@@ -151,6 +151,7 @@ Both live in the `DailyNest` project on dashboard.render.com.
 | Cron | `cron` | `dailynest-blog-drafter` (manual create after Phase 3 push) | `python cron_blog_drafter.py`, weekly Sunday 18:00 UTC | Hits `/admin/blog/draft-next`. No disk. |
 | Cron | `cron` | `dailynest-publish-reminder` (manual create after Phase 3 push) | `python cron_publish_reminder.py`, daily 12:00 UTC | Hits `/admin/blog/publish-reminders`. No disk. |
 | Cron | `cron` | `dailynest-lup-aggregator` (manual create after LUP Phase B push) | `python cron_lup_aggregator.py`, daily 03:00 UTC | Polls `/admin/lup/run-aggregator` paginated until done. Phase B = Candidate-only; no rendering effects yet. No disk. |
+| Cron | `cron` | `dailynest-regression-checks` (manual create after this commit) | `python cron_regression_checks.py`, daily 12:00 UTC | Hits `/admin/regression-checks/run-and-alert`. Runs every Recurrence check SQL from the Production Log Notion DB; emails `NOTIFY_EMAIL` if any fail. No alert dedup — chronic failures send one email per day, which is the intended pressure. No disk. |
 
 **Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
 
@@ -177,8 +178,9 @@ Cron services (each is a separate service in Render and gets its own env-var sco
 - `dailynest-blog-drafter`: `BLOG_DRAFTER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-publish-reminder`: `PUBLISH_REMINDER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-lup-aggregator`: `LUP_AGGREGATOR_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
+- `dailynest-regression-checks`: `REGRESSION_CHECKS_TRIGGER_URL` (set to `https://dailynest.io/admin/regression-checks/run-and-alert`), `ADMIN_KEY`, `PYTHON_VERSION`.
 
-If the admin key is rotated, update it in **all five** services (web + 4 crons).
+If the admin key is rotated, update it in **all six** services (web + 5 crons).
 
 ## Key URLs
 

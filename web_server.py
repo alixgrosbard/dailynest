@@ -11579,29 +11579,18 @@ def admin_blog_debug():
 PRODUCTION_LOG_DATABASE_ID = '48bcff01715c4a9ea511b1b083b98561'
 
 
-@app.route('/admin/regression-checks')
-def admin_regression_checks():
-    """Run every 'Recurrence check' SQL from the DailyNest Production Log
-    Notion DB and render pass/fail. A check is healthy when its SELECT
-    returns 0; any positive count means the bug has recurred and the
-    row flips red.
+def _run_all_regression_checks():
+    """Pull every row's 'Recurrence check' SQL from the Production Log,
+    run each against the live SQLite, return a list of check dicts.
+    Shared by the HTML view (/admin/regression-checks) and the alerting
+    endpoint (/admin/regression-checks/run-and-alert).
 
-    SELECT-only for safety — anything else is rejected without touching
-    the DB. Each query runs against the live SQLite via Database()._connection().
+    Returns: (checks: list, total: int, failing: int) tuple.
+    Raises on Notion fetch failure (caller must handle).
     """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    try:
-        from notion_api import NotionClient
-        notion = NotionClient()
-        rows = notion.query_database_pages(PRODUCTION_LOG_DATABASE_ID)
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': f'Notion fetch failed: {e}'}, 500
+    from notion_api import NotionClient
+    notion = NotionClient()
+    rows = notion.query_database_pages(PRODUCTION_LOG_DATABASE_ID)
 
     db = Database()
     checks = []
@@ -11622,8 +11611,6 @@ def admin_regression_checks():
             'error': None,
             'healthy': False,
         }
-        # Accept both SELECT and WITH (common-table-expression form).
-        # Both are read-only; UPDATE/DELETE/DROP/etc are rejected.
         first_kw = sql.lstrip().split(None, 1)[0].upper() if sql.lstrip() else ''
         if first_kw not in ('SELECT', 'WITH'):
             check['error'] = 'Query must start with SELECT or WITH'
@@ -11640,12 +11627,29 @@ def admin_regression_checks():
             check['error'] = f'{type(e).__name__}: {e}'
         checks.append(check)
 
-    checks.sort(key=lambda c: (c['healthy'], (c['date'] or ''), c['title'].lower()), reverse=False)
-    # Failing first, then by date descending within healthy group
+    # Failing first, then by date descending within each group, then title
     checks.sort(key=lambda c: (c['healthy'], -1 if not c['date'] else 0, c['date'] or '', c['title'].lower()))
-
     total = len(checks)
     failing = sum(1 for c in checks if not c['healthy'])
+    return checks, total, failing
+
+
+@app.route('/admin/regression-checks')
+def admin_regression_checks():
+    """HTML view of all regression checks. See _run_all_regression_checks
+    for the shared core logic."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        checks, total, failing = _run_all_regression_checks()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Notion fetch failed: {e}'}, 500
+
     return render_template_string(
         REGRESSION_CHECKS_TEMPLATE,
         checks=checks,
@@ -11653,6 +11657,115 @@ def admin_regression_checks():
         failing=failing,
         admin_key=admin_key,
     )
+
+
+@app.route('/admin/regression-checks/run-and-alert')
+def admin_regression_checks_run_and_alert():
+    """Run all regression checks and email the founder if any are
+    failing. Called by the daily Render cron (dailynest-regression-checks
+    via cron_regression_checks.py). Idempotent: re-running just re-runs
+    the checks; alert dedup is intentionally NOT implemented — if a
+    check stays red day after day, you'll keep getting one email per
+    day. That's the desired pressure to fix it.
+
+    Returns JSON for cron logs:
+      { run_at, total, failing, healthy, alerted_to, failing_titles }
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        checks, total, failing = _run_all_regression_checks()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Notion fetch failed: {e}'}, 500
+
+    from datetime import datetime as _dt
+    run_at = _dt.utcnow().isoformat() + 'Z'
+
+    payload = {
+        'run_at': run_at,
+        'total': total,
+        'failing': failing,
+        'healthy': total - failing,
+        'alerted_to': None,
+        'failing_titles': [c['title'] for c in checks if not c['healthy']],
+    }
+
+    if failing == 0:
+        payload['note'] = 'All checks healthy — no email sent.'
+        return payload, 200
+
+    # At least one check is failing — send an alert email.
+    notify_email = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip()
+    base_url = 'https://dailynest.io'
+    dashboard_url = f'{base_url}/admin/regression-checks?key={admin_key}'
+
+    rows_html = []
+    for c in checks:
+        if c['healthy']:
+            continue
+        count_str = (
+            f"{c['count']}" if c['count'] is not None else '(query error)'
+        )
+        cell_color = '#C44536' if c['error'] is None else '#6B4A00'
+        rows_html.append(
+            f'<tr>'
+            f'<td style="padding:8px 12px;border-bottom:1px solid #E4DCD0;font-weight:600;">'
+            f'<a href="{c["url"]}" style="color:#1A1A1F;text-decoration:none;">{c["title"]}</a>'
+            f'</td>'
+            f'<td style="padding:8px 12px;border-bottom:1px solid #E4DCD0;'
+            f'color:{cell_color};font-weight:700;font-variant-numeric:tabular-nums;">'
+            f'{count_str}</td>'
+            f'</tr>'
+        )
+
+    html_body = f"""<!doctype html>
+<html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#FDF8F3;color:#1A1A1F;margin:0;padding:24px;">
+<div style="max-width:600px;margin:0 auto;">
+  <h1 style="font-size:22px;margin:0 0 6px;color:#C44536;">{failing} regression check{'s' if failing != 1 else ''} failing</h1>
+  <p style="color:#6B6B72;font-size:14px;margin:0 0 20px;">Out of {total} total checks. Each row's SQL ran against the live DailyNest SQLite at {run_at}.</p>
+  <table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid #E4DCD0;border-radius:8px;overflow:hidden;font-size:14px;">
+    <thead><tr>
+      <th style="text-align:left;padding:10px 12px;background:#F7F0E6;font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:#6B6B72;">Check</th>
+      <th style="text-align:left;padding:10px 12px;background:#F7F0E6;font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:#6B6B72;">Result</th>
+    </tr></thead>
+    <tbody>{''.join(rows_html)}</tbody>
+  </table>
+  <p style="margin:20px 0 0;font-size:14px;">
+    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the full dashboard &rarr;</a>
+  </p>
+</div>
+</body></html>"""
+
+    text_body = (
+        f"{failing} regression check(s) failing (out of {total} total).\n\n"
+        + '\n'.join(
+            f"  - {c['title']}: {c['count'] if c['count'] is not None else '(error)'}"
+            for c in checks if not c['healthy']
+        )
+        + f"\n\nDashboard: {dashboard_url}\nRun at: {run_at}\n"
+    )
+
+    try:
+        from email_service import send_email
+        send_email(
+            to=notify_email,
+            subject=f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
+            html_body=html_body,
+            text_body=text_body,
+        )
+        payload['alerted_to'] = notify_email
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        payload['email_error'] = f'{type(e).__name__}: {e}'
+        return payload, 500
+
+    return payload, 200
 
 
 @app.route('/admin/backfill-school-wide')

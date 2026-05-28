@@ -136,6 +136,32 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
+  # Daily regression-checks runner. Hits
+  # /admin/regression-checks/run-and-alert which runs every Recurrence
+  # check SQL from the Production Log Notion DB and emails NOTIFY_EMAIL
+  # if any are failing. No alert dedup — same red check tomorrow gets
+  # another email, which is the intended pressure. Fires at 12:00 UTC
+  # (08:00 ET) so Alix sees yesterday's-overnight failures with morning
+  # coffee.
+  #
+  # Render gotcha: this is a NEW cron service. Adding the block here
+  # does not auto-create it on a Blueprint sync — go to the Render
+  # dashboard and add it via "+ New service" → Cron Job, pointing at
+  # the same repo + branch. Set the env vars below.
+  - type: cron
+    name: dailynest-regression-checks
+    runtime: python
+    schedule: "0 12 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_regression_checks.py
+    envVars:
+      - key: REGRESSION_CHECKS_TRIGGER_URL
+        value: https://dailynest.io/admin/regression-checks/run-and-alert
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
   # Watchdog — fires the stale-digest sweep every 10 minutes from a
   # separate process. The web service ALSO runs the same sweep
   # in-process via APScheduler; this cron is the belt-and-suspenders
