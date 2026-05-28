@@ -11666,6 +11666,51 @@ PRODUCTION_LOG_DATABASE_ID = '48bcff01715c4a9ea511b1b083b98561'
 # than misses since auto-bindings can quietly mis-route emails forever.
 SENDER_BINDING_MIN_DISTINCT_EMAILS = 5     # don't bind on noise
 SENDER_BINDING_DOMINANCE_THRESHOLD = 0.70  # one kid claims 70%+ of resolvable signals
+SENDER_BINDING_MIN_DOMINANT_SIGNALS = 3    # dominant kid needs >= N absolute signals,
+                                            # not just N% of however few resolved.
+                                            # Stops "share=1.0 from 2/2 signals" false
+                                            # positives (Meg Murphy 2026-05-28:
+                                            # gmail.com → Eddie with only 2 signals
+                                            # mapped + 5 ambiguous).
+
+# Personal-email domain providers — DO NOT auto-bind. The domain doesn't
+# identify a specific sender, just an inbox host. Class parents, family
+# friends, sports coaches all share these. Binding them would route
+# every personal email to whichever kid happened to dominate the
+# aggregate (Meg Murphy 2026-05-28: 7 distinct gmail.com emails proposed
+# Eddie purely because 2 of them resolved to him; other 5 were ambiguous
+# personal mail about other kids that would all get mis-routed).
+SENDER_BINDING_PERSONAL_DOMAINS = frozenset({
+    'gmail.com',
+    'googlemail.com',
+    'yahoo.com',
+    'yahoo.co.uk',
+    'yahoo.ca',
+    'ymail.com',
+    'rocketmail.com',
+    'hotmail.com',
+    'hotmail.co.uk',
+    'outlook.com',
+    'live.com',
+    'msn.com',
+    'icloud.com',
+    'me.com',
+    'mac.com',
+    'aol.com',
+    'protonmail.com',
+    'proton.me',
+    'pm.me',
+    'fastmail.com',
+    'fastmail.fm',
+    'tutanota.com',
+    'tutanota.de',
+    'zoho.com',
+    'gmx.com',
+    'gmx.de',
+    'mail.com',
+    'email.com',
+    'inbox.com',
+})
 
 
 @app.route('/admin/correct-event-title')
@@ -11998,6 +12043,8 @@ def admin_sender_bindings_aggregate():
         'thresholds': {
             'min_distinct_emails': SENDER_BINDING_MIN_DISTINCT_EMAILS,
             'dominance_threshold': SENDER_BINDING_DOMINANCE_THRESHOLD,
+            'min_dominant_signals': SENDER_BINDING_MIN_DOMINANT_SIGNALS,
+            'personal_domains_excluded': len(SENDER_BINDING_PERSONAL_DOMAINS),
         },
         'per_user': [],
     }
@@ -12012,12 +12059,24 @@ def admin_sender_bindings_aggregate():
             continue
 
         proposals = []
+        rejected = {'personal_domain': 0, 'low_volume': 0, 'low_dominance': 0,
+                    'low_dominant_signals': 0, 'no_dominant_kid': 0}
         for b in buckets:
             if b['dominant_kid'] is None:
+                rejected['no_dominant_kid'] += 1
+                continue
+            if b['sender_domain'] in SENDER_BINDING_PERSONAL_DOMAINS:
+                rejected['personal_domain'] += 1
                 continue
             if b['distinct_emails'] < SENDER_BINDING_MIN_DISTINCT_EMAILS:
+                rejected['low_volume'] += 1
                 continue
             if b['dominant_share'] < SENDER_BINDING_DOMINANCE_THRESHOLD:
+                rejected['low_dominance'] += 1
+                continue
+            dominant_kid_signal_count = b['kid_counts'].get(b['dominant_kid'], 0)
+            if dominant_kid_signal_count < SENDER_BINDING_MIN_DOMINANT_SIGNALS:
+                rejected['low_dominant_signals'] += 1
                 continue
             proposals.append({
                 'sender_domain': b['sender_domain'],
@@ -12047,6 +12106,7 @@ def admin_sender_bindings_aggregate():
             'user_id': uid,
             'senders_with_signals': len(buckets),
             'proposals': proposals,
+            'rejected': rejected,
             'written': written if execute else None,
             'skipped_user_correction': skipped_user_correction if execute else None,
         })
