@@ -222,6 +222,96 @@ def test_weekday_sanity_picks_closest_match(parsed_date, source_subject, expecte
 
 # ---------- one-off dedup --------------------------------------------
 
+# ---------- shared-school override (prompt-level rule) --------------
+#
+# These tests cover the SHARED-SCHOOL OVERRIDE rule added to the
+# CHILD ASSIGNMENT prompt block on 2026-05-27 (after diagnosing
+# Heather Soffer's household at ECFS — 21 events to Charles, 0 to
+# Luca, because the parser was picking the keyword-richer kid for
+# school-wide content like "All School Shabbat Dinner").
+#
+# The tests verify the prompt assembly contains the rule text and
+# the EXCEPTIONS subsection so it can't get accidentally removed
+# by a future prompt edit. They don't exercise live Claude output —
+# that needs an integration test against a real API key.
+
+
+def _load_parser_source():
+    """Read claude_parser.py source to verify the SHARED-SCHOOL
+    OVERRIDE prompt block is present. The prompt is built inline in
+    parse_emails via a giant f-string — there's no extractable helper,
+    and the parser's runtime path needs a real Claude key. Source-
+    substring tests give us regression coverage against accidental
+    removal of the rule without the cost of a live integration test."""
+    parser_path = os.path.join(
+        os.path.dirname(__file__), '..', 'claude_parser.py'
+    )
+    with open(parser_path) as f:
+        return f.read()
+
+
+def test_shared_school_override_rule_in_source():
+    """The SHARED-SCHOOL OVERRIDE rule must be present in the parser
+    prompt. Locks the rule against accidental removal."""
+    src = _load_parser_source()
+    assert 'SHARED-SCHOOL OVERRIDE' in src, \
+        "SHARED-SCHOOL OVERRIDE header missing from claude_parser.py — prompt regression"
+    assert "2+ of this family's registered kids attend the SAME school" in src, \
+        "Shared-school precondition missing"
+    assert 'OVERRIDES per-kid keyword' in src, \
+        "Keyword-override clause missing — the whole point of the rule"
+
+
+def test_shared_school_override_exceptions_present():
+    """The EXCEPTIONS subsection must list all three escape hatches so
+    Claude doesn't over-route legitimately-kid-specific events to Family."""
+    src = _load_parser_source()
+    assert 'EXCEPTIONS' in src, "EXCEPTIONS section header missing"
+    # Exception 1: explicit kid name in body
+    assert 'explicitly names ONE kid' in src, "Exception 1 (kid-name) missing"
+    # Exception 2: grade/class targets only one registered kid
+    assert 'ONE grade or class that matches only ONE registered kid' in src, \
+        "Exception 2 (single-grade) missing"
+    # Exception 3: title-level kid attribution beats holiday phrase
+    assert 'Memorial Day Soccer Game for Charles' in src, \
+        "Exception 3 (title-named kid) missing — Charles example is the canonical illustration"
+
+
+def test_shared_school_override_lists_heather_misattribution_phrases():
+    """The signal-phrase list must include the specific phrases that
+    Heather's 9 misattributed events tripped on. If a future prompt
+    edit removes them, the same misattribution would silently return."""
+    src = _load_parser_source()
+    for phrase in [
+        'All School',
+        'school closed',
+        'all grades',
+        'early dismissal',
+        'closing assembly',
+        'memorial day',
+        'family friday',
+        'parent committee',
+        'head of school',
+    ]:
+        assert phrase in src, (
+            f'School-wide signal phrase "{phrase}" missing from prompt — '
+            f'Heather-class regression possible'
+        )
+
+
+def test_shared_school_override_appears_above_general_fallback():
+    """The override must appear BEFORE the 'General fallback' rule in
+    the prompt so Claude reads it first. Order matters — the model
+    weights earlier rules more heavily."""
+    src = _load_parser_source()
+    override_pos = src.find('SHARED-SCHOOL OVERRIDE')
+    fallback_pos = src.find('General fallback')
+    assert override_pos > 0, "override rule missing entirely"
+    assert fallback_pos > 0, "general fallback rule missing entirely"
+    assert override_pos < fallback_pos, \
+        "SHARED-SCHOOL OVERRIDE must appear before 'General fallback' — order matters"
+
+
 def test_one_off_dedup_collapses_parent_teacher_conference():
     """Two PT-conference rows for same kid + same date with divergent
     wording (the bug spotted in real digests) must collapse to one."""

@@ -1052,6 +1052,25 @@ STRICT RULES:
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
+- SHARED-SCHOOL OVERRIDE: when 2+ of this family's registered kids attend the SAME school AND the
+  email is about the WHOLE SCHOOL (school-wide events, all-grade announcements, parent committee
+  meetings, school closures, family/community nights), use "Family". This OVERRIDES per-kid keyword
+  or class matches — even if one kid has 10 matching keywords and the other has zero, school-wide
+  content is still Family.
+  Common school-wide signals (any one of these triggers the rule when 2+ kids share the school):
+    * Title starts with "All School", "School-wide", "All Grades", "Lower School-wide"
+    * Title or body contains: school closed, all grades, early dismissal, closing assembly,
+      memorial day, spring break, summer break, winter break, family friday, family night,
+      parent committee, PTA meeting, head of school, board meeting, town hall, parents association
+  EXCEPTIONS (the override does NOT apply — route to the specific kid instead):
+    1. Body explicitly names ONE kid in this family by their first name (e.g. "Charles will be
+       attending..." or "Lucie's permission slip is due"). The named kid wins.
+    2. Body targets ONE grade or class that matches only ONE registered kid (e.g. "Dear Pre-K
+       parents" when only one of the family's kids is in Pre-K, or "Class 1S update" when only
+       one kid is in 1S). Route to that single kid.
+    3. Title is clearly about a single kid's individual activity even when a holiday phrase
+       appears in the wording (e.g. "Memorial Day Soccer Game for Charles" — Charles wins
+       because the title names him).
 - General fallback: if the email is from a school/provider/sender that matches ONE child's profile
   (school name, class identifier, or any of their listed keywords), assign to THAT child. If it
   matches multiple kids, use "Family". If it matches none, use "Family".
