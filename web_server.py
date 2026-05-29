@@ -2665,6 +2665,125 @@ def coming_up_delete(item_kind, item_id):
     return redirect(url_for('dashboard'))
 
 
+@app.route('/coming-up/<item_kind>/<item_id>/correct-attribution', methods=['POST'])
+@login_required
+def coming_up_correct_attribution(item_kind, item_id):
+    """A6 — tap-to-correct kid attribution. Lightweight POST that
+    flips just the child_name field on a pending event or action
+    item, then calls propagate_kid_correction so the change feeds
+    sender_kid_bindings + extracted_entities. Returns JSON for the
+    fetch caller in the dashboard.
+
+    Body params: new_child (the corrected attribution — kid name from
+    the user's roster, OR "Family" / "Both" / "Unknown").
+
+    Idempotency: re-tapping the same kid is a no-op (returns 200 with
+    {changed: false}). Ownership-checked via session['user_id'].
+    """
+    if item_kind not in ('event', 'action'):
+        return {'error': 'invalid item_kind'}, 400
+
+    # Accept new_child from either form-encoded POST or JSON body
+    new_child = ''
+    if request.is_json:
+        try:
+            new_child = (request.get_json(silent=True) or {}).get(
+                'new_child', ''
+            ) or ''
+        except Exception:
+            new_child = ''
+    if not new_child:
+        new_child = request.form.get('new_child') or ''
+    new_child = new_child.strip()
+    if not new_child:
+        return {'error': 'missing new_child'}, 400
+
+    user_id = session['user_id']
+    db = Database()
+
+    # Validate new_child against the user's roster (or accept the
+    # generic placeholders).
+    children = db.get_user_children(user_id) or []
+    valid_kid_names = {(c.get('name') or '').strip()
+                        for c in children
+                        if (c.get('name') or '').strip()}
+    valid_generic = {'Family', 'Both', 'Unknown'}
+    if new_child not in valid_kid_names and new_child not in valid_generic:
+        return {
+            'error': f'invalid new_child — must be one of '
+                     f'{sorted(valid_kid_names | valid_generic)}'
+        }, 400
+
+    # Load the current item (ownership-check + get from_kid)
+    with db._connection() as conn:
+        import sqlite3 as _sq
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        if item_kind == 'event':
+            cur.execute(
+                """SELECT event_id AS id, child_name, title,
+                          source_email_id, source_sender
+                   FROM pending_events
+                   WHERE event_id = ? AND user_id = ?""",
+                (item_id, user_id),
+            )
+        else:
+            cur.execute(
+                """SELECT item_id AS id, child_name, task AS title,
+                          source_email_id, source_sender
+                   FROM action_items
+                   WHERE item_id = ? AND user_id = ?""",
+                (item_id, user_id),
+            )
+        existing = cur.fetchone()
+        if not existing:
+            return {'error': 'item not found or not yours'}, 404
+        from_kid = existing['child_name'] or 'Family'
+
+        if from_kid == new_child:
+            return {'changed': False, 'reason': 'already this kid'}, 200
+
+        # Apply the UPDATE
+        if item_kind == 'event':
+            cur.execute(
+                "UPDATE pending_events SET child_name = ? "
+                "WHERE event_id = ? AND user_id = ?",
+                (new_child, item_id, user_id),
+            )
+        else:
+            cur.execute(
+                "UPDATE action_items SET child_name = ? "
+                "WHERE item_id = ? AND user_id = ?",
+                (new_child, item_id, user_id),
+            )
+        conn.commit()
+
+    # Feed the correction into the learning loop. Best-effort —
+    # never fails the request.
+    item_for_propagation = {
+        'title': existing['title'],
+        'source_email_id': existing['source_email_id'],
+        'source_sender': existing['source_sender'],
+    }
+    try:
+        propagation = db.propagate_kid_correction(
+            user_id=user_id,
+            item=item_for_propagation,
+            from_kid=from_kid,
+            to_kid=new_child,
+        )
+    except Exception as e:
+        print(f"[correct-attribution] propagation failed (non-fatal): {e}")
+        propagation = {'error': str(e)}
+
+    return {
+        'changed': True,
+        'from': from_kid,
+        'to': new_child,
+        'propagation': propagation,
+    }, 200
+
+
 @app.route('/coming-up/<item_kind>/<item_id>/edit', methods=['POST'])
 @onboarding_required
 def coming_up_edit(item_kind, item_id):

@@ -345,6 +345,100 @@
         color: var(--ink, #1a1a1f);
         vertical-align: middle;
     }
+    /* A6 — tap-to-correct kid pill. When the kid-tag is a button
+       (interactive), give it touch-friendly padding + a subtle
+       dashed underline so customers know it's tappable.
+       Mobile: 44px tap target via padding. */
+    .dash3-ondeck-title .kid-tag-clickable {
+        border: 0;
+        cursor: pointer;
+        padding: 4px 10px;
+        border-bottom: 1px dashed rgba(0,0,0,0.18);
+        font-family: Nunito, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        background: #F8F0E6;
+        color: var(--ink, #1a1a1f);
+        line-height: 1.4;
+    }
+    .dash3-ondeck-title .kid-tag-clickable:hover,
+    .dash3-ondeck-title .kid-tag-clickable:focus {
+        background: var(--coral-soft, #FAD9D5);
+        outline: 0;
+        border-bottom-color: var(--coral, #E8726A);
+    }
+    @media (max-width: 600px) {
+        .dash3-ondeck-title .kid-tag-clickable {
+            padding: 8px 12px;  /* ~44px min tap target */
+            font-size: 12px;
+        }
+    }
+    /* Tap-to-correct popover. Anchored beneath the pill via JS
+       positioning. Single-page presence — only one open at a time. */
+    .kid-tag-popover {
+        position: absolute;
+        z-index: 200;
+        background: #fff;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+        padding: 14px 16px;
+        min-width: 220px;
+        max-width: 280px;
+    }
+    .kid-tag-popover h4 {
+        margin: 0 0 10px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 800;
+        color: var(--ink, #1a1a1f);
+    }
+    .kid-tag-popover .kid-choice {
+        display: block;
+        width: 100%;
+        text-align: left;
+        background: transparent;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin: 6px 0;
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        color: var(--ink, #1a1a1f);
+    }
+    .kid-tag-popover .kid-choice:hover,
+    .kid-tag-popover .kid-choice:focus {
+        background: var(--cream-deep, #F2EADD);
+        border-color: var(--coral, #E8726A);
+        outline: 0;
+    }
+    .kid-tag-popover .kid-choice.kid-choice-current {
+        background: var(--cream-deep, #F2EADD);
+        font-weight: 800;
+    }
+    .kid-tag-popover .kid-popover-close {
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        font-size: 18px;
+        color: var(--text-dim, #6B6B72);
+        padding: 4px 8px;
+    }
+    .kid-tag-popover .kid-popover-status {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--text-dim, #6B6B72);
+        font-style: italic;
+    }
+    .kid-tag-popover .kid-popover-status.error {
+        color: var(--coral-deep, #C44536);
+        font-style: normal;
+    }
     /* Affordance row — sized + spaced to match the digest email's
        _v2_blue_link / _v2_coral_link helpers exactly: Nunito 11px / 700,
        letter-spacing 0.3px, 14px between adjacent affordances. */
@@ -847,7 +941,13 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
             <div class="dash3-ondeck-when">{{ item.when_label }}</div>
             <div>
                 <div class="dash3-ondeck-title">
-                    {% if item.kid_name %}<span class="kid-tag">{{ item.kid_name }}</span>{% endif %}
+                    {% if item.kid_name %}<button type="button"
+                        class="kid-tag kid-tag-clickable"
+                        data-item-kind="{{ item.item_kind }}"
+                        data-item-id="{{ item.item_id }}"
+                        data-current-child="{{ item.raw_child_name or 'Family' }}"
+                        title="Tap to change who this is for"
+                        aria-label="Change attribution for this item">{{ item.kid_name }}</button>{% endif %}
                     {{ item.item_text }}
                 </div>
                 <div class="dash3-ondeck-affordances">
@@ -1062,6 +1162,170 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
             setTimeout(function () { toast.style.display = 'none'; }, 2400);
         }
     } catch (e) {}
+})();
+</script>
+
+{# A6 — tap-to-correct kid pill. Click handler that opens a popover
+   anchored to the tapped pill, lets the user pick a different kid (or
+   Family), POSTs to /coming-up/<kind>/<id>/correct-attribution, and
+   reloads on success so the dashboard shows the corrected attribution
+   everywhere. Single popover at a time. Escape closes.
+   Children list is rendered server-side so JS doesn't have to fetch it. #}
+<script>
+(function () {
+    var children = [
+        {% for c in children %}
+        {name: {{ c.name|tojson }}},
+        {% endfor %}
+    ];
+    var GENERIC = ['Family'];
+    var openPopover = null;
+
+    function closePopover() {
+        if (openPopover && openPopover.parentNode) {
+            openPopover.parentNode.removeChild(openPopover);
+        }
+        openPopover = null;
+    }
+
+    function buildPopover(btn) {
+        var pop = document.createElement('div');
+        pop.className = 'kid-tag-popover';
+        pop.setAttribute('role', 'dialog');
+        pop.setAttribute('aria-label', 'Change kid attribution');
+
+        var current = btn.getAttribute('data-current-child') || '';
+        var itemKind = btn.getAttribute('data-item-kind');
+        var itemId = btn.getAttribute('data-item-id');
+
+        var heading = document.createElement('h4');
+        heading.textContent = 'Who is this for?';
+        pop.appendChild(heading);
+
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'kid-popover-close';
+        closeBtn.setAttribute('aria-label', 'Close');
+        closeBtn.textContent = '×';
+        closeBtn.addEventListener('click', closePopover);
+        pop.appendChild(closeBtn);
+
+        var choices = children.map(function (c) { return c.name; }).concat(GENERIC);
+        choices.forEach(function (name) {
+            var choice = document.createElement('button');
+            choice.type = 'button';
+            choice.className = 'kid-choice';
+            if (name === current) {
+                choice.className += ' kid-choice-current';
+            }
+            choice.textContent = name;
+            choice.addEventListener('click', function () {
+                submitCorrection(pop, itemKind, itemId, name, current);
+            });
+            pop.appendChild(choice);
+        });
+
+        var status = document.createElement('div');
+        status.className = 'kid-popover-status';
+        status.style.display = 'none';
+        pop.appendChild(status);
+
+        return pop;
+    }
+
+    function submitCorrection(pop, itemKind, itemId, newChild, currentChild) {
+        var status = pop.querySelector('.kid-popover-status');
+        var buttons = pop.querySelectorAll('.kid-choice');
+        if (newChild === currentChild) {
+            status.textContent = 'Already attributed to ' + newChild + '.';
+            status.classList.remove('error');
+            status.style.display = 'block';
+            return;
+        }
+        buttons.forEach(function (b) { b.disabled = true; });
+        status.textContent = 'Saving…';
+        status.classList.remove('error');
+        status.style.display = 'block';
+        var fd = new FormData();
+        fd.append('new_child', newChild);
+        var url = '/coming-up/' + itemKind + '/' + encodeURIComponent(itemId) + '/correct-attribution';
+        fetch(url, {
+            method: 'POST',
+            body: fd,
+            credentials: 'same-origin',
+        }).then(function (r) {
+            return r.json().then(function (j) {
+                return {ok: r.ok, json: j};
+            });
+        }).then(function (res) {
+            if (res.ok && res.json && res.json.changed) {
+                status.textContent = 'Saved — reloading…';
+                // Reload so attribution updates everywhere on the page.
+                setTimeout(function () { window.location.reload(); }, 400);
+            } else if (res.ok && res.json && res.json.changed === false) {
+                status.textContent = 'Already this kid — nothing changed.';
+                buttons.forEach(function (b) { b.disabled = false; });
+            } else {
+                status.classList.add('error');
+                status.textContent = (res.json && res.json.error) || 'Could not save. Try again.';
+                buttons.forEach(function (b) { b.disabled = false; });
+            }
+        }).catch(function (e) {
+            status.classList.add('error');
+            status.textContent = 'Network error. Try again.';
+            buttons.forEach(function (b) { b.disabled = false; });
+        });
+    }
+
+    function positionPopover(pop, anchor) {
+        var rect = anchor.getBoundingClientRect();
+        // Anchor below the pill, left-aligned, within viewport
+        var top = window.scrollY + rect.bottom + 6;
+        var left = window.scrollX + rect.left;
+        // Keep within viewport horizontally
+        var maxLeft = (window.scrollX + window.innerWidth) - 290;
+        if (left > maxLeft) left = maxLeft;
+        if (left < 8) left = 8;
+        pop.style.top = top + 'px';
+        pop.style.left = left + 'px';
+    }
+
+    document.addEventListener('click', function (ev) {
+        // Open: clicked a .kid-tag-clickable
+        var btn = ev.target.closest('.kid-tag-clickable');
+        if (btn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (openPopover && openPopover.dataset.anchorItemId === btn.getAttribute('data-item-id')) {
+                closePopover();
+                return;
+            }
+            closePopover();
+            var pop = buildPopover(btn);
+            pop.dataset.anchorItemId = btn.getAttribute('data-item-id');
+            document.body.appendChild(pop);
+            positionPopover(pop, btn);
+            openPopover = pop;
+            return;
+        }
+        // Close on outside click (but not inside the popover itself)
+        if (openPopover && !ev.target.closest('.kid-tag-popover')) {
+            closePopover();
+        }
+    });
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && openPopover) {
+            closePopover();
+        }
+    });
+    window.addEventListener('scroll', function () {
+        if (openPopover && openPopover.dataset.anchorItemId) {
+            var anchor = document.querySelector(
+                '.kid-tag-clickable[data-item-id="' + openPopover.dataset.anchorItemId + '"]'
+            );
+            if (anchor) positionPopover(openPopover, anchor);
+        }
+    }, {passive: true});
 })();
 </script>
 
