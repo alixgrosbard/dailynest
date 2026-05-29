@@ -2383,6 +2383,12 @@ class DigestSender:
         # do I bring?"). Attaching preserves the info AND removes the
         # duplicate row. Triggered by Rachel Senio's 2026-05-17 digest.
         actions, events = self._v2_attach_brings_to_events(actions, events)
+        # B-7/B-8: same idea but uses the parser-emitted
+        # related_event_title field instead of word-overlap. Runs after
+        # brings so a "Bring: X" action with related_event_title can't
+        # be claimed twice — brings get nested via the bring helper
+        # first, only non-bring linked actions reach this pass.
+        actions, events = self._v2_attach_linked_actions_to_events(actions, events)
         # Event clustering (Bug 2). For users on
         # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
         # same-school events into a single virtual event with a "from
@@ -3360,6 +3366,42 @@ class DigestSender:
                     f'<span style="color:#8a8a94;font-weight:600;">Bring:</span> '
                     f'{joined}</div>'
                 )
+
+        # B-7/B-8: nested linked actions. _v2_attach_linked_actions_to_events
+        # populates _attached_actions when the parser emitted an action
+        # whose related_event_title matches this event's title. Render
+        # them as a tinted subtitle row beneath the title (parallel to
+        # the brings row). Format: "To do: <task> by <deadline>".
+        attached_actions_html = ''
+        attached_actions = event_dict.get('_attached_actions') or []
+        if attached_actions:
+            action_phrases: list = []
+            seen_tasks: set = set()
+            for a in attached_actions:
+                task_text = self._v2_strip_trailing_date(
+                    (a.get('task') or '').strip()
+                )
+                if not task_text:
+                    continue
+                key = task_text.lower()
+                if key in seen_tasks:
+                    continue
+                seen_tasks.add(key)
+                deadline = (a.get('deadline') or '').strip()
+                if deadline:
+                    date_label = self._v2_format_date(deadline)
+                    phrase = f'{task_text} by {date_label}' if date_label else task_text
+                else:
+                    phrase = task_text
+                action_phrases.append(phrase)
+            if action_phrases:
+                joined = ' &middot; '.join(_esc(p) for p in action_phrases)
+                attached_actions_html = (
+                    f'<div style="color:#4A7AE5;font-family:Nunito,sans-serif;'
+                    f'font-size:12px;font-weight:700;margin-top:4px;">'
+                    f'<span style="color:#8a8a94;font-weight:600;">To do:</span> '
+                    f'{joined}</div>'
+                )
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
@@ -3526,6 +3568,7 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
             f'{attached_brings_html}'
+            f'{attached_actions_html}'
             f'{cluster_badge_html}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
@@ -4499,6 +4542,71 @@ class DigestSender:
             print(
                 f"[v2 cross-attach] nesting bring {raw_item!r} under "
                 f"event idx={attached_idx} on {date} kid={kid!r}"
+            )
+        return remaining_actions, events
+
+    def _v2_attach_linked_actions_to_events(self, actions: list, events: list) -> tuple:
+        """B-7 render-side adoption. When the parser populated an
+        action's related_event_title field, find the matching event in
+        the current batch and attach the action to it instead of
+        rendering it as a separate sibling card.
+
+        Differs from _v2_attach_brings_to_events in match strategy:
+          - brings: word-overlap heuristic on title text (same-date,
+            same-kid, >= 50% shared word overlap)
+          - linked actions: explicit string match on related_event_title
+            -> event.title (case-insensitive, whitespace-trimmed)
+
+        The explicit link is more reliable because it comes from the
+        LLM that saw both items in the same email. We don't need to
+        infer the relationship from text overlap.
+
+        Returns (remaining_actions, annotated_events).
+
+        Side effect: mutates input event dicts in-place by setting an
+        `_attached_actions` list. Same justification as the bring
+        helper: events are freshly built from DB rows each render and
+        aren't shared across users/passes.
+
+        Match rule: action.related_event_title.strip().lower() ==
+        event.title.strip().lower(). When more than one event in the
+        batch has that title (rare), pick the FIRST event by index.
+        When the link names an event NOT present in the batch (e.g.
+        the event got filtered out post-extract), the action falls
+        through to the remaining_actions stream unchanged — the parent
+        still sees the action, just not paired.
+        """
+        if not actions:
+            return list(actions), events
+        if not events:
+            return list(actions), events
+
+        # Build title -> first event index map (case-insensitive)
+        title_to_event_idx: dict = {}
+        for idx, e in enumerate(events):
+            title = (e.get('title') or '').strip().lower()
+            if not title:
+                continue
+            title_to_event_idx.setdefault(title, idx)
+
+        remaining_actions: list = []
+        for a in actions:
+            linked_title = (a.get('related_event_title') or '').strip().lower()
+            if not linked_title:
+                remaining_actions.append(a)
+                continue
+            ev_idx = title_to_event_idx.get(linked_title)
+            if ev_idx is None:
+                remaining_actions.append(a)
+                continue
+            ev_dict = events[ev_idx]
+            attached_list = ev_dict.setdefault('_attached_actions', [])
+            attached_list.append(a)
+            print(
+                f"[v2 cross-attach] nesting linked action "
+                f"task={(a.get('task') or '')[:60]!r} under event "
+                f"idx={ev_idx} title={ev_dict.get('title')!r} "
+                f"(LLM link)"
             )
         return remaining_actions, events
 
