@@ -299,6 +299,103 @@ def test_shared_school_override_lists_heather_misattribution_phrases():
         )
 
 
+# ---------- proper-noun verifier hardening (A4) ---------------------
+#
+# Regression for the Aurora/Anaya class of bug: the parser sometimes
+# substitutes a kid-friend name from history into a new event's title.
+# Possessor-mismatch dedup guard catches one form (same-date
+# collisions); this verifier catches the broader form where the
+# extracted title contains a leading possessor that doesn't appear
+# anywhere in the source email.
+
+
+def test_proper_noun_grounding_blocks_aurora_when_source_says_anaya():
+    """Title says Aurora, source says Anaya — verifier must reject."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {
+        'id': 'mid1',
+        'subject': "Anaya's 7th Birthday Party!",
+        'body': "You're invited to Anaya's birthday celebration on May 30.",
+        'snippet': '',
+    }
+    title = "Aurora's 7th Birthday Party"
+    assert not p._check_proper_noun_grounding(title, source), (
+        'Aurora must not pass when source contains Anaya'
+    )
+
+
+def test_proper_noun_grounding_passes_when_source_matches():
+    """Title and source both say Aurora — verifier must accept."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {
+        'id': 'mid2',
+        'subject': "Aurora's birthday invite",
+        'body': "Aurora is turning 7! Join us on April 12.",
+        'snippet': '',
+    }
+    title = "Aurora's 7th Birthday Party"
+    assert p._check_proper_noun_grounding(title, source), (
+        'Aurora must pass when source contains Aurora'
+    )
+
+
+def test_proper_noun_grounding_word_boundary():
+    """'Aurora' must not match 'Aurorist' or 'Aurorian' substrings."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {
+        'id': 'mid3',
+        'subject': "Aurorist Society Annual Banquet",
+        'body': "The Aurorian gathering is fascinating.",
+        'snippet': '',
+    }
+    title = "Aurora's 7th Birthday Party"
+    assert not p._check_proper_noun_grounding(title, source), (
+        'Aurora must NOT match Aurorist/Aurorian via substring'
+    )
+
+
+def test_proper_noun_grounding_no_leading_possessor_passes():
+    """Titles without a leading possessor (e.g. 'School closed') are
+    unaffected by this check — they pass."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {
+        'id': 'mid4',
+        'subject': 'School closure',
+        'body': 'School will be closed Monday for Memorial Day.',
+        'snippet': '',
+    }
+    title = "School closed for Memorial Day"
+    assert p._check_proper_noun_grounding(title, source), (
+        'titles without possessors must pass unconditionally'
+    )
+
+
+def test_proper_noun_grounding_case_insensitive():
+    """'aurora' in lowercase body must still satisfy 'Aurora' in title."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {
+        'id': 'mid5',
+        'subject': "fwd: aurora's invite",
+        'body': "aurora is turning 7 soon!",
+        'snippet': '',
+    }
+    title = "Aurora's 7th Birthday Party"
+    assert p._check_proper_noun_grounding(title, source), (
+        'case-insensitive match must succeed'
+    )
+
+
+def test_proper_noun_grounding_empty_source_fails_open():
+    """If source has no subject/body/snippet, fail-open (return True)
+    rather than reject — we can't prove the name isn't there."""
+    p = make_parser(known_children=[{'name': 'Chloe'}])
+    source = {'id': 'mid6', 'subject': '', 'body': '', 'snippet': ''}
+    title = "Aurora's 7th Birthday Party"
+    assert p._check_proper_noun_grounding(title, source), (
+        'empty source must fail-open per verifier convention'
+    )
+
+
 def test_shared_school_override_appears_above_general_fallback():
     """The override must appear BEFORE the 'General fallback' rule in
     the prompt so Claude reads it first. Order matters — the model

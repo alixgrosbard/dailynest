@@ -11820,6 +11820,208 @@ def admin_correct_event_title():
     }, 200
 
 
+@app.route('/admin/sender-signals/backfill-flagged')
+def admin_sender_signals_backfill_flagged():
+    """A2 — find every household failing the lopsided-kid-attribution
+    pattern (>=2 kids at same school, top_pct >= 90, total >= 5
+    events in last 30 days) and run the Phase 2 backfill +
+    aggregator for each.
+
+    Catches the long tail of households that have the same shape as
+    Heather/Meg/Rachel without having to manually find them.
+
+    Modes:
+      ?key=ADMIN_KEY                    -> dry-run, list candidates only
+      ?key=ADMIN_KEY&execute=1          -> run backfill + aggregator on each
+      &top_pct=N                         -> threshold (default 90)
+      &min_total=N                       -> min total events (default 5)
+      &pages=N                           -> walk-back depth (default 5)
+
+    Per-household work runs sequentially. Each backfill is capped at
+    pages * 50 emails; aggregator is dry-run only (proposals shown, no
+    bindings written) so you can review before final execute.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    try:
+        top_pct = max(50, min(100, int(request.args.get('top_pct') or 90)))
+        min_total = max(2, min(50, int(request.args.get('min_total') or 5)))
+        pages = max(1, min(10, int(request.args.get('pages') or 5)))
+    except ValueError:
+        return {'error': 'invalid threshold/pages params'}, 400
+
+    db = Database()
+
+    # 1. Find candidate households via the same query the
+    #    multi-kid-attribution-distribution diagnostic uses, with a
+    #    tighter top_pct threshold.
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                WITH multi_kid_schools AS (
+                  SELECT user_id, school FROM children
+                  WHERE COALESCE(NULLIF(TRIM(school), ''), '') != ''
+                  GROUP BY user_id, school
+                  HAVING COUNT(DISTINCT name) >= 2
+                ),
+                sibling_counts AS (
+                  SELECT c.user_id, c.school, c.name AS kid_name,
+                         (SELECT COUNT() FROM pending_events p
+                          WHERE p.user_id = c.user_id
+                            AND lower(p.child_name) = lower(c.name)
+                            AND date(p.created_at) >= date('now', '-30 days')) AS event_count
+                  FROM children c
+                  JOIN multi_kid_schools m
+                    ON m.user_id = c.user_id AND m.school = c.school
+                )
+                SELECT user_id,
+                       SUM(event_count) AS total,
+                       MAX(event_count) AS top_kid,
+                       CAST(ROUND(MAX(event_count) / NULLIF(SUM(event_count) / 100.0, 0)) AS INTEGER) AS top_pct
+                FROM sibling_counts
+                GROUP BY user_id
+                HAVING total >= ? AND top_pct >= ?
+                ORDER BY top_pct DESC
+                """,
+                (min_total, top_pct),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'candidate query failed: {e}'}, 500
+
+    candidates = [
+        {'user_id': r[0], 'total': r[1], 'top_kid': r[2], 'top_pct': r[3]}
+        for r in rows
+    ]
+
+    summary = {
+        'mode': 'execute' if execute else 'dry-run',
+        'thresholds': {
+            'top_pct_floor': top_pct,
+            'min_total': min_total,
+            'pages_per_user': pages,
+        },
+        'candidate_count': len(candidates),
+        'candidates': candidates,
+        'per_user_results': [],
+    }
+
+    if not execute:
+        summary['note'] = (
+            'Dry-run: candidate list returned but no backfill ran. '
+            'Add &execute=1 to fire backfill (NOT aggregator) for each.'
+        )
+        return summary, 200
+
+    # 2. Per candidate: hit the backfill endpoint logic in-process.
+    #    Sequentially. The walk_back is the heavy step; aggregator
+    #    is left as a manual follow-up so you can review proposals.
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        from attribution_signals import (
+            extract_kid_signals, extract_sender_domain,
+        )
+    except Exception as e:
+        return {'error': f'imports failed: {e}'}, 500
+
+    for cand in candidates:
+        uid = cand['user_id']
+        per = {'user_id': uid, 'errors': []}
+        try:
+            user = db.get_user(uid)
+            children = db.get_user_children(uid) or []
+            if not user or not children:
+                per['errors'].append('user or children missing')
+                summary['per_user_results'].append(per)
+                continue
+
+            creds = get_user_credentials(uid)
+            if not creds:
+                per['errors'].append('no OAuth creds')
+                summary['per_user_results'].append(per)
+                continue
+
+            gmail = _build_gmail_client_from_creds(creds)
+        except Exception as e:
+            per['errors'].append(
+                f'setup failed: {type(e).__name__}: {e}'
+            )
+            summary['per_user_results'].append(per)
+            continue
+
+        # Walk-back: pages * 50 emails after 2025-08-01
+        from datetime import datetime as _dt
+        since_ts = int(_dt(2025, 8, 1).timestamp())
+        max_emails = pages * 50
+
+        message_ids = []
+        page_token = None
+        try:
+            while len(message_ids) < max_emails:
+                resp = gmail.service.users().messages().list(
+                    userId='me', q=f'after:{since_ts}',
+                    pageToken=page_token,
+                    maxResults=min(100, max_emails - len(message_ids)),
+                ).execute()
+                for m in resp.get('messages', []) or []:
+                    if m.get('id'):
+                        message_ids.append(m['id'])
+                page_token = resp.get('nextPageToken')
+                if not page_token:
+                    break
+        except Exception as e:
+            per['errors'].append(
+                f'list failed: {type(e).__name__}: {e}'
+            )
+            summary['per_user_results'].append(per)
+            continue
+
+        per['fetched_message_ids'] = len(message_ids)
+        per['emails_with_signals'] = 0
+        per['total_signals_written'] = 0
+
+        for mid in message_ids:
+            try:
+                email_data = gmail._get_email_details(mid)
+                if not email_data:
+                    continue
+                domain = extract_sender_domain(email_data.get('sender') or '')
+                if not domain:
+                    continue
+                sigs = extract_kid_signals(email_data, children)
+                if not sigs:
+                    continue
+                per['emails_with_signals'] += 1
+                written = db.log_sender_kid_signals(
+                    user_id=uid, sender_domain=domain,
+                    email_id=email_data.get('id') or '',
+                    signals=sigs,
+                )
+                per['total_signals_written'] += written
+            except Exception as e:
+                per['errors'].append(
+                    f'message {mid}: {type(e).__name__}: {e}'
+                )
+
+        summary['per_user_results'].append(per)
+
+    summary['next_step'] = (
+        'Review aggregator proposals for each user by hitting '
+        '/admin/sender-bindings/aggregate?user_id=<X>&dry=1 — once '
+        'proposals look right, append &execute=1 to write bindings.'
+    )
+    return summary, 200
+
+
 @app.route('/admin/sender-signals/backfill')
 def admin_sender_signals_backfill():
     """Phase 2 historical backfill: re-fetch a user's Gmail back to a

@@ -31,6 +31,108 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
+# A3 — pre-send distribution sanity check thresholds.
+# Trigger only on enough volume to make distribution meaningful
+# (random fluctuation at low counts shouldn't cross into Family).
+SANITY_MIN_ITEMS = 5
+SANITY_DOMINANCE_FLOOR = 0.95  # >= 95% to one kid in a 2+ kid household
+
+# School-wide title patterns that the rule-based fallback flips to
+# Family when the distribution looks lopsided. Mirrors the
+# SHARED-SCHOOL OVERRIDE prompt rule (claude_parser.py) — defense in
+# depth in case the prompt rule didn't fire.
+SANITY_SCHOOL_WIDE_PHRASES = (
+    'all school ', 'school closed', 'all grades', 'early dismissal',
+    'closing assembly', 'memorial day', 'spring break',
+    'summer break', 'winter break', 'family friday', 'family night',
+    'parent committee', 'pta meeting', 'head of school',
+    'board meeting', 'town hall', 'parents association',
+    'school-wide',
+)
+
+
+def _pre_send_sanity_check(parsed_data: dict, db, user_id: str) -> dict:
+    """A3 — distribution sanity check applied right before the digest
+    is sent. If a 2+ kid household has >= 95% of items attributed to
+    a single kid AND total items >= 5, scan that kid's items for
+    school-wide title patterns and flip those to "Family". Defense in
+    depth against the Heather Soffer 2026-05-27 bug where the parser's
+    keyword-richness tiebreaker beat the SHARED-SCHOOL OVERRIDE rule
+    on emails that should have been Family.
+
+    Modifies parsed_data in place AND returns it for chain-friendliness.
+    Always fail-open: any exception logs and leaves parsed_data
+    unchanged. The check is BLOCKING-FREE — never raises.
+    """
+    try:
+        children = db.get_user_children(user_id) or []
+        if len(children) < 2:
+            return parsed_data  # single-kid household, no distribution to check
+        kid_names_lower = {(c.get('name') or '').strip().lower()
+                            for c in children
+                            if (c.get('name') or '').strip()}
+        if not kid_names_lower:
+            return parsed_data
+
+        # Count per-kid attribution across events + action_items
+        all_items = (
+            list(parsed_data.get('events') or [])
+            + list(parsed_data.get('action_items') or [])
+            + list(parsed_data.get('items_to_bring') or [])
+        )
+        kid_counts: dict = {}
+        for it in all_items:
+            kid = (it.get('child') or '').strip()
+            if not kid:
+                continue
+            kid_lower = kid.lower()
+            if kid_lower in kid_names_lower:
+                kid_counts[kid] = kid_counts.get(kid, 0) + 1
+
+        total = sum(kid_counts.values())
+        if total < SANITY_MIN_ITEMS:
+            return parsed_data
+        if not kid_counts:
+            return parsed_data
+        dominant_kid = max(kid_counts, key=kid_counts.get)
+        dominance = kid_counts[dominant_kid] / total
+        if dominance < SANITY_DOMINANCE_FLOOR:
+            return parsed_data
+
+        # Distribution is lopsided. Scan the dominant kid's items for
+        # school-wide title patterns and flip those to Family.
+        flipped = []
+        for bucket_name in ('events', 'action_items', 'items_to_bring'):
+            for it in (parsed_data.get(bucket_name) or []):
+                if (it.get('child') or '').strip() != dominant_kid:
+                    continue
+                # action_items use 'task', items_to_bring use 'item',
+                # events use 'title' — check whichever exists
+                text = (
+                    it.get('title') or it.get('task') or it.get('item') or ''
+                ).strip().lower()
+                if not text:
+                    continue
+                if any(phrase in text for phrase in SANITY_SCHOOL_WIDE_PHRASES):
+                    it['child'] = 'Family'
+                    flipped.append({
+                        'bucket': bucket_name,
+                        'title': text[:80],
+                        'was': dominant_kid,
+                    })
+
+        if flipped:
+            print(
+                f"[Digest sanity-check] uid={user_id} 2+ kid household, "
+                f"{kid_counts[dominant_kid]}/{total} items ({dominance:.0%}) "
+                f"attributed to {dominant_kid!r}. Flipped {len(flipped)} "
+                f"school-wide items to Family: {flipped}"
+            )
+    except Exception as e:
+        print(f"[Digest sanity-check] failed (non-fatal): {e}")
+    return parsed_data
+
+
 # LUP activity_type taxonomy — the closed set the parser emits per item.
 # Anything off-list gets coerced to 'other' before persisting so the
 # learned_patterns aggregator sees a stable vocabulary. See
@@ -1001,6 +1103,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception:
                     pass
             return parsed_data
+
+        # A3 — pre-send distribution sanity check. Defense in depth
+        # against the Heather-class bug where the parser's tiebreaker
+        # would attribute school-wide items to one kid in a 2+ kid
+        # household. Flips school-wide titles to Family when the
+        # distribution looks lopsided. Fail-open.
+        parsed_data = _pre_send_sanity_check(parsed_data, db, user_id)
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)

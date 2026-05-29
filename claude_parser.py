@@ -3328,9 +3328,69 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         out['items_to_bring'] = filter_list(parsed_data.get('items_to_bring', []), 'date_needed', 'item')
         return out
 
+    def _check_proper_noun_grounding(self, title: str, source_email: Dict) -> bool:
+        """Cheap pre-check (no LLM call) that runs before _verify_grounding.
+
+        If the title starts with "Name's ..." (leading possessor) — e.g.
+        "Aurora's 7th Birthday Party" — verify that "Name" appears
+        verbatim in the source email's subject or body. If not, the
+        kid-friend name was hallucinated (almost certainly substituted
+        from the parser's HISTORICAL CONTEXT ROUTING priors or from a
+        different email in the batch) and the extraction must be
+        rejected.
+
+        Catches the Allison Rothbart 2026-05-28 class of bug: digest
+        rendered "Aurora's 7th Birthday Party" attributed to Chloe,
+        but the actual Paperless Post invite was for ANAYA. (The
+        possessor-mismatch dedup guard prevents same-date collisions;
+        this prevents hallucinated names where dedup isn't even the
+        mechanism.)
+
+        Returns True if grounded (or no leading possessor — nothing to
+        check). Returns False ONLY when a leading possessor is present
+        AND demonstrably not in the source.
+        """
+        from database import _leading_possessor
+        possessor = _leading_possessor(title)
+        if not possessor:
+            return True  # no proper noun to ground
+
+        # Compose haystack from subject + body. plain_text comparison
+        # is intentional — we want presence anywhere, not structured
+        # matching.
+        haystack_parts = [
+            source_email.get('subject') or '',
+            source_email.get('body') or '',
+            source_email.get('snippet') or '',
+        ]
+        haystack = ' '.join(haystack_parts).lower()
+        if not haystack.strip():
+            # No source content to check against. Fail-open per the
+            # verifier's broader convention.
+            return True
+
+        # Word-boundary check so "Anna" doesn't match "Annabelle"
+        # and "Aurora" doesn't match "Aurorist" etc.
+        import re as _re_pn
+        pat = re.compile(r'\b' + _re_pn.escape(possessor) + r'\b', _re_pn.IGNORECASE)
+        return bool(pat.search(haystack))
+
     def _verify_grounding(self, title: str, date_str: str, source_email: Dict) -> bool:
-        """Single-event verification via Haiku. Returns True if grounded
-        (or if uncertain — fail-open on UNSURE/errors)."""
+        """Single-event verification. First runs a cheap proper-noun
+        pre-check (no LLM cost) to catch hallucinated kid names;
+        then falls back to the Haiku date-grounding check.
+
+        Returns True if grounded (or if uncertain — fail-open on
+        UNSURE/errors)."""
+        # Pre-check: any leading possessor in the title must appear
+        # verbatim in the source email. Aurora-class bug guard.
+        if not self._check_proper_noun_grounding(title, source_email):
+            print(
+                f"[verifier] dropping ungrounded title — leading "
+                f"possessor not in source: {title!r}"
+            )
+            return False
+
         body = source_email.get('body') or source_email.get('snippet') or ''
         body = self._compact_body(body)[:6000]
         sent = source_email.get('date', '')
