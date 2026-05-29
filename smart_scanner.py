@@ -552,12 +552,41 @@ Return ONLY the JSON, no other text."""
     # for the AI classifier to judge with full user context (B3).
 
     # Negative keywords: demote from auto-include back to AI review
-    NEGATIVE_KEYWORDS = [
-        'unsubscribe from', 'your order has shipped', 'your payment',
-        'your subscription', 'manage preferences', 'view in browser',
+    # B-13 split: STRONG_NEGATIVE_KEYWORDS still veto Tier 4 auto-include
+    # (commerce + auto-reply signals — these mean the email is NOT a
+    # kid-related action). BOILERPLATE_PHRASES are Mailchimp/SendGrid
+    # footer language that appears in essentially every newsletter,
+    # including legitimate school newsletters. Treating them as hard
+    # negatives blocks Dance with Miss Rachel, ECFS Mailchimp digests,
+    # PTA newsletters, etc. from auto-including even when "your dancer"
+    # / "your child" is present in the body.
+    #
+    # Anchor: Alix's 2026-05-29 digest missed Lucie's dance recital
+    # because the Mailchimp emails carried "view in browser" + "manage
+    # preferences" footer, vetoing Tier 4 auto-include. Email then fell
+    # to Tier 6 and was suppressed as CATEGORY_PROMOTIONS.
+    STRONG_NEGATIVE_KEYWORDS = [
+        'your order has shipped', 'your payment',
+        'your subscription',
         'auto-reply', 'automatic reply', 'out of office',
         'your invoice', 'your receipt', 'your order',
     ]
+
+    BOILERPLATE_PHRASES = [
+        # Mailchimp / SendGrid / Klaviyo footer language. These are not
+        # negative signals — they appear in every legitimate school
+        # newsletter that uses a bulk-mail platform. Kept here so the
+        # AI classifier prompt or any future caller can reference them,
+        # but Tier 4 no longer uses them to veto auto-include.
+        'unsubscribe from', 'manage preferences', 'view in browser',
+        'update your preferences',
+    ]
+
+    # Backwards-compat alias — older call sites use NEGATIVE_KEYWORDS.
+    # Pointing it at STRONG_NEGATIVE_KEYWORDS keeps behavior identical
+    # for those call sites: only the Tier 4 veto changes (which now uses
+    # STRONG_NEGATIVE_KEYWORDS directly).
+    NEGATIVE_KEYWORDS = STRONG_NEGATIVE_KEYWORDS
 
     # Sender domains that are NEVER kid-related (skip entirely).
     # Substring-matched against the sender field (see _keyword_pre_filter
@@ -1182,7 +1211,11 @@ Return ONLY the JSON, no other text."""
                     continue
 
             # Tier 4: AUTO_INCLUDE keyword pre-filter.
-            has_negative = any(kw in text for kw in self.NEGATIVE_KEYWORDS)
+            # B-13: use STRONG_NEGATIVE_KEYWORDS (not the legacy
+            # NEGATIVE_KEYWORDS) so Mailchimp/SendGrid boilerplate like
+            # "view in browser" / "manage preferences" doesn't veto
+            # auto-include when "your dancer" / "your child" is present.
+            has_negative = any(kw in text for kw in self.STRONG_NEGATIVE_KEYWORDS)
             has_auto = any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)
             if has_auto and not has_negative:
                 auto_include_ids.append(email['id'])
