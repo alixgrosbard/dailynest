@@ -13868,6 +13868,190 @@ def admin_email_body(email):
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/inspect-emails')
+def admin_inspect_emails():
+    """B-14 diagnostic — return per-email state for a sender+user window.
+
+    For each email from ?sender=... (substring match) that this user has
+    in processed_emails over the last ?days days, report:
+      - Was it scanned? (processed_emails row exists -> yes)
+      - Did the parser emit action_items for it? (joined on source_email_id)
+      - Did the parser emit pending_events for it? (joined on source_email_id)
+      - Current state of each (active / dismissed / done / hidden)
+
+    Designed for diagnosing "why is X missing from my digest" — when the
+    smart_scanner trace shows the email DOES auto-include but the digest
+    is missing it, the DB state reveals whether the parser ran at all,
+    what it extracted, and what's been filtered downstream.
+
+    Usage:
+      /admin/inspect-emails?key=...&user=alixgrosbard@gmail.com&sender=paperlesspost.com
+      /admin/inspect-emails?key=...&user=...&sender=...&days=60   (default 30)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    sender_filter = (request.args.get('sender') or '').strip().lower()
+    if not user_arg or not sender_filter:
+        return {'error': 'missing required params: user, sender'}, 400
+
+    try:
+        days = int(request.args.get('days', '30'))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+
+    db = Database()
+
+    # Resolve user_arg -> user_id (accept either email or raw user_id)
+    user_id = None
+    user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+
+    cutoff = f"-{days} days"
+    sender_like = f'%{sender_filter}%'
+
+    out = {
+        'user_id': user_id,
+        'user_email': user_email,
+        'sender_filter': sender_filter,
+        'window_days': days,
+        'emails': [],
+    }
+
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+
+        # Pull every processed_emails row matching sender + window
+        cur.execute(
+            """SELECT email_id, subject, sender, processed_at
+               FROM processed_emails
+               WHERE user_id = ?
+                 AND lower(sender) LIKE ?
+                 AND processed_at >= datetime('now', ?)
+               ORDER BY processed_at DESC""",
+            (user_id, sender_like, cutoff),
+        )
+        processed_rows = [dict(r) for r in cur.fetchall()]
+
+        for pe in processed_rows:
+            gmail_id = pe['email_id']
+            entry = {
+                'gmail_id': gmail_id,
+                'subject': pe['subject'],
+                'sender': pe['sender'],
+                'processed_at': pe['processed_at'],
+                'action_items': [],
+                'pending_events': [],
+            }
+
+            # Action items joined by source_email_id
+            cur.execute(
+                """SELECT item_id, task, item_type, deadline, child_name,
+                          created_at, dismissed_at, done, done_at,
+                          hidden_at, hidden_reason
+                   FROM action_items
+                   WHERE user_id = ? AND source_email_id = ?""",
+                (user_id, gmail_id),
+            )
+            for a in cur.fetchall():
+                entry['action_items'].append({
+                    'item_id': a['item_id'],
+                    'task': a['task'],
+                    'item_type': a['item_type'],
+                    'deadline': a['deadline'],
+                    'child_name': a['child_name'],
+                    'created_at': a['created_at'],
+                    'dismissed_at': a['dismissed_at'],
+                    'done': bool(a['done']),
+                    'done_at': a['done_at'],
+                    'hidden_at': a['hidden_at'],
+                    'hidden_reason': a['hidden_reason'],
+                    'is_active': (a['dismissed_at'] is None
+                                  and not bool(a['done'])
+                                  and a['hidden_at'] is None),
+                })
+
+            cur.execute(
+                """SELECT event_id, title, start_time, end_time, child_name,
+                          created_at, dismissed_at,
+                          hidden_at, hidden_reason
+                   FROM pending_events
+                   WHERE user_id = ? AND source_email_id = ?""",
+                (user_id, gmail_id),
+            )
+            for e in cur.fetchall():
+                entry['pending_events'].append({
+                    'event_id': e['event_id'],
+                    'title': e['title'],
+                    'start_time': e['start_time'],
+                    'end_time': e['end_time'],
+                    'child_name': e['child_name'],
+                    'created_at': e['created_at'],
+                    'dismissed_at': e['dismissed_at'],
+                    'hidden_at': e['hidden_at'],
+                    'hidden_reason': e['hidden_reason'],
+                    'is_active': (e['dismissed_at'] is None
+                                  and e['hidden_at'] is None),
+                })
+
+            # Diagnostic verdict per email
+            n_actions = len(entry['action_items'])
+            n_events = len(entry['pending_events'])
+            if n_actions == 0 and n_events == 0:
+                entry['verdict'] = (
+                    'SCANNED but parser emitted NOTHING. Either the parser '
+                    'rejected the body as not-actionable, or some rule '
+                    'suppressed extraction.'
+                )
+            else:
+                active_actions = sum(1 for a in entry['action_items'] if a['is_active'])
+                active_events = sum(1 for e in entry['pending_events'] if e['is_active'])
+                if active_actions == 0 and active_events == 0 and (n_actions + n_events) > 0:
+                    entry['verdict'] = (
+                        f'Parser emitted {n_actions} action(s) and {n_events} event(s), '
+                        f'but ALL of them are now dismissed/done/hidden. That\'s why '
+                        f'this email is invisible in the current digest.'
+                    )
+                else:
+                    entry['verdict'] = (
+                        f'Parser emitted {n_actions} action(s) and {n_events} event(s). '
+                        f'{active_actions} active action(s), {active_events} active event(s).'
+                    )
+
+            out['emails'].append(entry)
+
+    # Top-level summary
+    total = len(out['emails'])
+    none_emitted = sum(
+        1 for e in out['emails']
+        if not e['action_items'] and not e['pending_events']
+    )
+    out['summary'] = {
+        'total_emails_in_window': total,
+        'emails_scanned_but_no_extraction': none_emitted,
+        'emails_with_extraction': total - none_emitted,
+    }
+
+    from flask import jsonify
+    return jsonify(out)
+
+
 @app.route('/admin/marketing-audit')
 def admin_marketing_audit():
     """Audit Phase 2 marketing suppression (Tier 6 + Tier 6.5).
