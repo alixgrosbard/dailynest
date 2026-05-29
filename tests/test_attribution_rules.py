@@ -150,6 +150,35 @@ def test_gmail_is_not_marketing():
     assert not is_marketing_sender("paperlesspost@paperlesspost.com")  # invite, not marketing
 
 
+def test_dailynest_own_sender_is_not_marketing():
+    """If a user happens to have DailyNest scanning their inbox and
+    receives forwarded digests, the digest sender should NOT be
+    flagged as marketing — even though dailynest.io doesn't get the
+    .org/.edu exemption."""
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("DailyNest <digest@dailynest.io>")
+    assert not is_marketing_sender("noreply@dailynest.io")
+
+
+def test_legit_eventbrite_ticket_not_marketing():
+    """Legitimate Eventbrite ticket emails come from noreply@eventbrite.com
+    or eventbrite.com — only the marketing subdomains are caught."""
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("noreply@eventbrite.com")
+    assert not is_marketing_sender("tickets@eventbrite.com")
+    # But marketing IS caught:
+    assert is_marketing_sender("Eventbrite <marketing@plans.eventbrite.com>")
+
+
+def test_news_dot_school_not_marketing():
+    """news.* is a marketing prefix BUT .org/.edu domains exempt so
+    school newsletters pass through."""
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("news@ecfs.org")
+    assert not is_marketing_sender("news.fieldston@fieldston.edu")
+    assert not is_marketing_sender("news@brownstone.org")
+
+
 # =================================================================
 # apply_attribution_rules
 # =================================================================

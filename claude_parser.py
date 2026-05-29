@@ -1107,6 +1107,22 @@ STRICT RULES:
      "Mon May 27 - Fri May 31"    (with weekdays)
      "April 6-10"
      "June 14 - August 8"         (cross-month)
+     "June 25 - Aug 14"           (cross-month with abbreviation)
+     "Jun. 25 – Aug. 14"          (abbreviations with periods)
+     "June 25 - 31 weeks of camp" (range with descriptive suffix)
+
+   CROSS-MONTH RANGE GUIDANCE (important for summer camps that span
+   multiple months): when the END of the range has only a day number
+   ("June 25 - 14") OR a month different from the start ("June 25 -
+   Aug 14"), parse both ends fully. Use the LATER month for the end if
+   the end day is numerically smaller than the start day; otherwise
+   use the START month. Examples:
+     "June 25 - 14"  -> date='June 25', end_date='July 14' (day 14 <
+                        day 25, so end is next month)
+     "June 25 - Aug 14" -> date='June 25', end_date='Aug 14'
+   For multi-month camps (Camp Walden style "June 25 - August"),
+   if only a month is given for the end without a specific day, use
+   the LAST day of that month as the end_date.
 
    YES examples (ONE event, end_date populated):
      "Spirit Week May 27 - May 31"
