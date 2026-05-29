@@ -985,6 +985,54 @@ STRICT RULES:
      - Reading "Practice cancelled today due to rain" and emitting
        a "Practice" event for today. Skip it.
 
+2h. MULTI-DAY / DATE-RANGE EVENTS — ONE EVENT WITH end_date.
+   When an event spans a contiguous date range (Spirit Week, Spring
+   Break, a multi-day camp, a 3-day book fair), emit EXACTLY ONE event
+   with date=<start> and end_date=<end>. Do NOT split the span into
+   N daily events.
+
+   This rule OVERRIDES the general rule #7 ("each bulleted reminder
+   = its own event") whenever the bullets describe a SINGLE continuous
+   span rather than N independent events.
+
+   Range syntax to recognize (case-insensitive):
+     "May 27 - May 31"            (dash, possibly en/em dash)
+     "May 27-31"                  (compact)
+     "May 27 through 31"          ("through" keyword)
+     "May 27 to May 31"           ("to" keyword)
+     "the week of May 27"         (implicit Mon-Fri)
+     "Mon May 27 - Fri May 31"    (with weekdays)
+     "April 6-10"
+     "June 14 - August 8"         (cross-month)
+
+   YES examples (ONE event, end_date populated):
+     "Spirit Week May 27 - May 31"
+       -> ONE event, title="Spirit Week", date="2026-05-27",
+          end_date="2026-05-31", all_day=true
+     "Spring Break April 6-10"
+       -> ONE event, title="Spring Break", date="2026-04-06",
+          end_date="2026-04-10", all_day=true
+     "Field Day Week (June 2-6)"
+       -> ONE event, title="Field Day Week", date="2026-06-02",
+          end_date="2026-06-06"
+
+   NO anti-patterns (these are WRONG):
+     - Splitting "Spirit Week May 27-31" into 5 separate events
+       (Spirit Week May 27, Spirit Week May 28, ...). This is the
+       per-day split anti-pattern. Do not do this.
+     - Emitting just ONE event on May 27 with no end_date. The parent
+       loses the span information and the event looks like a single day.
+     - Inventing an end_date when the email gives only a single date.
+       end_date stays null when the event is one-day.
+
+   EXCEPTIONS — when N separate events IS correct:
+     - When each day has its OWN distinct activity ("Mon: pajama day,
+       Tue: crazy hair day, Wed: spirit colors, ...") AND the parent
+       benefits from seeing each day. Emit one event per day THEN.
+     - When the bullets list independent events that happen to fall
+       in the same week ("Mon May 27: bake sale, Wed May 29: spring
+       concert"). These are not a range — they're separate events.
+
 2e. INVITATION EMAILS WITHOUT A DATE IN THE BODY → ACTION ITEM, NOT EVENT.
    Some invitation services (Greenvelope is the worst offender, but Paperless Post / Evite /
    Partiful / Punchbowl can do this too) send a NOTIFICATION email with the host names + party
