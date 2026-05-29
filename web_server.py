@@ -12785,6 +12785,128 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/forget-emails')
+def admin_forget_processed_emails():
+    """B-21: delete processed_emails rows so the next scheduled scan
+    re-runs the parser on them with current rules.
+
+    Use case: parser bug-fix shipped AFTER emails were scanned. Those
+    emails are stuck in processed_emails so the scanner skips them on
+    next run -> bug stays for those rows forever. This endpoint lets
+    us "forget" matching processed_emails rows. The next scan then
+    re-processes the actual Gmail messages with new rules + parser
+    fuzzy-dedup handles any re-extraction without creating duplicates.
+
+    Usage:
+      ?key=...&user=neharuch@gmail.com&sender=paperlesspost&days=60&dry=1
+      ?key=...&user=neharuch@gmail.com&sender=paperlesspost&days=60&execute=1
+      ?key=...&all_users=1&sender=paperlesspost&days=60&execute=1
+
+    Defaults to 60 days. user= can be email or user_id, or pass
+    all_users=1 to apply across all active users. sender= is a
+    substring LIKE match.
+
+    SAFETY:
+    - Doesn't delete any pending_events / action_items
+    - Only removes the dedup record so the email can be re-scanned
+    - Parser fuzzy-dedup handles re-extraction without duplicating
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    all_users = (request.args.get('all_users') or '').strip() in ('1', 'true', 'yes')
+    sender_filter = (request.args.get('sender') or '').strip().lower()
+    if not sender_filter:
+        return {'error': 'missing required param: sender'}, 400
+    if not user_arg and not all_users:
+        return {'error': 'missing user or all_users=1'}, 400
+
+    try:
+        days = int(request.args.get('days', '60'))
+    except (TypeError, ValueError):
+        days = 60
+    days = max(1, min(days, 365))
+
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {'error': 'must pass ?dry=1 or ?execute=1'}, 400
+
+    db = Database()
+    from datetime import datetime as _dt, timedelta as _td
+    cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    sender_like = f'%{sender_filter}%'
+
+    import sqlite3 as _sqlite3
+    user_ids_to_clean = []
+    user_emails = {}
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if all_users:
+            cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+        elif '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        for r in cur.fetchall():
+            user_ids_to_clean.append(r['id'])
+            user_emails[r['id']] = r['email']
+
+    if not user_ids_to_clean:
+        return {'error': f'no users matched user={user_arg!r} all_users={all_users}'}, 404
+
+    totals = {'users_affected': 0, 'rows_forgotten': 0}
+    per_user = []
+    for uid in user_ids_to_clean:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT COUNT(*) AS n FROM processed_emails
+                   WHERE user_id = ?
+                     AND lower(sender) LIKE ?
+                     AND processed_at >= ?""",
+                (uid, sender_like, cutoff_iso),
+            )
+            match_count = cur.fetchone()['n']
+            if not match_count:
+                continue
+            if execute:
+                cur.execute(
+                    """DELETE FROM processed_emails
+                       WHERE user_id = ?
+                         AND lower(sender) LIKE ?
+                         AND processed_at >= ?""",
+                    (uid, sender_like, cutoff_iso),
+                )
+                conn.commit()
+                deleted = cur.rowcount
+            else:
+                deleted = match_count
+            totals['users_affected'] += 1
+            totals['rows_forgotten'] += deleted
+            per_user.append({
+                'user_id': uid,
+                'email': user_emails.get(uid),
+                'rows_forgotten': deleted,
+            })
+
+    from flask import jsonify
+    return jsonify({
+        'mode': 'execute' if execute else 'dry-run',
+        'sender_filter': sender_filter,
+        'window_days': days,
+        'all_users': all_users,
+        'totals': totals,
+        'per_user': per_user,
+    })
+
+
 @app.route('/admin/reattribute-all')
 def admin_reattribute_all_users():
     """B-20: apply B-18 retroactive cleanup (all-school routing +

@@ -2127,12 +2127,12 @@ class DigestSender:
         if events:
             ev = events[0]
             raw_title = (ev.get('title') or '').strip()
-            title = self._v2_strip_trailing_date(raw_title)[:80]
+            title = self._v2_strip_trailing_date(raw_title)[:80] or 'Today'
             return f"DailyNest: {title}{_kid_suffix(ev)}{_date_suffix(ev.get('date'))}."
         if actions:
             a = actions[0]
             raw_task = (a.get('task') or '').strip()
-            task = self._v2_strip_trailing_date(raw_task)[:80]
+            task = self._v2_strip_trailing_date(raw_task)[:80] or 'On deck'
             kid = _kid_suffix(a)
             if date_word:
                 return f"DailyNest: {task}{kid} by {date_word}."

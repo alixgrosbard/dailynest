@@ -116,7 +116,19 @@ _SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
     r'|(?:\b(?:last|final)\s+(?:day|chance|hours?)\b)'       # last day / final hours
     r'|(?:\b\$\d+\s*off\b)'                                  # $20 off
     r'|(?:\bsave\s*\$\d+\b)'                                 # save $50
-    r'|(?:\blimited[\s\-]time\s+offer\b)',                   # limited-time offer
+    r'|(?:\blimited[\s\-]time\s+offer\b)'                    # limited-time offer
+    # B-23 expansion (2026-05-29 marketing audit)
+    r'|(?:\bflash\s+(?:sale|deal)\b)'                        # flash sale / flash deal
+    r'|(?:\b(?:exclusive|sneak)\s+(?:preview|peek|access)\b)'# sneak peek / exclusive access
+    r'|(?:\b(?:shop|buy|order)\s+now\b)'                     # shop now / buy now
+    r'|(?:\bnew\s+collection\b)'                             # new collection
+    r'|(?:\blimited\s+(?:quantity|stock|edition)\b)'         # limited quantity/stock/edition
+    r'|(?:\bfree\s+(?:shipping|gift|trial)\b)'               # free shipping / free gift / free trial
+    r'|(?:\b(?:hurry|don\'?t\s+miss\s+out)\b)'               # hurry / don't miss out
+    r'|(?:\b\d+\s*%\s+(?:off|discount)\b)'                   # 30% discount
+    r'|(?:\bclearance\b)'                                    # clearance
+    r'|(?:\bgift\s*card\s+(?:earned|sent|available)\b)'      # rewards-bait
+    r'|(?:\bvip\s+(?:event|access|preview|sale)\b)',         # VIP event / VIP sale
     _re_promo_subject.IGNORECASE,
 )
 

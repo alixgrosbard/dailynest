@@ -156,7 +156,7 @@ _MARKETING_SUBDOMAIN_PREFIXES = (
     'promotions.',
     'newsletter.',
     'news.',        # Caveat: news@school.org would NOT match this since
-                    # the prefix is on subdomain (news.X.com), not local part
+                    # the .org exemption below catches school domains
     'mail.',
     'email.',
     'plans.',       # Eventbrite marketing uses plans.eventbrite.com
@@ -165,13 +165,32 @@ _MARKETING_SUBDOMAIN_PREFIXES = (
     'deals.',
     'shop.',
     'store.',
+    # B-23 expansion (2026-05-29 audit of post-B-20 data)
+    'transactional.',   # often marketing-wrapped despite the name
+    'campaigns.',
+    'campaign.',
+    'offer.',           # singular
+    'specials.',
+    'sale.',
+    'rewards.',
+    'loyalty.',
+    'members.',
+    'discount.',
+    'mailer.',
+    'broadcast.',
 )
 
 # Specific commercial domains that pure-spam parents (Chuck E.
 # Cheese is a national chain; the long tail is captured by the
 # prefix match above + the existing A1 dismiss-rule).
 _MARKETING_DOMAINS = (
+    # Restaurants / kid-targeted entertainment
     'chuckecheese.com',
+    'doordash.com',
+    'ubereats.com',
+    'grubhub.com',
+    'seamless.com',
+    # Bulk-mail platforms (marketing subdomains)
     'plans.eventbrite.com',
     'marketing.eventbrite.com',
     'em.eventbrite.com',
@@ -179,6 +198,30 @@ _MARKETING_DOMAINS = (
     'sendgrid.net',
     'mailgun.org',
     'mcsv.net',     # Mailchimp tracking subdomain
+    # Ticketing / events marketing
+    'ticketmaster.com',
+    'vivid-seats.com',
+    'stubhub.com',
+    'mail.ticketmaster.com',
+    # Toy / kid-product brands (mailing lists)
+    'e.lego.com',
+    'email.lego.com',
+    'mail.hasbro.com',
+    'melissa-doug.com',
+    'shop.mattel.com',
+    'pottery-barn-kids.com',
+    'email.crateandbarrel.com',
+    # Sports / media
+    'news.mlb.com',
+    'mail.nfl.com',
+    'newsletter.nba.com',
+    'shop.disney.com',
+    'parents.com',  # editorial newsletters — not action
+    # Travel / family marketing
+    'email.hilton.com',
+    'mail.marriott.com',
+    'orbitz.com',
+    'kayak.com',
 )
 
 
