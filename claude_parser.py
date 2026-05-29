@@ -1528,17 +1528,55 @@ KID PROFILE SIGNAL rules:
 - A school-newsletter signature like "Sincerely, Mrs. Shugar — 1st Grade Teacher"
   is enough to emit {{"child": "Jack", "teacher": "Mrs. Shugar", "grade": "first grade"}}.
 
+URGENCY RUBRIC rules:
+- Every action item needs an urgency value. The digest renders HIGH
+  items with visual emphasis, MEDIUM in the standard list, and LOW
+  de-emphasized. If everything gets MEDIUM, the signal is useless.
+- Do NOT default to MEDIUM. Pick decisively from the rubric below.
+  Do not hedge.
+
+- HIGH urgency — any one of:
+  * Deadline is TODAY or TOMORROW (relative to TODAY'S DATE at top of prompt)
+  * The email itself signals urgency: "LAST CHANCE", "FINAL REMINDER",
+    "URGENT", "ACTION REQUIRED", "DUE NOW", "DON'T MISS"
+  * Missing the action means the kid can't attend an event happening in
+    the next 2 days (e.g. permission slip for tomorrow's field trip)
+  * RSVP deadline is in the next 48 hours
+  * Payment deadline is in the next 48 hours and missing it forfeits a spot
+
+- MEDIUM urgency — any one of:
+  * Deadline is within this week or next week (3-10 days out)
+  * Permission slips, signed forms, registration forms with no immediate
+    deadline pressure
+  * Payment deadlines more than 2 days out
+  * RSVPs for events more than 2 days out
+
+- LOW urgency — any one of:
+  * Deadline is more than 2 weeks out
+  * Optional sign-ups, opt-in opportunities, fall semester registration
+    seen in the spring
+  * "Save the date" reminders for things months away
+  * Informational nudges where missing the action has no real consequence
+
+- When the email gives no deadline at all, infer from context:
+  * Invitation RSVPs default to MEDIUM unless the email mentions urgency
+  * Generic "complete this form" with no date defaults to MEDIUM
+  * "FYI / save the date" with no action verb defaults to LOW
+
+- TIE-BREAKER: when an item could be HIGH or MEDIUM, prefer HIGH if the
+  email's tone is itself urgent (caps, exclamation, "DON'T FORGET").
+  Prefer MEDIUM if the tone is neutral or informational.
+
 GUIDELINES:
 1. ONLY extract events and dates that are TODAY or in the FUTURE. Skip anything that has already passed.
 2. For action items, prioritize things with deadlines. Skip action items for past events.
 3. Flag any schedule changes prominently - these affect pickup/dropoff!
-4. Permission slips and forms = HIGH urgency
-5. Payment deadlines = MEDIUM urgency
-6. Calculate actual dates from relative references (e.g., "next Tuesday") ONLY when no explicit date is anywhere in the same email — see strict rule #2.
-7. Events without specific times should have all_day: true
-8. Include child's name in event titles ONLY when `child` is a specific kid name (format: "Child -- event description"). When `child` is "Family", "Both", or "Unknown", DO NOT prepend a prefix. Write the plain title: "Closing Assembly" (NOT "Family -- Closing Assembly").
-9. For source_email_num, use the EMAIL number (1, 2, 3...) that the item came from
-10. Do NOT extract duplicate items. If the same event appears in multiple emails, include it only once.
+4. Urgency: see URGENCY RUBRIC rules above. Do NOT default to MEDIUM.
+5. Calculate actual dates from relative references (e.g., "next Tuesday") ONLY when no explicit date is anywhere in the same email — see strict rule #2.
+6. Events without specific times should have all_day: true
+7. Include child's name in event titles ONLY when `child` is a specific kid name (format: "Child -- event description"). When `child` is "Family", "Both", or "Unknown", DO NOT prepend a prefix. Write the plain title: "Closing Assembly" (NOT "Family -- Closing Assembly").
+8. For source_email_num, use the EMAIL number (1, 2, 3...) that the item came from
+9. Do NOT extract duplicate items. If the same event appears in multiple emails, include it only once.
 
 Return ONLY the JSON object, no other text."""
 
