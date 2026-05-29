@@ -267,3 +267,109 @@ def test_render_hidden_block_skips_rows_missing_id(sender):
     html = sender._v2_render_hidden_items_block(hidden)
     assert 'No id' not in html
     assert 'Has id' in html
+
+
+# ----- Dismissed items must NOT appear in Hidden footer ---------
+
+def test_dismissed_event_does_not_appear_in_hidden_footer(db):
+    """Alix 2026-05-29 ask: if a user dismissed something, it should
+    never show up in the 'We hid the following items...' box. The
+    Hidden footer is for items the SYSTEM filtered. Dismiss is a
+    user signal that means 'I don't want this'."""
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='5th Grade Celebration',
+        start_time='2026-06-08', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='school',
+        priority=False,
+    )
+    db.mark_event_hidden(uid, eid, 'grade_mismatch')
+    # User now dismisses the row
+    db.dismiss_event(uid, eid)
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert result['events'] == [], (
+        'a hidden item that gets dismissed must drop out of the Hidden footer'
+    )
+
+
+def test_dismissed_action_does_not_appear_in_hidden_footer(db):
+    uid = 'u1'
+    aid = str(uuid.uuid4())
+    db.add_action_item(
+        item_id=aid,
+        task='Sign up for Before School Music (rising 4th and 5th graders)',
+        user_id=uid, deadline='2026-06-15', urgency='low',
+        child_name='Family', source_email_id='', source_subject='',
+        item_type='action', activity_type='school', priority=False,
+    )
+    db.mark_action_hidden(uid, aid, 'grade_mismatch')
+    db.dismiss_action_item(uid, aid)
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert result['actions'] == []
+
+
+def test_hidden_event_dismissed_later_still_excluded_even_after_unhide_attempt(db):
+    """Edge: user dismissed an event. Tomorrow's parse re-emits the
+    same title and the guard tries to mark it hidden again. Even if
+    that happens, the dismissed row should NOT appear in the footer
+    (it's been actively rejected by the user)."""
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='5th Grade Celebration',
+        start_time='2026-06-08', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='school',
+        priority=False,
+    )
+    db.dismiss_event(uid, eid)
+    # Now system tries to re-hide it (next day's run)
+    db.mark_event_hidden(uid, eid, 'grade_mismatch')
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert result['events'] == []
+
+
+# ----- mark_event_hidden no-ops on dismissed rows ---------------
+
+def test_mark_event_hidden_refuses_dismissed_rows(db):
+    """The pre-mark skip: when the persisted_id resolves to a row that's
+    already dismissed (because add_pending_event's fuzzy dedup matched
+    a prior-dismissed row), mark_event_hidden should be a no-op so we
+    don't keep resurrecting dismissed items into the Hidden footer."""
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='5th Grade Celebration',
+        start_time='2026-06-08', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='school',
+        priority=False,
+    )
+    db.dismiss_event(uid, eid)
+    # Try to hide a dismissed row
+    db.mark_event_hidden(uid, eid, 'grade_mismatch')
+    # is_event_hidden checks hidden_at IS NOT NULL — should be False
+    # because the dismissed-row check refused the set
+    assert db.is_event_hidden(eid) is False
+
+
+def test_mark_action_hidden_refuses_dismissed_rows(db):
+    uid = 'u1'
+    aid = str(uuid.uuid4())
+    db.add_action_item(
+        item_id=aid, task='Sign up for X',
+        user_id=uid, deadline='2026-06-15', urgency='low',
+        child_name='Family', source_email_id='', source_subject='',
+        item_type='action', activity_type='school', priority=False,
+    )
+    db.dismiss_action_item(uid, aid)
+    db.mark_action_hidden(uid, aid, 'grade_mismatch')
+    assert db.is_action_hidden(aid) is False

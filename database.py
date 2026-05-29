@@ -5547,14 +5547,21 @@ class Database:
     def mark_event_hidden(self, user_id: str, event_id: str, reason: str) -> bool:
         """Set hidden_at + hidden_reason on a pending_event so it's
         suppressed from normal digest sections but rendered in the
-        'We hid the following items...' footer. Idempotent."""
+        'We hid the following items...' footer. Idempotent.
+
+        REFUSES to hide rows that are already dismissed (dismissed_at
+        IS NOT NULL). When fuzzy dedup matches a prior-dismissed row,
+        we must not resurface it as a Hidden footer entry — the user
+        already said 'I don't want this'. The WHERE clause does this
+        atomically; no separate check needed."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE pending_events
                        SET hidden_at = ?, hidden_reason = ?
-                       WHERE event_id = ? AND user_id = ?""",
+                       WHERE event_id = ? AND user_id = ?
+                         AND dismissed_at IS NULL""",
                     (datetime.now(), reason, event_id, user_id),
                 )
                 conn.commit()
@@ -5564,13 +5571,15 @@ class Database:
                 return False
 
     def mark_action_hidden(self, user_id: str, item_id: str, reason: str) -> bool:
+        """Action-side counterpart. Same dismiss-refusal semantics."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE action_items
                        SET hidden_at = ?, hidden_reason = ?
-                       WHERE item_id = ? AND user_id = ?""",
+                       WHERE item_id = ? AND user_id = ?
+                         AND dismissed_at IS NULL""",
                     (datetime.now(), reason, item_id, user_id),
                 )
                 conn.commit()
@@ -5637,6 +5646,7 @@ class Database:
                        WHERE user_id = ?
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
+                         AND dismissed_at IS NULL
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -5662,6 +5672,7 @@ class Database:
                        WHERE user_id = ?
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
+                         AND dismissed_at IS NULL
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
