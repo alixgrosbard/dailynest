@@ -12785,6 +12785,187 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/reattribute-all')
+def admin_reattribute_all_users():
+    """B-20: apply B-18 retroactive cleanup (all-school routing +
+    marketing hide) to EVERY active user in one shot. Loops users,
+    runs the same rules per-user, returns aggregate + per-user
+    summary.
+
+    Idempotent: already-Family rows are skipped; already-hidden
+    marketing rows are skipped. Safe to re-run any time.
+
+    Usage:
+      ?key=...&dry=1                         preview total counts
+      ?key=...&execute=1                     apply across all users
+      ?key=...&execute=1&days=60             custom window (default 60)
+      ?key=...&execute=1&verbose=1           per-user breakdown in response
+
+    Limited to active users (is_active=1). Respects the 25-second
+    request budget — at current ~50 active users this finishes in
+    well under that. If user base grows past ~500 we'll need to
+    chunk or background-job this.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', '60'))
+    except (TypeError, ValueError):
+        days = 60
+    days = max(1, min(days, 365))
+
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    verbose = (request.args.get('verbose') or '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {
+            'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'
+        }, 400
+
+    from attribution_rules import is_all_school_title, is_marketing_sender
+    from datetime import datetime as _dt, timedelta as _td
+
+    cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    db = Database()
+
+    # Pull active users
+    import sqlite3 as _sqlite3
+    active_users = []
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, email FROM users WHERE is_active = 1"
+        )
+        active_users = [(r['id'], r['email']) for r in cur.fetchall()]
+
+    totals = {
+        'users_processed': 0,
+        'users_with_changes': 0,
+        'all_school_events_updated': 0,
+        'all_school_actions_updated': 0,
+        'marketing_events_hidden': 0,
+        'marketing_actions_hidden': 0,
+    }
+    per_user = []
+    now_iso = _dt.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    for uid, email in active_users:
+        u_events_rerouted = 0
+        u_actions_rerouted = 0
+        u_marketing_events = 0
+        u_marketing_actions = 0
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sqlite3.Row
+                cur = conn.cursor()
+
+                # Events to reroute (all-school) or hide (marketing)
+                cur.execute(
+                    """SELECT event_id, title, child_name, source_sender
+                       FROM pending_events
+                       WHERE user_id = ? AND created_at >= ?
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NULL""",
+                    (uid, cutoff_iso),
+                )
+                reroute_event_ids = []
+                hide_event_ids = []
+                for row in cur.fetchall():
+                    title = row['title'] or ''
+                    kid = (row['child_name'] or '').strip()
+                    sender = row['source_sender'] or ''
+                    if is_marketing_sender(sender):
+                        hide_event_ids.append(row['event_id'])
+                    elif (kid and kid.lower() not in ('family', 'both', 'unknown')
+                          and is_all_school_title(title)):
+                        reroute_event_ids.append(row['event_id'])
+
+                # Actions
+                cur.execute(
+                    """SELECT item_id, task, child_name
+                       FROM action_items
+                       WHERE user_id = ? AND created_at >= ?
+                         AND dismissed_at IS NULL AND done = 0
+                         AND hidden_at IS NULL""",
+                    (uid, cutoff_iso),
+                )
+                reroute_action_ids = []
+                for row in cur.fetchall():
+                    task = row['task'] or ''
+                    kid = (row['child_name'] or '').strip()
+                    # action_items don't carry source_sender so marketing
+                    # hide doesn't apply here; only the all-school reroute
+                    if (kid and kid.lower() not in ('family', 'both', 'unknown')
+                            and is_all_school_title(task)):
+                        reroute_action_ids.append(row['item_id'])
+
+                if execute:
+                    if reroute_event_ids:
+                        ph = ','.join('?' * len(reroute_event_ids))
+                        cur.execute(
+                            f"""UPDATE pending_events SET child_name = 'Family'
+                                WHERE user_id = ? AND event_id IN ({ph})""",
+                            [uid] + reroute_event_ids,
+                        )
+                        u_events_rerouted = cur.rowcount
+                    if reroute_action_ids:
+                        ph = ','.join('?' * len(reroute_action_ids))
+                        cur.execute(
+                            f"""UPDATE action_items SET child_name = 'Family'
+                                WHERE user_id = ? AND item_id IN ({ph})""",
+                            [uid] + reroute_action_ids,
+                        )
+                        u_actions_rerouted = cur.rowcount
+                    if hide_event_ids:
+                        ph = ','.join('?' * len(hide_event_ids))
+                        cur.execute(
+                            f"""UPDATE pending_events
+                                SET hidden_at = ?, hidden_reason = 'marketing_sender'
+                                WHERE user_id = ? AND event_id IN ({ph})
+                                  AND dismissed_at IS NULL""",
+                            [now_iso, uid] + hide_event_ids,
+                        )
+                        u_marketing_events = cur.rowcount
+                    conn.commit()
+                else:
+                    u_events_rerouted = len(reroute_event_ids)
+                    u_actions_rerouted = len(reroute_action_ids)
+                    u_marketing_events = len(hide_event_ids)
+        except Exception as e:
+            print(f"[reattribute-all] user={uid[:8]} failed: {e}")
+            continue
+
+        totals['users_processed'] += 1
+        totals['all_school_events_updated'] += u_events_rerouted
+        totals['all_school_actions_updated'] += u_actions_rerouted
+        totals['marketing_events_hidden'] += u_marketing_events
+        totals['marketing_actions_hidden'] += u_marketing_actions
+        if (u_events_rerouted or u_actions_rerouted
+                or u_marketing_events or u_marketing_actions):
+            totals['users_with_changes'] += 1
+            if verbose:
+                per_user.append({
+                    'user_id': uid,
+                    'email': email,
+                    'events_rerouted': u_events_rerouted,
+                    'actions_rerouted': u_actions_rerouted,
+                    'marketing_events_hidden': u_marketing_events,
+                })
+
+    from flask import jsonify
+    return jsonify({
+        'mode': 'execute' if execute else 'dry-run',
+        'window_days': days,
+        'active_users_total': len(active_users),
+        'totals': totals,
+        'per_user': per_user if verbose else [],
+    })
+
+
 @app.route('/admin/reattribute')
 def admin_reattribute_existing():
     """B-18: comprehensive retroactive re-attribution + marketing
