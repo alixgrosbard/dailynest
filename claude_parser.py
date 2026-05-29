@@ -1129,7 +1129,7 @@ Return your response as a JSON object with this exact structure:
     ],
     "action_items": [
         {{
-            "task": "What needs to be done",
+            "task": "What needs to be done. MUST be specific — see ACTION ITEM TITLE QUALITY rules below. NEVER include a trailing date/time reference ('on Friday', 'tomorrow', 'this week') — the deadline lives in its own field.",
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "child": "Child's name or Family",
@@ -1342,6 +1342,38 @@ NOTABLE ANNOUNCEMENTS rules — when to extract:
 - cta_label is the primary action verb the parent should take. Keep it
   short (2-4 words). "Open calendar" / "View registration" / "Read the
   policy" / "Open the archive."
+
+ACTION ITEM TITLE QUALITY rules:
+- The task field becomes the subject line of the digest email when there
+  is only one item. A bare-verb task ("Give cards", "Bring forms", "Sign
+  the slip") is useless as a subject because the parent can't tell what
+  to do without opening the digest.
+- task MUST be specific. Name BOTH the OBJECT (what) and the
+  RECIPIENT or CONTEXT (who/where/why). The parent should be able to
+  act on the task from the subject line alone.
+- NEVER put a trailing date/time reference in the task. The deadline
+  has its own field. Trailing "on Friday" / "tomorrow" / "this week"
+  collides with the subject composer and produces nonsense like "Give
+  cards this Friday tomorrow."
+- Object + recipient pattern: "<verb> <specific object> <for whom/where>".
+  - YES: "Give thank-you cards to teachers"
+  - YES: "Sign Jack's field trip permission slip"
+  - YES: "Submit Lyla's Pre-K registration deposit"
+  - YES: "Bring decorated cupcakes for Lucie's class party"
+  - YES: "RSVP yes/no to Areef's birthday party"
+
+- Bare-verb anti-patterns to AVOID (too generic for a subject line):
+  - NO: "Give cards" — give WHAT cards, to WHOM?
+  - NO: "Bring forms" — bring WHAT forms, WHERE?
+  - NO: "Sign permission" — for WHAT?
+  - NO: "Submit form" — WHICH form?
+  - NO: "Send check" — for WHAT?
+  - NO: "Pack snack" — for WHICH kid?
+
+- When the email gives you only a bare verb but no object, look in the
+  surrounding context for the object (party name, teacher name, event
+  title, form name) and include it. If you genuinely cannot identify an
+  object, prefer NOT emitting an action item over emitting a vague one.
 
 RECAP MAGAZINE HEADLINE rules:
 - Emit ONLY when at least one class_life entry exists in this batch.
