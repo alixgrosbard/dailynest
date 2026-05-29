@@ -3272,6 +3272,15 @@ class DigestSender:
         # so the parser output remains untouched for /k/<name> + recap.
         raw_title = (event_dict.get('title') or '').strip()
         title = self._v2_strip_kid_prefix(raw_title, kid)
+        # Also strip a trailing date phrase. Same call the action row
+        # already uses (digest_sender.py:3127). Without this, Coming Up
+        # rows like "Give cards this Friday" render with the redundant
+        # date qualifier baked into the title even though the row's
+        # eyebrow already shows the date. Alix's 2026-05-29 digest had
+        # "Give cards this Friday: Friday, May 29" in Coming Up. The
+        # strip is end-anchored and guarded against grammar-breaking
+        # cases (RSVP by Tuesday stays intact).
+        title = self._v2_strip_trailing_date(title)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
@@ -4103,6 +4112,56 @@ class DigestSender:
         schedule_changes.sort(key=lambda s: (s.get('date') or ''))
 
         all_events = list(parsed_data.get('events', []) or [])
+
+        # Cross-array dedup: drop any event whose (date, normalized
+        # title) matches a schedule_change in the same digest. Alix's
+        # 2026-05-29 digest had "Early dismissal at 12:00pm for all
+        # grades on last day of school" appear in BOTH the red-flag
+        # Schedule Change block and the Coming Up section. Root cause:
+        # the parser emitted the same content in both schedule_changes
+        # AND events arrays, and the existing memory_type filter only
+        # catches DB-loaded coming_up rows (fresh events don't carry
+        # memory_type). Same-date + 50% word overlap is the same
+        # signal _v2_attach_brings_to_events uses.
+        if schedule_changes:
+            STOP = {
+                'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
+                'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+            }
+            def _word_set(text):
+                return set(self._v2_normalize_text(text or '').split()) - STOP
+
+            sc_index = []  # list of (date_iso, word_set)
+            for sc in schedule_changes:
+                d = (sc.get('date') or '')[:10]
+                if not d:
+                    continue
+                ws = _word_set(sc.get('change') or sc.get('title') or '')
+                if ws:
+                    sc_index.append((d, ws))
+
+            if sc_index:
+                kept = []
+                for ev in all_events:
+                    ev_date = (ev.get('date') or '')[:10]
+                    ev_words = _word_set(ev.get('title') or '')
+                    if not ev_date or not ev_words:
+                        kept.append(ev)
+                        continue
+                    is_dup = False
+                    for sc_date, sc_words in sc_index:
+                        if sc_date != ev_date:
+                            continue
+                        shorter = min(len(ev_words), len(sc_words))
+                        if shorter < 2:
+                            continue
+                        overlap = len(ev_words & sc_words)
+                        if overlap >= max(2, int(shorter * 0.5)):
+                            is_dup = True
+                            break
+                    if not is_dup:
+                        kept.append(ev)
+                all_events = kept
 
         # Persisted historical events from pending_events. main.py loads these
         # into parsed_data['coming_up'] using the pending_events table schema:
