@@ -216,16 +216,21 @@ def apply_grade_mismatch_guard(
     item_kind: str = 'event',
 ) -> List[Dict]:
     """When an item's title (events) or task (actions) names a grade
-    that doesn't match ANY registered grade, reroute the kid to
-    'Family' and set low_confidence + _routing_source='grade_mismatch'.
+    that doesn't match ANY registered grade, FILTER THE ITEM OUT of
+    the digest. The user told us their kids' grades — items that loudly
+    name a different grade are not for them and shouldn't clutter the
+    digest.
 
-    Returns the input list (mutated in place — same pattern as the
-    existing _v2_attach_brings_to_events). When registered_grades is
-    empty we can't judge mismatches, so the guard is a no-op.
+    Returns a NEW list (the filter step) containing only the items
+    that should remain. When registered_grades is empty we can't judge
+    mismatches, so the guard is a no-op (returns input unchanged).
 
     item_kind controls which field carries the title text:
       'event'         -> item['title']
       'action' / *    -> item['task']
+
+    Side effect: stdout log line per filtered item so the audit trail
+    is visible in Render logs.
     """
     if not items:
         return items
@@ -239,26 +244,28 @@ def apply_grade_mismatch_guard(
         return items
 
     title_field = 'title' if item_kind == 'event' else 'task'
+    kept: List[Dict] = []
 
     for it in items:
         title = (it.get(title_field) or '').strip()
         if not title:
+            kept.append(it)
             continue
         grades_named = _all_grades_in_title(title)
         if not grades_named:
+            kept.append(it)
             continue
         # When the title lists multiple grades and AT LEAST ONE matches
-        # a registered grade, don't reroute — Jack belongs in the
+        # a registered grade, keep — Jack belongs in the
         # "1st and 2nd graders" field day.
         if any(g in normalized_registered for g in grades_named):
+            kept.append(it)
             continue
-        # All named grades miss every registered kid. Reroute.
-        current_child = (it.get('child') or '').strip()
-        if current_child.lower() == 'family':
-            # Already Family — no override to flag.
-            continue
-        it['child'] = 'Family'
-        it['low_confidence'] = True
-        it['_routing_source'] = 'grade_mismatch'
+        # All named grades miss every registered kid. Filter out.
+        print(
+            f"[grade-mismatch filter] dropping {item_kind} "
+            f"title={title!r} grades_named={grades_named} "
+            f"registered={sorted(normalized_registered)}"
+        )
 
-    return items
+    return kept

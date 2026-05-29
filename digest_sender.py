@@ -3610,7 +3610,6 @@ class DigestSender:
             'weekday_sanity': 'Day of week didn\'t match the email — we adjusted the date.',
             'activity_ambiguous': 'Could be more than one kid — we left it as Family.',
             'user_name_guard': 'Was attributed to you (the parent) — we left it as Family.',
-            'grade_mismatch': 'Title mentions a different grade than your kids — we left it as Family.',
             'school_promotion': 'Routed by school name.',
             'title_name': 'Routed by name in the title.',
             'activity': 'Routed by activity match.',

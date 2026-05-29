@@ -616,14 +616,15 @@ class ClaudeParser:
             print(f"[parser] urgency recompute failed: {e}")
 
         # 6b. Grade-mismatch guard (B-9). When the title/task explicitly
-        #     names a grade ≠ any registered kid's grade, reroute to
-        #     'Family' and set low_confidence + _routing_source='grade_mismatch'
-        #     so the item lands in 'Flagged for you to confirm' instead of
-        #     falsely tagged on a kid in the wrong grade. Anchor case:
+        #     names a grade ≠ any registered kid's grade, FILTER THE ITEM
+        #     OUT of the digest entirely. The user told us their kids'
+        #     grades — items that loudly name a different grade are not
+        #     for them and shouldn't clutter the digest. Anchor case:
         #     Alix's 2026-05-29 digest had Jack (1st grade) on '5th Grade
         #     Celebration' and 'Sign up for Before School Music (rising
         #     4th and 5th graders)' because ECFS shared-school override
-        #     fired when no specific kid was named.
+        #     fired when no specific kid was named. No-op when the user
+        #     hasn't entered grades (can't judge).
         try:
             from grade_utils import apply_grade_mismatch_guard
             registered_grades = [

@@ -8,10 +8,13 @@ named, but these titles explicitly say "5th grade" — a parent reading
 the title can see that's not Jack.
 
 Rule: when title (or task) explicitly names a grade ≠ ANY registered
-kid's grade, reroute kid to 'Family' and flag with low_confidence=True
-+ _routing_source='grade_mismatch'. Item stays in the digest so parent
-sees it (could be relevant — early dismissal that day, etc.), but it
-shows up in 'Flagged for you to confirm' with a clear explanation.
+kid's grade AND the user HAS registered grades for their kids, FILTER
+THE ITEM OUT of the digest entirely. The parent told us their kids'
+grades; an item that loudly names a different grade is not for them
+and shouldn't clutter the digest.
+
+When the user has NOT registered grades, we can't judge — pass through
+unchanged.
 
 The helper _title_explicit_grade(title) returns a canonical grade
 token if the title explicitly mentions a grade, else None.
@@ -132,113 +135,118 @@ def _guard(items, registered_grades, item_kind='event'):
     return apply_grade_mismatch_guard(items, registered_grades, item_kind)
 
 
-# ----- Anchor cases (Alix's 2026-05-29 digest) -------------------
+# ----- Anchor cases (Alix's 2026-05-29 digest) — FILTERED OUT ----
 
-def test_5th_grade_celebration_with_jack_in_1st():
-    items = [
-        {'title': '5th Grade Celebration', 'child': 'Jack'},
-    ]
+def test_5th_grade_celebration_with_jack_in_1st_is_filtered():
+    items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
     out = _guard(items, ['1st grade', 'nursery'])
-    assert out[0]['child'] == 'Family', (
-        f"expected reroute to Family, got child={out[0].get('child')!r}"
+    assert out == [], (
+        f"expected item filtered out entirely, got {out!r}"
     )
-    assert out[0].get('low_confidence') is True
-    assert out[0].get('_routing_source') == 'grade_mismatch'
 
 
-def test_5th_grade_graduation_with_jack_in_1st():
+def test_5th_grade_graduation_with_jack_in_1st_is_filtered():
     items = [{'title': '5th Grade Graduation', 'child': 'Jack'}]
     out = _guard(items, ['1st grade'])
-    assert out[0]['child'] == 'Family'
-    assert out[0].get('low_confidence') is True
+    assert out == []
 
 
-def test_rising_4th_5th_graders_with_jack_in_1st():
+def test_rising_4th_5th_graders_with_jack_in_1st_is_filtered():
     items = [{
         'task': 'Sign up for Before School Music (rising 4th and 5th graders)',
         'child': 'Jack',
     }]
     out = _guard(items, ['1st grade'], item_kind='action')
-    assert out[0]['child'] == 'Family'
-    assert out[0].get('low_confidence') is True
+    assert out == []
 
 
-# ----- Matching grade → no change -------------------------------
-
-def test_1st_grade_event_with_jack_in_1st_no_change(sender=None):
-    items = [{'title': '1st Grade Field Day', 'child': 'Jack'}]
-    out = _guard(items, ['1st grade'])
-    assert out[0]['child'] == 'Jack', 'should keep Jack tagged'
-    assert not out[0].get('low_confidence')
-    assert '_routing_source' not in out[0]
-
-
-def test_pre_k_with_lucie_in_nursery_no_change():
-    """Edge: nursery and pre-K aren't quite the same but many schools
-    use them interchangeably. Document current behavior: pre-K vs
-    nursery counts as a mismatch unless aliased. This test pins the
-    current behavior — adjust if/when aliases are added."""
-    items = [{'title': 'Pre-K Welcome', 'child': 'Lucie'}]
-    out = _guard(items, ['nursery'])
-    # Pre-K and nursery are different tokens; current behavior reroutes
-    assert out[0]['child'] == 'Family' or out[0]['child'] == 'Lucie'
-
-
-def test_nursery_with_lucie_in_nursery_no_change():
-    items = [{'title': 'Nursery Picnic', 'child': 'Lucie'}]
-    out = _guard(items, ['nursery'])
-    assert out[0]['child'] == 'Lucie'
-    assert not out[0].get('low_confidence')
-
-
-# ----- No grade in title → no change ----------------------------
-
-def test_no_grade_in_title_no_change():
-    items = [{'title': 'Closing Assembly', 'child': 'Jack'}]
-    out = _guard(items, ['1st grade'])
-    assert out[0]['child'] == 'Jack'
-    assert not out[0].get('low_confidence')
-
-
-# ----- Already Family → no extra flag ---------------------------
-
-def test_already_family_with_mismatch_does_not_re_flag():
-    """A '5th Grade Celebration' that came in as Family already is the
-    desired end state. We shouldn't add low_confidence just because the
-    title has a non-matching grade — Family is the correct routing
-    already, no override was made."""
+def test_already_family_with_mismatch_is_still_filtered():
+    """The grade mismatch is about whether the EVENT is for this family.
+    A '5th Grade Celebration' isn't for a 1st-grade family no matter
+    who it was originally tagged on. Filter it out."""
     items = [{'title': '5th Grade Celebration', 'child': 'Family'}]
     out = _guard(items, ['1st grade'])
-    assert out[0]['child'] == 'Family'
+    assert out == []
+
+
+# ----- Matching grade → keep ----------------------------------
+
+def test_1st_grade_event_with_jack_in_1st_kept():
+    items = [{'title': '1st Grade Field Day', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert len(out) == 1
+    assert out[0]['child'] == 'Jack', 'should keep Jack tagged'
     assert not out[0].get('low_confidence')
 
 
-# ----- Multi-grade title where ANY grade matches → no change ----
+def test_pre_k_with_lucie_in_nursery_current_behavior():
+    """Edge: nursery and pre-K aren't quite the same but many schools
+    use them interchangeably. Current behavior: pre-K vs nursery
+    counts as a mismatch unless aliased. The item gets filtered.
+    Adjust if/when aliases are added."""
+    items = [{'title': 'Pre-K Welcome', 'child': 'Lucie'}]
+    out = _guard(items, ['nursery'])
+    # Pre-K and nursery are different tokens; current behavior filters
+    assert out == [] or (len(out) == 1 and out[0]['child'] == 'Lucie')
 
-def test_title_lists_multiple_grades_one_matching():
+
+def test_nursery_with_lucie_in_nursery_kept():
+    items = [{'title': 'Nursery Picnic', 'child': 'Lucie'}]
+    out = _guard(items, ['nursery'])
+    assert len(out) == 1
+    assert out[0]['child'] == 'Lucie'
+
+
+# ----- No grade in title → keep -------------------------------
+
+def test_no_grade_in_title_kept():
+    items = [{'title': 'Closing Assembly', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert len(out) == 1
+    assert out[0]['child'] == 'Jack'
+
+
+# ----- Multi-grade title where ANY grade matches → keep -------
+
+def test_title_lists_multiple_grades_one_matching_kept():
     """'Field day for 1st and 2nd graders' — Jack (1st) is one of the
-    grades. Don't reroute."""
+    grades. Keep the item."""
     items = [{
         'title': 'Field day for 1st and 2nd graders',
         'child': 'Jack',
     }]
     out = _guard(items, ['1st grade'])
+    assert len(out) == 1
     assert out[0]['child'] == 'Jack'
-    assert not out[0].get('low_confidence')
 
 
-# ----- Multi-kid families -------------------------------------
+# ----- Multi-kid families -----------------------------------
 
-def test_multi_kid_with_one_kid_matching():
-    """Jack=1st, Lucie=nursery. Item is '5th Grade Celebration' tagged
-    Jack. Neither kid matches 5th grade → reroute to Family."""
+def test_multi_kid_neither_matches_filtered():
+    """Jack=1st, Lucie=nursery. Item is '5th Grade Celebration'.
+    Neither kid matches 5th grade → filter."""
     items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
     out = _guard(items, ['1st grade', 'nursery'])
-    assert out[0]['child'] == 'Family'
-    assert out[0].get('_routing_source') == 'grade_mismatch'
+    assert out == []
 
 
-# ----- Edge: empty / missing -----------------------------------
+# ----- Mixed batch: only mismatches get dropped ---------------
+
+def test_mixed_batch_only_mismatches_filtered():
+    items = [
+        {'title': '5th Grade Celebration', 'child': 'Jack'},
+        {'title': 'Closing Assembly', 'child': 'Jack'},
+        {'title': '1st Grade Field Day', 'child': 'Jack'},
+        {'title': 'Sign up for Before School Music (rising 4th and 5th graders)', 'child': 'Jack'},
+    ]
+    out = _guard(items, ['1st grade'])
+    titles = {it['title'] for it in out}
+    assert titles == {'Closing Assembly', '1st Grade Field Day'}, (
+        f'expected only matching+no-grade items to survive, got {titles!r}'
+    )
+
+
+# ----- Edge: empty / missing ---------------------------------
 
 def test_empty_list_returns_empty():
     out = _guard([], ['1st grade'])
@@ -246,15 +254,17 @@ def test_empty_list_returns_empty():
 
 
 def test_missing_grade_registry_skips_guard():
-    """If we don't know any registered grades, don't reroute — we can't
-    judge mismatches."""
+    """If we don't know any registered grades, can't judge mismatches.
+    Pass through unchanged — keeping items visible is the safer
+    fallback when we have no signal to filter by."""
     items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
     out = _guard(items, [])
+    assert len(out) == 1
     assert out[0]['child'] == 'Jack'  # unchanged
-    assert not out[0].get('low_confidence')
 
 
 def test_missing_title_pass_through():
     items = [{'title': '', 'child': 'Jack'}]
     out = _guard(items, ['1st grade'])
+    assert len(out) == 1
     assert out[0]['child'] == 'Jack'
