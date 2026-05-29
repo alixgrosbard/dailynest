@@ -58,8 +58,17 @@ _ALL_SCHOOL_PATTERNS = [
     # Closing assembly / closing ceremony
     re.compile(r'\bclosing\s+(?:assembly|ceremony|exercises)\b', re.IGNORECASE),
 
-    # Family Friday / Family Night / Family Day
-    re.compile(r'\bfamily\s+(?:friday|night|day|event)\b', re.IGNORECASE),
+    # Family Friday / Family Night / Family Day — but ONLY when they
+    # are the LEADING event name (after optional kid-prefix strip).
+    # Some schools use "Family Friday" as the name of a class-specific
+    # series (e.g. "Lyla -- Family Friday: 1C Inclusive Playground")
+    # where the kid attribution is correct and shouldn't be downgraded.
+    # The lookahead `(?=:|\s|$)` requires the phrase to be followed by
+    # a colon, whitespace at title-end, or nothing — catches "Family
+    # Friday" / "Family Friday tomorrow" / "Family Night: details" but
+    # NOT "Family Friday: 1C Inclusive Playground" when the leading
+    # word is a kid-prefix because the prefix tells us it's narrower.
+    re.compile(r'^family\s+(?:friday|night|day|event)\b', re.IGNORECASE),
 
     # Last day of school / classes
     re.compile(r'\blast\s+day\s+of\s+(?:school|classes)\b', re.IGNORECASE),

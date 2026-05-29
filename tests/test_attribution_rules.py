@@ -94,6 +94,9 @@ def test_kid_specific_titles_not_caught():
     assert not is_all_school_title("Pre-K Picnic")
     assert not is_all_school_title("5th Grade Celebration")  # grade-mismatch handles this
     assert not is_all_school_title("Friday Play Club")
+    # Family Friday is a class-event name in some schools — when it
+    # appears AFTER a kid-prefix it's class-specific and shouldn't match
+    assert not is_all_school_title("Lyla -- Family Friday: 1C Inclusive Playground")
 
 
 def test_closing_assembly_caught():
