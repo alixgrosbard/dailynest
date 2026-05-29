@@ -98,6 +98,43 @@ def _events_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> boo
     return overlap >= max(2, shorter * 0.6)
 
 
+def _action_tasks_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> bool:
+    """Same-deadline action-item dedup. More permissive than
+    _events_are_similar (40% word overlap instead of 60%) because the
+    caller already constrains by (user_id, deadline, item_type) — three
+    exact-match gates that bound false-positive risk.
+
+    Used by add_action_item Stage 2 dedup to catch the Alix 2026-05-29
+    case: "Selby bus contract deadline by Jun 1" and "Complete Selby
+    bus contract (if using Selby routes)" share only {selby, bus,
+    contract} out of 7 words each (~43% overlap) — below the 60%
+    threshold _events_are_similar uses but clearly the same task.
+
+    Possessor-mismatch guard is inherited from the same code path
+    (raw_a/raw_b are forwarded) — different "X's" possessors still
+    block merges even when overlap is high.
+    """
+    if not a or not b:
+        return False
+    if raw_a and raw_b:
+        pa = _leading_possessor(raw_a)
+        pb = _leading_possessor(raw_b)
+        if pa and pb and pa != pb:
+            return False
+    if a == b:
+        return True
+    if a in b or b in a:
+        return True
+    stop = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
+    wa = set(a.split()) - stop
+    wb = set(b.split()) - stop
+    if not wa or not wb:
+        return False
+    shorter = min(len(wa), len(wb))
+    overlap = len(wa & wb)
+    return overlap >= max(2, shorter * 0.4)
+
+
 # Shared SQL normalization expressions for the pending_events fuzzy-dedup
 # tuple. The unique index idx_pending_events_dedup AND the recovery SELECT
 # inside add_pending_event must reference the same expressions — drift
@@ -4229,7 +4266,8 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_action_item'
             )
-        # Dedup by source email + child — same email won't create duplicates
+        # Stage 1 — exact email dedup. Same source email shouldn't
+        # create two action_items for the same item_type.
         if source_email_id:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -4242,6 +4280,53 @@ class Database:
                 existing = cursor.fetchone()
                 if existing:
                     return existing['item_id']
+
+        # Stage 2 — fuzzy task dedup (Alix 2026-05-29 report). When a
+        # FOLLOW-UP email arrives about the same task ("Complete Selby
+        # bus contract (if using Selby routes)" vs the original "Selby
+        # bus contract deadline by Jun 1"), source_email_id differs so
+        # Stage 1 doesn't fire, but the task is semantically identical.
+        # Without this fallback a new item_id is created and any prior
+        # Dismiss on the original is silently bypassed.
+        #
+        # Match window: same user, same deadline date (substr 1-10), same
+        # item_type. Threshold is 40% word overlap (LOWER than the 60%
+        # _events_are_similar uses) because the date+type+user constraints
+        # already make the search space tight, AND because action tasks
+        # frequently include deadline phrasing ("by Jun 1", "deadline")
+        # that dilutes the overlap percentage even when the core task is
+        # identical. False positives are bounded by the three-way exact
+        # match on date+type+user.
+        if user_id and task and deadline:
+            normalized_new = _normalize_event_title(task)
+            date_part = (deadline or '')[:10]
+            if date_part and normalized_new:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        """SELECT item_id, task FROM action_items
+                           WHERE user_id = ?
+                             AND substr(coalesce(deadline, ''), 1, 10) = ?
+                             AND item_type = ?""",
+                        (user_id, date_part, item_type),
+                    )
+                    for row in cursor.fetchall():
+                        existing_task = row['task'] or ''
+                        if _action_tasks_are_similar(
+                            _normalize_event_title(existing_task),
+                            normalized_new,
+                            raw_a=existing_task,
+                            raw_b=task,
+                        ):
+                            print(
+                                f"[add_action_item] fuzzy-dedup match: "
+                                f"new task={task!r} -> existing item_id="
+                                f"{row['item_id']} (existing task="
+                                f"{existing_task!r}, deadline={date_part}) "
+                                f"- returning existing to preserve dismiss"
+                            )
+                            return row['item_id']
 
         with self._connection() as conn:
             cursor = conn.cursor()
