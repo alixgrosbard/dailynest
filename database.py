@@ -1528,6 +1528,27 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.hidden_reason warning: {e}")
 
+            # B-16 (infra hardening): composite indexes on (user_id, hidden_at)
+            # so the digest's get_hidden_items_for_user_since query stays
+            # sub-linear at scale. Every digest render hits this query.
+            # Without these indexes, scanning becomes O(rows-per-user) at
+            # 10k users. CREATE INDEX IF NOT EXISTS is idempotent so safe
+            # to ship on every boot.
+            try:
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_events_user_hidden "
+                    "ON pending_events(user_id, hidden_at)"
+                )
+            except sqlite3.OperationalError as e:
+                print(f"[DB Migration] idx_events_user_hidden warning: {e}")
+            try:
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_actions_user_hidden "
+                    "ON action_items(user_id, hidden_at)"
+                )
+            except sqlite3.OperationalError as e:
+                print(f"[DB Migration] idx_actions_user_hidden warning: {e}")
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS dismiss_signals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4294,21 +4315,17 @@ class Database:
             child_name = self._canonicalize_for_write(
                 user_id, child_name, log_prefix='add_action_item'
             )
+
+        # B-16 infra hardening: Stage 1 dedup + Stage 2 fuzzy dedup +
+        # INSERT are now wrapped in a single connection. The previous
+        # shape opened three sequential connections, which is both a
+        # contention risk (SQLite "database is locked" under concurrent
+        # writes) and a correctness risk (another writer can insert
+        # between the dedup SELECT and our INSERT).
+        #
         # Stage 1 — exact email dedup. Same source email shouldn't
         # create two action_items for the same item_type.
-        if source_email_id:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute(
-                    """SELECT item_id FROM action_items
-                       WHERE user_id = ? AND source_email_id = ? AND item_type = ?""",
-                    (user_id, source_email_id, item_type)
-                )
-                existing = cursor.fetchone()
-                if existing:
-                    return existing['item_id']
-
+        #
         # Stage 2 — fuzzy task dedup (Alix 2026-05-29 report). When a
         # FOLLOW-UP email arrives about the same task ("Complete Selby
         # bus contract (if using Selby routes)" vs the original "Selby
@@ -4325,13 +4342,26 @@ class Database:
         # that dilutes the overlap percentage even when the core task is
         # identical. False positives are bounded by the three-way exact
         # match on date+type+user.
-        if user_id and task and deadline:
-            normalized_new = _normalize_event_title(task)
-            date_part = (deadline or '')[:10]
-            if date_part and normalized_new:
-                with self._connection() as conn:
-                    conn.row_factory = sqlite3.Row
-                    cursor = conn.cursor()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            # Stage 1
+            if source_email_id:
+                cursor.execute(
+                    """SELECT item_id FROM action_items
+                       WHERE user_id = ? AND source_email_id = ? AND item_type = ?""",
+                    (user_id, source_email_id, item_type)
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    return existing['item_id']
+
+            # Stage 2
+            if user_id and task and deadline:
+                normalized_new = _normalize_event_title(task)
+                date_part = (deadline or '')[:10]
+                if date_part and normalized_new:
                     cursor.execute(
                         """SELECT item_id, task FROM action_items
                            WHERE user_id = ?
@@ -4356,8 +4386,8 @@ class Database:
                             )
                             return row['item_id']
 
-        with self._connection() as conn:
-            cursor = conn.cursor()
+            # INSERT — same connection so the dedup SELECTs and the
+            # INSERT are one atomic unit.
             cursor.execute(
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,

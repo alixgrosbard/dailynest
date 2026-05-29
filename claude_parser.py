@@ -979,7 +979,7 @@ STRICT RULES:
    prompt, you computed it wrong — re-derive from the email's send date or skip the item.
    This is a hard rule. The parent doesn't need to be reminded about a deadline that already
    passed.
-   action item per rule 2e below.
+   action item per rule 2i below.
 
 2g. CANCELLATION / POSTPONEMENT / RESCHEDULE — DO NOT EMIT A GHOST EVENT.
    When the email EXPLICITLY says an event has been CANCELLED, CANCELED,
@@ -1072,7 +1072,7 @@ STRICT RULES:
        in the same week ("Mon May 27: bake sale, Wed May 29: spring
        concert"). These are not a range — they're separate events.
 
-2e. INVITATION-SERVICE EMAILS (Paperless Post / Evite / Greenvelope / Partiful / Punchbowl).
+2i. INVITATION-SERVICE EMAILS (Paperless Post / Evite / Greenvelope / Partiful / Punchbowl).
    These services send emails with a host + party title + click-through
    link. The DATE handling is a two-step decision:
 
@@ -1128,19 +1128,19 @@ STRICT RULES:
    only the "Open Paperless Post invitation to RSVP" action item and
    missed the events entirely. Don't do that — STEP 1 always runs first.
 
-2b. REMINDER / RSVP-FOLLOWUP / CONFIRMATION / UPDATE / CLARIFICATION EMAILS.
+2j. REMINDER / RSVP-FOLLOWUP / CONFIRMATION / UPDATE / CLARIFICATION EMAILS.
    These are follow-ups to invitations the parent already received. The
    subject typically signals the shape: "Reminder to RSVP to X" /
    "Reminder: see you on Sunday!" / "Update: X Rescheduled!" /
    "Clarification: X" / "You are confirmed for X". Two-step decision
-   identical in structure to rule 2e:
+   identical in structure to rule 2i:
 
    STEP 1 (CHECK FIRST, ALWAYS) — IS THERE A DATE IN THE BODY?
    Look for any of these signals. If found, ALWAYS extract as a real
    event (with that date). The follow-up shape of the subject is NOT
    a reason to skip:
      a. A "** When" block with weekday+month+day (Paperless Post
-        format — see rule 2e for examples).
+        format — see rule 2i for examples).
      b. Schema.org JSON-LD with "startDate" — common in "You are
         confirmed for X" emails:
             "startDate": "2026-05-31T14:00:00-04:00"
@@ -1152,7 +1152,7 @@ STRICT RULES:
    Distinguish two sub-cases for emit shape:
      - "Reminder to RSVP" / "RSVP needed" subjects -> emit the EVENT
        AND the standard "Open <service> invitation to RSVP for <title>"
-       action item (same task wording as rule 2e). The parent hasn't
+       action item (same task wording as rule 2i). The parent hasn't
        RSVP'd yet — both surfaces are useful.
      - "You are confirmed" / "Update:" / "Clarification:" subjects ->
        emit the EVENT only. The RSVP is already done; no new action
