@@ -1072,11 +1072,43 @@ STRICT RULES:
        in the same week ("Mon May 27: bake sale, Wed May 29: spring
        concert"). These are not a range — they're separate events.
 
-2e. INVITATION EMAILS WITHOUT A DATE IN THE BODY → ACTION ITEM, NOT EVENT.
-   Some invitation services (Greenvelope is the worst offender, but Paperless Post / Evite /
-   Partiful / Punchbowl can do this too) send a NOTIFICATION email with the host names + party
-   title + a LINK to the actual invitation card. The event date lives on the invitation website,
-   not in the email body. We only see something like:
+2e. INVITATION-SERVICE EMAILS (Paperless Post / Evite / Greenvelope / Partiful / Punchbowl).
+   These services send emails with a host + party title + click-through
+   link. The DATE handling is a two-step decision:
+
+   STEP 1 (CHECK FIRST, ALWAYS) — IS THERE A DATE IN THE BODY?
+   Look in the body for ANY of these explicit-date signals. If you find
+   one, ALWAYS extract as a real event with that date. Do NOT fall back
+   to the action-item rule.
+
+   Date signals to recognize (these are the structured patterns these
+   services emit — don't skip them just because the format looks
+   unusual):
+     a. A "** When" block followed by a date. Example from Paperless Post:
+            ** When
+            -------------------------------
+
+              Sat. May. 30
+
+              2:00pm EDT
+        The abbreviated weekday + abbreviated month with periods
+        ("Sat. May. 30", "Sun. May. 31") IS a date. Parse it as
+        Month Day of the current/upcoming year. Pair it with the
+        time line below ("2:00pm EDT") for a YYYY-MM-DD HH:MM event.
+     b. Schema.org JSON-LD with "startDate" — e.g.
+            "startDate": "2026-05-31T14:00:00-04:00"
+     c. A standalone "When: <date>" or "Date: <date>" line.
+     d. A sentence like "we hope you can make it ... on May 31st" or
+        "celebrating with everyone on May 30th" in the body prose.
+     e. Any conventional "Saturday, May 30" / "May 30 at 2 PM"
+        formulation elsewhere in the body.
+
+   When any of (a)–(e) is present you MUST extract as a real event.
+   This rule wins over the action-item fallback below.
+
+   STEP 2 (FALLBACK ONLY when STEP 1 found nothing) — NO DATE ANYWHERE
+   IN THE BODY → ACTION ITEM, NOT EVENT.
+   We only see something like:
        "Natasha and Eddie sent you an invitation for Areef's Birthday Celebration!
         Please join us for Areef's surprise party.
         Please click on the below link to continue to your envelope: https://greenvelope.com/..."
@@ -1091,7 +1123,10 @@ STRICT RULES:
    This way the parent sees a clear "you have an invitation to open" reminder instead of a
    fake event on the wrong day.
 
-   IF the invitation body DOES contain an explicit Month Day, extract a real event normally.
+   ANCHOR — Alix's 2026-05-29 digest had 4 Paperless Post invites whose
+   bodies all had a "** When" block with the date, but the parser emitted
+   only the "Open Paperless Post invitation to RSVP" action item and
+   missed the events entirely. Don't do that — STEP 1 always runs first.
 
 2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
    These are follow-ups to invitations that the parent already received separately. Examples:
