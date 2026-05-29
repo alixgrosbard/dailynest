@@ -1221,6 +1221,7 @@ Return your response as a JSON object with this exact structure:
     "action_items": [
         {{
             "task": "What needs to be done. MUST be specific — see ACTION ITEM TITLE QUALITY rules below. NEVER include a trailing date/time reference ('on Friday', 'tomorrow', 'this week') — the deadline lives in its own field.",
+            "related_event_title": "When this action is a PREREQUISITE for an event emitted from the SAME email (e.g. 'Sign permission slip' before 'Field trip on June 5'), set this to the exact title of that event. Otherwise leave null. See ACTION-EVENT LINKING rules below.",
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "child": "Child's name or Family",
@@ -1465,6 +1466,46 @@ ACTION ITEM TITLE QUALITY rules:
   surrounding context for the object (party name, teacher name, event
   title, form name) and include it. If you genuinely cannot identify an
   object, prefer NOT emitting an action item over emitting a vague one.
+
+ACTION-EVENT LINKING rules:
+- The action_items schema has a `related_event_title` field. Populate it
+  ONLY when the action is a PREREQUISITE for an event you are also
+  emitting from the SAME email. The downstream digest groups linked
+  pairs so the parent sees them together instead of as two unrelated
+  rows.
+
+- ELIGIBLE for linking — the action is REQUIRED FOR or directly enables
+  attending/participating in the event:
+  - "Sign permission slip" (action) before "Field trip" (event in same email)
+  - "Submit camp registration deposit" before "Summer camp begins"
+  - "RSVP" before "the birthday party"
+  - "Bring decorated cupcakes" before "Lucie's class party" (same email)
+  - "Pay activity fee" before "First day of chess club"
+
+- NOT ELIGIBLE — leave related_event_title null:
+  - Two items that happen the same week but aren't causally connected
+    ("Spring concert" event + "Sign field trip slip" action — different
+    topics, even if same week)
+  - Actions with no matching event in this batch
+  - Events with no matching action in this batch
+  - Cross-email matches (the action and event came from DIFFERENT emails
+    in the batch — we can't reliably link those)
+
+- WHEN LINKING, the related_event_title value MUST be the EXACT title
+  string you used in the events[] array for the same email. Verbatim
+  match — the downstream pipeline keys off the string. Do NOT abbreviate
+  or rephrase.
+
+- Default to null. Most action items are standalone reminders. Only
+  populate when the prerequisite relationship is unambiguous from the
+  email body. When in doubt, leave null — over-linking weak pairs is
+  worse than missing strong ones (a missed link just displays the items
+  separately; a false link confuses the parent).
+
+- The action's `task` field still follows ACTION ITEM TITLE QUALITY
+  rules — it MUST be specific on its own ("Sign Jack's field trip
+  permission slip"), not relying on the link to carry the meaning. The
+  link is a hint for grouping; the title is the human-readable string.
 
 RECAP MAGAZINE HEADLINE rules:
 - Emit ONLY when at least one class_life entry exists in this batch.
