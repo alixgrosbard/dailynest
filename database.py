@@ -2120,6 +2120,11 @@ class Database:
         # multi-kid-same-school logic works.
         self.normalize_school_names()
 
+        # Repair households whose schedule drifted from their primary user's
+        # (timezone/time set in onboarding but never propagated to the
+        # household row the scheduler reads). Idempotent; no-op once synced.
+        self.backfill_household_schedules()
+
     # ============ USER MANAGEMENT ============
 
     def create_user(self, email: str, google_id: str, display_name: str = None,
@@ -8191,6 +8196,97 @@ class Database:
                 "SELECT * FROM households WHERE id = ?", (household_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def sync_household_schedule_from_primary(self, user_id: str) -> bool:
+        """Copy a user's schedule fields (timezone, digest_time,
+        digest_frequency, digest_days) into their household row — but only
+        when that user is the household's PRIMARY.
+
+        The digest scheduler builds each household's cron from the HOUSEHOLD
+        row (scheduler._schedule_household_digest), NOT the per-user row. The
+        onboarding (/onboard/schedule) and settings (/settings/digest) forms
+        write only the users table, so without this call a primary's chosen
+        time/timezone never reaches the cron and the digest fires at the
+        household's stale 'America/New_York' / '07:00' creation defaults.
+        That's the 2026-05-29 "6 AM instead of 7 AM" bug — Rachel Watkins
+        picked 7 AM America/Chicago, but her household stayed on the NY
+        default, so her 07:00 cron fired at 7 AM ET = 6 AM CT.
+
+        Invariant: a household's schedule mirrors its primary's schedule.
+        Returns True if a household row was updated.
+        """
+        user = self.get_user(user_id)
+        if not user:
+            return False
+        hh_id = user.get('household_id')
+        if not hh_id:
+            return False
+        hh = self.fetch_household(hh_id)
+        # Only the primary's schedule governs the shared household cron.
+        if not hh or hh.get('primary_user_id') != user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE households
+                      SET timezone = ?, digest_time = ?,
+                          digest_frequency = ?, digest_days = ?
+                    WHERE id = ?""",
+                (
+                    user.get('timezone') or 'America/New_York',
+                    user.get('digest_time') or '07:00',
+                    user.get('digest_frequency') or 'daily',
+                    user.get('digest_days') or 'everyday',
+                    hh_id,
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def backfill_household_schedules(self):
+        """Idempotent repair: align every household's schedule fields with
+        its PRIMARY user's schedule fields.
+
+        Fixes households created by create_user() with the placeholder
+        'America/New_York' default whose primary later picked a different
+        timezone/time in onboarding — that choice was written to the users
+        table but never propagated to the household, so the cron fired at
+        the wrong wall-clock time (the 2026-05-29 "6 AM instead of 7 AM"
+        bug). Only rewrites rows that are actually out of sync, so it's a
+        no-op on every boot after the first. Runs automatically at the end
+        of _init_db() so existing deployments self-heal on the next boot.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT h.id AS hh_id,
+                       u.timezone AS u_tz, u.digest_time AS u_time,
+                       u.digest_frequency AS u_freq, u.digest_days AS u_days,
+                       h.timezone AS h_tz, h.digest_time AS h_time,
+                       h.digest_frequency AS h_freq, h.digest_days AS h_days
+                  FROM households h
+                  JOIN users u ON u.id = h.primary_user_id
+            """).fetchall()
+
+            fixed = 0
+            for r in rows:
+                tz = r['u_tz'] or 'America/New_York'
+                dt = r['u_time'] or '07:00'
+                freq = r['u_freq'] or 'daily'
+                days = r['u_days'] or 'everyday'
+                if (tz == r['h_tz'] and dt == r['h_time']
+                        and freq == r['h_freq'] and days == r['h_days']):
+                    continue
+                conn.execute(
+                    """UPDATE households
+                          SET timezone = ?, digest_time = ?,
+                              digest_frequency = ?, digest_days = ?
+                        WHERE id = ?""",
+                    (tz, dt, freq, days, r['hh_id']),
+                )
+                fixed += 1
+
+            if fixed:
+                print(f"[DB Migration] Re-synced {fixed} household schedule(s) from primary user")
 
     def create_household_invite(self, household_id, inviter_user_id, partner_email,
                                 partner_first_name):

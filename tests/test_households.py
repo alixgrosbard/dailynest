@@ -440,3 +440,100 @@ class TestCreateUserAutoCreatesHousehold:
         hh1 = temp_db.get_user(u1)['household_id']
         hh2 = temp_db.get_user(u2)['household_id']
         assert hh1 != hh2
+
+
+class TestHouseholdScheduleSync:
+    """The scheduler builds each household's digest cron from the HOUSEHOLD
+    row, but onboarding/settings only write the per-user row. Without a sync,
+    a primary's chosen timezone/time never reaches the cron and the digest
+    fires at the household's stale 'America/New_York' default. (2026-05-29
+    "6 AM instead of 7 AM" bug — Rachel Watkins, America/Chicago.)
+    """
+
+    def test_sync_copies_primary_timezone_to_household(self, temp_db):
+        uid = temp_db.create_user("rachel@example.com", "g-rachel", "Rachel")
+        # Reproduce the bug shape: onboarding writes the USER row only.
+        temp_db.update_user(
+            uid, timezone='America/Chicago', digest_time='07:00',
+            digest_frequency='daily', digest_days='everyday',
+            onboarding_complete=1,
+        )
+        hh_id = temp_db.get_user(uid)['household_id']
+        # Pre-condition: household still stuck on the NY placeholder default.
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/New_York'
+
+        synced = temp_db.sync_household_schedule_from_primary(uid)
+
+        assert synced is True
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/Chicago'
+
+    def test_sync_copies_all_schedule_fields(self, temp_db):
+        uid = temp_db.create_user("pat@example.com", "g-pat", "Pat")
+        temp_db.update_user(
+            uid, timezone='America/Los_Angeles', digest_time='20:00',
+            digest_frequency='weekly', digest_days='sun',
+        )
+        temp_db.sync_household_schedule_from_primary(uid)
+        hh = temp_db.fetch_household(temp_db.get_user(uid)['household_id'])
+        assert hh['timezone'] == 'America/Los_Angeles'
+        assert hh['digest_time'] == '20:00'
+        assert hh['digest_frequency'] == 'weekly'
+        assert hh['digest_days'] == 'sun'
+
+    def test_sync_noop_for_non_primary_member(self, temp_db):
+        # A partner's record must not override the household schedule —
+        # only the primary's schedule governs.
+        primary = temp_db.create_user("primary@example.com", "g-p", "Primary")
+        hh_id = temp_db.get_user(primary)['household_id']
+        partner = temp_db.create_user("partner@example.com", "g-pt", "Partner")
+        temp_db.update_user(
+            partner, household_id=hh_id, role='partner',
+            timezone='America/Los_Angeles',
+        )
+
+        synced = temp_db.sync_household_schedule_from_primary(partner)
+
+        assert synced is False
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/New_York'
+
+    def test_sync_returns_false_for_unknown_user(self, temp_db):
+        assert temp_db.sync_household_schedule_from_primary("no-such-user") is False
+
+    def test_backfill_repairs_existing_drift(self, temp_db):
+        # Simulate an already-affected pre-fix signup: the user picked
+        # Chicago but the household stayed on the NY default.
+        uid = temp_db.create_user("drift@example.com", "g-drift", "Drift")
+        hh_id = temp_db.get_user(uid)['household_id']
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE users SET timezone='America/Chicago', digest_time='08:30' WHERE id=?",
+                (uid,),
+            )
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/New_York'
+
+        temp_db.backfill_household_schedules()
+
+        hh = temp_db.fetch_household(hh_id)
+        assert hh['timezone'] == 'America/Chicago'
+        assert hh['digest_time'] == '08:30'
+
+    def test_backfill_only_syncs_from_primary_not_partner(self, temp_db):
+        primary = temp_db.create_user("ph@example.com", "g-ph", "PH")
+        hh_id = temp_db.get_user(primary)['household_id']
+        partner = temp_db.create_user("pt2@example.com", "g-pt2", "PT2")
+        temp_db.update_user(partner, household_id=hh_id, role='partner')
+        with temp_db._connection() as conn:
+            # Primary wants Denver; partner's stray value must be ignored.
+            conn.execute("UPDATE users SET timezone='America/Denver' WHERE id=?", (primary,))
+            conn.execute("UPDATE users SET timezone='Asia/Tokyo' WHERE id=?", (partner,))
+
+        temp_db.backfill_household_schedules()
+
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/Denver'
+
+    def test_backfill_idempotent_on_synced_rows(self, temp_db):
+        uid = temp_db.create_user("ok@example.com", "g-ok", "OK")
+        temp_db.backfill_household_schedules()
+        temp_db.backfill_household_schedules()
+        hh = temp_db.fetch_household(temp_db.get_user(uid)['household_id'])
+        assert hh['timezone'] == 'America/New_York'
