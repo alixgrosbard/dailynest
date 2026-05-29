@@ -1500,6 +1500,34 @@ class Database:
                 except sqlite3.OperationalError as e:
                     print(f"[DB Migration] action_items.dismissed_at column warning: {e}")
 
+            # B-9 transparency: hidden_at + hidden_reason columns let us
+            # PERSIST filtered items (grade mismatch, etc.) instead of
+            # dropping them silently, then render them in the digest's
+            # "We hid the following items..." footer with an Add button
+            # per row. The Add endpoint clears hidden_at so the item
+            # joins the normal dashboard going forward.
+            #
+            # Two columns: hidden_at TIMESTAMP (when it was hidden) and
+            # hidden_reason TEXT (which filter dropped it — grade_mismatch
+            # today, others later). Both NULL = item is visible normally.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT hidden_at FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN hidden_at TIMESTAMP")
+                        print(f"[DB Migration] Added hidden_at column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.hidden_at warning: {e}")
+                try:
+                    cursor.execute(f"SELECT hidden_reason FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN hidden_reason TEXT")
+                        print(f"[DB Migration] Added hidden_reason column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.hidden_reason warning: {e}")
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS dismiss_signals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5513,6 +5541,172 @@ class Database:
             except Exception as e:
                 print(f"[DB] undismiss_event failed: {e}")
                 return False
+
+    # ============ B-9 transparency: hide / unhide ============
+
+    def mark_event_hidden(self, user_id: str, event_id: str, reason: str) -> bool:
+        """Set hidden_at + hidden_reason on a pending_event so it's
+        suppressed from normal digest sections but rendered in the
+        'We hid the following items...' footer. Idempotent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE pending_events
+                       SET hidden_at = ?, hidden_reason = ?
+                       WHERE event_id = ? AND user_id = ?""",
+                    (datetime.now(), reason, event_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] mark_event_hidden failed: {e}")
+                return False
+
+    def mark_action_hidden(self, user_id: str, item_id: str, reason: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE action_items
+                       SET hidden_at = ?, hidden_reason = ?
+                       WHERE item_id = ? AND user_id = ?""",
+                    (datetime.now(), reason, item_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] mark_action_hidden failed: {e}")
+                return False
+
+    def unhide_event(self, user_id: str, event_id: str) -> bool:
+        """Clear hidden_at/reason on an event. Used by the digest's
+        Add button so the parent can re-include something the filter
+        wrongly hid."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE pending_events
+                       SET hidden_at = NULL, hidden_reason = NULL
+                       WHERE event_id = ? AND user_id = ?""",
+                    (event_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] unhide_event failed: {e}")
+                return False
+
+    def unhide_action(self, user_id: str, item_id: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE action_items
+                       SET hidden_at = NULL, hidden_reason = NULL
+                       WHERE item_id = ? AND user_id = ?""",
+                    (item_id, user_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[DB] unhide_action failed: {e}")
+                return False
+
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+        """Return all hidden items (events + actions) for this user
+        whose hidden_at is >= since_iso. Used by the digest's "We hid
+        the following items..." footer to show what got filtered in
+        the current digest cycle.
+
+        Returns: {'events': [dict, ...], 'actions': [dict, ...]}
+        Each row carries the same shape as the parsed_data dicts so
+        the renderer doesn't need a separate code path.
+        """
+        out = {'events': [], 'actions': []}
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT event_id, title, start_time, end_time, child_name,
+                              hidden_at, hidden_reason, source_subject,
+                              source_email_id, description
+                       FROM pending_events
+                       WHERE user_id = ?
+                         AND hidden_at IS NOT NULL
+                         AND hidden_at >= ?
+                       ORDER BY hidden_at DESC""",
+                    (user_id, since_iso),
+                )
+                for row in cursor.fetchall():
+                    out['events'].append({
+                        '_event_id': row['event_id'],
+                        'event_id': row['event_id'],
+                        'title': row['title'],
+                        'date': row['start_time'],
+                        'end_date': row['end_time'],
+                        'child': row['child_name'],
+                        'hidden_at': row['hidden_at'],
+                        'hidden_reason': row['hidden_reason'],
+                        'source_subject': row['source_subject'],
+                        'gmail_id': row['source_email_id'],
+                        'description': row['description'],
+                    })
+                cursor.execute(
+                    """SELECT item_id, task, deadline, child_name, item_type,
+                              hidden_at, hidden_reason, source_subject,
+                              source_email_id
+                       FROM action_items
+                       WHERE user_id = ?
+                         AND hidden_at IS NOT NULL
+                         AND hidden_at >= ?
+                       ORDER BY hidden_at DESC""",
+                    (user_id, since_iso),
+                )
+                for row in cursor.fetchall():
+                    out['actions'].append({
+                        '_action_id': row['item_id'],
+                        'item_id': row['item_id'],
+                        'task': row['task'],
+                        'deadline': row['deadline'],
+                        'child': row['child_name'],
+                        'item_type': row['item_type'],
+                        'hidden_at': row['hidden_at'],
+                        'hidden_reason': row['hidden_reason'],
+                        'source_subject': row['source_subject'],
+                        'gmail_id': row['source_email_id'],
+                    })
+        except Exception as e:
+            print(f"[DB] get_hidden_items_for_user_since failed: {e}")
+        return out
+
+    def is_event_hidden(self, event_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT hidden_at FROM pending_events WHERE event_id = ?",
+                    (event_id,),
+                )
+                row = cursor.fetchone()
+                return row is not None and row[0] is not None
+        except Exception:
+            return False
+
+    def is_action_hidden(self, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT hidden_at FROM action_items WHERE item_id = ?",
+                    (item_id,),
+                )
+                row = cursor.fetchone()
+                return row is not None and row[0] is not None
+        except Exception:
+            return False
 
     def log_dismiss_signal(self, user_id: str, item_kind: str, item_id: str,
                             sender_domain: str = '', sender_normalized: str = '',

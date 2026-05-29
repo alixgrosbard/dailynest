@@ -633,15 +633,24 @@ class ClaudeParser:
                 if (c.get('grade') or '').strip()
             ]
             if registered_grades:
-                all_results['events'] = apply_grade_mismatch_guard(
+                kept_events, hidden_events = apply_grade_mismatch_guard(
                     all_results['events'], registered_grades, item_kind='event'
                 )
-                all_results['action_items'] = apply_grade_mismatch_guard(
+                kept_actions, hidden_actions = apply_grade_mismatch_guard(
                     all_results['action_items'], registered_grades, item_kind='action'
                 )
-                all_results['items_to_bring'] = apply_grade_mismatch_guard(
+                kept_brings, hidden_brings = apply_grade_mismatch_guard(
                     all_results['items_to_bring'], registered_grades, item_kind='action'
                 )
+                all_results['events'] = kept_events
+                all_results['action_items'] = kept_actions
+                all_results['items_to_bring'] = kept_brings
+                # Sidecar lists used by main.py to persist filtered items
+                # with hidden_at + hidden_reason so they show up in the
+                # digest's "We hid the following items..." footer.
+                all_results.setdefault('_hidden_events', []).extend(hidden_events)
+                all_results.setdefault('_hidden_actions', []).extend(hidden_actions)
+                all_results.setdefault('_hidden_brings', []).extend(hidden_brings)
         except Exception as e:
             print(f"[parser] grade-mismatch guard failed: {e}")
 

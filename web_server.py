@@ -6297,6 +6297,41 @@ def dismiss_event_route(event_id):
     )
 
 
+@app.route('/digest/unhide/<item_kind>/<item_id>', methods=['GET'])
+def unhide_item_route(item_kind, item_id):
+    """B-10 — clear hidden_at on an event or action so the "Add" button
+    in the digest's "We hid the following items..." footer can pull a
+    filtered item back into the user's dashboard going forward.
+
+    Signed with signed_unhide_url's HMAC token. Idempotent — repeated
+    clicks are no-ops after the first.
+    """
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token or item_kind not in ('event', 'action'):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_unhide_token
+    if not verify_unhide_token(user_id, item_kind, item_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    if item_kind == 'event':
+        ok = db.unhide_event(user_id, item_id)
+    else:
+        ok = db.unhide_action(user_id, item_id)
+
+    # Always render a confirmation, even if the row was already unhidden
+    # (idempotency — repeated clicks shouldn't 404). The success
+    # template borrows DISMISS_CONFIRM_TEMPLATE's shape but with
+    # "Added" copy.
+    return render_template_string(
+        DISMISS_CONFIRM_TEMPLATE,
+        item_text='Added back to your digest.',
+        undo_url=None,
+    )
+
+
 @app.route('/event/<event_id>/undismiss', methods=['GET'])
 def undismiss_event_route(event_id):
     """Reverse a Smart Dismiss. Same signed-token contract."""

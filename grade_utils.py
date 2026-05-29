@@ -214,26 +214,31 @@ def apply_grade_mismatch_guard(
     items: List[Dict],
     registered_grades: Iterable[str],
     item_kind: str = 'event',
-) -> List[Dict]:
+):
     """When an item's title (events) or task (actions) names a grade
     that doesn't match ANY registered grade, FILTER THE ITEM OUT of
-    the digest. The user told us their kids' grades — items that loudly
-    name a different grade are not for them and shouldn't clutter the
-    digest.
+    the normal digest body — but RETURN it as a 'filtered' item so the
+    caller can persist it with hidden_at + hidden_reason and render it
+    in the digest's "We hid the following items..." footer.
 
-    Returns a NEW list (the filter step) containing only the items
-    that should remain. When registered_grades is empty we can't judge
-    mismatches, so the guard is a no-op (returns input unchanged).
+    Returns: (kept, filtered) tuple of lists.
+      kept     -> items that should appear in the normal digest body
+      filtered -> items that got dropped. Each carries _filter_reason
+                  so the persistence layer can store it as hidden_reason
+                  on the DB row.
+
+    When registered_grades is empty we can't judge mismatches, so the
+    guard is a no-op: returns (items, []).
 
     item_kind controls which field carries the title text:
       'event'         -> item['title']
       'action' / *    -> item['task']
 
     Side effect: stdout log line per filtered item so the audit trail
-    is visible in Render logs.
+    is visible in Render logs even if the footer rendering is off.
     """
     if not items:
-        return items
+        return list(items), []
     normalized_registered = {
         norm
         for raw in (registered_grades or [])
@@ -241,10 +246,11 @@ def apply_grade_mismatch_guard(
         if norm
     }
     if not normalized_registered:
-        return items
+        return list(items), []
 
     title_field = 'title' if item_kind == 'event' else 'task'
     kept: List[Dict] = []
+    filtered: List[Dict] = []
 
     for it in items:
         title = (it.get(title_field) or '').strip()
@@ -262,10 +268,12 @@ def apply_grade_mismatch_guard(
             kept.append(it)
             continue
         # All named grades miss every registered kid. Filter out.
+        it['_filter_reason'] = 'grade_mismatch'
+        filtered.append(it)
         print(
             f"[grade-mismatch filter] dropping {item_kind} "
             f"title={title!r} grades_named={grades_named} "
             f"registered={sorted(normalized_registered)}"
         )
 
-    return kept
+    return kept, filtered

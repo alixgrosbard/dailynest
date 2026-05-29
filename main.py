@@ -828,6 +828,98 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _tb.print_exc()
                 continue
 
+        # B-10: persist hidden events (grade-mismatch and future filters)
+        # with hidden_at + hidden_reason flags. They DON'T render in the
+        # normal digest body, but they DO show up in the
+        # "We hid the following items..." footer with an Add button
+        # per row that clears the hidden flag.
+        # Same persist shape as the visible-events loop above; the only
+        # difference is the mark_event_hidden call after add_pending_event.
+        for h_event in parsed_data.get('_hidden_events', []) or []:
+            try:
+                e_date = (h_event.get('date') or '').strip()
+                if not e_date or e_date[:10] < today_str_persist:
+                    continue
+                title = (h_event.get('title') or '').strip() or 'Event'
+                memory_type = (h_event.get('memory_type') or 'durable').strip().lower()
+                if memory_type not in ('durable', 'milestone', 'transactional'):
+                    memory_type = 'durable'
+                persisted_id = db.add_pending_event(
+                    event_id=str(uuid.uuid4()),
+                    title=title,
+                    start_time=e_date,
+                    end_time=h_event.get('end_date'),
+                    description=h_event.get('description') or '',
+                    all_day=h_event.get('all_day', True),
+                    child_name=h_event.get('child'),
+                    source_email_id=h_event.get('gmail_id') or '',
+                    source_subject=h_event.get('source_subject_full') or h_event.get('source_subject') or '',
+                    source_sender=h_event.get('source_sender') or '',
+                    user_id=user_id,
+                    memory_type=memory_type,
+                    activity_type=_normalize_activity_type(h_event.get('activity_type')),
+                    priority=bool(h_event.get('priority')),
+                )
+                if persisted_id:
+                    reason = h_event.get('_filter_reason') or 'unknown'
+                    db.mark_event_hidden(user_id, persisted_id, reason)
+                    h_event['event_id'] = persisted_id
+            except Exception as inner:
+                print(f"[Digest persist-fail hidden_event] uid={user_id} exc={inner!r}")
+                continue
+
+        for h_act in parsed_data.get('_hidden_actions', []) or []:
+            try:
+                task = (h_act.get('task') or '').strip()
+                if not task:
+                    continue
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=task,
+                    user_id=user_id,
+                    deadline=h_act.get('deadline'),
+                    urgency=h_act.get('urgency', 'low'),
+                    child_name=h_act.get('child'),
+                    source_email_id=h_act.get('gmail_id') or '',
+                    source_subject=h_act.get('source_subject_full') or '',
+                    item_type='action',
+                    activity_type=_normalize_activity_type(h_act.get('activity_type')),
+                    priority=bool(h_act.get('priority')),
+                )
+                if action_id:
+                    reason = h_act.get('_filter_reason') or 'unknown'
+                    db.mark_action_hidden(user_id, action_id, reason)
+                    h_act['_action_id'] = action_id
+            except Exception as inner:
+                print(f"[Digest persist-fail hidden_action] uid={user_id} exc={inner!r}")
+                continue
+
+        for h_bring in parsed_data.get('_hidden_brings', []) or []:
+            try:
+                text = (h_bring.get('item') or '').strip()
+                if not text:
+                    continue
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=text,
+                    user_id=user_id,
+                    deadline=h_bring.get('date_needed'),
+                    urgency='low',
+                    child_name=h_bring.get('child'),
+                    source_email_id=h_bring.get('gmail_id') or '',
+                    source_subject=h_bring.get('source_subject_full') or '',
+                    item_type='bring',
+                    activity_type='admin',
+                    priority=bool(h_bring.get('priority')),
+                )
+                if action_id:
+                    reason = h_bring.get('_filter_reason') or 'unknown'
+                    db.mark_action_hidden(user_id, action_id, reason)
+                    h_bring['_action_id'] = action_id
+            except Exception as inner:
+                print(f"[Digest persist-fail hidden_bring] uid={user_id} exc={inner!r}")
+                continue
+
         # Dismiss filter: when the parser re-extracts a previously-dismissed
         # event, add_pending_event's fuzzy dedup correctly resolves it back
         # to the existing event_id (keeps Dismiss URLs valid across runs).

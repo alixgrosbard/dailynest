@@ -525,6 +525,29 @@ def signed_fix_url(base_url: str, user_id: str, item_kind: str, item_id: str) ->
     return f"{base_url.rstrip('/')}/fix-item/{item_kind}/{item_id}?u={user_id}&t={sig}"
 
 
+def signed_unhide_url(base_url: str, user_id: str, item_kind: str, item_id: str) -> str:
+    """Tamper-proof URL to clear an item's hidden_at flag — the "Add"
+    button in the B-10 'We hid the following items...' footer."""
+    if not user_id or not item_id or item_kind not in ('event', 'action'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unhide:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/digest/unhide/{item_kind}/{item_id}?u={user_id}&t={sig}"
+
+
+def verify_unhide_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
+    """Counterpart for /digest/unhide/<kind>/<id>."""
+    if not all([user_id, item_kind, item_id, token]):
+        return False
+    if item_kind not in ('event', 'action'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unhide:{user_id}:{item_kind}:{item_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def verify_fix_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
     """Counterpart for /fix-item/<kind>/<id>."""
     if not all([user_id, item_kind, item_id, token]):
@@ -3668,6 +3691,87 @@ class DigestSender:
             f'</div>'
         )
 
+    def _v2_render_hidden_items_block(self, hidden_items: dict) -> str:
+        """B-10: render the 'We hid the following items...' footer.
+
+        hidden_items is the dict returned by
+        database.get_hidden_items_for_user_since:
+          {'events': [...], 'actions': [...]}
+
+        Empty dict / no hidden items -> empty string (no section at all).
+
+        Each row shows the title with kid pill + an Add link that hits
+        /digest/unhide/<kind>/<id> to clear the hidden flag. The endpoint
+        is signed with the existing signed_track_url helper so the link
+        is tamper-proof.
+
+        Generic copy ('aren't relevant') keeps the section open to future
+        filter sources beyond grade_mismatch (e.g. promotions, marketing).
+        """
+        events = (hidden_items or {}).get('events') or []
+        actions = (hidden_items or {}).get('actions') or []
+        if not events and not actions:
+            return ''
+
+        rows = []
+        for ev in events:
+            event_id = ev.get('event_id') or ev.get('_event_id') or ''
+            if not event_id:
+                continue
+            title = (ev.get('title') or '').strip()
+            if not title:
+                continue
+            kid = (ev.get('child') or 'Family').strip() or 'Family'
+            add_url = signed_unhide_url(
+                self.base_url, self.user_id, 'event', event_id
+            ) or f'{self.base_url}/digest/unhide/event/{event_id}'
+            rows.append((title, kid, add_url))
+
+        for ac in actions:
+            item_id = ac.get('item_id') or ac.get('_action_id') or ''
+            if not item_id:
+                continue
+            task = (ac.get('task') or '').strip()
+            if not task:
+                continue
+            kid = (ac.get('child') or 'Family').strip() or 'Family'
+            add_url = signed_unhide_url(
+                self.base_url, self.user_id, 'action', item_id
+            ) or f'{self.base_url}/digest/unhide/action/{item_id}'
+            rows.append((task, kid, add_url))
+
+        if not rows:
+            return ''
+
+        row_html = []
+        for title, kid, add_url in rows:
+            row_html.append(
+                f'<tr><td style="padding:10px 0;border-bottom:1px solid #E4DCD0;">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:15px;'
+                f'line-height:1.4;color:#1A1A1F;">'
+                f'{self._v2_kid_pill(kid)} &nbsp;{_esc(title)}'
+                f'<a href="{add_url}" '
+                f'style="color:#4A7AE5;text-decoration:none;font-family:Nunito,sans-serif;'
+                f'font-size:12px;font-weight:700;margin-left:12px;'
+                f'letter-spacing:0.3px;">Add</a>'
+                f'</div></td></tr>'
+            )
+
+        return (
+            f'<div style="margin:32px 0 8px 0;background:#FDF8F3;'
+            f'border:1px solid #E4DCD0;border-radius:10px;padding:16px 20px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'color:#8A8A94;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">'
+            f'Hidden</div>'
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+            f'color:#4A4A52;margin:0 0 10px 0;">'
+            f'We hid the following items because they aren\'t relevant. '
+            f'Click "Add" if any of them should be added back into your Digest.</p>'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{"".join(row_html)}</table>'
+            f'</div>'
+        )
+
     def _v2_render_time_dedup_one_off(self, items: list,
                                         date_field: str = 'date') -> list:
         """Render-time companion to claude_parser._dedupe_one_off_events_across_emails.
@@ -6787,6 +6891,25 @@ class DigestSender:
                 sections.append(flagged_html)
         except Exception as e:
             print(f"[v2 flagged render] failed: {e}")
+
+        # B-10 Hidden-items footer: items the grade-mismatch (and future)
+        # filters dropped from the normal sections. Lives at the very
+        # bottom of the body. Generic copy so future filter reasons can
+        # share this section.
+        try:
+            if self.db and self.user_id:
+                # 25-hour window covers the current digest cycle even
+                # when the cron fires a few minutes later than usual.
+                from datetime import datetime as _dt, timedelta as _td
+                since_iso = (_dt.now() - _td(hours=25)).strftime('%Y-%m-%d %H:%M:%S')
+                hidden = self.db.get_hidden_items_for_user_since(
+                    self.user_id, since_iso
+                )
+                hidden_html = self._v2_render_hidden_items_block(hidden)
+                if hidden_html:
+                    sections.append(hidden_html)
+        except Exception as e:
+            print(f"[v2 hidden render] failed: {e}")
 
         sections_html = ''.join(sections) or (
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'

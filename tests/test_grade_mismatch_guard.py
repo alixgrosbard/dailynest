@@ -131,6 +131,17 @@ def test_age_not_grade():
 # =================================================================
 
 def _guard(items, registered_grades, item_kind='event'):
+    """Backward-compat helper for the older assertion style that just
+    looked at kept items. The new signature returns (kept, filtered);
+    most existing assertions only care about kept."""
+    from grade_utils import apply_grade_mismatch_guard
+    kept, _filtered = apply_grade_mismatch_guard(items, registered_grades, item_kind)
+    return kept
+
+
+def _guard_full(items, registered_grades, item_kind='event'):
+    """Returns the full (kept, filtered) tuple for tests that want to
+    assert on what was filtered."""
     from grade_utils import apply_grade_mismatch_guard
     return apply_grade_mismatch_guard(items, registered_grades, item_kind)
 
@@ -268,3 +279,46 @@ def test_missing_title_pass_through():
     out = _guard(items, ['1st grade'])
     assert len(out) == 1
     assert out[0]['child'] == 'Jack'
+
+
+# ----- B-10: guard returns (kept, filtered) tuple ----------------
+
+def test_guard_returns_tuple_of_kept_and_filtered():
+    """The B-10 footer needs to render filtered items, so the guard's
+    new contract is to return both halves so callers can persist the
+    filtered list with hidden_at."""
+    items = [
+        {'title': '5th Grade Celebration', 'child': 'Jack'},
+        {'title': '1st Grade Field Day', 'child': 'Jack'},
+        {'title': '5th Grade Graduation', 'child': 'Jack'},
+    ]
+    kept, filtered = _guard_full(items, ['1st grade'])
+    kept_titles = {it['title'] for it in kept}
+    filtered_titles = {it['title'] for it in filtered}
+    assert kept_titles == {'1st Grade Field Day'}
+    assert filtered_titles == {'5th Grade Celebration', '5th Grade Graduation'}
+
+
+def test_guard_tags_filtered_items_with_reason():
+    """Filtered items carry _filter_reason='grade_mismatch' so the
+    persistence layer can store it as hidden_reason on the DB row."""
+    items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
+    kept, filtered = _guard_full(items, ['1st grade'])
+    assert kept == []
+    assert len(filtered) == 1
+    assert filtered[0].get('_filter_reason') == 'grade_mismatch'
+
+
+def test_guard_returns_empty_filtered_when_nothing_dropped():
+    items = [{'title': 'Closing Assembly', 'child': 'Jack'}]
+    kept, filtered = _guard_full(items, ['1st grade'])
+    assert len(kept) == 1
+    assert filtered == []
+
+
+def test_guard_no_op_when_no_registered_grades_returns_empty_filtered():
+    """If no grades registered, can't judge — return all kept, no filtered."""
+    items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
+    kept, filtered = _guard_full(items, [])
+    assert len(kept) == 1
+    assert filtered == []
