@@ -942,6 +942,49 @@ STRICT RULES:
    passed.
    action item per rule 2e below.
 
+2g. CANCELLATION / POSTPONEMENT / RESCHEDULE — DO NOT EMIT A GHOST EVENT.
+   When the email EXPLICITLY says an event has been CANCELLED, CANCELED,
+   POSTPONED, RESCHEDULED, called off, scrapped, no longer happening, or
+   moved to a new date, the original event at the original date is DEAD.
+
+   Trigger words/phrases to recognize (case-insensitive):
+     "cancelled" / "canceled" / "cancellation"
+     "postponed" / "postponement"
+     "rescheduled" / "moved to" / "new date is"
+     "called off" / "scrapped" / "no longer happening"
+     "due to weather, ... cancelled" / "due to ... cancelled"
+
+   Three cases:
+
+   CASE A — CANCELLED with NO new date (TBD / "communicated later" /
+     "to be announced" / "no replacement date").
+     -> Do NOT create an event for the original date.
+     -> Do NOT create an event at a guessed/today's date.
+     -> EMIT a schedule_changes entry with type="closure", date=the
+        original cancelled date, change="<event name> cancelled". This
+        is the right surface so the parent sees the heads-up without
+        a ghost event on their calendar.
+
+   CASE B — CANCELLED + replacement date given in the SAME email
+     ("Tomorrow's bake sale is moved to next Friday").
+     -> Emit ONE event at the NEW date only. Do NOT emit two events.
+     -> Do NOT also emit an event at the OLD/original date.
+     -> Optionally add a schedule_changes entry noting the move.
+
+   CASE C — POSTPONED INDEFINITELY (no replacement, no TBD language,
+     just "postponed").
+     -> Same as Case A: emit schedule_changes, do not create event.
+
+   COMMON MISTAKES TO AVOID:
+     - Reading "Tomorrow's field trip is CANCELLED" and emitting an
+       event called "Field trip" at tomorrow's date. This is a GHOST
+       EVENT — the trip is dead, the parent should NOT see it in the
+       digest as if it's still happening.
+     - Reading "Spring concert rescheduled from May 30 to June 5" and
+       emitting events at BOTH dates. Only the new date counts.
+     - Reading "Practice cancelled today due to rain" and emitting
+       a "Practice" event for today. Skip it.
+
 2e. INVITATION EMAILS WITHOUT A DATE IN THE BODY → ACTION ITEM, NOT EVENT.
    Some invitation services (Greenvelope is the worst offender, but Paperless Post / Evite /
    Partiful / Punchbowl can do this too) send a NOTIFICATION email with the host names + party
