@@ -273,6 +273,33 @@ If you actually want to retire one, delete both the constant and the gate functi
 
 ## Recent work
 
+**May 29, 2026 — Digest-quality session (B-1 through B-23, ~25 commits).** Multi-hour push triggered by Alix's 2026-05-28 digest punch list + Neha Ruch's 11:1 Bodie:Lyla attribution audit.
+
+- **Parser prompt overhaul.** Rules renumbered cleanly (`1, 2, 2a..2j, 3..9`). Added: 2g (cancellation/postponement), 2h (multi-day ranges with end_date), 2i (invitation-service emails with STEP 1 date-in-body check leading), 2j (Reminder/Confirmation/Update follow-up emails — same date-first structure as 2i). Plus ACTION ITEM TITLE QUALITY rules, URGENCY RUBRIC, ACTION-EVENT LINKING (new `related_event_title` schema field).
+- **B-9 grade-mismatch filter (`grade_utils.py`).** When title names a grade ≠ registered kids' grades AND user has grades registered, filter the item out. Anchor: "5th Grade Celebration" tagged on 1st-grader Jack. 30 tests.
+- **B-10 hidden-items footer + Add UX (`/digest/unhide/<kind>/<id>` + `signed_unhide_url`).** Filtered items persist with `hidden_at` + `hidden_reason` and surface in a "We hid the following items..." footer with signed Add buttons. New `hidden_at` + `hidden_reason` columns on `pending_events` + `action_items` + composite indexes. CRUD: `mark_event_hidden` / `mark_action_hidden` / `unhide_event` / `unhide_action` / `get_hidden_items_for_user_since` — all refuse dismissed rows; the get-query excludes `hidden_reason='marketing_sender'` so marketing never surfaces (B-19).
+- **B-13 smart_scanner boilerplate split.** `STRONG_NEGATIVE_KEYWORDS` (commerce + auto-reply) still vetoes Tier 4. `BOILERPLATE_PHRASES` (Mailchimp footer like "view in browser") does NOT veto. Fixes Mailchimp-delivered school newsletters silently dropped before.
+- **B-18 + B-19 attribution_rules module (`attribution_rules.py`).** `is_all_school_title(title)` — 13 regex patterns for "All School", "school-wide", "all grades", "P+T", "PTA", "Tech Working Group", "community conversation", "town hall", "Pride march", "Fall Registration", "field day", "closing assembly", "Family Friday" (anchored start-of-title only), "last day of school", "library books", etc. `is_marketing_sender(sender)` — bulk-mail subdomain prefix match (`mg.` / `marketing.` / `promo.` / `news.` / `transactional.` / `campaigns.` etc.) + known commercial domain list (Chuck E. Cheese, Eventbrite marketing, Ticketmaster, DoorDash, LEGO, Hasbro, etc.). School `.org`/`.edu` exemption so legit newsletters pass. Tier 2.1 in smart_scanner blocks marketing senders BEFORE Claude tokens spent. Wired into parser post-extraction validator step 6c.
+- **B-14 + B-17 + B-20 + B-21 admin diagnostic + repair endpoints.**
+  - `/admin/inspect-emails?key=...&user=...&sender=...&days=N` — per-email state for sender-scoped audit ("why is X missing").
+  - `/admin/digest-audit?key=...&user=...&days=N` — kid-distribution summary + items grouped by kid for at-a-glance attribution check.
+  - `/admin/reattribute?key=...&user=...&dry=1|execute=1` — per-user retroactive backfill applying all-school routing + marketing hide.
+  - `/admin/reattribute-all?key=...&execute=1&days=N&verbose=1` — same for ALL active users. Ran 2026-05-29: 47 users, 91 events rerouted, 102 actions rerouted, 51 marketing hidden across 42 users.
+  - `/admin/forget-emails?key=...&user=...&sender=...&days=N&execute=1` (or `all_users=1`) — deletes `processed_emails` rows so next scan re-parses those Gmail messages with current rules. Use case: parser bug shipped after emails processed → forget + next scan picks them up.
+- **B-12 Paperless Post / invitation services fix.** Rule 2i leads with "STEP 1: ALWAYS check body for date" and enumerates 5 signals (`** When` block, `schema.org` JSON-LD `startDate`, abbreviated date `Sat. May. 30`, prose mentions, conventional date formulation). STEP 2 fallback (action-item only) runs only when STEP 1 finds nothing.
+- **B-15 Reminder/Confirmation/Update rule (2j).** Same structure as 2i for follow-up subjects ("Reminder to RSVP to X", "You are confirmed for X", "Update: X", "Clarification: X"). Distinguishes RSVP-request follow-ups (emit event + action) from confirmations (emit event only).
+- **B-16 infrastructure hardening.** Parser rule numbering deduplicated. Composite indexes on `(user_id, hidden_at)` for both events + actions tables. `add_action_item` Stage 1 dedup + Stage 2 fuzzy + INSERT now in a single transaction (eliminates SQLite lock contention + race window).
+- **B-11 render cleanups.** Event-row titles now go through `_v2_strip_trailing_date` (was only on action rows). `_v2_bucket_items` cross-dedups `parsed_data['events']` against `schedule_changes` so "Early dismissal" stops appearing in BOTH the schedule-change block AND Coming Up.
+- **Dismiss bug — action-item fuzzy dedup.** Stage 2 in `add_action_item` matches on (user, deadline date, item_type) + 40% word overlap when source_email_id differs. Follow-up emails about the same task ("Complete Selby bus contract" vs "Selby bus contract by Jun 1") no longer resurrect prior dismissals.
+
+**Test count:** ~660 passing in touched areas (was ~510 before the session). 100+ new regression tests across 12 new test files.
+
+**Open items deferred:**
+- Reparse on Gmail-API-level (vs the `forget-emails` approach which relies on next scheduled scan)
+- Calendar (`.ics`) attachment parsing — parser doesn't currently look inside attachments
+- Multi-day camp ranges spanning months ("Camp Walden June 25 - August 14") — rule 2h may miss when end-of-range lacks explicit month
+- Test coverage audit (B-25) — what's not regression-guarded
+
 **May 24, 2026 — Multi-account household model shipped end-to-end.** Multi-day session,
 ~25 commits. Full plan in `docs/superpowers/plans/2026-05-24-multi-account-household.md`,
 spec in `docs/superpowers/specs/2026-05-23-multi-account-household-design.md`.
