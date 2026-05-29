@@ -1,0 +1,211 @@
+"""Tests for attribution_rules.py — kid attribution + marketing
+suppression rules.
+
+Anchor cases from Neha Ruch's 2026-05-29 inspect-emails audit:
+- "All School Shabbat Dinner RSVP deadline" tagged Bodie -> Family
+- "Tech Working Group's community conversation on AI" tagged Bodie -> Family
+- "Last day of school with early dismissal" tagged Bodie -> Family
+- "NYC Pride March with ECFS" tagged Bodie -> Family
+- "Fall Registration Live and After school enrichment fair" tagged Bodie -> Family
+- "P+T Social Venues & Recommendations Survey deadline" tagged Bodie -> Family
+- Chuck E. Cheese promotional events (Bodie) -> marketing-suppress
+- Eventbrite party marketing (Family) -> marketing-suppress
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+
+
+# =================================================================
+# is_all_school_title
+# =================================================================
+
+def test_all_school_prefix_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("All School Shabbat Dinner RSVP deadline")
+    assert is_all_school_title("All-School Picnic")
+    assert is_all_school_title("all-school assembly")
+
+
+def test_all_grades_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("Last day of school with early dismissal at 12:00pm")
+    assert is_all_school_title("Last day of classes for all students with early dismissal")
+    assert is_all_school_title("Memorial Day school closed")
+    assert is_all_school_title("for all grades on last day of school")
+
+
+def test_p_plus_t_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("P+T Social Venues & Recommendations Survey deadline")
+    assert is_all_school_title("PTA meeting tomorrow")
+    assert is_all_school_title("Parent Teacher conference")
+    assert is_all_school_title("Parents Association meeting")
+
+
+def test_community_events_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("Tech Working Group's community conversation on AI")
+    assert is_all_school_title("Community conversation on screens and kids")
+    assert is_all_school_title("Town Hall with the Head of School")
+    assert is_all_school_title("Spring Open House for prospective families")
+
+
+def test_pride_march_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("NYC Pride March with ECFS")
+    assert is_all_school_title("Pride March 2026")
+
+
+def test_registration_and_enrichment_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("Fall Registration Live")
+    assert is_all_school_title("Fall Registration Live and After school enrichment fair at Ethical Culture")
+    assert is_all_school_title("Spring registration opens Monday")
+    assert is_all_school_title("After-school programming details")
+
+
+def test_library_books_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("All library books and audiobooks must be returned")
+    assert is_all_school_title("Library books due Friday")
+
+
+def test_field_day_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("Field Day this Friday")
+    assert is_all_school_title("Spring Field Day")
+
+
+def test_school_wide_caught():
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("School-wide announcement")
+    assert is_all_school_title("schoolwide picnic")
+
+
+def test_kid_specific_titles_not_caught():
+    """These titles name a SPECIFIC kid event and should NOT be flipped to Family."""
+    from attribution_rules import is_all_school_title
+    assert not is_all_school_title("Ellis Island Field Trip")  # field trip != field day
+    assert not is_all_school_title("Jack's piano lesson")
+    assert not is_all_school_title("Pre-K Picnic")
+    assert not is_all_school_title("5th Grade Celebration")  # grade-mismatch handles this
+    assert not is_all_school_title("Friday Play Club")
+
+
+def test_closing_assembly_caught():
+    """Verify closing assembly is caught."""
+    from attribution_rules import is_all_school_title
+    assert is_all_school_title("Closing Assembly")
+    assert is_all_school_title("Closing Ceremony")
+
+
+def test_empty_and_none():
+    from attribution_rules import is_all_school_title
+    assert not is_all_school_title("")
+    assert not is_all_school_title(None)
+
+
+# =================================================================
+# is_marketing_sender
+# =================================================================
+
+def test_chuckecheese_is_marketing():
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender('"Chuck E. Cheese" <guestrelations@mg.chuckecheese.com>')
+    assert is_marketing_sender('guestrelations@mg.chuckecheese.com')
+
+
+def test_eventbrite_marketing_is_marketing():
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender("Eventbrite <marketing@plans.eventbrite.com>")
+    assert is_marketing_sender("noreply@em.eventbrite.com")
+
+
+def test_school_sender_is_not_marketing():
+    """News from school is NOT marketing even if subdomain is news.*"""
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("Erik Landgren at ECFS <elandgren@ecfs.org>")
+    assert not is_marketing_sender("news@ecfs.org")
+    assert not is_marketing_sender("news@brownstone.org")
+    assert not is_marketing_sender("Dan Ruch <dan.ruch@gmail.com>")
+
+
+def test_random_marketing_subdomains():
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender("noreply@marketing.example.com")
+    assert is_marketing_sender("offers@promo.brand.com")
+    assert is_marketing_sender("deals@deals.somesite.com")
+
+
+def test_gmail_is_not_marketing():
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("Mom <somemom@gmail.com>")
+    assert not is_marketing_sender("paperlesspost@paperlesspost.com")  # invite, not marketing
+
+
+# =================================================================
+# apply_attribution_rules
+# =================================================================
+
+def test_apply_rules_reroutes_all_school_to_family():
+    from attribution_rules import apply_attribution_rules
+    items = [
+        {'title': 'All School Shabbat Dinner', 'child': 'Bodie'},
+        {'title': 'Field Day', 'child': 'Bodie'},
+        {'title': 'Ellis Island Field Trip', 'child': 'Bodie'},  # NOT all-school
+    ]
+    rerouted, _ = apply_attribution_rules(
+        items, 'event', sender_lookup=lambda it: None, children_list=[]
+    )
+    assert rerouted == 2
+    assert items[0]['child'] == 'Family'
+    assert items[1]['child'] == 'Family'
+    assert items[2]['child'] == 'Bodie'  # left alone
+    assert items[0].get('_routing_source') == 'all_school_title'
+
+
+def test_apply_rules_marks_marketing_items():
+    from attribution_rules import apply_attribution_rules
+    items = [
+        {'title': 'VIP Bring a Friend Day', 'child': 'Bodie',
+         '_sender': 'guestrelations@mg.chuckecheese.com'},
+        {'title': 'Picture Day', 'child': 'Bodie',
+         '_sender': 'news@ecfs.org'},
+    ]
+    rerouted, marketing = apply_attribution_rules(
+        items, 'event',
+        sender_lookup=lambda it: it.get('_sender'),
+        children_list=[],
+    )
+    assert marketing == 1
+    assert items[0].get('_filter_reason') == 'marketing_sender'
+    assert items[1].get('_filter_reason') is None
+
+
+def test_apply_rules_does_not_touch_family_tagged_items():
+    """When a row is already tagged Family, don't bump the rerouted counter."""
+    from attribution_rules import apply_attribution_rules
+    items = [
+        {'title': 'All School Shabbat Dinner', 'child': 'Family'},
+    ]
+    rerouted, _ = apply_attribution_rules(
+        items, 'event', sender_lookup=lambda it: None, children_list=[]
+    )
+    assert rerouted == 0  # already Family
+
+
+def test_apply_rules_action_items_use_task_field():
+    """Actions use 'task' not 'title'."""
+    from attribution_rules import apply_attribution_rules
+    items = [
+        {'task': 'RSVP for All-School Shabbat', 'child': 'Bodie'},
+    ]
+    rerouted, _ = apply_attribution_rules(
+        items, 'action', sender_lookup=lambda it: None, children_list=[]
+    )
+    assert rerouted == 1
+    assert items[0]['child'] == 'Family'

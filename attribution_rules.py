@@ -1,0 +1,280 @@
+"""attribution_rules.py
+
+Shared module for kid-attribution + marketing-suppression rules.
+Used by both the parser (forward defense) and the retroactive
+re-attribution endpoint (cleans up existing DB rows).
+
+Two public functions:
+
+  is_all_school_title(title) -> bool
+      True when the title indicates a school-wide / all-grades /
+      parent-organization event that should NOT be tagged on a
+      specific kid. Drives both the parser validator and the
+      retroactive backfill.
+
+  is_marketing_sender(sender) -> bool
+      True when the sender domain matches marketing prefixes
+      (mg.*, marketing.*, news.*, promo.*) or known commercial
+      bulk-mail domains (Chuck E. Cheese, Eventbrite marketing,
+      etc.). Drives smart_scanner Tier 2 exclusion AND the
+      retroactive hidden-mark pass.
+
+Anchor: Neha Ruch's 2026-05-29 audit showed 11:1 Bodie:Lyla
+attribution ratio. Most of the Bodie items were either
+school-wide ECFS events that should be Family, or Chuck E. Cheese
+/ Eventbrite marketing that should never have surfaced as events
+at all.
+"""
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+
+# =================================================================
+# ALL-SCHOOL TITLE DETECTOR
+# =================================================================
+
+# Compiled once at module load — these patterns match a SCHOOL-WIDE
+# or ALL-GRADES signal that means "default to Family, not a
+# specific kid" when the parser has no other strong signal.
+#
+# IMPORTANT: only add patterns that are universal (work for any
+# school). Per-school strings (specific committee names, etc.)
+# belong in a per-user override table, not here.
+
+_ALL_SCHOOL_PATTERNS = [
+    # Explicit "All School" / "All-School" / "all-school" prefix or substring
+    re.compile(r'\ball[\s\-]?school\b', re.IGNORECASE),
+
+    # All grades / all students / all families / all parents
+    re.compile(r'\ball\s+(?:grades?|students?|families|parents?|kids?|children)\b',
+               re.IGNORECASE),
+    re.compile(r'\bfor\s+all\s+grades?\b', re.IGNORECASE),
+
+    # School-wide / schoolwide
+    re.compile(r'\bschool[\s\-]?wide\b', re.IGNORECASE),
+
+    # Closing assembly / closing ceremony
+    re.compile(r'\bclosing\s+(?:assembly|ceremony|exercises)\b', re.IGNORECASE),
+
+    # Family Friday / Family Night / Family Day
+    re.compile(r'\bfamily\s+(?:friday|night|day|event)\b', re.IGNORECASE),
+
+    # Last day of school / classes
+    re.compile(r'\blast\s+day\s+of\s+(?:school|classes)\b', re.IGNORECASE),
+    re.compile(r'\bend\s+of\s+(?:school\s+year|year)\b', re.IGNORECASE),
+
+    # Field Day (school-wide tradition)
+    re.compile(r'\bfield\s+day\b', re.IGNORECASE),
+
+    # Memorial Day / Holiday school closures
+    re.compile(r'\bmemorial\s+day\b', re.IGNORECASE),
+
+    # P+T (Parent + Teacher), PTA, PTO, PTSA, Parent Teacher,
+    # Parents Association events
+    re.compile(r'\bp[\+\s]?t\b', re.IGNORECASE),  # "P+T" or "P T"
+    re.compile(r'\bpta\b|\bpto\b|\bptsa\b', re.IGNORECASE),
+    re.compile(r'\bparents?\s+(?:teachers?|association|committee)\b', re.IGNORECASE),
+    re.compile(r'\bparent[\s\-]+teacher\b', re.IGNORECASE),
+
+    # Community conversation / Town hall / Open house — parent
+    # events that apply across grades
+    re.compile(r'\bcommunity\s+conversation\b', re.IGNORECASE),
+    re.compile(r'\btown\s+hall\b', re.IGNORECASE),
+    re.compile(r'\bopen\s+house\b', re.IGNORECASE),
+
+    # Tech Working Group, AI Companions, parent-tech sessions
+    re.compile(r'\btech\s+working\s+group\b', re.IGNORECASE),
+
+    # Fall Registration / Enrichment Fair — school-wide enrollment
+    re.compile(r'\b(?:fall|spring|summer)\s+registration\b', re.IGNORECASE),
+    re.compile(r'\benrichment\s+fair\b', re.IGNORECASE),
+    re.compile(r'\bafter[\s\-]?school\s+(?:programming|enrichment)\b', re.IGNORECASE),
+
+    # Pride March with school / school march
+    re.compile(r'\bpride\s+march\b', re.IGNORECASE),
+
+    # All-school library / catalog / handbook
+    re.compile(r'\b(?:school|library)\s+(?:catalog|handbook|directory)\b',
+               re.IGNORECASE),
+    re.compile(r'\blibrary\s+books?\b', re.IGNORECASE),  # "library books must be returned"
+
+    # School closed / no school / snow day / shelter in place
+    re.compile(r'\bschool\s+closed\b', re.IGNORECASE),
+    re.compile(r'\bno\s+school\b', re.IGNORECASE),
+
+    # Shabbat dinner, Mass, Diwali, religious all-school
+    re.compile(r'\b(?:all[\s\-]?school|school[\s\-]?wide)\s+(?:shabbat|dinner|mass|service)\b',
+               re.IGNORECASE),
+    # Shabbat dinner alone is a school-wide signal when paired with "All"
+    re.compile(r'\ball\s+school\s+shabbat\b', re.IGNORECASE),
+]
+
+
+def is_all_school_title(title: Optional[str]) -> bool:
+    """True when title indicates a school-wide / all-grades /
+    parent-organization event that should be tagged Family, not
+    a specific kid."""
+    if not title or not isinstance(title, str):
+        return False
+    for pat in _ALL_SCHOOL_PATTERNS:
+        if pat.search(title):
+            return True
+    return False
+
+
+# =================================================================
+# MARKETING SENDER DETECTOR
+# =================================================================
+
+# Subdomain prefixes that are universal across bulk-mail platforms.
+# mg.chuckecheese.com -> mg. prefix
+# marketing@plans.eventbrite.com -> marketing@plans. + eventbrite
+# news@ecfs.org -> NEWS prefix BUT ecfs is a school, exempt
+#
+# Strategy: prefix matches AS WELL AS being on a known marketing
+# platform (eventbrite plans, klaviyo, sendgrid promo subdomains).
+# Schools using Mailchimp on a school domain (news@ecfs.org) are
+# NOT caught here because the domain itself (ecfs.org) is not in
+# the bulk-mail platform list.
+
+_MARKETING_SUBDOMAIN_PREFIXES = (
+    'mg.',          # Mailgun (chuckecheese)
+    'marketing.',
+    'promo.',
+    'promotion.',
+    'promotions.',
+    'newsletter.',
+    'news.',        # Caveat: news@school.org would NOT match this since
+                    # the prefix is on subdomain (news.X.com), not local part
+    'mail.',
+    'email.',
+    'plans.',       # Eventbrite marketing uses plans.eventbrite.com
+    'updates.',
+    'offers.',
+    'deals.',
+    'shop.',
+    'store.',
+)
+
+# Specific commercial domains that pure-spam parents (Chuck E.
+# Cheese is a national chain; the long tail is captured by the
+# prefix match above + the existing A1 dismiss-rule).
+_MARKETING_DOMAINS = (
+    'chuckecheese.com',
+    'plans.eventbrite.com',
+    'marketing.eventbrite.com',
+    'em.eventbrite.com',
+    'klaviyomail.com',
+    'sendgrid.net',
+    'mailgun.org',
+    'mcsv.net',     # Mailchimp tracking subdomain
+)
+
+
+def is_marketing_sender(sender: Optional[str]) -> bool:
+    """True when the sender's domain looks like bulk-mail marketing
+    infrastructure (not a legitimate school/parent/personal sender).
+
+    Accepts either the raw header form ('"Name" <user@domain.com>')
+    or just the email address.
+    """
+    if not sender:
+        return False
+    s = str(sender).lower()
+    # Extract @domain.tld part. Robust to noise in name fields.
+    m = re.search(r'@([a-z0-9\.\-]+)', s)
+    if not m:
+        return False
+    domain = m.group(1).rstrip('.>')
+
+    # Strict commercial-domain match
+    if domain in _MARKETING_DOMAINS:
+        return True
+
+    # Subdomain prefix match — only when there's a clear .COMPANY.TLD
+    # structure (catches mg.chuckecheese.com but doesn't accidentally
+    # match short school domains).
+    for prefix in _MARKETING_SUBDOMAIN_PREFIXES:
+        if domain.startswith(prefix):
+            # Don't match school domains that happen to use 'news.'
+            # in their subdomain — e.g. 'news.ecfs.org' would be
+            # caught by 'news.'. Whitelist common school TLDs.
+            if domain.endswith('.org') or domain.endswith('.edu'):
+                # Schools use .org / .edu — bulk marketers rarely do.
+                # 'news.ecfs.org' shouldn't trigger; 'mg.chuckecheese.com' should.
+                continue
+            return True
+
+    return False
+
+
+# =================================================================
+# REGISTERED-SCHOOLS HELPER (used by the parser to detect when
+# multiple kids share a school — defaults routing to Family rather
+# than picking one kid)
+# =================================================================
+
+def kids_sharing_school(children_list) -> bool:
+    """True when 2+ registered kids in this family share a school.
+    When True, the parser/validator should default to Family when no
+    specific kid is named in the email body — picking 'first kid'
+    creates the lopsided attribution pattern that triggered this fix.
+    """
+    if not children_list:
+        return False
+    schools = set()
+    for c in children_list:
+        if not isinstance(c, dict):
+            continue
+        s = (c.get('school') or '').strip().lower()
+        if s:
+            schools.add(s)
+    return len(schools) < len([c for c in children_list
+                              if isinstance(c, dict) and (c.get('school') or '').strip()])
+
+
+def apply_attribution_rules(items, item_kind, sender_lookup, children_list):
+    """Walk a list of items and apply attribution + marketing rules.
+
+    Mutates each item dict in place:
+      - When title matches is_all_school_title() AND item's child is a
+        specific kid name (not Family/Both/Unknown), reroute to Family
+        and set _routing_source='all_school_title'.
+      - When sender matches is_marketing_sender() AND _attribution_rules
+        wasn't already overridden, set _filter_reason='marketing_sender'
+        so the caller can persist hidden_at on existing rows OR drop
+        from the digest at render time.
+
+    sender_lookup: callable(item) -> str | None
+    children_list: registered kids list (dict shape) for the user
+
+    Returns (rerouted_count, marketing_count).
+    """
+    rerouted = 0
+    marketing = 0
+    if not items:
+        return 0, 0
+
+    title_field = 'title' if item_kind == 'event' else 'task'
+    child_field = 'child' if item_kind == 'event' else 'child'
+
+    for it in items:
+        title = (it.get(title_field) or '').strip()
+
+        # All-school override → Family
+        if title and is_all_school_title(title):
+            current = (it.get(child_field) or '').strip()
+            if current and current.lower() not in ('family', 'both', 'unknown', ''):
+                it[child_field] = 'Family'
+                it['_routing_source'] = 'all_school_title'
+                rerouted += 1
+
+        # Marketing sender → mark for hide
+        sender = sender_lookup(it) if callable(sender_lookup) else None
+        if sender and is_marketing_sender(sender):
+            it['_filter_reason'] = 'marketing_sender'
+            marketing += 1
+
+    return rerouted, marketing

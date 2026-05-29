@@ -654,6 +654,70 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] grade-mismatch guard failed: {e}")
 
+        # 6c. All-school routing + marketing-sender suppression (B-18).
+        #     Anchor: Neha Ruch's 2026-05-29 audit showed 11:1 Bodie:Lyla
+        #     attribution. Most Bodie-tagged ECFS events were school-wide
+        #     ("All School Shabbat", "Last day of school", "P+T Survey",
+        #     "NYC Pride March") AND Chuck E. Cheese / Eventbrite marketing
+        #     was tagged as legit kid events. Apply universal rules so
+        #     these stop slipping through on future scans.
+        try:
+            from attribution_rules import apply_attribution_rules
+
+            def _ev_sender(it):
+                return it.get('source_sender') or it.get('source_email_sender')
+
+            def _ac_sender(it):
+                return it.get('source_sender') or it.get('source_email_sender')
+
+            ev_rerouted, ev_marketing = apply_attribution_rules(
+                all_results['events'], 'event',
+                sender_lookup=_ev_sender,
+                children_list=self.known_children or [],
+            )
+            ac_rerouted, ac_marketing = apply_attribution_rules(
+                all_results['action_items'], 'action',
+                sender_lookup=_ac_sender,
+                children_list=self.known_children or [],
+            )
+            br_rerouted, br_marketing = apply_attribution_rules(
+                all_results['items_to_bring'], 'action',
+                sender_lookup=_ac_sender,
+                children_list=self.known_children or [],
+            )
+            if ev_rerouted or ac_rerouted or br_rerouted or ev_marketing or ac_marketing or br_marketing:
+                print(
+                    f"[parser] attribution rules: "
+                    f"all_school rerouted={ev_rerouted + ac_rerouted + br_rerouted}, "
+                    f"marketing flagged={ev_marketing + ac_marketing + br_marketing}"
+                )
+
+            # Marketing-flagged items move to the hidden sidecars so they
+            # render in the 'We hid the following items...' footer with an
+            # Add button (transparency mechanism + parent can recover).
+            for src, dst in (
+                (all_results.get('events', []), '_hidden_events'),
+                (all_results.get('action_items', []), '_hidden_actions'),
+                (all_results.get('items_to_bring', []), '_hidden_brings'),
+            ):
+                kept = []
+                hidden = []
+                for it in src:
+                    if it.get('_filter_reason') == 'marketing_sender':
+                        hidden.append(it)
+                    else:
+                        kept.append(it)
+                if hidden:
+                    all_results.setdefault(dst, []).extend(hidden)
+                if dst == '_hidden_events':
+                    all_results['events'] = kept
+                elif dst == '_hidden_actions':
+                    all_results['action_items'] = kept
+                elif dst == '_hidden_brings':
+                    all_results['items_to_bring'] = kept
+        except Exception as e:
+            print(f"[parser] attribution rules pass failed: {e}")
+
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
         all_results['events'] = self._dedupe_events(all_results['events'])
