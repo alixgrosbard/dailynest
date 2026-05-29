@@ -13868,6 +13868,148 @@ def admin_email_body(email):
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/digest-audit')
+def admin_digest_audit():
+    """Audit a user's current active items + kid attribution distribution.
+
+    Unlike /admin/inspect-emails (which is sender-scoped for "why is X
+    missing" debugging), this endpoint is for "is attribution looking
+    right for this user" at-a-glance. Returns:
+
+      summary:
+        kid_distribution: {kid_name: count, ...}
+        totals: {events, actions, schedule_changes}
+      items_by_kid:
+        {kid_name: [{title, kind, date, source_sender, gmail_id}, ...]}
+
+    Active = not dismissed, not done, not hidden, not past date.
+    Window defaults to 14 days back on created_at; max 90.
+
+    Usage:
+      /admin/digest-audit?key=...&user=alixgrosbard@gmail.com
+      /admin/digest-audit?key=...&user=...&days=7
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+
+    try:
+        days = int(request.args.get('days', '14'))
+    except (TypeError, ValueError):
+        days = 14
+    days = max(1, min(days, 90))
+
+    db = Database()
+
+    user_id = None
+    user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    cutoff = f"-{days} days"
+
+    items_by_kid = {}
+    kid_count = {}
+    totals = {'events': 0, 'actions': 0, 'schedule_changes': 0}
+
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+
+        # Active pending_events
+        cur.execute(
+            """SELECT event_id, title, start_time, end_time, child_name,
+                      source_email_id, source_sender, memory_type, created_at
+               FROM pending_events
+               WHERE user_id = ?
+                 AND dismissed_at IS NULL
+                 AND hidden_at IS NULL
+                 AND created_at >= datetime('now', ?)
+                 AND substr(coalesce(start_time, ''), 1, 10) >= ?
+               ORDER BY start_time ASC""",
+            (user_id, cutoff, today_str),
+        )
+        for row in cur.fetchall():
+            kid = (row['child_name'] or 'Family').strip() or 'Family'
+            kind = 'schedule_change' if (row['memory_type'] or '') == 'schedule_change' else 'event'
+            items_by_kid.setdefault(kid, []).append({
+                'kind': kind,
+                'title': row['title'],
+                'date': row['start_time'],
+                'end_date': row['end_time'],
+                'source_sender': row['source_sender'],
+                'gmail_id': row['source_email_id'],
+                'event_id': row['event_id'],
+                'created_at': row['created_at'],
+            })
+            kid_count[kid] = kid_count.get(kid, 0) + 1
+            if kind == 'schedule_change':
+                totals['schedule_changes'] += 1
+            else:
+                totals['events'] += 1
+
+        # Active action_items
+        cur.execute(
+            """SELECT item_id, task, deadline, child_name, item_type,
+                      source_email_id, source_subject, created_at
+               FROM action_items
+               WHERE user_id = ?
+                 AND dismissed_at IS NULL
+                 AND done = 0
+                 AND hidden_at IS NULL
+                 AND created_at >= datetime('now', ?)
+                 AND (deadline IS NULL OR substr(deadline, 1, 10) >= ?)
+               ORDER BY deadline ASC""",
+            (user_id, cutoff, today_str),
+        )
+        for row in cur.fetchall():
+            kid = (row['child_name'] or 'Family').strip() or 'Family'
+            items_by_kid.setdefault(kid, []).append({
+                'kind': 'action',
+                'title': row['task'],
+                'date': row['deadline'],
+                'item_type': row['item_type'],
+                'source_subject': row['source_subject'],
+                'gmail_id': row['source_email_id'],
+                'item_id': row['item_id'],
+                'created_at': row['created_at'],
+            })
+            kid_count[kid] = kid_count.get(kid, 0) + 1
+            totals['actions'] += 1
+
+    out = {
+        'user_id': user_id,
+        'user_email': user_email,
+        'window_days': days,
+        'summary': {
+            'kid_distribution': dict(sorted(kid_count.items(),
+                                            key=lambda x: -x[1])),
+            'totals': totals,
+            'total_active_items': sum(totals.values()),
+        },
+        'items_by_kid': items_by_kid,
+    }
+
+    from flask import jsonify
+    return jsonify(out)
+
+
 @app.route('/admin/inspect-emails')
 def admin_inspect_emails():
     """B-14 diagnostic — return per-email state for a sender+user window.
