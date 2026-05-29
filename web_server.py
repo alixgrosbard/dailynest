@@ -11829,26 +11829,37 @@ def admin_sender_signals_backfill():
 
     smart_scanner's forward path (Phase 1) captures signals from
     emails scanned AFTER it ships. This backfill catches the deep
-    history that's already in the user's Gmail — the September
-    "Welcome to 1st Grade with Mrs. Shugar" emails, the October
-    class-roster blasts, the December grade-targeted holiday notes —
-    which are where the parser learns who's who.
+    history already in the user's Gmail — September "Welcome to 1st
+    Grade with Mrs. Shugar" emails, October class-roster blasts,
+    December grade-targeted holiday notes — where the parser learns
+    who's who.
 
     Modes:
       ?key=ADMIN_KEY&user_id=X                  -> dry-run, counts only
       ?key=ADMIN_KEY&user_id=X&execute=1        -> persist signals
       &since=YYYY-MM-DD                          -> override default 2025-08-01
-      &max_emails=N                              -> cap per run (default 500)
+      &pages=N                                   -> N batches of 50 emails
+                                                    each (default 1, max 10).
+                                                    pages=10 = up to 500 emails
+                                                    walking back ~10 months.
+      &max_emails=N                              -> direct cap (overrides pages
+                                                    when both passed; default
+                                                    computed from pages * 50)
 
-    Resumability is manual: if a run hits the cap, re-run with
-    &since=<later-date> to walk forward. The signal table has
-    UNIQUE(user_id, email_id, sender_domain, signal_kind, signal_value)
-    so re-runs are idempotent on overlap.
+    Walk-back semantics: Gmail returns messages newest-first within
+    the after:<ts> window. The internal page loop threads
+    nextPageToken so subsequent fetches walk deeper into history. One
+    URL call with pages=10 = full school year for a typical inbox.
 
     Quota note: Gmail API allows ~250 quota units/sec/user. Each
-    messages.get is 5 units → ~50 emails/sec ceiling. A 500-email
-    batch is ~10 sec of API time + signal extraction. Well within
-    gunicorn's 600s timeout.
+    messages.get is 5 units → ~50 emails/sec ceiling. messages.get is
+    sequential (no batch endpoint), so 500 emails ≈ 10s API time +
+    body/PDF extraction (~1s each) + signal extraction. With pages=10
+    expect ~5-8 min total — within gunicorn 600s but at the edge. If
+    you 502, drop to pages=5 and re-run.
+
+    Idempotency: UNIQUE(user_id, email_id, sender_domain, signal_kind,
+    signal_value) so re-runs over the same window are harmless.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -11861,10 +11872,20 @@ def admin_sender_signals_backfill():
 
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
     since_raw = (request.args.get('since') or '2025-08-01').strip()
+
+    # pages=N is the friendlier knob. max_emails takes precedence when
+    # passed directly (back-compat with pre-walk-back callers).
     try:
-        max_emails = max(1, min(2000, int(request.args.get('max_emails') or 500)))
+        pages = max(1, min(10, int(request.args.get('pages') or 1)))
     except ValueError:
-        return {'error': 'invalid max_emails (1-2000)'}, 400
+        return {'error': 'invalid pages (1-10)'}, 400
+    default_cap = pages * 50
+    try:
+        max_emails = max(1, min(500, int(
+            request.args.get('max_emails') or default_cap
+        )))
+    except ValueError:
+        return {'error': 'invalid max_emails (1-500)'}, 400
 
     try:
         from datetime import datetime as _dt
@@ -11911,6 +11932,7 @@ def admin_sender_signals_backfill():
         'user_id': user_id,
         'user_email': user.get('email'),
         'since': since_raw,
+        'pages': pages,
         'max_emails': max_emails,
         'fetched_message_ids': 0,
         'emails_with_signals': 0,
@@ -11918,6 +11940,7 @@ def admin_sender_signals_backfill():
         'total_signals_written': 0,
         'errors': [],
         'next_run_cutoff': None,  # set if we hit the cap
+        'oldest_email_date': None,  # ISO date of oldest message in this batch
     }
 
     # 1. Page through Gmail message-list to collect IDs after the cutoff.
@@ -11947,16 +11970,19 @@ def admin_sender_signals_backfill():
     summary['fetched_message_ids'] = len(message_ids)
 
     # 2. Per-message: fetch full email, extract signals, persist.
-    latest_internal_date = None
+    # Track the OLDEST internal_date so caller knows the historical
+    # reach of this batch — Gmail returns newest-first, so the last
+    # message in message_ids is the oldest.
+    oldest_internal_date = None
     for mid in message_ids:
         try:
             email_data = gmail._get_email_details(mid)
             if not email_data:
                 continue
-            # Track latest date so caller knows where to resume
             ts = email_data.get('internal_date') or email_data.get('date')
-            if ts and (latest_internal_date is None or ts > latest_internal_date):
-                latest_internal_date = ts
+            if ts:
+                if oldest_internal_date is None or ts < oldest_internal_date:
+                    oldest_internal_date = ts
 
             domain = extract_sender_domain(email_data.get('sender') or '')
             if not domain:
@@ -11979,13 +12005,36 @@ def admin_sender_signals_backfill():
                 f'message {mid}: {type(e).__name__}: {e}'
             )
 
-    # If we hit the cap, suggest the next since= for resumability.
-    if len(message_ids) >= max_emails and latest_internal_date:
+    # Format the oldest-email date (Gmail internal_date is ms-since-epoch
+    # as a string when present; some paths return ISO datestrings).
+    if oldest_internal_date:
+        try:
+            from datetime import datetime as _dt
+            ts_int = int(oldest_internal_date)
+            # ms epoch heuristic — Gmail internal_date is ms
+            if ts_int > 10**12:
+                ts_int //= 1000
+            summary['oldest_email_date'] = _dt.utcfromtimestamp(
+                ts_int
+            ).strftime('%Y-%m-%d')
+        except (ValueError, TypeError):
+            # Fallback: if internal_date looks like an ISO string,
+            # take the YYYY-MM-DD prefix.
+            try:
+                summary['oldest_email_date'] = str(oldest_internal_date)[:10]
+            except Exception:
+                pass
+
+    # If we hit the cap, give the caller a concrete next URL to walk
+    # further back. With pages=10 (500 emails) a typical inbox covers
+    # the full school year so this rarely fires for active customers.
+    if len(message_ids) >= max_emails and summary['oldest_email_date']:
         summary['next_run_cutoff'] = (
-            'Hit max_emails cap. Re-run with &since=YYYY-MM-DD set to a '
-            'date strictly later than the oldest message in this batch to '
-            'walk forward. (Idempotency on email_id makes duplicate '
-            'coverage harmless.)'
+            f"Hit max_emails cap at {max_emails}. To walk further back, "
+            f"re-run with &since=YYYY-MM-DD set EARLIER than the current "
+            f"&since={since_raw} — the next batch will return messages "
+            f"in the older window. Idempotency on email_id means re-runs "
+            f"over the same window are harmless."
         )
 
     return summary, 200

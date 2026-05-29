@@ -401,6 +401,88 @@ class TestPossessorMismatchDedupGuard:
         assert anaya_row['title'] == "Anaya's 7th Birthday Party"
 
 
+class TestAggregateSenderKidSignalsDecay:
+    """Regression for the time-decay weighting (A5, 2026-05-28):
+    signals from older emails should contribute LESS to kid_counts
+    than recent ones. Prevents stale bindings — when a kid moves up a
+    grade and the homeroom teacher stops emailing, the binding should
+    fade away as the old signals decay.
+    """
+
+    def _insert_signal(self, db, user_id, kid_match, days_ago, email_id):
+        """Insert a single signal with a backdated created_at."""
+        from datetime import datetime, timedelta
+        ts = (datetime.now() - timedelta(days=days_ago)).strftime('%Y-%m-%d %H:%M:%S')
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO sender_kid_signals "
+                "(user_id, sender_domain, email_id, signal_kind, "
+                "signal_value, kid_match, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, 'ecfs.org', email_id, 'kid_name',
+                 kid_match, kid_match, ts),
+            )
+            conn.commit()
+
+    def test_recent_signals_outweigh_old_signals_at_same_count(self, temp_db):
+        """1 recent signal (weight 1.0) should beat 4 ancient signals
+        (weight 0.1 each = 0.4 total) in kid_counts."""
+        uid = temp_db.create_user('decay@x.com', 'g-decay', 'D')
+        # Luca: 1 recent signal (5 days ago)
+        self._insert_signal(temp_db, uid, 'Luca', days_ago=5, email_id='e1')
+        # Charles: 4 ancient signals (200+ days ago, weight 0.1 each)
+        for i, eid in enumerate(['e2', 'e3', 'e4', 'e5']):
+            self._insert_signal(temp_db, uid, 'Charles', days_ago=200+i, email_id=eid)
+
+        buckets = temp_db.aggregate_sender_kid_signals(uid, lookback_days=365)
+        assert len(buckets) == 1
+        b = buckets[0]
+        # Charles raw count = 4, Luca raw count = 1
+        # Charles weighted = 4 * 0.1 = 0.4, Luca weighted = 1 * 1.0 = 1.0
+        # So Luca should dominate despite fewer raw signals
+        assert b['dominant_kid'] == 'Luca', (
+            f"expected Luca to dominate via recency weighting, got {b}"
+        )
+
+    def test_old_binding_decays_without_new_signals(self, temp_db):
+        """A binding supported only by 200-day-old signals should have
+        a much smaller weighted dominance than the raw count suggests.
+        100 ancient signals (weight 0.1 each = 10.0 weighted) should
+        still register the kid as dominant, but if a new kid gets even
+        a few recent signals, the new kid can overtake."""
+        uid = temp_db.create_user('decay2@x.com', 'g-decay2', 'D2')
+        # 100 ancient signals for Luca (old grade)
+        for i in range(100):
+            self._insert_signal(temp_db, uid, 'Luca', days_ago=200, email_id=f'old{i}')
+        # 12 recent signals for Charles (new grade)
+        for i in range(12):
+            self._insert_signal(temp_db, uid, 'Charles', days_ago=20, email_id=f'new{i}')
+
+        buckets = temp_db.aggregate_sender_kid_signals(uid, lookback_days=365)
+        b = buckets[0]
+        # Luca weighted = 100 * 0.1 = 10.0
+        # Charles weighted = 12 * 1.0 = 12.0
+        assert b['dominant_kid'] == 'Charles', (
+            f"new-grade kid should overtake stale binding, got {b}"
+        )
+
+    def test_distinct_emails_stays_raw_count(self, temp_db):
+        """distinct_emails measures evidence VOLUME, not weighted
+        freshness. 100 old emails should still register as 100 distinct
+        emails for threshold purposes."""
+        uid = temp_db.create_user('decay3@x.com', 'g-decay3', 'D3')
+        for i in range(100):
+            self._insert_signal(temp_db, uid, 'Luca', days_ago=200, email_id=f'old{i}')
+
+        buckets = temp_db.aggregate_sender_kid_signals(uid, lookback_days=365)
+        b = buckets[0]
+        assert b['distinct_emails'] == 100, (
+            "distinct_emails must stay raw — not weighted — so old "
+            "senders still pass the volume threshold"
+        )
+
+
 class TestEventDismissReextraction:
     """Regression for the dismiss-doesn't-stick bug.
 

@@ -5201,16 +5201,28 @@ class Database:
         recorded signal:
             {
                 'sender_domain': str,
-                'total_signals': int,
-                'distinct_emails': int,
-                'kid_counts': {kid_name: int, ...},  # excludes NULL kid_match
+                'total_signals': int,           # raw count (for display)
+                'distinct_emails': int,         # raw distinct email_id count
+                'kid_counts': {kid_name: float} # RECENCY-WEIGHTED counts
+                                                # (signals decay with age)
                 'dominant_kid': str | None,
-                'dominant_share': float,             # 0.0-1.0 of resolvable
-                'ambiguous_signals': int,
+                'dominant_share': float,        # weighted share, 0.0-1.0
+                'ambiguous_signals': float,     # weighted ambiguous count
             }
 
         sender_domain=None aggregates across all this user's senders.
         sender_domain='foo.org' restricts to that one.
+
+        Time decay (A5, 2026-05-28): signals are weighted by recency
+        so old evidence loses pull as kids change grades and senders
+        churn over school years. Weights:
+          - <= 30 days old:  1.0
+          - 30-90 days:      0.5
+          - 90-180 days:     0.2
+          - 180+ days:       0.1
+        kid_counts and dominant_share are computed from weighted values.
+        distinct_emails and total_signals stay raw — they measure
+        evidence VOLUME, not freshness.
         """
         if not user_id:
             return []
@@ -5225,9 +5237,21 @@ class Database:
                 if sender_domain:
                     where += " AND sender_domain = ?"
                     params.append(sender_domain.lower())
+                # The recency_weight CASE matches the docstring above.
+                # julianday() is fractional days; we compare against the
+                # signal's created_at to get age.
                 cursor.execute(
                     f"""SELECT sender_domain, signal_kind, signal_value,
-                              kid_match, COUNT(*) AS n,
+                              kid_match,
+                              COUNT(*) AS n_raw,
+                              SUM(
+                                CASE
+                                  WHEN julianday('now') - julianday(created_at) <= 30  THEN 1.0
+                                  WHEN julianday('now') - julianday(created_at) <= 90  THEN 0.5
+                                  WHEN julianday('now') - julianday(created_at) <= 180 THEN 0.2
+                                  ELSE 0.1
+                                END
+                              ) AS n_weighted,
                               COUNT(DISTINCT email_id) AS distinct_emails
                        FROM sender_kid_signals
                        {where}
@@ -5250,19 +5274,20 @@ class Database:
                     'kid_counts': {},
                     'dominant_kid': None,
                     'dominant_share': 0.0,
-                    'ambiguous_signals': 0,
+                    'ambiguous_signals': 0.0,
                 }
             bucket = per_sender[sd]
-            bucket['total_signals'] += r['n']
+            bucket['total_signals'] += r['n_raw']
             bucket['distinct_emails'] = max(
                 bucket['distinct_emails'], r['distinct_emails']
             )
+            n_weighted = float(r['n_weighted'] or 0)
             if r['kid_match']:
                 bucket['kid_counts'][r['kid_match']] = (
-                    bucket['kid_counts'].get(r['kid_match'], 0) + r['n']
+                    bucket['kid_counts'].get(r['kid_match'], 0.0) + n_weighted
                 )
             else:
-                bucket['ambiguous_signals'] += r['n']
+                bucket['ambiguous_signals'] += n_weighted
 
         for sd, bucket in per_sender.items():
             kc = bucket['kid_counts']
