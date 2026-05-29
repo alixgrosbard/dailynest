@@ -2103,11 +2103,13 @@ class DigestSender:
 
         if events:
             ev = events[0]
-            title = (ev.get('title') or '').strip()[:80]
+            raw_title = (ev.get('title') or '').strip()
+            title = self._v2_strip_trailing_date(raw_title)[:80]
             return f"DailyNest: {title}{_kid_suffix(ev)}{_date_suffix(ev.get('date'))}."
         if actions:
             a = actions[0]
-            task = (a.get('task') or '').strip()[:80]
+            raw_task = (a.get('task') or '').strip()
+            task = self._v2_strip_trailing_date(raw_task)[:80]
             kid = _kid_suffix(a)
             if date_word:
                 return f"DailyNest: {task}{kid} by {date_word}."
@@ -2122,60 +2124,12 @@ class DigestSender:
 
     @staticmethod
     def _v2_strip_trailing_date(title: str) -> str:
-        """Strip a redundant trailing date phrase from an action/event
-        title since the date is already shown in the date eyebrow.
-
-        Conservative — three specific patterns only, anchored at end:
-          ' on <weekday>'                   (e.g. 'on Tuesday')
-          ' on <month> <day>'               (e.g. 'on May 5', 'on Sept 3rd')
-          ' <weekday>'                      (e.g. 'After School Practice Tuesday')
-
-        Does NOT strip arbitrary prepositional phrases. The literal
-        'Memorial Day picnic on Monday' becomes 'Memorial Day picnic'
-        — only the trailing 'on Monday' goes, the leading 'Memorial
-        Day' stays.
-
-        Render-layer only; parser output preserved for /k/<name> and
-        the magazine recap which read titles directly.
-        """
-        if not title:
-            return title
-        import re as _re
-        s = title.rstrip()
-        # Pre-compute the weekday alternation once.
-        WEEKDAY = r'(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?'
-        MONTH = (r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)'
-                 r'(?:[a-z]*)')
-        # 1. " on <weekday>" — case-insensitive, end-anchored
-        s2 = _re.sub(
-            r'\s+on\s+' + WEEKDAY + r'\.?\s*$',
-            '', s, count=1, flags=_re.IGNORECASE,
-        )
-        if s2 != s:
-            return s2.rstrip()
-        # 2. " on <month> <day>" with optional ordinal suffix
-        s2 = _re.sub(
-            r'\s+on\s+' + MONTH + r'\.?\s+\d{1,2}(?:st|nd|rd|th)?\.?\s*$',
-            '', s, count=1, flags=_re.IGNORECASE,
-        )
-        if s2 != s:
-            return s2.rstrip()
-        # 3. Bare trailing weekday (no preposition). Tighter — only
-        # match if the weekday is the last whole word AND the preceding
-        # word is NOT a relational preposition like 'by/at/until/etc'
-        # (so 'RSVP by Tuesday' keeps its grammar — stripping 'Tuesday'
-        # alone would leave a dangling 'by'). 'Picture Day' stays
-        # intact too since 'Day' isn't in our weekday list.
-        m = _re.search(
-            r'\s+' + WEEKDAY + r'\.?\s*$',
-            s, flags=_re.IGNORECASE,
-        )
-        if m:
-            prefix = s[:m.start()].rstrip()
-            last_word = (prefix.rsplit(' ', 1)[-1] if prefix else '').lower()
-            if last_word not in ('by', 'at', 'from', 'until', 'after', 'before', 'on'):
-                return prefix
-        return title
+        """Delegate to title_utils.strip_trailing_time_ref — single
+        source of truth for the cleaning regex. Kept as a method for
+        backwards-compat with existing call sites; new code can import
+        directly from title_utils."""
+        from title_utils import strip_trailing_time_ref
+        return strip_trailing_time_ref(title)
 
     def _roster_prefix_cache(self) -> list:
         """Return all registered kid name variants for this user
@@ -6391,7 +6345,8 @@ class DigestSender:
         if actions_today:
             high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
             pick = (high or actions_today)[0]
-            task = (pick.get('task') or '').strip()
+            raw_task = (pick.get('task') or '').strip()
+            task = self._v2_strip_trailing_date(raw_task)
             kid = pick.get('child') or ''
             if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
                 return f"DailyNest: {task[:80]} for {kid} today."
@@ -6401,7 +6356,8 @@ class DigestSender:
         events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
         if events_today:
             ev = events_today[0]
-            title = (ev.get('title') or '').strip()
+            raw_title = (ev.get('title') or '').strip()
+            title = self._v2_strip_trailing_date(raw_title)
             return f"DailyNest: {title[:90]} today."
 
         # 4. Next upcoming event (this week then beyond).
@@ -6409,7 +6365,8 @@ class DigestSender:
         upcoming.sort(key=lambda e: (e.get('date') or ''))
         if upcoming:
             ev = upcoming[0]
-            title = (ev.get('title') or '').strip()
+            raw_title = (ev.get('title') or '').strip()
+            title = self._v2_strip_trailing_date(raw_title)
             iso = (ev.get('date') or '')[:10]
             try:
                 ev_dt = datetime.strptime(iso, '%Y-%m-%d')
@@ -6419,7 +6376,8 @@ class DigestSender:
 
         # 5. Pending action with no deadline.
         if actions:
-            task = (actions[0].get('task') or '').strip()
+            raw_task = (actions[0].get('task') or '').strip()
+            task = self._v2_strip_trailing_date(raw_task)
             return f"DailyNest: {task[:90]}"
 
         return "DailyNest: Quiet day."

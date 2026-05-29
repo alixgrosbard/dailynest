@@ -105,24 +105,87 @@ def strip_generic_label_prefix(title: str) -> Tuple[str, Optional[str]]:
     return stripped, m.group(1).lower()
 
 
+def strip_trailing_time_ref(title: str) -> str:
+    """Strip a trailing time reference from a title — the date already
+    lives in its own field, so a title that ends with "this Friday" /
+    "tomorrow" / "on May 5" / etc. is redundant AND collides with the
+    subject composer when it goes to append its own date qualifier
+    ("Give cards this Friday" + " tomorrow" = "Give cards this Friday
+    tomorrow." — Alix's 2026-05-28 digest).
+
+    End-anchored patterns stripped:
+      ' on <weekday>'                       'on Tuesday'
+      ' on <month> <day>'                   'on May 5', 'on Sept 3rd'
+      ' this/next/last <weekday>'           'this Friday', 'next Monday'
+      ' this/next/last week'                'next week'
+      ' today' / ' tomorrow' / ' tonight'
+      ' <weekday>'                          'Practice Tuesday'
+
+    The bare-weekday pattern is guarded — it does NOT strip when the
+    preceding word is a relational preposition like 'by/at/until/etc'
+    so 'RSVP by Tuesday' keeps its grammar. 'Picture Day' is also safe
+    because 'Day' isn't a weekday.
+
+    Idempotent. Returns the input unchanged when nothing matches.
+    """
+    if not title:
+        return title
+    s = title.rstrip()
+    had_trailing_period = s.endswith('.')
+    if had_trailing_period:
+        s = s[:-1].rstrip()
+    WEEKDAY = r'(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?'
+    MONTH = (r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)'
+             r'(?:[a-z]*)')
+    RELATIVE = r'(?:today|tomorrow|tonight)'
+    DEMONSTRATIVE = r'(?:this|next|last)'
+
+    def _maybe_restore_period(out: str) -> str:
+        out = out.rstrip()
+        return (out + '.') if had_trailing_period and out and not out.endswith('.') else out
+
+    patterns = (
+        r'\s+on\s+' + WEEKDAY + r'\s*$',
+        r'\s+on\s+' + MONTH + r'\s+\d{1,2}(?:st|nd|rd|th)?\s*$',
+        r'\s+' + DEMONSTRATIVE + r'\s+' + WEEKDAY + r'\s*$',
+        r'\s+' + DEMONSTRATIVE + r'\s+week\s*$',
+        r'\s+' + RELATIVE + r'\s*$',
+    )
+    for pat in patterns:
+        s2 = re.sub(pat, '', s, count=1, flags=re.IGNORECASE)
+        if s2 != s:
+            return _maybe_restore_period(s2)
+
+    # Bare trailing weekday with the relational-preposition guard
+    m = re.search(r'\s+' + WEEKDAY + r'\s*$', s, flags=re.IGNORECASE)
+    if m:
+        prefix = s[:m.start()].rstrip()
+        last_word = (prefix.rsplit(' ', 1)[-1] if prefix else '').lower()
+        if last_word not in ('by', 'at', 'from', 'until', 'after', 'before', 'on'):
+            return _maybe_restore_period(prefix)
+    return title
+
+
 def clean_event_title(
     title: str,
     roster_names: Iterable[str],
 ) -> Tuple[str, Optional[str], Optional[str]]:
-    """Convenience wrapper: run the name-prefix strip and the generic-
-    label strip in sequence. Returns (cleaned_title, matched_name,
-    matched_generic_label).
+    """Convenience wrapper: run the name-prefix strip, generic-label
+    strip, AND trailing-time-ref strip in sequence. Returns
+    (cleaned_title, matched_name, matched_generic_label).
 
     `matched_name` is the registered-roster candidate that stripped the
     prefix (or None). `matched_generic_label` is 'family' / 'unknown' /
-    'both' if the generic-label pass also stripped something. Both can
-    be None (no match), one (one pass fired), or both (rare — a name
-    prefix followed by a Family prefix; the generic pass runs on the
-    result of the name pass).
+    'both' if the generic-label pass also stripped something.
 
-    The cleaned title is the input with both passes applied. Pass-
-    through if neither fires.
+    Three passes in order:
+      1. Name prefix strip ("Charles -- " → "")
+      2. Generic label strip ("Family -- " → "")
+      3. Trailing time ref strip ("Give cards this Friday" → "Give cards")
+
+    Pass-through if none fire.
     """
     name_stripped, matched_name = strip_known_name_prefix(title, roster_names)
-    final, matched_generic = strip_generic_label_prefix(name_stripped)
+    label_stripped, matched_generic = strip_generic_label_prefix(name_stripped)
+    final = strip_trailing_time_ref(label_stripped)
     return final, matched_name, matched_generic
