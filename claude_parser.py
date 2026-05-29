@@ -615,6 +615,35 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] urgency recompute failed: {e}")
 
+        # 6b. Grade-mismatch guard (B-9). When the title/task explicitly
+        #     names a grade ≠ any registered kid's grade, reroute to
+        #     'Family' and set low_confidence + _routing_source='grade_mismatch'
+        #     so the item lands in 'Flagged for you to confirm' instead of
+        #     falsely tagged on a kid in the wrong grade. Anchor case:
+        #     Alix's 2026-05-29 digest had Jack (1st grade) on '5th Grade
+        #     Celebration' and 'Sign up for Before School Music (rising
+        #     4th and 5th graders)' because ECFS shared-school override
+        #     fired when no specific kid was named.
+        try:
+            from grade_utils import apply_grade_mismatch_guard
+            registered_grades = [
+                (c.get('grade') or '').strip()
+                for c in (self.known_children or [])
+                if (c.get('grade') or '').strip()
+            ]
+            if registered_grades:
+                all_results['events'] = apply_grade_mismatch_guard(
+                    all_results['events'], registered_grades, item_kind='event'
+                )
+                all_results['action_items'] = apply_grade_mismatch_guard(
+                    all_results['action_items'], registered_grades, item_kind='action'
+                )
+                all_results['items_to_bring'] = apply_grade_mismatch_guard(
+                    all_results['items_to_bring'], registered_grades, item_kind='action'
+                )
+        except Exception as e:
+            print(f"[parser] grade-mismatch guard failed: {e}")
+
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
         all_results['events'] = self._dedupe_events(all_results['events'])

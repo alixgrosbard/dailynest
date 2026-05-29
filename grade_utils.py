@@ -1,0 +1,264 @@
+"""grade_utils.py
+
+Grade detection + grade-mismatch guard.
+
+`title_explicit_grade(title)` returns a canonical grade token when
+the title explicitly mentions a grade (e.g. "5th Grade Celebration"
+-> '5th grade'). Returns None when no grade is mentioned or when
+the match is ambiguous (e.g. "5th Avenue", "5th birthday party").
+
+`apply_grade_mismatch_guard(items, registered_grades, item_kind)`
+walks a list of parser-emitted dicts and, when the title (or task)
+names a grade that doesn't match ANY registered kid's grade, reroutes
+the item to 'Family' and flags it with
+  low_confidence=True
+  _routing_source='grade_mismatch'
+The item stays in the digest — it might still be relevant to the
+family (e.g. an early-dismissal day for another grade affects pickup).
+It just shows up in 'Flagged for you to confirm' so the parent sees
+the system second-guessed the routing.
+
+Anchor case: Alix's 2026-05-29 digest. Jack (1st grade) was tagged
+on '5th Grade Celebration', '5th Grade Graduation', and 'Sign up for
+Before School Music (rising 4th and 5th graders)'. The shared-school
+override at ECFS routes everything to Jack when no specific kid is
+named — these titles all explicitly say grade != Jack's.
+"""
+from __future__ import annotations
+
+import re
+from typing import List, Dict, Optional, Iterable
+
+
+# Map of spelled ordinals -> digit ordinals, used so "fifth grade"
+# canonicalizes to "5th grade" same as "5th grade".
+_SPELLED_ORDINAL = {
+    'first': '1st', 'second': '2nd', 'third': '3rd', 'fourth': '4th',
+    'fifth': '5th', 'sixth': '6th', 'seventh': '7th', 'eighth': '8th',
+    'ninth': '9th', 'tenth': '10th', 'eleventh': '11th', 'twelfth': '12th',
+}
+
+# Patterns ordered from MOST SPECIFIC to LEAST, so a "rising 4th and 5th
+# graders" match doesn't get clobbered by the bare "5th grade" pattern.
+# Each compiled pattern returns the canonical grade token via the
+# accompanying extractor function.
+
+_RE_PRE_KINDERGARTEN = re.compile(
+    r'\bpre[\s\-]?kindergarten\b', re.IGNORECASE
+)
+_RE_PRE_K = re.compile(
+    r'\bpre[\s\-]?k\b(?!\w)', re.IGNORECASE
+)
+_RE_KINDERGARTEN = re.compile(
+    r'\bkindergarten\b', re.IGNORECASE
+)
+_RE_NURSERY = re.compile(
+    r'\bnursery\b', re.IGNORECASE
+)
+
+# Digit ordinal grades: "5th grade", "1st-grade", "rising 4th"
+# IMPORTANT: require the word "grade", "graders", or "grader" to follow
+# (with possible "and Nth" in between) so "5th Avenue" / "5th birthday"
+# don't match. The "rising 4th and 5th graders" form is caught by the
+# `(?:\s+and\s+\d+(?:st|nd|rd|th))*\s+grad` allowance.
+_RE_DIGIT_ORDINAL_GRADE = re.compile(
+    r'\b(\d{1,2})(?:st|nd|rd|th)'
+    r'(?:[\s\-]+and[\s\-]+\d{1,2}(?:st|nd|rd|th))*'
+    r'[\s\-]+grad(?:e|er|ers)\b',
+    re.IGNORECASE,
+)
+
+# Spelled ordinal grades: "fifth grade", "first-grade", etc.
+_RE_SPELLED_ORDINAL_GRADE = re.compile(
+    r'\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)'
+    r'[\s\-]+grad(?:e|er|ers)\b',
+    re.IGNORECASE,
+)
+
+# "Grade 5", "Grade 1" — less common but appears in some schools
+_RE_GRADE_N = re.compile(
+    r'\bgrade[\s\-]+(\d{1,2})\b',
+    re.IGNORECASE,
+)
+
+
+def _digit_to_ordinal(n: int) -> str:
+    """1 -> '1st', 2 -> '2nd', 3 -> '3rd', 4 -> '4th', etc."""
+    suf = 'th'
+    if n % 100 not in (11, 12, 13):
+        suf = {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f'{n}{suf}'
+
+
+def title_explicit_grade(title: Optional[str]) -> Optional[str]:
+    """Return the canonical grade token when the title explicitly names
+    a grade, else None.
+
+    Canonical tokens:
+      'pre-k', 'kindergarten', 'nursery',
+      '1st grade', '2nd grade', ..., '12th grade'
+
+    When the title lists multiple grades ("rising 4th and 5th graders"),
+    returns the FIRST listed grade — that's the lowest grade typically
+    and the cleaner choice for a single-token comparison.
+    """
+    if not title or not isinstance(title, str):
+        return None
+    t = title
+
+    # Pre-K and friends first (most specific must win against "K alone"
+    # in the title if any)
+    if _RE_PRE_KINDERGARTEN.search(t):
+        return 'pre-k'
+    if _RE_PRE_K.search(t):
+        return 'pre-k'
+    if _RE_KINDERGARTEN.search(t):
+        return 'kindergarten'
+    if _RE_NURSERY.search(t):
+        return 'nursery'
+
+    m = _RE_DIGIT_ORDINAL_GRADE.search(t)
+    if m:
+        n = int(m.group(1))
+        return f'{_digit_to_ordinal(n)} grade'
+
+    m = _RE_SPELLED_ORDINAL_GRADE.search(t)
+    if m:
+        spelled = m.group(1).lower()
+        digit_ord = _SPELLED_ORDINAL.get(spelled)
+        if digit_ord:
+            return f'{digit_ord} grade'
+
+    m = _RE_GRADE_N.search(t)
+    if m:
+        n = int(m.group(1))
+        return f'{_digit_to_ordinal(n)} grade'
+
+    return None
+
+
+def _normalize_grade_token(raw: Optional[str]) -> Optional[str]:
+    """Normalize a free-form grade label from the kid registry into the
+    same canonical token form as title_explicit_grade returns.
+
+    Accepts variants seen in user-submitted profiles:
+      'first grade', '1st grade', 'Grade 1', 'first', '1st' -> '1st grade'
+      'pre-k', 'Pre K', 'pre-kindergarten' -> 'pre-k'
+      'kindergarten', 'K' -> 'kindergarten'
+      'nursery', 'N3', 'N4' -> 'nursery'
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip().lower()
+    if not s:
+        return None
+    if 'pre-kindergarten' in s or re.search(r'\bpre[\s\-]?k\b', s):
+        return 'pre-k'
+    if 'kindergarten' in s or s == 'k':
+        return 'kindergarten'
+    if 'nursery' in s or re.match(r'^n[34]?$', s):
+        return 'nursery'
+    m = re.match(
+        r'^(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\b',
+        s,
+    )
+    if m:
+        return f'{_SPELLED_ORDINAL[m.group(1)]} grade'
+    m = re.match(r'^(\d{1,2})(?:st|nd|rd|th)?\s*(?:grade)?\b', s)
+    if m:
+        n = int(m.group(1))
+        return f'{_digit_to_ordinal(n)} grade'
+    m = re.match(r'^grade[\s\-]+(\d{1,2})\b', s)
+    if m:
+        n = int(m.group(1))
+        return f'{_digit_to_ordinal(n)} grade'
+    return None
+
+
+def _all_grades_in_title(title: Optional[str]) -> List[str]:
+    """When a title lists MULTIPLE grades ('rising 4th and 5th graders',
+    'field day for 1st and 2nd graders'), return all of them so we can
+    check whether ANY matches the family. Used by the multi-grade guard.
+    Falls back to the single canonical grade when only one is named.
+    """
+    if not title or not isinstance(title, str):
+        return []
+    primary = title_explicit_grade(title)
+    if primary is None:
+        return []
+    # The digit-ordinal regex consumes the FIRST grade plus an
+    # "and Nth" suffix as part of the match. Pull out all digit
+    # ordinals that appear immediately before "grad..." or in a list
+    # form, and add to the result set.
+    grades = {primary}
+    if 'pre-k' in primary or primary in ('kindergarten', 'nursery'):
+        return [primary]
+    # Look for additional digit ordinals adjacent to "grad" or in
+    # the "Nth and Mth graders" list form
+    for m in re.finditer(
+        r'\b(\d{1,2})(?:st|nd|rd|th)\b',
+        title,
+        re.IGNORECASE,
+    ):
+        n = int(m.group(1))
+        # Only treat as a grade if "grad" appears within ~30 chars of
+        # the match to filter out "5th Avenue" / "5th birthday"
+        ctx_end = min(m.end() + 30, len(title))
+        ctx = title[m.start():ctx_end]
+        if re.search(r'grad', ctx, re.IGNORECASE):
+            grades.add(f'{_digit_to_ordinal(n)} grade')
+    return list(grades)
+
+
+def apply_grade_mismatch_guard(
+    items: List[Dict],
+    registered_grades: Iterable[str],
+    item_kind: str = 'event',
+) -> List[Dict]:
+    """When an item's title (events) or task (actions) names a grade
+    that doesn't match ANY registered grade, reroute the kid to
+    'Family' and set low_confidence + _routing_source='grade_mismatch'.
+
+    Returns the input list (mutated in place — same pattern as the
+    existing _v2_attach_brings_to_events). When registered_grades is
+    empty we can't judge mismatches, so the guard is a no-op.
+
+    item_kind controls which field carries the title text:
+      'event'         -> item['title']
+      'action' / *    -> item['task']
+    """
+    if not items:
+        return items
+    normalized_registered = {
+        norm
+        for raw in (registered_grades or [])
+        for norm in [_normalize_grade_token(raw)]
+        if norm
+    }
+    if not normalized_registered:
+        return items
+
+    title_field = 'title' if item_kind == 'event' else 'task'
+
+    for it in items:
+        title = (it.get(title_field) or '').strip()
+        if not title:
+            continue
+        grades_named = _all_grades_in_title(title)
+        if not grades_named:
+            continue
+        # When the title lists multiple grades and AT LEAST ONE matches
+        # a registered grade, don't reroute — Jack belongs in the
+        # "1st and 2nd graders" field day.
+        if any(g in normalized_registered for g in grades_named):
+            continue
+        # All named grades miss every registered kid. Reroute.
+        current_child = (it.get('child') or '').strip()
+        if current_child.lower() == 'family':
+            # Already Family — no override to flag.
+            continue
+        it['child'] = 'Family'
+        it['low_confidence'] = True
+        it['_routing_source'] = 'grade_mismatch'
+
+    return items

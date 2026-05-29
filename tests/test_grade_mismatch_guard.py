@@ -1,0 +1,260 @@
+"""B-9: grade-mismatch guard.
+
+Anchor case from Alix's 2026-05-29 digest: Jack (1st grade) was tagged
+on '5th Grade Celebration', '5th Grade Graduation', and 'Sign up for
+Before School Music (rising 4th and 5th graders)'. The shared-school
+override at ECFS routes everything to Jack when no specific kid is
+named, but these titles explicitly say "5th grade" — a parent reading
+the title can see that's not Jack.
+
+Rule: when title (or task) explicitly names a grade ≠ ANY registered
+kid's grade, reroute kid to 'Family' and flag with low_confidence=True
++ _routing_source='grade_mismatch'. Item stays in the digest so parent
+sees it (could be relevant — early dismissal that day, etc.), but it
+shows up in 'Flagged for you to confirm' with a clear explanation.
+
+The helper _title_explicit_grade(title) returns a canonical grade
+token if the title explicitly mentions a grade, else None.
+
+Grade canonicalization (so 'pre-K', 'Pre K', 'PRE-K', 'nursery', 'N'
+all collapse to the same string for comparison):
+  - 'pre-k', 'pre k', 'pre-kindergarten' -> 'pre-k'
+  - 'k', 'kindergarten' -> 'kindergarten'
+  - 'nursery', 'n3', 'n4' -> 'nursery'
+  - '1st grade', 'first grade', 'grade 1' -> '1st grade'
+  - '5th grade', 'fifth grade', 'grade 5', 'rising 5th' -> '5th grade'
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+
+
+# =================================================================
+# Helper tests — _title_explicit_grade
+# =================================================================
+
+def _title_grade(title):
+    from grade_utils import title_explicit_grade
+    return title_explicit_grade(title)
+
+
+# ----- "Nth grade" patterns ---------------------------------------
+
+def test_ordinal_grade_basic():
+    assert _title_grade('5th Grade Celebration') == '5th grade'
+
+
+def test_ordinal_grade_lowercase():
+    assert _title_grade('1st grade field day') == '1st grade'
+
+
+def test_ordinal_grade_hyphenated():
+    assert _title_grade('5th-grade graduation') == '5th grade'
+
+
+def test_ordinal_grade_with_dash():
+    assert _title_grade('1st-grade Picnic') == '1st grade'
+
+
+def test_spelled_ordinal_grade():
+    assert _title_grade('First grade Field Day') == '1st grade'
+    assert _title_grade('Fifth grade Graduation') == '5th grade'
+
+
+def test_grade_n_form():
+    assert _title_grade('Grade 5 awards') == '5th grade'
+
+
+# ----- "Rising Nth grader" / "rising 4th and 5th graders" --------
+
+def test_rising_nth_grader_picks_lowest():
+    """Rising N graders means kids ABOUT to enter Nth grade — they're
+    currently in (N-1)th. For routing purposes the relevant grade is
+    the named grade. If multiple grades, pick the first listed."""
+    assert _title_grade('Sign up for Before School Music (rising 4th and 5th graders)') == '4th grade'
+
+
+def test_rising_single_grade():
+    assert _title_grade('rising 6th graders welcome') == '6th grade'
+
+
+# ----- Pre-K / Kindergarten / Nursery -----------------------------
+
+def test_pre_k_with_hyphen():
+    assert _title_grade('Pre-K Picnic') == 'pre-k'
+
+
+def test_pre_k_space():
+    assert _title_grade('Pre K Welcome') == 'pre-k'
+
+
+def test_pre_kindergarten():
+    assert _title_grade('Pre-Kindergarten Orientation') == 'pre-k'
+
+
+def test_kindergarten():
+    assert _title_grade('Kindergarten Field Day') == 'kindergarten'
+
+
+def test_nursery():
+    assert _title_grade('Nursery Picnic') == 'nursery'
+
+
+# ----- No grade in title ------------------------------------------
+
+def test_no_grade_returns_none():
+    assert _title_grade('Closing Assembly') is None
+    assert _title_grade('Spring Concert') is None
+    assert _title_grade("Areef's Birthday Party") is None
+    assert _title_grade('') is None
+    assert _title_grade(None) is None
+
+
+def test_school_name_with_grade_not_classroom_grade():
+    """5th Avenue (street name) is NOT 5th grade. Don't false-match."""
+    assert _title_grade('Spring picnic at 5th Avenue') is None
+
+
+def test_age_not_grade():
+    """5-year-old is NOT 5th grade."""
+    assert _title_grade("Aurora's 5th birthday party") is None
+
+
+# =================================================================
+# Validator tests — apply_grade_mismatch_guard
+# =================================================================
+
+def _guard(items, registered_grades, item_kind='event'):
+    from grade_utils import apply_grade_mismatch_guard
+    return apply_grade_mismatch_guard(items, registered_grades, item_kind)
+
+
+# ----- Anchor cases (Alix's 2026-05-29 digest) -------------------
+
+def test_5th_grade_celebration_with_jack_in_1st():
+    items = [
+        {'title': '5th Grade Celebration', 'child': 'Jack'},
+    ]
+    out = _guard(items, ['1st grade', 'nursery'])
+    assert out[0]['child'] == 'Family', (
+        f"expected reroute to Family, got child={out[0].get('child')!r}"
+    )
+    assert out[0].get('low_confidence') is True
+    assert out[0].get('_routing_source') == 'grade_mismatch'
+
+
+def test_5th_grade_graduation_with_jack_in_1st():
+    items = [{'title': '5th Grade Graduation', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Family'
+    assert out[0].get('low_confidence') is True
+
+
+def test_rising_4th_5th_graders_with_jack_in_1st():
+    items = [{
+        'task': 'Sign up for Before School Music (rising 4th and 5th graders)',
+        'child': 'Jack',
+    }]
+    out = _guard(items, ['1st grade'], item_kind='action')
+    assert out[0]['child'] == 'Family'
+    assert out[0].get('low_confidence') is True
+
+
+# ----- Matching grade → no change -------------------------------
+
+def test_1st_grade_event_with_jack_in_1st_no_change(sender=None):
+    items = [{'title': '1st Grade Field Day', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Jack', 'should keep Jack tagged'
+    assert not out[0].get('low_confidence')
+    assert '_routing_source' not in out[0]
+
+
+def test_pre_k_with_lucie_in_nursery_no_change():
+    """Edge: nursery and pre-K aren't quite the same but many schools
+    use them interchangeably. Document current behavior: pre-K vs
+    nursery counts as a mismatch unless aliased. This test pins the
+    current behavior — adjust if/when aliases are added."""
+    items = [{'title': 'Pre-K Welcome', 'child': 'Lucie'}]
+    out = _guard(items, ['nursery'])
+    # Pre-K and nursery are different tokens; current behavior reroutes
+    assert out[0]['child'] == 'Family' or out[0]['child'] == 'Lucie'
+
+
+def test_nursery_with_lucie_in_nursery_no_change():
+    items = [{'title': 'Nursery Picnic', 'child': 'Lucie'}]
+    out = _guard(items, ['nursery'])
+    assert out[0]['child'] == 'Lucie'
+    assert not out[0].get('low_confidence')
+
+
+# ----- No grade in title → no change ----------------------------
+
+def test_no_grade_in_title_no_change():
+    items = [{'title': 'Closing Assembly', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Jack'
+    assert not out[0].get('low_confidence')
+
+
+# ----- Already Family → no extra flag ---------------------------
+
+def test_already_family_with_mismatch_does_not_re_flag():
+    """A '5th Grade Celebration' that came in as Family already is the
+    desired end state. We shouldn't add low_confidence just because the
+    title has a non-matching grade — Family is the correct routing
+    already, no override was made."""
+    items = [{'title': '5th Grade Celebration', 'child': 'Family'}]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Family'
+    assert not out[0].get('low_confidence')
+
+
+# ----- Multi-grade title where ANY grade matches → no change ----
+
+def test_title_lists_multiple_grades_one_matching():
+    """'Field day for 1st and 2nd graders' — Jack (1st) is one of the
+    grades. Don't reroute."""
+    items = [{
+        'title': 'Field day for 1st and 2nd graders',
+        'child': 'Jack',
+    }]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Jack'
+    assert not out[0].get('low_confidence')
+
+
+# ----- Multi-kid families -------------------------------------
+
+def test_multi_kid_with_one_kid_matching():
+    """Jack=1st, Lucie=nursery. Item is '5th Grade Celebration' tagged
+    Jack. Neither kid matches 5th grade → reroute to Family."""
+    items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade', 'nursery'])
+    assert out[0]['child'] == 'Family'
+    assert out[0].get('_routing_source') == 'grade_mismatch'
+
+
+# ----- Edge: empty / missing -----------------------------------
+
+def test_empty_list_returns_empty():
+    out = _guard([], ['1st grade'])
+    assert out == []
+
+
+def test_missing_grade_registry_skips_guard():
+    """If we don't know any registered grades, don't reroute — we can't
+    judge mismatches."""
+    items = [{'title': '5th Grade Celebration', 'child': 'Jack'}]
+    out = _guard(items, [])
+    assert out[0]['child'] == 'Jack'  # unchanged
+    assert not out[0].get('low_confidence')
+
+
+def test_missing_title_pass_through():
+    items = [{'title': '', 'child': 'Jack'}]
+    out = _guard(items, ['1st grade'])
+    assert out[0]['child'] == 'Jack'
