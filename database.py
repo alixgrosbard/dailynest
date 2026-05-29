@@ -5677,6 +5677,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
+                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -5703,6 +5704,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
+                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )

@@ -1101,6 +1101,29 @@ Return ONLY the JSON, no other text."""
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 continue
 
+            # Tier 2.1 (B-19): marketing-subdomain prefix block.
+            # Catches the long tail of bulk-mail marketing senders
+            # (Chuck E. Cheese, Eventbrite marketing, Mailgun-routed
+            # promos) before any AI tokens are spent. The shared
+            # attribution_rules.is_marketing_sender exempts school
+            # .org / .edu domains so legit newsletters from
+            # news@ecfs.org etc. still pass through. Anchor: Neha
+            # Ruch's 2026-05-29 audit had 10+ Chuck E. Cheese
+            # promotional events tagged as legit kid items.
+            try:
+                from attribution_rules import is_marketing_sender as _is_mkt
+                if _is_mkt(sender):
+                    print(
+                        f"[Scanner] tier=marketing_sender user={(self.user_id or '')[:8]} "
+                        f"sender={sender[:60]!r} "
+                        f"subject={(email.get('subject') or '')[:60]!r}"
+                    )
+                    continue
+            except Exception as _mk_e:
+                # If the rules module fails to load for any reason,
+                # don't break the scanner — log and fall through.
+                print(f"[Scanner] marketing-sender check failed (non-fatal): {_mk_e}")
+
             # Tier 2.25 (TELEMETRY, Phase 1 of trust-window filter):
             # Gmail's CATEGORY_PROMOTIONS label is set server-side by
             # Google's promotional-email classifier. We log emails that

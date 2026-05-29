@@ -373,3 +373,63 @@ def test_mark_action_hidden_refuses_dismissed_rows(db):
     db.dismiss_action_item(uid, aid)
     db.mark_action_hidden(uid, aid, 'grade_mismatch')
     assert db.is_action_hidden(aid) is False
+
+
+# ----- B-19: marketing_sender items NEVER appear in Hidden footer ---
+
+def test_marketing_hidden_event_excluded_from_footer(db):
+    """Alix 2026-05-29: we don't want marketing emails to appear ANYWHERE
+    for any user. Even the "We hid the following" footer should not
+    surface them. Audit trail stays in DB + Render logs."""
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='VIP Bring a Friend Day',
+        start_time='2026-06-08', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='other',
+        priority=False,
+    )
+    db.mark_event_hidden(uid, eid, 'marketing_sender')
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert result['events'] == [], (
+        'marketing_sender hidden items must NOT appear in the footer query'
+    )
+
+
+def test_grade_mismatch_hidden_event_still_appears(db):
+    """Other hidden_reasons should still surface in the footer — only
+    marketing is totally suppressed."""
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='5th Grade Graduation',
+        start_time='2026-06-10', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='school',
+        priority=False,
+    )
+    db.mark_event_hidden(uid, eid, 'grade_mismatch')
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert len(result['events']) == 1, (
+        'grade_mismatch items still appear in the footer for transparency'
+    )
+
+
+def test_marketing_hidden_action_excluded_from_footer(db):
+    uid = 'u1'
+    aid = str(uuid.uuid4())
+    db.add_action_item(
+        item_id=aid, task='Soccer jersey bonus tickets perk',
+        user_id=uid, deadline='2026-06-15', urgency='low',
+        child_name='Family', source_email_id='', source_subject='',
+        item_type='action', activity_type='other', priority=False,
+    )
+    db.mark_action_hidden(uid, aid, 'marketing_sender')
+    since = (datetime.now() - timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+    result = db.get_hidden_items_for_user_since(uid, since)
+    assert result['actions'] == []
