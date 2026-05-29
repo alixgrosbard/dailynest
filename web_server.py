@@ -11783,7 +11783,12 @@ PRODUCTION_LOG_DATABASE_ID = '48bcff01715c4a9ea511b1b083b98561'
 # Aggregator thresholds for auto-binding senders to kids based on
 # extracted signals. Conservative defaults — false positives are worse
 # than misses since auto-bindings can quietly mis-route emails forever.
-SENDER_BINDING_MIN_DISTINCT_EMAILS = 5     # don't bind on noise
+SENDER_BINDING_MIN_DISTINCT_EMAILS = 3     # don't bind on noise (lowered
+                                            # 5→3 2026-05-28 after marketing
+                                            # blocklist tightened — most
+                                            # institutional senders only
+                                            # mention a kid in 2-4 emails
+                                            # over a semester; 5 was too high)
 SENDER_BINDING_DOMINANCE_THRESHOLD = 0.70  # one kid claims 70%+ of resolvable signals
 SENDER_BINDING_MIN_DOMINANT_SIGNALS = 3    # dominant kid needs >= N absolute signals,
                                             # not just N% of however few resolved.
@@ -11799,6 +11804,74 @@ SENDER_BINDING_MIN_DOMINANT_SIGNALS = 3    # dominant kid needs >= N absolute si
 # aggregate (Meg Murphy 2026-05-28: 7 distinct gmail.com emails proposed
 # Eddie purely because 2 of them resolved to him; other 5 were ambiguous
 # personal mail about other kids that would all get mis-routed).
+# Subdomain prefixes that mark a sender as commercial/marketing
+# infrastructure rather than a real human/institution. Heather's
+# 2026-05-28 aggregator dry-run proposed "oes.bloomingdales.com →
+# Charles" with share=1.0 — Bloomingdale's transactional/marketing
+# subdomain happened to mention "Charles" 5 times (probably his
+# name in shipping address fields). Auto-binding it would have
+# routed ALL future Bloomingdale's emails to Charles.
+#
+# A sender_domain matching any of these prefixes is rejected regardless
+# of signal volume or dominance. Cheaper and more bulletproof than
+# trying to maintain an exhaustive list of every retailer/marketing
+# vendor.
+SENDER_BINDING_MARKETING_PREFIXES = (
+    'oes.', 'email.', 'mail.', 'em.', 'e.', 'm.',
+    'mailer.', 'mailers.', 'marketing.', 'marketing-',
+    'promo.', 'promos.', 'promotions.',
+    'newsletter.', 'newsletters.', 'news.',
+    'updates.', 'update.', 'reply.',
+    'noreply.', 'no-reply.', 'donotreply.', 'do-not-reply.',
+    'bounce.', 'bounces.', 'transactional.', 'tx.', 'transactions.',
+    'click.', 'links.', 'track.', 'tracking.',
+    'broadcast.', 'broadcasts.', 'campaign.', 'campaigns.',
+    'engage.', 'engagement.', 'notify.', 'notifications.',
+)
+
+# Major commercial domains where the parent's transactions show up but
+# the sender is never meaningfully "about" a kid. Same logic as the
+# prefix list but catches retailers whose root domain is itself the
+# sender (e.g. "marketing@amazon.com"). Keep this list short —
+# expanded as we see false positives in production.
+SENDER_BINDING_COMMERCIAL_DOMAINS = frozenset({
+    'amazon.com', 'amazonses.com', 'amazon.co.uk',
+    'ebay.com', 'etsy.com', 'walmart.com', 'target.com',
+    'bestbuy.com', 'macys.com', 'bloomingdales.com',
+    'nordstrom.com', 'saksfifthavenue.com', 'jcrew.com',
+    'gap.com', 'oldnavy.com', 'bananarepublic.com',
+    'wayfair.com', 'crate-and-barrel.com', 'westelm.com',
+    'pottery-barn.com', 'pbkids.com', 'restoration-hardware.com',
+    'shopify.com', 'mailchimp.com', 'constantcontact.com',
+    'sendgrid.net', 'mailgun.org', 'mandrillapp.com',
+    'klaviyo.com', 'sendinblue.com', 'salesforce.com',
+    'eventbrite.com', 'meetup.com',
+    'paperlesspost.com',  # invite platform; named senders pass via prefix
+    'evite.com', 'greenvelope.com',
+})
+
+
+def _is_marketing_sender_domain(domain: str) -> bool:
+    """Return True if `domain` looks like a marketing/commercial
+    sender that should never be auto-bound to a kid. Matches by:
+    - subdomain prefix (oes.bloomingdales.com → 'oes.' prefix)
+    - exact root domain match
+    """
+    if not domain:
+        return False
+    d = domain.lower()
+    if d in SENDER_BINDING_COMMERCIAL_DOMAINS:
+        return True
+    for prefix in SENDER_BINDING_MARKETING_PREFIXES:
+        if d.startswith(prefix):
+            return True
+    # Also match by root domain check (e.g. *.bloomingdales.com)
+    for commercial in SENDER_BINDING_COMMERCIAL_DOMAINS:
+        if d.endswith('.' + commercial):
+            return True
+    return False
+
+
 SENDER_BINDING_PERSONAL_DOMAINS = frozenset({
     'gmail.com',
     'googlemail.com',
@@ -12429,7 +12502,8 @@ def admin_sender_bindings_aggregate():
             continue
 
         proposals = []
-        rejected = {'personal_domain': 0, 'low_volume': 0, 'low_dominance': 0,
+        rejected = {'personal_domain': 0, 'marketing_domain': 0,
+                    'low_volume': 0, 'low_dominance': 0,
                     'low_dominant_signals': 0, 'no_dominant_kid': 0}
         for b in buckets:
             if b['dominant_kid'] is None:
@@ -12437,6 +12511,9 @@ def admin_sender_bindings_aggregate():
                 continue
             if b['sender_domain'] in SENDER_BINDING_PERSONAL_DOMAINS:
                 rejected['personal_domain'] += 1
+                continue
+            if _is_marketing_sender_domain(b['sender_domain']):
+                rejected['marketing_domain'] += 1
                 continue
             if b['distinct_emails'] < SENDER_BINDING_MIN_DISTINCT_EMAILS:
                 rejected['low_volume'] += 1

@@ -2026,6 +2026,14 @@ class Database:
         # automatically; on an empty db it's a no-op.
         self.backfill_households()
 
+        # One-shot school-name normalization — idempotent, rewrites every
+        # children.school cell through normalize_school_name(). Rows already
+        # canonical are no-ops; variant strings (Neha Ruch 2026-05-28:
+        # "ECFS" / "Ethical Culture" / "ethical culture fieldston" all map
+        # to "Ethical Culture Fieldston School") get rewritten so the
+        # multi-kid-same-school logic works.
+        self.normalize_school_names()
+
     # ============ USER MANAGEMENT ============
 
     def create_user(self, email: str, google_id: str, display_name: str = None,
@@ -2650,6 +2658,14 @@ class Database:
             return existing['id']
 
         child_id = str(uuid.uuid4())
+        # Normalize school name at write time so all multi-kid-same-school
+        # logic groups Bodie+Lyla under one canonical string even if the
+        # parent typed "ECFS" for one and "Ethical Culture" for the other.
+        try:
+            from school_aliases import normalize_school_name
+            school = normalize_school_name(school) if school else school
+        except Exception as _e:
+            print(f"[add_child] school normalize failed (non-fatal): {_e}")
         keywords_json = json.dumps(keywords) if keywords else None
         allergies_json = json.dumps(allergies) if allergies else None
         activities_json = json.dumps(activities) if activities else None
@@ -2701,6 +2717,13 @@ class Database:
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
                           'allergies', 'activities', 'nicknames', 'grade']
         list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
+        # Normalize school at write time (same rationale as add_child).
+        if 'school' in kwargs and kwargs['school']:
+            try:
+                from school_aliases import normalize_school_name
+                kwargs['school'] = normalize_school_name(kwargs['school'])
+            except Exception as _e:
+                print(f"[update_child] school normalize failed (non-fatal): {_e}")
         updates = {}
         for k, v in kwargs.items():
             if k in allowed_fields:
@@ -7909,6 +7932,63 @@ class Database:
                    AND cancelled_at IS NULL
             """, (accepted_user_id, invite_id))
             return cur.rowcount > 0
+
+    def normalize_school_names(self):
+        """Idempotent migration: rewrite every children.school cell through
+        normalize_school_name() so variant strings ("ECFS" / "Ethical
+        Culture" / "ethical culture fieldston") collapse to one canonical
+        name per institution. Rows already canonical are no-ops.
+
+        Surfaced because Neha Ruch 2026-05-28 had Bodie's school as
+        "Ethical Culture", Lyla's as "ECFS", and a stray third variant.
+        The multi-kid same-school logic (SHARED-SCHOOL OVERRIDE prompt
+        rule, lopsided check, A2 backfill-flagged, A3 sanity check) all
+        group by exact school-string match — without normalization Neha's
+        household looked like two unrelated single-kid families and got
+        none of the routing improvements Lyla needed.
+
+        Runs on every boot. Variant rows update; canonical rows skip.
+        Failure is non-fatal — the migration loop catches per-row
+        exceptions so one bad row doesn't block the rest.
+        """
+        try:
+            from school_aliases import normalize_school_name
+        except Exception as e:
+            print(f"[DB Migration] school_aliases import failed: {e}")
+            return
+
+        rewrites = 0
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute("SELECT id, school FROM children WHERE school IS NOT NULL AND school != ''")
+                rows = [dict(r) for r in cur.fetchall()]
+
+            for row in rows:
+                try:
+                    original = row['school']
+                    canonical = normalize_school_name(original)
+                    if canonical and canonical != original:
+                        with self._connection() as conn2:
+                            cur2 = conn2.cursor()
+                            cur2.execute(
+                                "UPDATE children SET school = ? WHERE id = ?",
+                                (canonical, row['id']),
+                            )
+                            conn2.commit()
+                        rewrites += 1
+                except Exception as e:
+                    print(f"[DB Migration] normalize_school_names per-row "
+                          f"failed for child={row.get('id')}: {e}")
+
+            if rewrites:
+                print(
+                    f"[DB Migration] normalize_school_names rewrote "
+                    f"{rewrites} children.school cells to canonical form"
+                )
+        except Exception as e:
+            print(f"[DB Migration] normalize_school_names sweep failed (non-fatal): {e}")
 
     def backfill_households(self):
         """Idempotent backfill: every user without a household_id gets a
