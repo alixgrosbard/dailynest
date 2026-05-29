@@ -1128,17 +1128,51 @@ STRICT RULES:
    only the "Open Paperless Post invitation to RSVP" action item and
    missed the events entirely. Don't do that — STEP 1 always runs first.
 
-2b. REMINDER / RSVP / "DON'T FORGET" EMAILS — SKIP ENTIRELY UNLESS THEY HAVE AN EXPLICIT DATE.
-   These are follow-ups to invitations that the parent already received separately. Examples:
-     - Subject: "Reminder: see you on Sunday!" with no Month Day in the body — SKIP.
-     - "Don't forget Maggie's party this weekend" with no Month Day — SKIP.
-     - "RSVP confirmation: you're going to Aurora's birthday" with no Month Day — SKIP.
-     - "Just one more day until..." — SKIP.
-   The original invite (with the explicit Month Day) will be in the inbox separately and IS
-   the source of truth. Creating events from reminder emails using "this Sunday" produces
-   FAKE EVENTS at the wrong dates. This is a critical rule — when in doubt, SKIP the reminder.
-   ONLY extract from a reminder if it explicitly restates the Month Day (e.g. "Reminder: party on
-   June 7 at 4:30 PM").
+2b. REMINDER / RSVP-FOLLOWUP / CONFIRMATION / UPDATE / CLARIFICATION EMAILS.
+   These are follow-ups to invitations the parent already received. The
+   subject typically signals the shape: "Reminder to RSVP to X" /
+   "Reminder: see you on Sunday!" / "Update: X Rescheduled!" /
+   "Clarification: X" / "You are confirmed for X". Two-step decision
+   identical in structure to rule 2e:
+
+   STEP 1 (CHECK FIRST, ALWAYS) — IS THERE A DATE IN THE BODY?
+   Look for any of these signals. If found, ALWAYS extract as a real
+   event (with that date). The follow-up shape of the subject is NOT
+   a reason to skip:
+     a. A "** When" block with weekday+month+day (Paperless Post
+        format — see rule 2e for examples).
+     b. Schema.org JSON-LD with "startDate" — common in "You are
+        confirmed for X" emails:
+            "startDate": "2026-05-31T14:00:00-04:00"
+     c. A standalone "When: <date>" or "Date: <date>" line.
+     d. A prose sentence like "...on May 31st" or "celebrating with
+        everyone on May 30th".
+     e. Any conventional "Saturday, May 30 at 2 PM" formulation.
+
+   Distinguish two sub-cases for emit shape:
+     - "Reminder to RSVP" / "RSVP needed" subjects -> emit the EVENT
+       AND the standard "Open <service> invitation to RSVP for <title>"
+       action item (same task wording as rule 2e). The parent hasn't
+       RSVP'd yet — both surfaces are useful.
+     - "You are confirmed" / "Update:" / "Clarification:" subjects ->
+       emit the EVENT only. The RSVP is already done; no new action
+       item. (If a duplicate action item from the original invite
+       still exists in the DB, dedup handles it.)
+
+   STEP 2 (FALLBACK ONLY when STEP 1 found nothing) — NO DATE IN BODY.
+   Skip entirely. Do not emit an event with "this Sunday" or any
+   guessed/inferred date. Do not emit a fallback action item either.
+   The original invitation (with the explicit Month Day) is in the
+   inbox separately and is the source of truth. Creating events from
+   reminder emails using "this Sunday" produces FAKE EVENTS at the
+   wrong dates.
+
+   ANCHOR — Alix's 2026-05-29 inspect-emails audit: 5 of 11 Paperless
+   Post emails emitted NOTHING because the old rule blanket-skipped
+   any subject with "Reminder" / "Confirmed" / "Update" / "Clarification"
+   even when the body restated the date (Mia, Sheera, Caroline,
+   Sophia, Harrison birthday parties all missing from the look-ahead).
+   STEP 1 always runs first — don't blanket-skip on subject shape.
 
 3. DO NOT create items from casual conversations between parents.
    - "Can you send me the class list for Mia's birthday?" -> SKIP entirely
