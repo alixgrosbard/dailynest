@@ -646,11 +646,20 @@ class ClaudeParser:
         #     hasn't entered grades (can't judge).
         try:
             from grade_utils import apply_grade_mismatch_guard
-            registered_grades = [
-                (c.get('grade') or '').strip()
-                for c in (self.known_children or [])
-                if (c.get('grade') or '').strip()
-            ]
+            # Read current_grade (the field the Settings "inline grades" UI
+            # writes, e.g. "1st" / "nursery") FIRST — falling back to the
+            # legacy `grade` INTEGER column. Bug 2026-05-30: the guard read
+            # only `grade`, which Settings never populates, so it stayed inert
+            # (no-op) and grade-mismatched events like "5th Grade Celebration"
+            # reached a 1st-grade/nursery parent. _normalize_grade_token
+            # canonicalizes "1st"/"nursery"/"1st grade" alike.
+            registered_grades = []
+            for c in (self.known_children or []):
+                g = (c.get('current_grade') or '').strip()
+                if not g and c.get('grade') not in (None, ''):
+                    g = str(c.get('grade')).strip()
+                if g:
+                    registered_grades.append(g)
             if registered_grades:
                 kept_events, hidden_events = apply_grade_mismatch_guard(
                     all_results['events'], registered_grades, item_kind='event'
