@@ -15534,12 +15534,15 @@ def admin_send_digest(email):
 
     user_id = user['id']
     job_id = db.create_digest_job(user_id, trigger_source='admin')
+    # ?self=1 sends ONLY to the user's own inbox (not their co-parent/recipients),
+    # for first-on-self testing without emailing anyone else.
+    to_recips = [email] if request.args.get('self') else None
 
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, job_id=job_id)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id}
         except Exception as e:
             import traceback
@@ -15551,7 +15554,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()

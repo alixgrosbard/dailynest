@@ -3895,13 +3895,14 @@ Answer:"""
 
     def enrich_with_why(self, parsed_data: Dict[str, Any], emails: List[Dict],
                         model: str = None) -> Dict[str, Any]:
-        """SYNTHESIS pass: annotate each item with a one-line "why" — the single
-        most useful sentence from its SOURCE EMAIL that adds a detail the title
-        doesn't already say (time / place / amount / what-to-bring / deadline /
-        context). The model SELECTS a verbatim sentence; it never paraphrases or
-        invents. Before a "why" is kept, code verifies it is a word-for-word
-        substring of the source body — so hallucination is structurally
-        impossible (worst case: a true-but-less-useful sentence).
+        """SYNTHESIS pass: annotate each item with a one-line "why" — a short,
+        natural note from its SOURCE EMAIL adding a detail the title doesn't say
+        (time / place / amount / what-to-bring / deadline / context). The model
+        may PHRASE it naturally (readable, Google-summary style), but every FACT
+        in it (numbers, times, dates, amounts, names/places) is verified against
+        the source by _why_is_grounded before the "why" is kept — so a fact
+        can't be fabricated. Verbatim-only was too strict (it rejected readable
+        paraphrases and tanked the hit-rate); we ground the facts, not the words.
 
         Annotate-only + fail-open, exactly like verify_extractions: adds an
         '_why' field and never adds / removes / re-dates / re-attributes an
@@ -3945,22 +3946,25 @@ Answer:"""
                 f'{idx}. "{title}" (source EMAIL {src.get("id")})'
                 for idx, _it, title, src in indexed)
             prompt = (
-                "For each ITEM below, find the single most useful sentence FROM ITS "
-                "SOURCE EMAIL that adds a concrete detail the title does NOT already "
-                "say (a time, place, address, dollar amount, what to bring, a "
-                "deadline nuance, or important context). Copy it VERBATIM, word for "
-                "word. If the email adds nothing beyond the title, return null.\n\n"
-                "Rules:\n"
-                "- The sentence MUST be copied word-for-word from THAT item's source "
-                "email. Never paraphrase, summarize, combine, or invent.\n"
-                "- Keep it short (<=160 chars); you may stop at a clause boundary.\n"
-                "- Prefer a concrete fact (time/place/amount/bring/deadline) over "
-                "generic prose.\n\n"
+                "For each ITEM below, write a SHORT, natural one-line note (like a "
+                "friend texting the one detail that matters) that adds something the "
+                "title does NOT already say: a time, place/address, dollar amount, "
+                "what to bring, or a deadline nuance. If the email adds nothing beyond "
+                "the title, return null.\n\n"
+                "GROUNDING RULES (critical):\n"
+                "- Use ONLY facts stated in THAT item's source email. Never invent or "
+                "guess.\n"
+                "- Every number, time, date, dollar amount, address, and proper name "
+                "in your note MUST match the email exactly. You may phrase the "
+                "connecting words naturally, but facts are copied, never changed.\n"
+                "- If you are not certain a detail is in the email, leave it out or "
+                "return null. A missing note is fine; a wrong fact is not.\n"
+                "- Keep it under ~140 chars. No emojis, no em-dashes.\n\n"
                 f"SOURCE EMAILS:\n{src_block}\n\n"
                 f"ITEMS:\n{item_lines}\n\n"
                 'Return ONLY a JSON object mapping each item number (as a string) to '
-                'its verbatim sentence or null, e.g. '
-                '{"0": "Party begins at 2:00 PM at 109 W 27th St.", "1": null}.'
+                'its note or null, e.g. '
+                '{"0": "Starts 2:00 PM at 109 W 27th St.", "1": null}.'
             )
             resp = self.client.messages.create(
                 model=model or self.model,
@@ -4002,18 +4006,42 @@ Answer:"""
 
     @staticmethod
     def _why_is_grounded(why: str, source_body: str) -> bool:
-        """True only when `why` is a verbatim substring of the source body
-        (after case + whitespace normalization, ignoring a trailing period).
-        Makes the 'why' impossible to hallucinate — it must literally appear in
-        the email."""
+        """A 'why' may be a natural paraphrase, but every FACT in it must come
+        from the source email. We require each numeric/temporal/money token
+        (times, dates, dollar amounts, percentages, street numbers) and each
+        multi-word proper-noun phrase (names / places / orgs) in the 'why' to
+        appear in the source body; ordinary wording is free. If any fact is not
+        in the source, the 'why' is dropped — so a fact can't be fabricated.
+
+        (Pure verbatim copying was too strict — it rejected the readable
+        paraphrases and tanked the hit-rate. This grounds the facts that matter,
+        not the phrasing. Residual: a fabricated NON-numeric, non-name detail
+        could slip; the gated first audience is the verifier for that.)"""
         if not why or not source_body:
             return False
-        def _n(s):
-            return re.sub(r'\s+', ' ', str(s).strip().lower())
-        nw = _n(why).rstrip('.').strip()
-        if len(nw) < 8:
+        w = why.strip()
+        if len(w) < 6:
             return False
-        return nw in _n(source_body)
+        src = re.sub(r'\s+', ' ', str(source_body).lower())
+        src_nospace = re.sub(r'\s+', '', src)
+
+        # 1. Numeric / temporal / money facts — must appear (bounded) in source.
+        for tok in re.findall(r'\$\d[\d,]*(?:\.\d+)?|\d{1,2}:\d{2}|\d{1,4}(?:st|nd|rd|th)?|\d{1,3}%', w):
+            t = tok.lower()
+            t_ns = t.replace(',', '')
+            if t not in src and t_ns not in src_nospace:
+                return False
+
+        # 2. Multi-word proper-noun phrases (2+ consecutive Capitalized words:
+        #    "Central Park", "Camp Cedar", "Dr. Smith"). Single capitalized
+        #    words (often a sentence-initial verb) are NOT required, so natural
+        #    phrasing is allowed.
+        for phrase in re.findall(r'(?:[A-Z][\w&.\'-]*\s+)+[A-Z][\w&.\'-]*', w):
+            p = re.sub(r'\s+', ' ', phrase.strip().lower())
+            if len(p) >= 5 and p not in src:
+                return False
+
+        return True
 
 
 def test_parser():

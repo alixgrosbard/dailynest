@@ -3251,6 +3251,20 @@ class DigestSender:
             f'{"".join(assigned_rows)}{nudge_html}</table></div>'
         )
 
+    @staticmethod
+    def _v2_why_subtitle(item: dict) -> str:
+        """One-line grounded 'why' subtitle, set by the synthesis pass
+        (item['_why']). Empty when absent — so it only renders for
+        synthesis-enabled users, and is byte-identical to today otherwise."""
+        why = (item.get('_why') or '').strip()
+        if not why:
+            return ''
+        return (
+            f'<div style="font-family:Nunito,-apple-system,sans-serif;'
+            f'font-size:13px;line-height:1.45;color:#6b6b73;'
+            f'margin:5px 0 0 0;">{_esc(why)}</div>'
+        )
+
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         """Render an action item (RSVP, signup, permission slip, etc).
 
@@ -3375,6 +3389,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
+            f'{self._v2_why_subtitle(action_dict)}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -3811,6 +3826,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
+            f'{self._v2_why_subtitle(event_dict)}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
             f'{cluster_badge_html}'

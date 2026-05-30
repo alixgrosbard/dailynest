@@ -588,6 +588,14 @@ def dry_run_parse_titles(user_id: str, hours_back: int = 72,
     return {'email_count': len(kid_emails), 'items': items}
 
 
+# Synthesis "why" pass gate — FAIL-CLOSED allowlist while we validate the
+# grounded "why" lines on real digests. Grow only after the founder + friendlies
+# confirm the hit-rate/quality. "Off" is byte-identical to today.
+SYNTHESIS_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+}
+
+
 def _stamp_source_ids(batch_result: dict, batch: list) -> None:
     """Stamp item['gmail_id'] from source_email_num, mirroring the mapping
     parse_emails does (this matters because the dry-run calls _parse_batch
@@ -1466,6 +1474,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # household. Flips school-wide titles to Family when the
         # distribution looks lopsided. Fail-open.
         parsed_data = _pre_send_sanity_check(parsed_data, db, user_id)
+
+        # Synthesis "why" pass — runs LAST (after every pass that can drop /
+        # re-attribute / re-date / cluster an item), so it annotates the exact
+        # rows that render. Annotate-only + fail-open: it never adds, removes,
+        # re-dates, or re-attributes an item. Gated FAIL-CLOSED to
+        # SYNTHESIS_ALLOWLIST while we validate. Pinned to current Sonnet.
+        try:
+            if emails and (user.get('email') or '').strip().lower() in SYNTHESIS_ALLOWLIST:
+                parsed_data = parser.enrich_with_why(
+                    parsed_data, emails, model='claude-sonnet-4-6')
+        except Exception as e:
+            print(f"[Digest] synthesis pass error (non-fatal): {e}")
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)

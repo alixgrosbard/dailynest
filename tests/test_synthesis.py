@@ -8,6 +8,16 @@ import json
 
 import claude_parser
 from claude_parser import ClaudeParser
+from digest_sender import DigestSender
+
+
+def test_why_subtitle_renders_only_when_present():
+    html = DigestSender._v2_why_subtitle({"_why": "Starts 2:00 PM at 109 W 27th St."})
+    assert "Starts 2:00 PM at 109 W 27th St." in html
+    assert html.startswith("<div")
+    # absent / empty -> nothing rendered (byte-identical to today)
+    assert DigestSender._v2_why_subtitle({}) == ""
+    assert DigestSender._v2_why_subtitle({"_why": ""}) == ""
 
 
 class _FakeResp:
@@ -36,17 +46,17 @@ def _parser_with_response(monkeypatch, text):
 
 # --- grounding gate (pure) ---------------------------------------------
 
-def test_why_is_grounded_only_for_verbatim_substring():
-    body = "Welcome! The party begins at 2:00 PM at 109 W 27th St. Please RSVP."
-    assert ClaudeParser._why_is_grounded("The party begins at 2:00 PM at 109 W 27th St.", body)
-    # case + whitespace insensitive, trailing period tolerated
-    assert ClaudeParser._why_is_grounded("the party begins at 2:00 pm at 109 w 27th st", body)
-    # invented / not in the email
-    assert not ClaudeParser._why_is_grounded("Admission is $5 per child.", body)
-    # paraphrase (not word-for-word)
-    assert not ClaudeParser._why_is_grounded("Party kicks off at 2pm downtown.", body)
+def test_why_is_grounded_facts_must_match_but_phrasing_is_free():
+    body = "The party begins at 2:00 PM at 109 W 27th St. Bring $5 for admission."
+    # natural paraphrase whose facts are all in the email -> grounded
+    assert ClaudeParser._why_is_grounded("Starts 2:00 PM at 109 W 27th St.", body)
+    assert ClaudeParser._why_is_grounded("Bring $5 for admission.", body)
+    # fabricated dollar amount -> dropped
+    assert not ClaudeParser._why_is_grounded("Costs $50 at the door.", body)
+    # fabricated place name (2-word proper noun not in email) -> dropped
+    assert not ClaudeParser._why_is_grounded("Meet at Lincoln Center.", body)
     # degenerate
-    assert not ClaudeParser._why_is_grounded("PM", body)
+    assert not ClaudeParser._why_is_grounded("at", body)
     assert not ClaudeParser._why_is_grounded("", body)
 
 
@@ -61,15 +71,15 @@ def test_enrich_keeps_grounded_drops_invented(monkeypatch):
         "action_items": [{"task": "RSVP", "gmail_id": "e1",
                           "deadline": "", "child": "Family"}],
     }
-    # idx 0 = event (grounded), idx 1 = action (invented)
+    # idx 0 = event (facts in email), idx 1 = action (invented amount)
     canned = json.dumps({
-        "0": "The party begins at 2:00 PM at 109 W 27th St.",
-        "1": "Admission is $5 per child.",
+        "0": "Starts 2:00 PM at 109 W 27th St.",
+        "1": "Costs $50 at the door.",
     })
     out = _parser_with_response(monkeypatch, canned).enrich_with_why(parsed, emails)
 
-    assert out["events"][0]["_why"] == "The party begins at 2:00 PM at 109 W 27th St."
-    assert "_why" not in out["action_items"][0]   # invented -> dropped, never shown
+    assert out["events"][0]["_why"] == "Starts 2:00 PM at 109 W 27th St."
+    assert "_why" not in out["action_items"][0]   # invented fact -> dropped, never shown
     s = out["_synthesis_stats"]
     assert (s["items_with_source"], s["why_proposed"], s["why_kept"],
             s["why_dropped_ungrounded"]) == (2, 2, 1, 1)
@@ -82,10 +92,10 @@ def test_enrich_is_annotate_only_never_drops_items(monkeypatch):
         {"title": "Field Day", "gmail_id": "e1", "date": "2026-06-05", "child": "Jack"},
         {"title": "No-source event", "gmail_id": "zzz", "date": "2026-06-06", "child": "Jack"},
     ]}
-    out = _parser_with_response(monkeypatch, json.dumps({"0": "totally invented line"})).enrich_with_why(parsed, emails)
+    out = _parser_with_response(monkeypatch, json.dumps({"0": "Meet at Lincoln Center."})).enrich_with_why(parsed, emails)
     # same number of items in, same out — synthesis never removes anything
     assert len(out["events"]) == 2
-    assert "_why" not in out["events"][0]   # invented -> dropped
+    assert "_why" not in out["events"][0]   # fabricated name -> dropped
     assert "_why" not in out["events"][1]   # no source -> never touched
 
 
