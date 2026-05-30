@@ -225,6 +225,7 @@ class GmailClient:
 
             return {
                 'id': message_id,
+                'threadId': message.get('threadId', ''),
                 'subject': subject,
                 'sender': sender,
                 'date': date,

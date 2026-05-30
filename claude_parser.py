@@ -3943,33 +3943,57 @@ Answer:"""
             if not indexed:
                 return out
 
-            bodies = {}
-            for _idx, _it, _t, src in indexed:
-                sid = src.get('id')
-                if sid not in bodies:
-                    bodies[sid] = self._compact_body(
-                        src.get('body') or src.get('snippet') or '')[:6000]
-            src_block = '\n\n'.join(f'[EMAIL {sid}]\n{body}'
-                                    for sid, body in bodies.items())
+            # Group source emails by Gmail THREAD so a "why" can draw on a
+            # detail that arrived in a SIBLING email of the same conversation
+            # (e.g. a permission-slip follow-up whose field-trip details were in
+            # the original thread). A reply chain is, by definition, the same
+            # event — the safest cross-email link. Facts are still grounded
+            # against ONLY that item's own thread, never the whole inbox, so a
+            # detail from an unrelated event can't be mis-attached. Single-email
+            # threads behave exactly as before.
+            def _tid(e):
+                return (e.get('threadId') or e.get('id') or '')
+            threads = {}
+            for e in emails:
+                if e.get('id'):
+                    threads.setdefault(_tid(e), []).append(e)
+            needed = {_tid(src) for _idx, _it, _t, src in indexed}
+            thread_pool_body = {}   # tid -> combined RAW body (for grounding)
+            thread_block = []
+            for tid in needed:
+                msgs = threads.get(tid, [])
+                if not msgs:
+                    continue
+                thread_pool_body[tid] = re.sub(
+                    r'\s+', ' ',
+                    ' '.join((m.get('body') or m.get('snippet') or '') for m in msgs))
+                shown = '\n'.join(
+                    f'  - (subject: {(m.get("subject") or "")[:80]}) '
+                    f'{self._compact_body(m.get("body") or m.get("snippet") or "")[:4000]}'
+                    for m in msgs)
+                thread_block.append(f'[THREAD {tid}] ({len(msgs)} email(s))\n{shown}')
+            src_block = '\n\n'.join(thread_block)
             item_lines = '\n'.join(
-                f'{idx}. "{title}" (source EMAIL {src.get("id")})'
+                f'{idx}. "{title}" (in THREAD {_tid(src)})'
                 for idx, _it, title, src in indexed)
             prompt = (
                 "For each ITEM below, write a SHORT, natural one-line note (like a "
                 "friend texting the one detail that matters) that adds something the "
                 "title does NOT already say: a time, place/address, dollar amount, "
-                "what to bring, or a deadline nuance. If the email adds nothing beyond "
-                "the title, return null.\n\n"
+                "what to bring, or a deadline nuance. If the thread adds nothing "
+                "beyond the title, return null.\n\n"
+                "Each item belongs to a THREAD (a conversation, sometimes several "
+                "emails). You MAY use a detail from ANY email in that item's thread, "
+                "but ONLY from that item's own thread.\n\n"
                 "GROUNDING RULES (critical):\n"
-                "- Use ONLY facts stated in THAT item's source email. Never invent or "
-                "guess.\n"
+                "- Use ONLY facts stated in that item's THREAD. Never invent or guess.\n"
                 "- Every number, time, date, dollar amount, address, and proper name "
-                "in your note MUST match the email exactly. You may phrase the "
+                "in your note MUST match the thread exactly. You may phrase the "
                 "connecting words naturally, but facts are copied, never changed.\n"
-                "- If you are not certain a detail is in the email, leave it out or "
+                "- If you are not certain a detail is in the thread, leave it out or "
                 "return null. A missing note is fine; a wrong fact is not.\n"
                 "- Keep it under ~140 chars. No emojis, no em-dashes.\n\n"
-                f"SOURCE EMAILS:\n{src_block}\n\n"
+                f"SOURCE THREADS:\n{src_block}\n\n"
                 f"ITEMS:\n{item_lines}\n\n"
                 'Return ONLY a JSON object mapping each item number (as a string) to '
                 'its note or null, e.g. '
@@ -4001,7 +4025,10 @@ Answer:"""
                     continue
                 why = why.strip()
                 stats['why_proposed'] += 1
-                body = src.get('body') or src.get('snippet') or ''
+                # Ground against the item's whole THREAD (its own email + reply
+                # siblings) — never other threads, so a fact can't be borrowed
+                # from an unrelated event.
+                body = thread_pool_body.get(_tid(src)) or src.get('body') or src.get('snippet') or ''
                 if self._why_is_grounded(why, body):
                     item['_why'] = why[:170].strip()
                     stats['why_kept'] += 1

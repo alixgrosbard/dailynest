@@ -115,3 +115,35 @@ def test_enrich_fail_open_on_model_error(monkeypatch):
     # fail-open: items intact, no _why, no crash
     assert len(out["events"]) == 1
     assert "_why" not in out["events"][0]
+
+
+# --- cross-email (thread) context --------------------------------------
+
+def test_why_can_draw_from_a_thread_sibling(monkeypatch):
+    # field-trip details arrived in the FIRST email; the permission slip
+    # (the item) is a later reply in the SAME thread t1.
+    details = {"id": "e1", "threadId": "t1", "subject": "Field trip",
+               "body": "The 1st grade trip is to the Bronx Zoo on June 10, leaving at 9:00 AM."}
+    slip = {"id": "e2", "threadId": "t1", "subject": "Permission slip",
+            "body": "Please return the signed permission slip."}
+    other = {"id": "e3", "threadId": "t2", "subject": "Bake sale",
+             "body": "The bake sale raised $500."}
+    parsed = {"action_items": [
+        {"task": "Return field-trip permission slip", "gmail_id": "e2", "child": "Jack"}]}
+    # model pulls the detail from the SIBLING email in the same thread
+    canned = json.dumps({"0": "Bronx Zoo trip June 10, leaves 9:00 AM."})
+    out = _parser_with_response(monkeypatch, canned).enrich_with_why(parsed, [details, slip, other])
+    assert out["action_items"][0]["_why"] == "Bronx Zoo trip June 10, leaves 9:00 AM."
+
+
+def test_why_rejects_fact_from_a_different_thread(monkeypatch):
+    slip = {"id": "e2", "threadId": "t1", "subject": "Permission slip",
+            "body": "Please return the signed permission slip."}
+    other = {"id": "e3", "threadId": "t2", "subject": "Bake sale",
+             "body": "The bake sale raised $500."}
+    parsed = {"action_items": [
+        {"task": "Return permission slip", "gmail_id": "e2", "child": "Jack"}]}
+    # model tries to borrow a fact ($500) that lives in a DIFFERENT thread
+    canned = json.dumps({"0": "Raised $500 so far."})
+    out = _parser_with_response(monkeypatch, canned).enrich_with_why(parsed, [slip, other])
+    assert "_why" not in out["action_items"][0]   # cross-thread fact -> dropped
