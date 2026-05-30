@@ -34,7 +34,7 @@ absent a referential signal we mint a singleton.
 """
 from collections import defaultdict
 
-from database import _normalize_event_title, _events_are_similar
+from database import _normalize_event_title, _leading_possessor
 
 _GENERIC_KIDS = {'', 'family', 'both', 'unknown'}
 
@@ -50,13 +50,33 @@ def _kid_slug(kid, registered):
     return k
 
 
-def _titles_similar(facet_a, facet_b):
-    ta = facet_a.get('title') or ''
-    tb = facet_b.get('title') or ''
-    return _events_are_similar(
-        _normalize_event_title(ta), _normalize_event_title(tb),
-        raw_a=ta, raw_b=tb,
-    )
+def _same_event_title(fa, fb):
+    """Strict 'same real thing' title test for MERGES. Precision-biased: the #1
+    fear is a wrong merge that LOSES an item, so a visible duplicate is the
+    accepted failure. True only when the normalized word-sets are EQUAL, or one
+    is a >=2-word subset of the other (a bare 1-word title never swallows a
+    longer one), and the leading possessor matches.
+
+    Deliberately NOT the 60%-word-overlap heuristic _events_are_similar uses:
+    'Grade 3 Trip' vs 'Grade 5 Trip' (normalize strips 'grade' -> '3 trip' /
+    '5 trip') and 'Boys Soccer Tryouts' vs 'Girls Soccer Tryouts' MUST split —
+    the single differing word is exactly the discriminator between two real
+    things, and overlap-with-a-floor erases it."""
+    ta = fa.get('title') or ''
+    tb = fb.get('title') or ''
+    na, nb = _normalize_event_title(ta), _normalize_event_title(tb)
+    if not na or not nb:
+        return False
+    pa, pb = _leading_possessor(ta), _leading_possessor(tb)
+    if pa and pb and pa != pb:
+        return False
+    wa, wb = set(na.split()), set(nb.split())
+    if not wa or not wb:
+        return False
+    if wa == wb:
+        return True
+    smaller, larger = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    return len(smaller) >= 2 and smaller <= larger
 
 
 def group_facets_into_canonical(facets, registered_kids=frozenset()):
@@ -107,20 +127,33 @@ def group_facets_into_canonical(facets, registered_kids=frozenset()):
     for _th, idxs in by_thread.items():
         events = [i for i in idxs if facets[i].get('facet_type') == 'event']
         if len(events) == 1:
-            # One happening in the thread: attach every kid-compatible facet
-            # (to-dos, brings, schedule-changes, re-sends) to the event.
+            # One event in the thread. Attach a non-event facet to it ONLY when
+            # it is actually about that event — NEVER blanket-attach, or a weekly
+            # newsletter thread (one event + unrelated housekeeping to-dos) would
+            # swallow the to-dos and lose them. A schedule_change is about the
+            # event by definition (it moves the event's date); a bring/action
+            # must match by title, and a bring also counts on a shared date
+            # (e.g. "bring pajamas" for the pajama party — same day, unrelated
+            # wording).
             evt = events[0]
             for i in idxs:
-                if i != evt and kid_compatible(i, evt):
+                if i == evt or not kid_compatible(i, evt):
+                    continue
+                ft = facets[i].get('facet_type')
+                if ft == 'schedule_change':
+                    union(i, evt)
+                elif _same_event_title(facets[i], facets[evt]):
+                    union(i, evt)
+                elif ft == 'bring' and facets[i].get('date') and \
+                        facets[i].get('date') == facets[evt].get('date'):
                     union(i, evt)
         else:
-            # Zero or multiple events: do NOT blanket-merge (a multi-event
-            # newsletter thread). Only merge title-similar, kid-compatible pairs
-            # (catches a re-sent action/event with no single anchor event).
+            # Zero or multiple events: never blanket-merge. Only merge facets
+            # whose titles are the SAME thing (a re-send of the same task/event).
             for a in range(len(idxs)):
                 for b in range(a + 1, len(idxs)):
                     i, j = idxs[a], idxs[b]
-                    if kid_compatible(i, j) and _titles_similar(facets[i], facets[j]):
+                    if kid_compatible(i, j) and _same_event_title(facets[i], facets[j]):
                         union(i, j)
 
     # ---- event_group_id: tighten within (thread, group) when the LLM tags a
@@ -143,13 +176,18 @@ def group_facets_into_canonical(facets, registered_kids=frozenset()):
     for a in range(len(event_idxs)):
         for b in range(a + 1, len(event_idxs)):
             i, j = event_idxs[a], event_idxs[b]
-            if not kid_compatible(i, j):
+            # Cross-thread is the riskiest merge (no thread signal), so be
+            # strict: identical kid_slug — NOT merely compatible — so an
+            # unregistered third child's same-titled event ("Theo's Field Day")
+            # is never absorbed into a registered kid's; same date; same-thing
+            # title (word-set equal/subset, not 60%-overlap).
+            if slug[i] != slug[j]:
                 continue
             di = (facets[i].get('date') or '')[:10]
             dj = (facets[j].get('date') or '')[:10]
             if not di or di != dj:
                 continue
-            if _titles_similar(facets[i], facets[j]):
+            if _same_event_title(facets[i], facets[j]):
                 union(i, j)
 
     # ---- Build canonical items ----
@@ -199,3 +237,90 @@ def group_facets_into_canonical(facets, registered_kids=frozenset()):
     result.sort(key=lambda g: (g['anchor_date'], g['kid_slug'],
                                g['member_ids'][0] if g['member_ids'] else ''))
     return result
+
+
+# ---------------------------------------------------------------------------
+# Assembly: collect facets from a parsed_data dict (this-run lists + the
+# DB-resurfaced "coming_up" list), group them, and return bundles that carry
+# everything the render/collapse + context-laddering steps need. Each facet
+# keeps a back-reference (_src = (list_key, index)) so a collapse step can find
+# and drop the non-representative members from the exact right list.
+# ---------------------------------------------------------------------------
+
+# (parsed_data key, facet_type, text field, date field)
+_FACET_SPECS = (
+    ('events',           'event',            'title',  'date'),
+    ('action_items',     'action',           'task',   'deadline'),
+    ('items_to_bring',   'bring',            'item',   'date_needed'),
+    ('schedule_changes', 'schedule_change',  'change', 'date'),
+    ('coming_up',        'event',            'title',  'start_time'),
+)
+
+
+def collect_facets(parsed_data, dismissed_fn=None):
+    """Map every item across parsed_data's lists to a normalized facet for the
+    matcher. facet_id is a back-reference 'list:index' (always unique within one
+    parsed_data, so the matcher can never collide two items). The real persisted
+    id and the source-email id ride alongside for the dismiss fan-out and the
+    context-laddering steps. dismissed_fn(item)->bool optionally marks a facet
+    dismissed (read-time aggregate; a thing is dismissed if ANY facet is)."""
+    facets = []
+    for key, ftype, tfield, dfield in _FACET_SPECS:
+        for idx, item in enumerate(parsed_data.get(key) or []):
+            if not isinstance(item, dict):
+                continue
+            title = (item.get(tfield) or item.get('title') or '').strip()
+            date = item.get(dfield) or item.get('date') or ''
+            persisted_id = (item.get('event_id') or item.get('_action_id')
+                            or item.get('item_id') or '')
+            facets.append({
+                'facet_id': f'{key}:{idx}',
+                'facet_type': ftype,
+                'title': title,
+                'date': (date or '')[:10],
+                'kid': item.get('child') or item.get('child_name') or '',
+                'thread_id': item.get('thread_id') or '',
+                'event_group_id': item.get('event_group_id'),
+                'dismissed': bool(dismissed_fn(item)) if dismissed_fn else False,
+                'persisted_id': str(persisted_id or ''),
+                'source_email_id': item.get('gmail_id') or '',
+                '_src': (key, idx),
+            })
+    return facets
+
+
+def build_canonical_bundles(parsed_data, registered_kids=frozenset(),
+                            dismissed_fn=None):
+    """Collect facets, group them into canonical items, and return bundles.
+
+    Each bundle:
+      {member_facets, member_ids, src_refs (list of (key,index)),
+       persisted_ids, source_email_ids, dismissed, anchor_date, kid_slug,
+       representative (the member facet that should render — prefer the event)}
+
+    Pure (no DB / no I/O). The collapse + context-laddering steps consume this.
+    """
+    facets = collect_facets(parsed_data, dismissed_fn=dismissed_fn)
+    by_id = {f['facet_id']: f for f in facets}
+    groups = group_facets_into_canonical(facets, registered_kids=registered_kids)
+
+    bundles = []
+    for g in groups:
+        members = [by_id[mid] for mid in g['member_ids'] if mid in by_id]
+        if not members:
+            continue
+        # Representative: prefer an event facet (it owns the date + calendar
+        # affordance), else the first member by id (deterministic).
+        rep = next((m for m in members if m['facet_type'] == 'event'), members[0])
+        bundles.append({
+            'member_facets': members,
+            'member_ids': g['member_ids'],
+            'src_refs': [m['_src'] for m in members],
+            'persisted_ids': sorted({m['persisted_id'] for m in members if m['persisted_id']}),
+            'source_email_ids': sorted({m['source_email_id'] for m in members if m['source_email_id']}),
+            'dismissed': g['dismissed'],
+            'anchor_date': g['anchor_date'],
+            'kid_slug': g['kid_slug'],
+            'representative': rep,
+        })
+    return bundles

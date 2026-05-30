@@ -114,6 +114,49 @@ def test_coverage_invariant_every_facet_in_exactly_one_group():
     assert len(seen) == len(set(seen))                     # none duplicated
 
 
+def test_single_event_thread_does_not_swallow_unrelated_todos():
+    # A weekly newsletter: ONE dated event + unrelated housekeeping to-dos, all
+    # one thread. The to-dos must NOT collapse onto the event (matcher review
+    # CRITICAL #1 — they were being lost behind the event).
+    facets = [
+        _f("e1", "event", "End of Year Picnic", "2026-06-20", "Family", "PT"),
+        _f("a1", "action", "Return library books", "2026-06-06", "Family", "PT"),
+        _f("a2", "action", "Sign up for fall soccer", "2026-06-13", "Family", "PT"),
+        _f("b1", "bring", "Bring sunscreen for recess", "2026-06-09", "Family", "PT"),
+    ]
+    groups = _group(facets)
+    assert len(groups) == 4  # event + 3 separate to-dos, none lost
+
+
+def test_grade_specific_same_day_events_stay_split():
+    # 'grade' is stripped by _normalize_event_title; the surviving 3/5 is the
+    # discriminator and must keep these apart (matcher review CRITICAL #2).
+    facets = [
+        _f("e1", "event", "Grade 3 Museum Trip", "2026-06-15", "Family", "A"),
+        _f("e2", "event", "Grade 5 Museum Trip", "2026-06-15", "Family", "B"),
+    ]
+    assert len(_group(facets)) == 2
+
+
+def test_one_discriminator_word_events_stay_split():
+    facets = [
+        _f("e1", "event", "Boys Soccer Tryouts", "2026-06-10", "Jack", "A"),
+        _f("e2", "event", "Girls Soccer Tryouts", "2026-06-10", "Jack", "B"),
+    ]
+    assert len(_group(facets, registered_kids=frozenset({"jack"}))) == 2
+
+
+def test_unregistered_childs_event_not_absorbed():
+    # Theo isn't registered; his same-titled same-date event must NOT be merged
+    # into Jack's (it would silently lose Theo's item). Cross-thread merge now
+    # requires identical kid_slug (matcher review MEDIUM).
+    facets = [
+        _f("e1", "event", "Field Day", "2026-06-05", "Jack", "J"),
+        _f("e2", "event", "Field Day", "2026-06-05", "Theo", "T"),
+    ]
+    assert len(_group(facets, registered_kids=frozenset({"jack", "lucie"}))) == 2
+
+
 def test_determinism_same_input_same_output():
     facets = [
         _f("e1", "event", "Book Fair", "2026-06-08", "Family", "thread-F"),
