@@ -4610,8 +4610,13 @@ class DigestSender:
                     # and restore it — including rows STEP 2.5
                     # intentionally dropped because they're stale
                     # duplicates of past events. May 9 2026 fix.
-                    intentional_drops = getattr(
-                        self, '_v2_intentionally_dropped_event_ids', set()
+                    # Honor BOTH the stale-today drops AND the canonical layer's
+                    # collapsed/suppressed event ids — otherwise the safety net
+                    # would re-inject (un-collapse / un-dismiss) a today row the
+                    # canonical pass deliberately removed.
+                    intentional_drops = (
+                        getattr(self, '_v2_intentionally_dropped_event_ids', set())
+                        | getattr(self, '_v2_canonical_dropped_event_ids', set())
                     )
                     for _row in _safety_cur.fetchall():
                         _row = dict(_row)
@@ -4621,8 +4626,8 @@ class DigestSender:
                         if eid and eid in intentional_drops:
                             print(
                                 f"[today_safety] skipping re-injection of "
-                                f"{eid[:8]} — intentionally dropped by "
-                                f"stale-today filter"
+                                f"{eid[:8]} — intentionally dropped "
+                                f"(stale-today or canonical collapse)"
                             )
                             continue
                         ev = dict(_row)
@@ -4649,10 +4654,18 @@ class DigestSender:
                              AND dismissed_at IS NULL""",
                         (self.user_id, today_str),
                     )
+                    _canon_dropped_actions = getattr(
+                        self, '_v2_canonical_dropped_action_ids', set())
                     for _row in _safety_cur.fetchall():
                         _row = dict(_row)
                         aid = _row.get('item_id') or ''
                         if aid in existing_action_ids:
+                            continue
+                        if aid and aid in _canon_dropped_actions:
+                            print(
+                                f"[today_safety] skipping re-injection of action "
+                                f"{aid[:8]} — dropped by canonical collapse"
+                            )
                             continue
                         a = {
                             'task': _row.get('task') or '',

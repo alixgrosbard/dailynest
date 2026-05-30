@@ -1603,7 +1603,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
                 # (1) Grade-mismatch guard on the UNIFIED set — the parse-time
                 # guard only saw this-run items; this catches the resurfaced
-                # Coming Up + any action/bring, in one place.
+                # Coming Up + any action/bring, in one place. NOTE: this
+                # founder-gated path intentionally HARD-DROPS a grade-mismatched
+                # resurfaced item (we discard the guard's `filtered` return) —
+                # it does not route it to the "we hid…" footer the parse-time
+                # path uses. A wrong-grade item reaching the wrong parent is the
+                # bug; a footer note for it is not worth re-persisting hidden
+                # state here. (Engineering review 2026-05-30, LOW.)
                 if _reg_grades:
                     from grade_utils import apply_grade_mismatch_guard
                     for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
@@ -1636,6 +1642,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     parsed_data, registered_kids=_reg_kids,
                     dismissed_fn=_canon_dismissed)
                 _summary = apply_canonical_collapse(parsed_data, _bundles)
+                # Hand the collapsed/suppressed persisted ids to the renderer so
+                # the TODAY SAFETY NET (which re-queries the DB for today) does
+                # NOT re-inject and thereby un-collapse / un-dismiss them.
+                parsed_data['_canonical_dropped_event_ids'] = _summary.get('dropped_event_ids', [])
+                parsed_data['_canonical_dropped_action_ids'] = _summary.get('dropped_action_ids', [])
                 print(f"[canonical] collapsed={_summary['collapsed']} "
                       f"suppressed={_summary['suppressed']} "
                       f"removed={_summary['members_removed']} "
@@ -1666,6 +1677,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         if force_saturday_recap:
             sender._v2_force_saturday = True
+        # Make the TODAY SAFETY NET canonical-aware: it must not re-inject a
+        # today row the canonical pass collapsed away or suppressed as dismissed.
+        sender._v2_canonical_dropped_event_ids = set(
+            parsed_data.get('_canonical_dropped_event_ids') or [])
+        sender._v2_canonical_dropped_action_ids = set(
+            parsed_data.get('_canonical_dropped_action_ids') or [])
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
         if not success:

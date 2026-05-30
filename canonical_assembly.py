@@ -336,12 +336,29 @@ def apply_canonical_collapse(parsed_data, bundles):
     persisted-ids (so one Dismiss click fans out to all of them). A fully
     DISMISSED bundle removes ALL its members (dismiss the thing, in every form).
 
-    Returns {collapsed, suppressed, members_removed} for the tripwire/audit.
+    Returns {collapsed, suppressed, members_removed, dropped_event_ids,
+    dropped_action_ids}. The dropped_* lists are the persisted ids of every
+    member REMOVED from parsed_data (collapsed-away non-representatives +
+    every member of a suppressed thing), split by where they live in the DB so
+    the caller can feed them to digest_sender's TODAY SAFETY NET — which
+    re-queries pending_events / action_items for today and would otherwise
+    re-inject (and thus un-collapse / un-dismiss) the very rows we removed.
     Pure dict manipulation — no DB, no I/O.
     """
     from collections import defaultdict as _dd
     to_remove = _dd(set)   # list_key -> set(indices)
+    dropped_event_ids = set()    # pending_events ids (events + schedule_changes)
+    dropped_action_ids = set()   # action_items ids (actions + brings)
     collapsed = suppressed = 0
+
+    def _record_dropped(m):
+        pid = m.get('persisted_id')
+        if not pid:
+            return
+        if m.get('facet_type') in ('event', 'schedule_change'):
+            dropped_event_ids.add(pid)
+        else:
+            dropped_action_ids.add(pid)
 
     for b in bundles:
         members = b['member_facets']
@@ -349,6 +366,7 @@ def apply_canonical_collapse(parsed_data, bundles):
             for m in members:
                 k, i = m['_src']
                 to_remove[k].add(i)
+                _record_dropped(m)
             suppressed += 1
             continue
         if len(members) <= 1:
@@ -366,6 +384,7 @@ def apply_canonical_collapse(parsed_data, bundles):
             k, i = m['_src']
             if (k, i) != (rk, ri):
                 to_remove[k].add(i)
+                _record_dropped(m)
         collapsed += 1
 
     members_removed = 0
@@ -377,4 +396,6 @@ def apply_canonical_collapse(parsed_data, bundles):
         parsed_data[k] = [it for j, it in enumerate(lst) if j not in idxs]
 
     return {'collapsed': collapsed, 'suppressed': suppressed,
-            'members_removed': members_removed}
+            'members_removed': members_removed,
+            'dropped_event_ids': sorted(dropped_event_ids),
+            'dropped_action_ids': sorted(dropped_action_ids)}

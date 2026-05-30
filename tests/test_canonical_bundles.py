@@ -125,4 +125,43 @@ def test_collapse_leaves_distinct_things_untouched():
     bundles = build_canonical_bundles(parsed, registered_kids={'lucie'})
     summary = apply_canonical_collapse(parsed, bundles)
     assert len(parsed['events']) == 2     # nothing collapsed or removed
-    assert summary == {'collapsed': 0, 'suppressed': 0, 'members_removed': 0}
+    assert summary['collapsed'] == 0
+    assert summary['suppressed'] == 0
+    assert summary['members_removed'] == 0
+    assert summary['dropped_event_ids'] == []
+    assert summary['dropped_action_ids'] == []
+
+
+def test_collapse_reports_dropped_event_id_for_safety_net():
+    # this-run copy + resurfaced copy of the same event collapse to one; the
+    # removed copy's event_id must be reported so the TODAY safety net won't
+    # re-inject it.
+    parsed = {
+        'events': [{'title': 'Spring Concert', 'date': '2026-06-09', 'child': 'Jack',
+                    'thread_id': 'T1', 'gmail_id': 'm1', 'event_id': 'ev-fresh'}],
+        'coming_up': [{'title': 'Spring Concert', 'start_time': '2026-06-09',
+                       'child_name': 'Jack', 'thread_id': 'T2',
+                       'event_id': 'ev-resurfaced'}],
+    }
+    bundles = build_canonical_bundles(parsed, registered_kids={'jack'})
+    summary = apply_canonical_collapse(parsed, bundles)
+    assert summary['collapsed'] == 1
+    assert len(summary['dropped_event_ids']) == 1
+    assert summary['dropped_event_ids'][0] in ('ev-fresh', 'ev-resurfaced')
+
+
+def test_collapse_reports_dropped_ids_when_suppressed():
+    parsed = {
+        'events': [{'title': 'X Party', 'date': '2026-06-05', 'child': 'Lucie',
+                    'thread_id': 'TX', 'gmail_id': 'm', 'event_id': 'ev-x'}],
+        'items_to_bring': [{'item': 'snacks', 'date_needed': '2026-06-05',
+                            'child': 'Lucie', 'thread_id': 'TX', 'gmail_id': 'm',
+                            'item_id': 'ai-snacks'}],
+    }
+    bundles = build_canonical_bundles(
+        parsed, registered_kids={'lucie'},
+        dismissed_fn=lambda it: it.get('title') == 'X Party')
+    summary = apply_canonical_collapse(parsed, bundles)
+    assert summary['suppressed'] == 1
+    assert 'ev-x' in summary['dropped_event_ids']
+    assert 'ai-snacks' in summary['dropped_action_ids']
