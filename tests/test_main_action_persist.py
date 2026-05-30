@@ -68,3 +68,38 @@ def test_failed_bring_item_does_not_poison_bring_list():
     assert items == ['water bottle', 'lunch']
     for b in parsed['items_to_bring']:
         assert b['_done_url'].startswith('https://dailynest.io/done/')
+
+
+# ----- V4: post-send bookkeeping must never raise ---------------
+# The digest is already delivered before complete_digest_job/cleanup run.
+# A failure there must NOT propagate to the outer except (which would mark a
+# delivered digest 'failed' and let the scheduler's catch-up double-send).
+
+class _BookkeepFailDB:
+    def __init__(self, fail_complete=False, fail_cleanup=False):
+        self.fail_complete = fail_complete
+        self.fail_cleanup = fail_cleanup
+        self.completed_status = None
+        self.cleaned = False
+
+    def complete_digest_job(self, job_id, status):
+        if self.fail_complete:
+            raise sqlite3.OperationalError('database is locked')
+        self.completed_status = status
+
+    def cleanup_old_records(self, days=30):
+        if self.fail_cleanup:
+            raise sqlite3.OperationalError('database is locked')
+        self.cleaned = True
+
+
+def test_finalize_does_not_raise_when_complete_job_fails():
+    db = _BookkeepFailDB(fail_complete=True)
+    # Must not raise — the digest already shipped.
+    main._finalize_digest_job(db, 'job-1', cleanup=True)
+
+
+def test_finalize_records_success_even_if_cleanup_fails():
+    db = _BookkeepFailDB(fail_cleanup=True)
+    main._finalize_digest_job(db, 'job-1', cleanup=True)  # must not raise
+    assert db.completed_status == 'success'  # success recorded before cleanup blew up

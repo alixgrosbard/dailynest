@@ -455,6 +455,28 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
     parsed_data['items_to_bring'] = filtered_bring
 
 
+def _finalize_digest_job(db, job_id, cleanup=False):
+    """Record post-delivery bookkeeping. NEVER raises (audit V4, 2026-05-29):
+    the digest/email has already been delivered by the time this runs, so a
+    failure here (e.g. sqlite3.OperationalError 'database is locked' during
+    record cleanup under in-process write contention) must NOT propagate to
+    the caller's outer except. If it did, a DELIVERED digest would be marked
+    'failed' and the scheduler's catch-up logic would re-dispatch it —
+    sending the parent (and every co-recipient) a second copy.
+    """
+    try:
+        db.complete_digest_job(job_id, status='success')
+    except Exception as e:
+        print(f"[Digest] complete_digest_job failed post-delivery "
+              f"(digest already sent, not re-raising): {type(e).__name__}: {e}")
+    if cleanup:
+        try:
+            db.cleanup_old_records(days=30)
+        except Exception as e:
+            print(f"[Digest] cleanup_old_records failed post-delivery "
+                  f"(non-fatal): {type(e).__name__}: {e}")
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):
@@ -1320,8 +1342,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[Memory] Warning: failed to persist class_life: {e}")
 
-        db.complete_digest_job(job_id, status='success')
-        db.cleanup_old_records(days=30)
+        _finalize_digest_job(db, job_id, cleanup=True)
         return parsed_data
 
     except Exception as e:
@@ -1795,7 +1816,8 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             raise ValueError(f"Failed to send week ahead email to any recipient ({recipient_emails})")
 
         print(f"[WeekAhead] Sent to {recipient_emails}")
-        db.complete_digest_job(job_id, status='success')
+        # V4: post-send completion must not flip a delivered email to 'failed'.
+        _finalize_digest_job(db, job_id)
         return {'events': events, 'action_items': action_items}
 
     except Exception as e:
