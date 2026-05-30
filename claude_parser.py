@@ -3934,12 +3934,17 @@ Answer:"""
             return out
         try:
             email_by_id = {e.get('id'): e for e in emails if e.get('id')}
-            specs = [('events', 'title'), ('action_items', 'task'),
-                     ('items_to_bring', 'item')]
+            # 'coming_up' included so DB-RESURFACED items (Looking Ahead) also
+            # get a grounded 'why' — paired with the breadcrumb re-fetch, this
+            # lets a weeks-old item draw on its original email. Resurfaced items
+            # carry source_email_id rather than gmail_id, so resolve on either.
+            specs = [('events', 'title'), ('coming_up', 'title'),
+                     ('action_items', 'task'), ('items_to_bring', 'item')]
             indexed = []  # (idx, item, title, source_email)
             for key, label in specs:
                 for item in (parsed_data.get(key) or []):
-                    src = email_by_id.get(item.get('gmail_id', ''))
+                    src = email_by_id.get(item.get('gmail_id')
+                                          or item.get('source_email_id') or '')
                     if not src:
                         continue
                     title = (item.get(label) or item.get('title') or '').strip()

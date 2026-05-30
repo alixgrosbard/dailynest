@@ -611,6 +611,42 @@ CANONICAL_FIXES_ALLOWLIST = {
 }
 
 
+def _refetch_breadcrumb_emails(parsed_data, emails, gmail_client, limit=25):
+    """Breadcrumb (Part A): re-fetch the source emails referenced by the
+    digest's items that have aged OUT of this run's scan window, so the
+    synthesis 'why' can draw on the ORIGINAL / most-detailed email — not just a
+    recent thin reminder. A resurfaced item's gmail_id (and its laddered
+    _canonical_source_email_ids) often point at an email weeks old that the
+    daily scan no longer holds; we follow that breadcrumb and re-pull it.
+
+    Returns emails + the re-fetched ones (deduped on id). Additive only — it
+    never drops an email. Fail-open per id; bounded by `limit` so a busy digest
+    can't fan out unboundedly. Grounding stays per-item-scoped in
+    enrich_with_why, so a re-fetched email can only inform ITS OWN item."""
+    have = {e.get('id') for e in (emails or []) if e.get('id')}
+    want, seen = [], set()
+    for key in ('events', 'coming_up', 'action_items', 'items_to_bring'):
+        for it in (parsed_data.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            for sid in ([it.get('gmail_id'), it.get('source_email_id')]
+                        + list(it.get('_canonical_source_email_ids') or [])):
+                if sid and sid not in have and sid not in seen:
+                    seen.add(sid)
+                    want.append(sid)
+    extra = []
+    for mid in want[:limit]:
+        try:
+            em = gmail_client._get_email_details(mid)
+            if em and em.get('id'):
+                extra.append(em)
+        except Exception as e:
+            print(f"[breadcrumb] re-fetch {str(mid)[:8]} failed (non-fatal): {e}")
+    if extra:
+        print(f"[breadcrumb] re-fetched {len(extra)} aged-out source email(s)")
+    return (emails or []) + extra
+
+
 _COLLAPSE_STOPWORDS = {
     'school', 'grade', 'class', 'event', 'family', 'today', 'before', 'after',
     'please', 'return', 'complete', 'submit', 'register', 'reminder', 'about',
@@ -1729,8 +1765,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # SYNTHESIS_ALLOWLIST while we validate. Pinned to current Sonnet.
         try:
             if emails and (user.get('email') or '').strip().lower() in SYNTHESIS_ALLOWLIST:
+                # Breadcrumb (Part A): re-pull aged-out source emails referenced
+                # by the items so the 'why' can use the original/detailed email
+                # (e.g. the resurfaced give-cards item's weeks-old origin), not
+                # just a thin in-window reminder. Fail-open to the scan set.
+                _synth_emails = emails
+                try:
+                    _synth_emails = _refetch_breadcrumb_emails(
+                        parsed_data, emails, gmail_client)
+                except Exception as _e:
+                    print(f"[breadcrumb] skipped (non-fatal): {_e}")
                 parsed_data = parser.enrich_with_why(
-                    parsed_data, emails, model='claude-sonnet-4-6')
+                    parsed_data, _synth_emails, model='claude-sonnet-4-6')
                 # NOTE: parse-time collapse (_collapse_duplicate_actions_into_events)
                 # was rolled back 2026-05-30 — it only saw this-run items, so it
                 # merged transportation but regressed the pajama party to 3 rows
