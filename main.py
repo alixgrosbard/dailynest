@@ -429,6 +429,8 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 item_type='action',
                 activity_type=_normalize_activity_type(item.get('activity_type')),
                 priority=bool(item.get('priority')),
+                thread_id=item.get('thread_id') or '',
+                event_group_id=item.get('event_group_id'),
             )
             if db.is_action_done(action_id):
                 continue
@@ -462,6 +464,8 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 item_type='bring',
                 activity_type='admin',
                 priority=bool(item.get('priority')),
+                thread_id=item.get('thread_id') or '',
+                event_group_id=item.get('event_group_id'),
             )
             if not db.is_action_done(action_id):
                 item['_action_id'] = action_id
@@ -1142,6 +1146,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     memory_type=memory_type,
                     activity_type=_normalize_activity_type(event.get('activity_type')),
                     priority=bool(event.get('priority')),
+                    thread_id=event.get('thread_id') or '',
+                    event_group_id=event.get('event_group_id'),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -1199,6 +1205,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     memory_type=memory_type,
                     activity_type=_normalize_activity_type(h_event.get('activity_type')),
                     priority=bool(h_event.get('priority')),
+                    thread_id=h_event.get('thread_id') or '',
+                    event_group_id=h_event.get('event_group_id'),
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -1225,6 +1233,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     item_type='action',
                     activity_type=_normalize_activity_type(h_act.get('activity_type')),
                     priority=bool(h_act.get('priority')),
+                    thread_id=h_act.get('thread_id') or '',
+                    event_group_id=h_act.get('event_group_id'),
                 )
                 if action_id:
                     reason = h_act.get('_filter_reason') or 'unknown'
@@ -1251,6 +1261,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     item_type='bring',
                     activity_type='admin',
                     priority=bool(h_bring.get('priority')),
+                    thread_id=h_bring.get('thread_id') or '',
+                    event_group_id=h_bring.get('event_group_id'),
                 )
                 if action_id:
                     reason = h_bring.get('_filter_reason') or 'unknown'
@@ -1343,6 +1355,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     memory_type='schedule_change',
                     activity_type='school',
                     priority=bool(sc.get('priority')),
+                    thread_id=sc.get('thread_id') or '',
+                    event_group_id=sc.get('event_group_id'),
                 )
                 if persisted_id:
                     sc['event_id'] = persisted_id
@@ -1870,6 +1884,8 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     memory_type=memory_type,
                     activity_type=_normalize_activity_type(event.get('activity_type')),
                     priority=bool(event.get('priority')),
+                    thread_id=event.get('thread_id') or '',
+                    event_group_id=event.get('event_group_id'),
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
@@ -1903,6 +1919,8 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     item_type='action',
                     activity_type=_normalize_activity_type(item.get('activity_type')),
                     priority=bool(item.get('priority')),
+                    thread_id=item.get('thread_id') or '',
+                    event_group_id=item.get('event_group_id'),
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
@@ -2113,6 +2131,8 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     item_type='action',
                     activity_type=_normalize_activity_type(item.get('activity_type')),
                     priority=bool(item.get('priority')),
+                    thread_id=item.get('thread_id') or '',
+                    event_group_id=item.get('event_group_id'),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id
