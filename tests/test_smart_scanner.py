@@ -1,6 +1,14 @@
 """
 Tests for the SmartScanner module.
 Gmail API and Claude API are fully mocked so no real API calls are made.
+
+NOTE (audit 2026-05-29): this file was resurrected. Its fixture had drifted
+to a removed constructor signature `SmartScanner(gmail_client=, children=)`
+(the `children` kwarg was dropped in e9426e4 and per-user context now comes
+from the DB via `_build_user_context_block`/`_load_user_context`). The drift
+meant the scanner — the subsystem with the largest silent-drop surface — had
+ZERO live unit coverage. Fixed to the real signature and extended to pin the
+classify fail-OPEN contract (see TestClassifyEmails).
 """
 
 import json
@@ -20,20 +28,17 @@ def mock_gmail():
 
 
 @pytest.fixture
-def children():
-    return [
-        {"name": "Jack", "school": "Lincoln Elementary", "class_identifier": "3A"},
-        {"name": "Lucie", "school": "Brownstone Preschool", "class_identifier": "Oak Room"},
-    ]
+def scanner(mock_gmail):
+    """SmartScanner with mocked Gmail and a patched Anthropic client.
 
-
-@pytest.fixture
-def scanner(mock_gmail, children):
-    """SmartScanner with mocked Gmail and a patched Anthropic client."""
+    Real constructor signature: (gmail_client, model=, user_id=None, db=None).
+    user_id/db left None so the auto-learn skip-binding side effects (guarded
+    by `if self.user_id and self.db`) stay inert for these unit tests.
+    """
     with patch("smart_scanner.anthropic") as mock_anthropic_module:
         mock_client = MagicMock()
         mock_anthropic_module.Anthropic.return_value = mock_client
-        s = SmartScanner(gmail_client=mock_gmail, children=children)
+        s = SmartScanner(gmail_client=mock_gmail)
         s.client = mock_client
         return s
 
@@ -51,19 +56,23 @@ class TestFormatClassification:
         assert "Sale!" in text
 
 
-class TestChildrenInfoFormatting:
-    def test_format_children_info(self, scanner):
-        info = scanner._format_children_info()
-        assert "Jack" in info
-        assert "Lincoln Elementary" in info
-        assert "Lucie" in info
-        assert "Oak Room" in info
+class TestUserContextBlock:
+    """Replaces the obsolete TestChildrenInfoFormatting (which tested the
+    removed _format_children_info). Pins the live _build_user_context_block."""
 
-    def test_format_no_children(self, mock_gmail):
-        with patch("smart_scanner.anthropic") as mock_mod:
-            mock_mod.Anthropic.return_value = MagicMock()
-            s = SmartScanner(gmail_client=mock_gmail, children=[])
-        assert "No children configured" in s._format_children_info()
+    def test_no_context_returns_empty(self, scanner):
+        scanner._load_user_context = lambda: {}
+        assert scanner._build_user_context_block() == ""
+
+    def test_context_includes_kid_and_school(self, scanner):
+        scanner._load_user_context = lambda: {
+            "kid_first_names": ["Jack"],
+            "school_strings_raw": ["Lincoln Elementary"],
+            "activities": [],
+        }
+        block = scanner._build_user_context_block()
+        assert "Jack" in block
+        assert "Lincoln Elementary" in block
 
 
 class TestClassifyEmails:
@@ -98,11 +107,28 @@ class TestClassifyEmails:
         ids = scanner._classify_emails(emails)
         assert "a" in ids
 
-    def test_classify_handles_api_error(self, scanner):
+    def test_classify_fails_open_on_api_error(self, scanner):
+        """V2 regression: a classify-batch error must FAIL OPEN (include the
+        whole batch so it still reaches the parser), NOT fail closed (drop the
+        batch from the digest). The parser is the precision layer; silently
+        dropping up to batch_size real school emails violates the module's
+        stated bias ("Missing a school email is worse than including an
+        irrelevant one"). Pre-fix this returned [] (silent data loss)."""
         emails = [{"id": "x", "sender": "s", "subject": "sub", "snippet": "snip"}]
         scanner.client.messages.create.side_effect = Exception("API error")
         ids = scanner._classify_emails(emails)
-        assert ids == []
+        assert set(ids) == {"x"}
+
+    def test_classify_failopen_includes_entire_failed_batch(self, scanner):
+        """A multi-email batch that errors must surface EVERY id, not none."""
+        emails = [
+            {"id": "a", "sender": "s1", "subject": "x", "snippet": "y"},
+            {"id": "b", "sender": "s2", "subject": "x", "snippet": "y"},
+            {"id": "c", "sender": "s3", "subject": "x", "snippet": "y"},
+        ]
+        scanner.client.messages.create.side_effect = Exception("529 overloaded")
+        ids = scanner._classify_emails(emails)
+        assert set(ids) == {"a", "b", "c"}
 
 
 class TestFetchFullEmails:

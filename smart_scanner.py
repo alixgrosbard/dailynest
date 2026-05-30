@@ -1656,7 +1656,21 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                             print(f"    [LearnedSenders] skip upsert failed: {_e}")
 
             except Exception as e:
-                print(f"    Classification error: {e}")
+                # Fail OPEN, not closed. Honors the module's own stated bias
+                # ("Missing a school email is worse than including an
+                # irrelevant one", prompt above): on a transient classify
+                # failure (timeout, 529/overloaded, or truncated/invalid JSON)
+                # we INCLUDE the entire failed batch so it still reaches the
+                # parser — the precision layer that yields nothing for genuine
+                # junk. The previous `continue` silently dropped up to
+                # batch_size (50) potentially-kid-related emails from the
+                # digest with only a stdout print and no durable trail
+                # (mark_email_processed only runs for kept emails). The only
+                # cost of failing open is a few extra extraction calls on a
+                # rare error batch.
+                print(f"    Classification error (failing OPEN, including "
+                      f"batch of {len(batch)}): {e}")
+                kid_related_ids.extend(em.get('id') for em in batch if em.get('id'))
                 continue
 
         return kid_related_ids
