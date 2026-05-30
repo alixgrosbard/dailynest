@@ -48,20 +48,22 @@ report isn't padded with false positives).
 | V1 | P2 | **Parser batch-drops are now durable + greppable** (`DROPPED_BATCH`/`TRUNCATED_BATCH`) instead of vanishing silently. | `9ac6271` |
 | V3 | P2 | **Per-item failure isolation** for action-item persist (one DB error no longer ships the raw, unfiltered list). | `be99b22` |
 | V4 | P2 | **Post-send bookkeeping can't flip a delivered digest to `failed`** → kills the catch-up double-send. | `68868e7` |
-| V11 | P2 | (see "Deferred") timezone gate — **deferred**, documented. | — |
+| V11 | P2 | **timezone-aware "today"** via shared `time_utils.today_iso(tz)` — west-of-UTC evening users no longer lose same-day events. | (shipped, follow-up) |
 | V8 | P3 | `schedule_changes` now run through the all-school reroute (no more "early dismissal, all grades" on one kid). | `ea9c63c` |
 | V10 | P3 | A3 pre-send converged with `is_all_school_title` — stops over-flipping kid-specific "Family Friday" titles, and gains broader coverage. | `3a95fe3` |
 | V7 | P3 | Removed bare `chuckecheese.com` from the parser marketing list — real party confirmations stop being soft-hidden. | `ea9c63c` |
 
 ### Top items deferred (with reason)
 
-1. **V11 — naive `datetime.now()` past-event gate (P2, real).** West-of-UTC users on an *evening* digest
-   can lose same-day events (Render runs UTC; late in the UTC day "today" rolls forward). **Deferred, not
-   skipped:** the correct fix threads each user's timezone into the parser's past-date filter *and* the
-   four `today_str` sites in `main.py`, ideally via one shared helper. That's a multi-site change touching
-   the 13k-token parser and the spine; it deserves its own focused PR with tz-frozen-clock tests, not a
-   rushed edit at the end of an audit. **Mitigations today:** the default digest time is 7 AM (morning
-   users unaffected); east-of-UTC and UTC users unaffected. Recommend shipping soon as a standalone change.
+1. **V11 — naive `datetime.now()` past-event gate (P2, real) — NOW FIXED (follow-up commit).** West-of-UTC
+   users on an *evening* digest could lose same-day events (Render runs UTC; late in the UTC day "today"
+   rolls forward). Fixed via a shared `time_utils.today_iso(tz)` / `local_now(tz)` helper threaded through
+   the parser's past-date filter, the parser prompt's "TODAY'S DATE" strings, the two date-math helpers, the
+   greeting date, and the three `main.py` persist/scan gates; each parser now receives the parent's IANA
+   timezone (`users.timezone`, default Eastern — matching the scheduler's own default). NOTE: the 90-day
+   learned-patterns cutoff was intentionally LEFT on UTC because it matches SQLite's UTC `CURRENT_TIMESTAMP`.
+   Covered by `tests/test_timezone_today.py` (tz math + a frozen-clock parser test proving a Pacific 7 PM
+   user keeps a same-day event while the UTC path drops it).
 2. **V1 split-retry recovery.** V1 made truncated/errored batches *observable*; the *recovery* (halve the
    batch so its JSON fits under `max_tokens` and re-extract) needs a hot-loop refactor with correct
    per-sub-batch source attribution. Documented; deferred.
@@ -81,8 +83,8 @@ required a specific trigger (an API hiccup, a DB-lock under write contention, a 
 lopsided multi-kid household with a specific title, or a parent who recovered an item and then re-scanned).
 The recent digest-quality work (attribution_rules, grade-mismatch, hidden footer, marketing suppression,
 dedup) is well-built and well-tested; the integration test composes the two validators correctly. **No
-ship-freeze.** The one P2 I deliberately didn't rush (V11 timezone) is the only open correctness item, and
-it only affects west-of-UTC evening users.
+ship-freeze.** The one P2 I deliberately deferred (V11 timezone) has since been fixed in a follow-up
+commit — so all confirmed audit bugs are now resolved.
 
 ### If I were paying $240/year, am I getting what I paid for?
 

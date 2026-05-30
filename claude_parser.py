@@ -8,6 +8,7 @@ import json
 import os
 import re
 from datetime import datetime
+from time_utils import today_iso, local_now
 from typing import List, Dict, Any
 
 import anthropic
@@ -170,7 +171,7 @@ class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
                  skip_topics: List[str] = None, known_children=None,
-                 user_id: str = None, db=None):
+                 user_id: str = None, db=None, timezone: str = None):
         """
         known_children accepts either:
           - list of names (legacy): ["Chloe", "Dan"]
@@ -191,6 +192,11 @@ class ClaudeParser:
         self.known_children = self._normalize_children(known_children or [])
         self.user_id = user_id
         self.db = db
+        # V11 (2026-05-29 audit): IANA tz of the parent (e.g.
+        # 'America/Los_Angeles'). Drives a tz-aware "today" for the past-date
+        # filter and the prompt's TODAY'S DATE, so a west-of-UTC evening
+        # digest doesn't drop same-day events. None -> legacy server-local.
+        self.timezone = timezone
         # Truncation tuned for: enough room for long school newsletters AFTER
         # body compaction strips URL noise (~30-50% reduction). 12k strikes a
         # balance — original 3k was dropping bottom-of-newsletter events,
@@ -599,8 +605,9 @@ class ClaudeParser:
             except Exception as e:
                 print(f"[parser] child-name normalization failed for {k}: {e}")
 
-        # 5. Filter past deadlines/dates (today and future only)
-        today = datetime.now().strftime('%Y-%m-%d')
+        # 5. Filter past deadlines/dates (today and future only).
+        #    V11: "today" in the PARENT's tz, not the server's UTC day.
+        today = today_iso(self.timezone)
         all_results['events'] = [
             e for e in all_results['events']
             if not e.get('date') or (e.get('date') or '')[:10] >= today
@@ -809,7 +816,7 @@ class ClaudeParser:
         prompt = f"""You are extracting EVERY dated bullet from a school newsletter.
 
 EMAIL SEND DATE: {email_date or 'unknown'}
-TODAY'S DATE: {datetime.now().strftime('%Y-%m-%d')}
+TODAY'S DATE: {today_iso(self.timezone)}
 
 NEWSLETTER BODY:
 {body}
@@ -973,8 +980,8 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
 
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
-{personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {datetime.now().strftime('%A, %B %d, %Y')}
-TODAY'S DATE (ISO): {datetime.now().strftime('%Y-%m-%d')}
+{personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {local_now(self.timezone).strftime('%A, %B %d, %Y')}
+TODAY'S DATE (ISO): {today_iso(self.timezone)}
 
 EMAILS TO ANALYZE:
 {emails_text}
@@ -1287,7 +1294,7 @@ STRICT RULES:
    - If an invite says "Thu. Jun. 11" the date is June 11, NOT today's date. NEVER substitute today's date when a specific date is stated in the email.
    - If an email says "Jun. 11" or "June 11", the date is 2026-06-11. Parse the ACTUAL month and day from the text.
 
-6. Today is {datetime.now().strftime('%A, %B %d, %Y')}. Only extract items for today or the future.
+6. Today is {local_now(self.timezone).strftime('%A, %B %d, %Y')}. Only extract items for today or the future.
 
 7. NEWSLETTERS WITH MULTIPLE EVENTS: school and activity newsletters routinely list several upcoming
    dates as a bulleted "Reminders" or "Upcoming Events" section. EXTRACT EVERY DATED BULLET as its
@@ -2376,7 +2383,7 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
             items_summary = "\n".join(parts)
 
         name_greeting = self.user_name if self.user_name else "there"
-        today = datetime.now().strftime('%A, %B %-d')
+        today = local_now(self.timezone).strftime('%A, %B %-d')
 
         # Time-of-day framing — "morning briefing" was hardcoded, which
         # produced "Good morning Neha!" leading copy on PM-cohort
@@ -2516,7 +2523,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             overlap = len(wa & wb)
             return overlap >= max(2, shorter * 0.6)
 
-        today_str = datetime.now().strftime('%Y-%m-%d')
+        today_str = today_iso(self.timezone)
 
         def days_from_today(date_str: str) -> int:
             """Crude 'how far in the future' score. Larger = further out."""
@@ -2643,7 +2650,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             if not d:
                 return -1
             try:
-                today = datetime.now().strftime('%Y-%m-%d')
+                today = today_iso(self.timezone)
                 a = datetime.strptime(d, '%Y-%m-%d')
                 b = datetime.strptime(today, '%Y-%m-%d')
                 return (a - b).days

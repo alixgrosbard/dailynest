@@ -22,6 +22,7 @@ from pathlib import Path
 
 import yaml
 import pytz
+from time_utils import today_iso
 
 from database import Database
 from gmail_client import GmailClient
@@ -535,6 +536,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         if not user:
             raise ValueError(f"User {user_id} not found")
 
+        # V11 (2026-05-29 audit): the parent's IANA timezone drives a
+        # tz-aware "today" so a west-of-UTC evening digest doesn't drop
+        # same-day events (Render's clock is UTC). Default to Eastern — the
+        # scheduler's own default (scheduler.py) — rather than server UTC.
+        user_tz = (user.get('timezone') or 'America/New_York')
+
         # Build recipient list
         if not recipient_emails:
             recipients = db.get_user_recipients(user_id)
@@ -632,6 +639,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 known_children=known_children,
                 user_id=user_id,
                 db=db,
+                timezone=user_tz,
             )
             parsed_data = parser.parse_emails(emails)
 
@@ -845,7 +853,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # subsequent event — they still landed in child_history via
         # save_history_items below, leaving pending_events orphans
         # whose affordance buttons silently dropped at render time.
-        today_str_persist = datetime.now().strftime('%Y-%m-%d')
+        today_str_persist = today_iso(user_tz)  # V11: parent-local day, not server UTC
         for event in parsed_data.get('events', []) or []:
             try:
                 e_date = (event.get('date') or '').strip()
@@ -1026,7 +1034,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # the loop. Defense in depth — the schedule_changes path didn't
         # show outer-try hits in 48h of prod logs, but the failure mode
         # is structurally identical so the fix shape matches.
-        today_str_sc = datetime.now().strftime('%Y-%m-%d')
+        today_str_sc = today_iso(user_tz)  # V11: parent-local day, not server UTC
         for sc in parsed_data.get('schedule_changes', []) or []:
             try:
                 change_text = (sc.get('change') or '').strip()
@@ -1505,6 +1513,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
         user = db.get_user(user_id)
         if not user:
             raise ValueError(f"User {user_id} not found")
+        user_tz = (user.get('timezone') or 'America/New_York')  # V11: parent-local "today"
 
         creds = get_user_credentials(user_id)
         if not creds:
@@ -1545,11 +1554,12 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
             watch_keywords=prefs.get('watch_keywords'),
             skip_topics=prefs.get('skip_topics'),
             known_children=known_children,
+            timezone=user_tz,
         )
         parsed_data = parser.parse_emails(emails)
 
         # Persist events directly — no digest_sender, no email
-        today_str = datetime.now().strftime('%Y-%m-%d')
+        today_str = today_iso(user_tz)  # V11: parent-local day, not server UTC
         for event in parsed_data.get('events', []):
             try:
                 event_date = (event.get('date') or '').strip()
@@ -1723,6 +1733,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
         user = db.get_user(user_id)
         if not user:
             raise ValueError(f"User {user_id} not found")
+        user_tz = (user.get('timezone') or 'America/New_York')  # V11: parent-local "today"
 
         # Build recipient list
         recipients = db.get_user_recipients(user_id)
@@ -1776,6 +1787,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                         known_children=known_children_full,
                         user_id=user_id,
                         db=db,
+                        timezone=user_tz,
                     )
                     parsed_data = parser.parse_emails(emails)
                     action_items = parsed_data.get('action_items', [])
