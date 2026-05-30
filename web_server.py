@@ -16098,6 +16098,75 @@ def admin_dismiss_signals_diagnostic():
     }
 
 
+@app.route('/admin/dismiss-forensics')
+def admin_dismiss_forensics():
+    """READ-ONLY forensic: for a query term, dump the user's matching
+    pending_events + action_items (with dismissed_at / done / ids / dates /
+    source / thread) AND every dismiss_signals row for the user, plus the
+    exact-title hash of each live row so we can see whether a recorded dismiss
+    SHOULD have matched a still-showing item. Used to diagnose why a dismissed
+    thing reappears. No writes."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    q = (request.args.get('q') or '').strip()
+    if not email or not q:
+        return {'error': "need email and q"}, 400
+    import hashlib
+
+    def _th(s):
+        s = (s or '').strip().lower()
+        return hashlib.sha1(s.encode('utf-8')).hexdigest()[:16] if s else ''
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user {email}'}, 404
+    uid = user['id']
+    like = f'%{q.lower()}%'
+    out = {'query': q, 'user': email}
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT event_id, title, child_name, start_time, dismissed_at,
+                      hidden_at, created_at, source_email_id, thread_id, memory_type
+               FROM pending_events
+               WHERE user_id = ? AND LOWER(title) LIKE ?
+               ORDER BY created_at DESC LIMIT 40""", (uid, like))
+        out['pending_events'] = [
+            {**dict(r), 'title_hash': _th(r['title'])} for r in cur.fetchall()]
+        cur.execute(
+            """SELECT item_id, task, child_name, deadline, item_type, dismissed_at,
+                      done, created_at, source_email_id, thread_id
+               FROM action_items
+               WHERE user_id = ? AND LOWER(task) LIKE ?
+               ORDER BY created_at DESC LIMIT 40""", (uid, like))
+        out['action_items'] = [
+            {**dict(r), 'title_hash': _th(r['task'])} for r in cur.fetchall()]
+        cur.execute(
+            """SELECT item_kind, item_id, title_hash, sender_domain,
+                      sender_normalized, source, dismissed_at
+               FROM dismiss_signals
+               WHERE user_id = ? ORDER BY dismissed_at DESC LIMIT 200""", (uid,))
+        sigs = [dict(r) for r in cur.fetchall()]
+    out['dismiss_signals_count'] = len(sigs)
+    # which live rows' exact-title hash matches a recorded dismiss?
+    sig_hashes = {s['title_hash'] for s in sigs if s.get('title_hash')}
+    sig_item_ids = {s['item_id'] for s in sigs if s.get('item_id')}
+    for r in out['pending_events'] + out['action_items']:
+        rid = r.get('event_id') or r.get('item_id')
+        r['_dismiss_signal_by_hash'] = r['title_hash'] in sig_hashes
+        r['_dismiss_signal_by_id'] = rid in sig_item_ids
+    # the dismiss_signals rows whose hash matches a live row (the smoking gun)
+    live_hashes = {r['title_hash'] for r in out['pending_events'] + out['action_items']}
+    out['dismiss_signals_matching_q'] = [
+        s for s in sigs if s.get('title_hash') in live_hashes]
+    return out
+
+
 @app.route('/admin/learning-foundation-counts')
 def admin_learning_foundation_counts():
     """Post-merge smoke test for the learning-foundation deploy.
