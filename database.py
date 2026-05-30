@@ -1547,6 +1547,19 @@ class Database:
                         print(f"[DB Migration] Added hidden_reason column to {table}")
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.hidden_reason warning: {e}")
+                # V5 (2026-05-29 audit): user-kept lock. When a parent clicks
+                # "Add" in the hidden footer to recover a wrongly-hidden item,
+                # unhide stamps user_unhidden_at. mark_*_hidden then refuses to
+                # re-hide it on the next scan, so the explicit correction
+                # sticks (mirrors the dismissed_at guard). NULL = never kept.
+                try:
+                    cursor.execute(f"SELECT user_unhidden_at FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN user_unhidden_at TIMESTAMP")
+                        print(f"[DB Migration] Added user_unhidden_at column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
 
             # B-16 (infra hardening): composite indexes on (user_id, hidden_at)
             # so the digest's get_hidden_items_for_user_since query stays
@@ -5644,10 +5657,11 @@ class Database:
         'We hid the following items...' footer. Idempotent.
 
         REFUSES to hide rows that are already dismissed (dismissed_at
-        IS NOT NULL). When fuzzy dedup matches a prior-dismissed row,
-        we must not resurface it as a Hidden footer entry — the user
-        already said 'I don't want this'. The WHERE clause does this
-        atomically; no separate check needed."""
+        IS NOT NULL) OR that the user explicitly kept via the footer Add
+        button (user_unhidden_at IS NOT NULL — V5). When fuzzy dedup
+        matches such a row on a later scan, we must not resurface/re-hide
+        it — the user already told us what they want. The WHERE clause
+        does this atomically; no separate check needed."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
@@ -5655,7 +5669,8 @@ class Database:
                     """UPDATE pending_events
                        SET hidden_at = ?, hidden_reason = ?
                        WHERE event_id = ? AND user_id = ?
-                         AND dismissed_at IS NULL""",
+                         AND dismissed_at IS NULL
+                         AND user_unhidden_at IS NULL""",
                     (datetime.now(), reason, event_id, user_id),
                 )
                 conn.commit()
@@ -5665,7 +5680,8 @@ class Database:
                 return False
 
     def mark_action_hidden(self, user_id: str, item_id: str, reason: str) -> bool:
-        """Action-side counterpart. Same dismiss-refusal semantics."""
+        """Action-side counterpart. Same dismiss-refusal + user-kept (V5)
+        semantics as mark_event_hidden."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
@@ -5673,7 +5689,8 @@ class Database:
                     """UPDATE action_items
                        SET hidden_at = ?, hidden_reason = ?
                        WHERE item_id = ? AND user_id = ?
-                         AND dismissed_at IS NULL""",
+                         AND dismissed_at IS NULL
+                         AND user_unhidden_at IS NULL""",
                     (datetime.now(), reason, item_id, user_id),
                 )
                 conn.commit()
@@ -5691,9 +5708,10 @@ class Database:
             try:
                 cursor.execute(
                     """UPDATE pending_events
-                       SET hidden_at = NULL, hidden_reason = NULL
+                       SET hidden_at = NULL, hidden_reason = NULL,
+                           user_unhidden_at = ?
                        WHERE event_id = ? AND user_id = ?""",
-                    (event_id, user_id),
+                    (datetime.now(), event_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0
@@ -5707,9 +5725,10 @@ class Database:
             try:
                 cursor.execute(
                     """UPDATE action_items
-                       SET hidden_at = NULL, hidden_reason = NULL
+                       SET hidden_at = NULL, hidden_reason = NULL,
+                           user_unhidden_at = ?
                        WHERE item_id = ? AND user_id = ?""",
-                    (item_id, user_id),
+                    (datetime.now(), item_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0

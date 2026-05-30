@@ -120,6 +120,55 @@ def test_mark_action_hidden_and_unhide(db):
     assert db.is_action_hidden(item_id) is False
 
 
+# ----- V5 (audit 2026-05-29): user-kept lock --------------------
+# After a parent recovers a wrongly-hidden item via the footer "Add"
+# button, the NEXT scan re-extracts the same email, fuzzy-dedups to the
+# same row, and calls mark_event_hidden again. Without a user-kept lock
+# that silently re-hides the item the parent explicitly recovered. The
+# fix mirrors the dismiss guard: unhide stamps user_unhidden_at, and
+# mark_*_hidden refuses any row that carries it.
+
+def test_unhide_event_survives_next_scan_rehide(db):
+    uid = 'u1'
+    eid = str(uuid.uuid4())
+    db.add_pending_event(
+        event_id=eid, title='Before School Music (rising 4th and 5th graders)',
+        start_time='2026-06-08', end_time=None, description='',
+        all_day=True, child_name='Family',
+        source_email_id='', source_subject='', source_sender='',
+        user_id=uid, memory_type='durable', activity_type='school',
+        priority=False,
+    )
+    # Scan 1: grade-mismatch guard hides it; it shows in the footer.
+    assert db.mark_event_hidden(uid, eid, 'grade_mismatch') is True
+    # Parent clicks "Add" to keep it.
+    assert db.unhide_event(uid, eid) is True
+    assert db.is_event_hidden(eid) is False
+    # Scan 2: persist path re-hides the SAME deduped row.
+    assert db.mark_event_hidden(uid, eid, 'grade_mismatch') is False  # no-op
+    assert db.is_event_hidden(eid) is False                            # still visible
+    assert db.get_hidden_items_for_user_since(uid, '2000-01-01') == {
+        'events': [], 'actions': []
+    }
+
+
+def test_unhide_action_survives_next_scan_rehide(db):
+    uid = 'u1'
+    item_id = str(uuid.uuid4())
+    db.add_action_item(
+        item_id=item_id,
+        task='Sign up for Before School Music (rising 4th and 5th graders)',
+        user_id=uid, deadline='2026-06-15', urgency='low',
+        child_name='Family', source_email_id='', source_subject='',
+        item_type='action', activity_type='school', priority=False,
+    )
+    assert db.mark_action_hidden(uid, item_id, 'grade_mismatch') is True
+    assert db.unhide_action(uid, item_id) is True
+    assert db.is_action_hidden(item_id) is False
+    assert db.mark_action_hidden(uid, item_id, 'grade_mismatch') is False
+    assert db.is_action_hidden(item_id) is False
+
+
 # ----- get_hidden_items_for_user_since --------------------------
 
 def test_get_hidden_items_returns_recent_hidden(db):
