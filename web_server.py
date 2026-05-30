@@ -14709,6 +14709,118 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/cohort-audit')
+def admin_cohort_audit():
+    """READ-ONLY QA spot-check of a send cohort (by digest_time, e.g. 19:00 =
+    7 PM). For each active user in the cohort: the last sent digest's meta +
+    context-line count (how many 'why' subtitles actually rendered), and from
+    their active items — kid attribution (named vs Family), near-duplicate
+    pairs (same date + _events_are_similar), and marketing candidates
+    (activity_type=commerce or a high-precision promo regex on title/sender).
+    Aggregated across the cohort. No writes.
+
+    Usage: /admin/cohort-audit?key=...&time=19:00&days=30
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sqlite3 as _sq
+    import re as _re
+    from database import _normalize_event_title, _events_are_similar
+    time_arg = (request.args.get('time') or '19:00').strip()
+    try:
+        days = max(1, min(int(request.args.get('days', '30')), 90))
+    except (TypeError, ValueError):
+        days = 30
+    promo = _re.compile(
+        r'%\s*off|\$\d+\s*off|\bBOGO\b|\bsitewide\b|\bsale\b|shop now|'
+        r'promo code|clearance|sweepstakes|limited time|\bdiscount\b|\bcoupon\b',
+        _re.I)
+    db = Database()
+    today = datetime.now().strftime('%Y-%m-%d')
+    cutoff = f"-{days} days"
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        users = [dict(r) for r in conn.execute(
+            "SELECT id, email FROM users WHERE is_active = 1 AND digest_time = ?",
+            (time_arg,)).fetchall()]
+    agg = {'cohort_size': len(users), 'with_recent_digest': 0, 'total_items': 0,
+           'named_kid_items': 0, 'family_items': 0, 'context_lines': 0,
+           'dupe_pairs': 0, 'marketing_items': 0}
+    per_user = []
+    for u in users:
+        uid, email = u['id'], u['email']
+        hist = db.get_user_digest_history(uid, limit=1)
+        body = ((hist[0].get('digest_content') if hist else '') or '')
+        sent_at = (hist[0].get('sent_at') or hist[0].get('created_at')) if hist else None
+        ctx = body.count('color:#6b6b73')   # the 'why' subtitle marker
+        items = []
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT title AS t, child_name AS kid, start_time AS d,
+                          source_sender AS s, activity_type AS at
+                   FROM pending_events WHERE user_id = ? AND dismissed_at IS NULL
+                     AND hidden_at IS NULL AND created_at >= datetime('now', ?)
+                     AND substr(coalesce(start_time, ''), 1, 10) >= ?
+                     AND (memory_type IS NULL OR memory_type != 'schedule_change')""",
+                (uid, cutoff, today))
+            items += [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                """SELECT task AS t, child_name AS kid, deadline AS d,
+                          source_subject AS s, activity_type AS at
+                   FROM action_items WHERE user_id = ? AND dismissed_at IS NULL
+                     AND (done IS NULL OR done = 0)
+                     AND created_at >= datetime('now', ?)
+                     AND substr(coalesce(deadline, ''), 1, 10) >= ?""",
+                (uid, cutoff, today))
+            items += [dict(r) for r in cur.fetchall()]
+        kid_dist, named, fam, mkt = {}, 0, 0, 0
+        for it in items:
+            kid = (it.get('kid') or 'Family').strip() or 'Family'
+            kid_dist[kid] = kid_dist.get(kid, 0) + 1
+            if kid.lower() in ('family', 'both', 'unknown'):
+                fam += 1
+            else:
+                named += 1
+            if (it.get('at') or '') == 'commerce' or promo.search(
+                    f"{it.get('t') or ''} {it.get('s') or ''}"):
+                mkt += 1
+        dupes, dupe_examples = 0, []
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                a, b = items[i], items[j]
+                da, dbb = (a.get('d') or '')[:10], (b.get('d') or '')[:10]
+                if da and da == dbb and _events_are_similar(
+                        _normalize_event_title(a.get('t') or ''),
+                        _normalize_event_title(b.get('t') or ''),
+                        raw_a=a.get('t') or '', raw_b=b.get('t') or ''):
+                    dupes += 1
+                    if len(dupe_examples) < 3:
+                        dupe_examples.append([a.get('t'), b.get('t'), da])
+        per_user.append({
+            'email': email, 'sent_at': str(sent_at), 'items': len(items),
+            'context_lines': ctx, 'named_kid_items': named, 'family_items': fam,
+            'kid_distribution': kid_dist, 'dupe_pairs': dupes,
+            'dupe_examples': dupe_examples, 'marketing_items': mkt,
+        })
+        if hist:
+            agg['with_recent_digest'] += 1
+        agg['total_items'] += len(items)
+        agg['named_kid_items'] += named
+        agg['family_items'] += fam
+        agg['context_lines'] += ctx
+        agg['dupe_pairs'] += dupes
+        agg['marketing_items'] += mkt
+    tot = agg['total_items'] or 1
+    agg['pct_named_kid'] = round(100 * agg['named_kid_items'] / tot, 1)
+    agg['pct_family'] = round(100 * agg['family_items'] / tot, 1)
+    return {'cohort_time': time_arg, 'days': days, 'aggregate': agg,
+            'users': sorted(per_user, key=lambda x: -x['dupe_pairs'])}
+
+
 @app.route('/admin/marketing-audit')
 def admin_marketing_audit():
     """Audit Phase 2 marketing suppression (Tier 6 + Tier 6.5).
