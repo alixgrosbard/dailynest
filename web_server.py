@@ -16115,6 +16115,7 @@ def admin_dismiss_forensics():
     if not email or not q:
         return {'error': "need email and q"}, 400
     import hashlib
+    import sqlite3
 
     def _th(s):
         s = (s or '').strip().lower()
