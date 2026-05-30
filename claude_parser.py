@@ -685,10 +685,20 @@ class ClaudeParser:
                 sender_lookup=_ac_sender,
                 children_list=self.known_children or [],
             )
-            if ev_rerouted or ac_rerouted or br_rerouted or ev_marketing or ac_marketing or br_marketing:
+            # V8 (2026-05-29 audit): schedule_changes also need the all-school
+            # reroute (their text is in 'change'), or an "early dismissal for
+            # all grades" stays tagged to one kid's pill. apply_marketing=False
+            # because schedule_changes are never moved to the hidden sidecar.
+            sc_rerouted, _sc_marketing = apply_attribution_rules(
+                all_results.get('schedule_changes') or [], 'schedule_change',
+                sender_lookup=_ev_sender,
+                children_list=self.known_children or [],
+                apply_marketing=False,
+            )
+            if ev_rerouted or ac_rerouted or br_rerouted or sc_rerouted or ev_marketing or ac_marketing or br_marketing:
                 print(
                     f"[parser] attribution rules: "
-                    f"all_school rerouted={ev_rerouted + ac_rerouted + br_rerouted}, "
+                    f"all_school rerouted={ev_rerouted + ac_rerouted + br_rerouted + sc_rerouted}, "
                     f"marketing flagged={ev_marketing + ac_marketing + br_marketing}"
                 )
 

@@ -241,3 +241,67 @@ def test_apply_rules_action_items_use_task_field():
     )
     assert rerouted == 1
     assert items[0]['child'] == 'Family'
+
+
+# =================================================================
+# V7 (audit 2026-05-29): bare chuckecheese.com is a REAL party-booking
+# confirmation domain, not marketing. Only the marketing subdomain
+# (mg.chuckecheese.com) should be suppressed. The scanner already admits
+# bare chuckecheese.com; the parser must not re-hide it.
+# =================================================================
+
+def test_bare_chuckecheese_party_confirmation_is_not_marketing():
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender('"Chuck E. Cheese" <party@chuckecheese.com>') is False
+    assert is_marketing_sender('party@chuckecheese.com') is False
+
+
+def test_mg_chuckecheese_marketing_subdomain_still_suppressed():
+    """Defense-in-depth: the marketing subdomain stays flagged via the
+    'mg.' prefix even though the bare domain was removed from the list."""
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender('guestrelations@mg.chuckecheese.com') is True
+
+
+# =================================================================
+# V8 (audit 2026-05-29): schedule_changes must run through the all-school
+# reroute. Their human text lives in the 'change' field (not title/task),
+# and they should be re-attributed to Family but NEVER marketing-hidden.
+# =================================================================
+
+def test_schedule_change_all_school_reroutes_to_family():
+    from attribution_rules import apply_attribution_rules
+    scs = [{
+        'change': 'Early dismissal at noon for all grades on the last day of school',
+        'type': 'early_dismissal',
+        'child': 'Jack',
+        'source_sender': 'news@ecfs.org',
+    }]
+    rerouted, marketing = apply_attribution_rules(
+        scs, 'schedule_change',
+        sender_lookup=lambda it: it.get('source_sender'),
+        children_list=[],
+        apply_marketing=False,
+    )
+    assert scs[0]['child'] == 'Family'
+    assert scs[0].get('_routing_source') == 'all_school_title'
+    assert rerouted == 1
+    assert marketing == 0  # marketing branch disabled for schedule_changes
+
+
+def test_schedule_change_kid_specific_stays_on_kid():
+    """A genuinely kid-specific schedule change keeps the kid pill."""
+    from attribution_rules import apply_attribution_rules
+    scs = [{
+        'change': "Jack's class dismisses early at 1pm for a dentist assembly",
+        'type': 'early_dismissal',
+        'child': 'Jack',
+        'source_sender': 'teacher@ecfs.org',
+    }]
+    rerouted, _ = apply_attribution_rules(
+        scs, 'schedule_change',
+        sender_lookup=lambda it: it.get('source_sender'),
+        children_list=[], apply_marketing=False,
+    )
+    assert scs[0]['child'] == 'Jack'
+    assert rerouted == 0

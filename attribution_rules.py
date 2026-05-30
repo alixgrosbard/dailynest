@@ -184,8 +184,15 @@ _MARKETING_SUBDOMAIN_PREFIXES = (
 # Cheese is a national chain; the long tail is captured by the
 # prefix match above + the existing A1 dismiss-rule).
 _MARKETING_DOMAINS = (
-    # Restaurants / kid-targeted entertainment
-    'chuckecheese.com',
+    # Restaurants / kid-targeted entertainment.
+    # NOTE (V7, 2026-05-29 audit): bare 'chuckecheese.com' is intentionally
+    # NOT listed. Real birthday-party booking confirmations arrive from
+    # party@chuckecheese.com, and the scanner deliberately admits them
+    # (EXCLUDE_SENDER_DOMAINS only carries the marketing subdomain
+    # mg.chuckecheese.com). Listing the bare domain here re-hid those
+    # confirmations into the parser's marketing sidecar — exactly the
+    # case the scanner was tuned to keep. The marketing subdomain is still
+    # suppressed via the 'mg.' prefix in _MARKETING_SUBDOMAIN_PREFIXES.
     'doordash.com',
     'ubereats.com',
     'grubhub.com',
@@ -287,7 +294,8 @@ def kids_sharing_school(children_list) -> bool:
                               if isinstance(c, dict) and (c.get('school') or '').strip()])
 
 
-def apply_attribution_rules(items, item_kind, sender_lookup, children_list):
+def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
+                            apply_marketing: bool = True):
     """Walk a list of items and apply attribution + marketing rules.
 
     Mutates each item dict in place:
@@ -299,6 +307,16 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list):
         so the caller can persist hidden_at on existing rows OR drop
         from the digest at render time.
 
+    item_kind: 'event' | 'action' | 'schedule_change'. Controls which
+        field holds the human title — events use 'title', actions/brings
+        use 'task', schedule_changes use 'change' (V8, 2026-05-29 audit:
+        schedule_changes previously skipped this pass entirely, so an
+        all-school "early dismissal for all grades" stayed tagged to one
+        kid).
+    apply_marketing: when False, only the all-school reroute runs and the
+        marketing-sender flag is NOT set. Used for schedule_changes, which
+        are never moved to the hidden sidecar — a schedule change should be
+        re-attributed to Family but never silently marketing-hidden.
     sender_lookup: callable(item) -> str | None
     children_list: registered kids list (dict shape) for the user
 
@@ -309,8 +327,14 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list):
     if not items:
         return 0, 0
 
-    title_field = 'title' if item_kind == 'event' else 'task'
-    child_field = 'child' if item_kind == 'event' else 'child'
+    # schedule_changes carry their human text in 'change', not 'title'/'task'.
+    if item_kind == 'event':
+        title_field = 'title'
+    elif item_kind == 'schedule_change':
+        title_field = 'change'
+    else:
+        title_field = 'task'
+    child_field = 'child'
 
     for it in items:
         title = (it.get(title_field) or '').strip()
@@ -323,10 +347,12 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list):
                 it['_routing_source'] = 'all_school_title'
                 rerouted += 1
 
-        # Marketing sender → mark for hide
-        sender = sender_lookup(it) if callable(sender_lookup) else None
-        if sender and is_marketing_sender(sender):
-            it['_filter_reason'] = 'marketing_sender'
-            marketing += 1
+        # Marketing sender → mark for hide. Skipped when apply_marketing is
+        # False (schedule_changes): they are re-attributed but never hidden.
+        if apply_marketing:
+            sender = sender_lookup(it) if callable(sender_lookup) else None
+            if sender and is_marketing_sender(sender):
+                it['_filter_reason'] = 'marketing_sender'
+                marketing += 1
 
     return rerouted, marketing
