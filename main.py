@@ -599,105 +599,16 @@ SYNTHESIS_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
-# Canonical cheap-fixes allowlist (2026-05-30). Gates the founder-first,
-# prove-on-real-digest fixes that ride ahead of the durable canonical matcher:
-#  - grade-mismatch guard re-applied to DB-resurfaced "Coming Up" events (S4)
-#  - dismiss-resurrection suppression on resurfaced re-sends (S3, high-precision)
-# "Off" (email not in this set) is byte-identical to today. Grow only after the
-# founder confirms quality on her own digest.
+# Canonical assembly allowlist (2026-05-30). Gates the founder-first canonical
+# engine: the single pass that, on the unified set, filters grade-mismatches,
+# collapses every facet of one real thing into one row, suppresses a thing if
+# any facet was dismissed, and ladders its source emails for the "why". "Off"
+# (email not in this set) is byte-identical to today. This is the rollout dial,
+# not a permanent gate — it ramps to all users after it's proven on the founder's
+# real digest (shadow log -> friendlies -> all).
 CANONICAL_FIXES_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
-
-
-def _grade_guard_resurfaced_events(coming_up, children, user_email):
-    """Cheap-fix S4: re-apply the grade-mismatch guard to DB-resurfaced
-    "Coming Up" events. The parse-time guard (claude_parser) only sees
-    this-run items, so a grade-mismatched event ("5th Grade Celebration")
-    reaches a wrong-grade parent when it resurfaces from pending_events.
-
-    Founder-gated via CANONICAL_FIXES_ALLOWLIST. Fail-open: any error (or a
-    user not in the allowlist, or no registered grades) returns coming_up
-    unchanged. Reuses the exact registered-grade derivation the parser uses
-    (current_grade, falling back to the legacy grade column)."""
-    try:
-        if (user_email or '').strip().lower() not in CANONICAL_FIXES_ALLOWLIST:
-            return coming_up
-        registered_grades = []
-        for c in (children or []):
-            g = (c.get('current_grade') or '').strip()
-            if not g and c.get('grade') not in (None, ''):
-                g = str(c.get('grade')).strip()
-            if g:
-                registered_grades.append(g)
-        if not registered_grades:
-            return coming_up
-        from grade_utils import apply_grade_mismatch_guard
-        kept, hidden = apply_grade_mismatch_guard(
-            coming_up, registered_grades, item_kind='event'
-        )
-        if hidden:
-            print(f"[Digest] Coming Up grade-guard hid {len(hidden)} "
-                  f"resurfaced event(s) for {user_email}")
-        return kept
-    except Exception as e:
-        print(f"[Digest] Coming Up grade-guard skipped (non-fatal): {e}")
-        return coming_up
-
-
-def _suppress_resurfaced_dismissed(coming_up, dismissed_fps, user_email):
-    """Cheap-fix S3 (founder-gated): a dismissed event re-appears in Coming Up
-    because a re-scan minted a NEW pending_events row (new event_id,
-    dismissed_at NULL) that the title/date-derived dedup didn't collide with
-    the dismissed original — so the per-id dismiss filter never sees it.
-
-    Suppress a resurfaced event ONLY when it matches a previously-DISMISSED
-    row by a HIGH-PRECISION key: same kid (child_name) AND same normalized
-    title AND same DATE. Requiring kid + title + date biases to false-NEGATIVE
-    (a missed suppression just means the item reappears — today's status quo,
-    harmless) over false-POSITIVE (suppressing a wanted item — a real loss,
-    with NO recovery path since a suppressed row is never shown). Founder-
-    gated; fail-open returns input.
-
-    DATE-ONLY, never thread alone (engineering review 2026-05-30): recurring
-    activities (weekly chess, Pizza Friday) legitimately share ONE Gmail thread
-    across weeks while the parser emits one row per occurrence on a DIFFERENT
-    date ("only create ONE event for the next upcoming occurrence"). A
-    thread-only match would silently drop next week's occurrence after the
-    founder dismissed this week's. A forward date is a NEW occurrence and is
-    always kept; same date is a re-send of the same dated thing (the founder's
-    transportation/Selby case)."""
-    try:
-        if (user_email or '').strip().lower() not in CANONICAL_FIXES_ALLOWLIST:
-            return coming_up
-        if not dismissed_fps:
-            return coming_up
-        from database import _normalize_event_title
-        dates_by_key = {}  # (kid, norm_title) -> set(dismissed dates)
-        for fp in dismissed_fps:
-            nt = _normalize_event_title(fp.get('title') or '')
-            d = (fp.get('date') or '')[:10]
-            if not nt or not d:
-                continue
-            kid = (fp.get('child_name') or '').strip().lower()
-            dates_by_key.setdefault((kid, nt), set()).add(d)
-        kept = []
-        suppressed = 0
-        for ev in coming_up:
-            nt = _normalize_event_title(ev.get('title') or '')
-            kid = (ev.get('child_name') or ev.get('child') or '').strip().lower()
-            d = (ev.get('start_time') or ev.get('date') or '')[:10]
-            if nt and d and d in dates_by_key.get((kid, nt), frozenset()):
-                suppressed += 1
-                continue
-            kept.append(ev)
-        if suppressed:
-            print(f"[Digest] Coming Up suppressed {suppressed} resurfaced "
-                  f"dismissed item(s) for {user_email}")
-        return kept
-    except Exception as e:
-        print(f"[Digest] Coming Up dismiss-suppression skipped (non-fatal): {e}")
-        return coming_up
 
 
 _COLLAPSE_STOPWORDS = {
@@ -1570,25 +1481,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
 
-            # Canonical cheap-fix S4 (founder-gated): the parse-time grade
-            # guard runs ONLY on this-run items, so a grade-mismatched event
-            # ("5th Grade Celebration") reaches a 1st-grade/nursery parent via
-            # the DB-resurfaced Coming Up list. Re-apply the SAME guard here.
-            coming_up = _grade_guard_resurfaced_events(
-                coming_up, db.get_user_children(user_id), user.get('email')
-            )
-
-            # Canonical cheap-fix S3 (founder-gated): suppress a resurfaced
-            # event that matches a previously-DISMISSED row by a high-precision
-            # key (a re-scan minted a fresh id the per-id dismiss filter missed).
-            try:
-                coming_up = _suppress_resurfaced_dismissed(
-                    coming_up, db.get_dismissed_event_fingerprints(user_id),
-                    user.get('email'),
-                )
-            except Exception as e:
-                print(f"[Digest] Coming Up dismiss-suppression skipped: {e}")
-
+            # NOTE: grade-mismatch filtering of resurfaced Coming Up events and
+            # dismissed-thing suppression now happen ONCE in the canonical
+            # assembly pass below (over the unified this-run + resurfaced set),
+            # not as separate per-symptom passes here.
             coming_up.sort(key=lambda e: e.get('start_time') or '')
             parsed_data['coming_up'] = coming_up[:10]
         except Exception as e:
@@ -1675,6 +1571,77 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # household. Flips school-wide titles to Family when the
         # distribution looks lopsided. Fail-open.
         parsed_data = _pre_send_sanity_check(parsed_data, db, user_id)
+
+        # ── Canonical assembly (founder-gated): the SINGLE path that resolves
+        # the "one real thing across three sources" problem. On the UNIFIED set
+        # (this-run parse + DB-resurfaced Coming Up + schedule-changes) it:
+        #   1. filters grade-mismatches once (subsumes the parse-time guard's
+        #      blind spot on resurfaced items),
+        #   2. groups every facet of one thing — its event + to-dos + bring +
+        #      schedule-change + re-sends — into ONE canonical item and collapses
+        #      it to a single row,
+        #   3. suppresses a thing if ANY of its facets was dismissed, so dismiss
+        #      sticks across event/action/kid/title drift,
+        #   4. ladders every source email about the thing onto the survivor so
+        #      the "why" pass can draw on the origin + best email.
+        # Fully gated + fail-open: a non-allowlisted user or any error leaves
+        # parsed_data byte-identical to today.
+        try:
+            if (user.get('email') or '').strip().lower() in CANONICAL_FIXES_ALLOWLIST:
+                from canonical_assembly import (build_canonical_bundles,
+                                                apply_canonical_collapse)
+                _children = db.get_user_children(user_id)
+                _reg_kids = {(c.get('name') or '').strip().lower()
+                             for c in _children if c.get('name')}
+                _reg_grades = []
+                for _c in _children:
+                    _g = (_c.get('current_grade') or '').strip()
+                    if not _g and _c.get('grade') not in (None, ''):
+                        _g = str(_c.get('grade')).strip()
+                    if _g:
+                        _reg_grades.append(_g)
+
+                # (1) Grade-mismatch guard on the UNIFIED set — the parse-time
+                # guard only saw this-run items; this catches the resurfaced
+                # Coming Up + any action/bring, in one place.
+                if _reg_grades:
+                    from grade_utils import apply_grade_mismatch_guard
+                    for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
+                                        ('action_items', 'action'),
+                                        ('items_to_bring', 'action')):
+                        _lst = parsed_data.get(_key)
+                        if isinstance(_lst, list) and _lst:
+                            _kept, _ = apply_grade_mismatch_guard(
+                                _lst, _reg_grades, item_kind=_kind)
+                            parsed_data[_key] = _kept
+
+                # (2-4) One thing: group facets, suppress dismissed things,
+                # collapse to one row, ladder source emails onto the survivor.
+                def _canon_dismissed(item):
+                    eid = item.get('event_id') or ''
+                    aid = item.get('_action_id') or item.get('item_id') or ''
+                    try:
+                        if eid and db.is_event_dismissed(eid):
+                            return True
+                    except Exception:
+                        pass
+                    try:
+                        if aid and db.is_action_dismissed(aid):
+                            return True
+                    except Exception:
+                        pass
+                    return False
+
+                _bundles = build_canonical_bundles(
+                    parsed_data, registered_kids=_reg_kids,
+                    dismissed_fn=_canon_dismissed)
+                _summary = apply_canonical_collapse(parsed_data, _bundles)
+                print(f"[canonical] collapsed={_summary['collapsed']} "
+                      f"suppressed={_summary['suppressed']} "
+                      f"removed={_summary['members_removed']} "
+                      f"for {user.get('email')}")
+        except Exception as e:
+            print(f"[canonical] assembly skipped (non-fatal): {e}")
 
         # Synthesis "why" pass — runs LAST (after every pass that can drop /
         # re-attribute / re-date / cluster an item), so it annotates the exact
