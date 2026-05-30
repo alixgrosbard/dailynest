@@ -72,11 +72,14 @@ def test_s3_suppresses_resurfaced_dismissed_by_title_and_date():
     assert "Family Friday Picnic" in titles
 
 
-def test_s3_suppresses_by_thread_even_if_date_drifted():
-    coming = [_coming("Selby bus contract", date="2026-06-02", thread="th-9")]
-    dismissed = [_fp("Selby bus contract", date="2026-06-01", thread="th-9")]
+def test_s3_keeps_recurring_next_occurrence_same_thread_diff_date():
+    # The #1-fear case the review caught: weekly chess shares ONE Gmail thread
+    # across weeks; the parser emits one row per occurrence on a DIFFERENT date.
+    # Dismissing this week's occurrence must NEVER drop next week's.
+    coming = [_coming("Chess Club", kid="Maya", date="2026-05-13", thread="t-chess")]
+    dismissed = [_fp("Chess Club", kid="Maya", date="2026-05-06", thread="t-chess")]
     out = main._suppress_resurfaced_dismissed(coming, dismissed, FOUNDER)
-    assert out == []  # same kid+title+thread -> suppressed despite date drift
+    assert len(out) == 1, "recurring next-occurrence (forward date) must be kept"
 
 
 def test_s3_does_not_suppress_different_kid_same_title_date():

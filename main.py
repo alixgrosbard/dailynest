@@ -653,41 +653,43 @@ def _suppress_resurfaced_dismissed(coming_up, dismissed_fps, user_email):
 
     Suppress a resurfaced event ONLY when it matches a previously-DISMISSED
     row by a HIGH-PRECISION key: same kid (child_name) AND same normalized
-    title AND (same date OR same non-empty thread_id). Requiring kid + title
-    biases to false-NEGATIVE (a missed suppression just means the item
-    reappears — today's status quo, harmless) over false-POSITIVE (suppressing
-    a wanted item — a real loss). Founder-gated; fail-open returns input."""
+    title AND same DATE. Requiring kid + title + date biases to false-NEGATIVE
+    (a missed suppression just means the item reappears — today's status quo,
+    harmless) over false-POSITIVE (suppressing a wanted item — a real loss,
+    with NO recovery path since a suppressed row is never shown). Founder-
+    gated; fail-open returns input.
+
+    DATE-ONLY, never thread alone (engineering review 2026-05-30): recurring
+    activities (weekly chess, Pizza Friday) legitimately share ONE Gmail thread
+    across weeks while the parser emits one row per occurrence on a DIFFERENT
+    date ("only create ONE event for the next upcoming occurrence"). A
+    thread-only match would silently drop next week's occurrence after the
+    founder dismissed this week's. A forward date is a NEW occurrence and is
+    always kept; same date is a re-send of the same dated thing (the founder's
+    transportation/Selby case)."""
     try:
         if (user_email or '').strip().lower() not in CANONICAL_FIXES_ALLOWLIST:
             return coming_up
         if not dismissed_fps:
             return coming_up
         from database import _normalize_event_title
-        by_key = {}  # (kid, norm_title) -> {'dates': set, 'threads': set}
+        dates_by_key = {}  # (kid, norm_title) -> set(dismissed dates)
         for fp in dismissed_fps:
             nt = _normalize_event_title(fp.get('title') or '')
-            if not nt:
+            d = (fp.get('date') or '')[:10]
+            if not nt or not d:
                 continue
             kid = (fp.get('child_name') or '').strip().lower()
-            slot = by_key.setdefault((kid, nt), {'dates': set(), 'threads': set()})
-            d = (fp.get('date') or '')[:10]
-            if d:
-                slot['dates'].add(d)
-            th = (fp.get('thread_id') or '').strip()
-            if th:
-                slot['threads'].add(th)
+            dates_by_key.setdefault((kid, nt), set()).add(d)
         kept = []
         suppressed = 0
         for ev in coming_up:
             nt = _normalize_event_title(ev.get('title') or '')
             kid = (ev.get('child_name') or ev.get('child') or '').strip().lower()
-            slot = by_key.get((kid, nt)) if nt else None
-            if slot:
-                d = (ev.get('start_time') or ev.get('date') or '')[:10]
-                th = (ev.get('thread_id') or '').strip()
-                if (d and d in slot['dates']) or (th and th in slot['threads']):
-                    suppressed += 1
-                    continue
+            d = (ev.get('start_time') or ev.get('date') or '')[:10]
+            if nt and d and d in dates_by_key.get((kid, nt), frozenset()):
+                suppressed += 1
+                continue
             kept.append(ev)
         if suppressed:
             print(f"[Digest] Coming Up suppressed {suppressed} resurfaced "
