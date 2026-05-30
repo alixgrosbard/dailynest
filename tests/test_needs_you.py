@@ -99,21 +99,23 @@ def test_open_decisions_dedupes_repeat_tasks():
 # DigestSender gating + render
 # ---------------------------------------------------------------------------
 
-def test_needs_you_gate_only_for_allowlisted_email():
+def test_needs_you_gate_requires_flag_and_allowlist(monkeypatch):
     db = _mk_db()
-    # Allowlisted user -> gate on.
     uid_a = db.create_user("alixgrosbard@gmail.com", "g-alix", "Alix")
-    sender_on = DigestSender(gmail_client=None, base_url="https://dailynest.io",
-                             database=db, user_id=uid_a)
-    assert sender_on._needs_you_enabled is True
-
-    # Non-allowlisted user -> gate off (control: unchanged behavior).
     uid_b = db.create_user("someone.else@gmail.com", "g-else", "Someone")
-    sender_off = DigestSender(gmail_client=None, base_url="https://dailynest.io",
-                              database=db, user_id=uid_b)
-    assert sender_off._needs_you_enabled is False
-    # And the block renders nothing for a non-allowlisted user even if called.
-    assert sender_off._v2_render_needs_you_block() == ""
+
+    # Flag ON: only an allowlisted email is enabled; everyone else unchanged.
+    monkeypatch.setattr(digest_sender, "NEEDS_YOU_ENABLED", True)
+    monkeypatch.setattr(digest_sender, "NEEDS_YOU_ALLOWLIST", {"alixgrosbard@gmail.com"})
+    on = DigestSender(None, "https://dailynest.io", db, user_id=uid_a)
+    off = DigestSender(None, "https://dailynest.io", db, user_id=uid_b)
+    assert on._needs_you_enabled is True
+    assert off._needs_you_enabled is False
+
+    # Flag OFF (current shipped state): nobody is enabled, even allowlisted.
+    monkeypatch.setattr(digest_sender, "NEEDS_YOU_ENABLED", False)
+    disabled = DigestSender(None, "https://dailynest.io", db, user_id=uid_a)
+    assert disabled._needs_you_enabled is False
 
 
 def test_needs_you_block_renders_open_items_for_allowlisted_user():

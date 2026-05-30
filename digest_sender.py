@@ -795,11 +795,17 @@ FIX_IT_ALLOWLIST = {
 }
 
 
-# "Needs you" pinned open-decisions block — gated to a 1-email allowlist
-# for first-on-self testing (2026-05-30). Surfaces standing RSVPs / forms /
-# permission slips / deadlines that would otherwise silently vanish once
-# they leave a run's parse. Grow the set, or swap for an all-users gate,
-# once it's validated on the founder's own digest.
+# "Needs you" pinned open-decisions block.
+#
+# DISABLED 2026-05-30 (NEEDS_YOU_ENABLED=False) after the first-on-self test.
+# Feeding the block raw open action_items surfaced items we can't confirm are
+# still open: "Open Paperless Post invitation to RSVP" and "Sign up for ..."
+# have NO completion signal, so they nagged about things already done (Mia's
+# party was that same morning). It also pulled vague parser titles + dupes of
+# the dated list to the top. Re-enable only after the redesign narrows the
+# signal to dated, high-value decision types (and ideally a real completion
+# signal). The allowlist + render code are preserved for that rebuild.
+NEEDS_YOU_ENABLED = False
 NEEDS_YOU_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
@@ -818,7 +824,10 @@ class DigestSender:
         self._fix_it_enabled = self._compute_fix_it_enabled()
         # "Needs you" block gate. _compute_fix_it_enabled (above) already
         # populated self._cached_user_email, so reuse it — no extra DB hit.
-        self._needs_you_enabled = (self._cached_user_email or '') in NEEDS_YOU_ALLOWLIST
+        self._needs_you_enabled = (
+            NEEDS_YOU_ENABLED
+            and (self._cached_user_email or '') in NEEDS_YOU_ALLOWLIST
+        )
         # Survey card paused 2026-05-06. The 'recap cadence' question
         # was sizing demand for a Saturday-only recap that has since
         # been renamed to a content-triggered magazine block — the
