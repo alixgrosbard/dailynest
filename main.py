@@ -596,6 +596,73 @@ SYNTHESIS_ALLOWLIST = {
 }
 
 
+_COLLAPSE_STOPWORDS = {
+    'school', 'grade', 'class', 'event', 'family', 'today', 'before', 'after',
+    'please', 'return', 'complete', 'submit', 'register', 'reminder', 'about',
+}
+
+
+def _collapse_duplicate_actions_into_events(parsed_data: dict) -> dict:
+    """Collapse an action / bring that is the SAME thing as an event (same day
+    + a shared distinctive word) INTO that event — one row, not two. Fixes the
+    pajama-party + transportation duplication (one real thing extracted as both
+    an event AND an action). Keeps the EVENT (it has the date + calendar), and
+    moves the action's grounded _why onto the event if the event has none.
+
+    Conservative on purpose:
+      - requires the SAME day AND a shared distinctive word, so two genuinely
+        different topics from one email (the Selby contract vs the DOE form)
+        are NOT merged together, and
+      - a prerequisite action ("Sign permission slip" for a "Field trip")
+        shares no distinctive word, so it is NOT collapsed.
+    """
+    import re as _re
+    events = parsed_data.get('events') or []
+    if not events:
+        return parsed_data
+
+    def _day(s):
+        return (str(s or ''))[:10]
+
+    def _toks(t):
+        return {w for w in _re.findall(r'[a-z]{5,}', (t or '').lower())
+                if w not in _COLLAPSE_STOPWORDS}
+
+    def _same_thing(it_title, ev_title):
+        a, e = _toks(it_title), _toks(ev_title)
+        if not a or not e:
+            return False
+        if a & e:
+            return True
+        al, el = (it_title or '').lower(), (ev_title or '').lower()
+        return any(w in el for w in a) or any(w in al for w in e)
+
+    def _kid_ok(a, b):
+        a, b = (a or 'family').lower(), (b or 'family').lower()
+        return a == b or a == 'family' or b == 'family'
+
+    for key, label, date_field in (('action_items', 'task', 'deadline'),
+                                   ('items_to_bring', 'item', 'date_needed')):
+        kept = []
+        for it in (parsed_data.get(key) or []):
+            it_day = _day(it.get(date_field))
+            matched = None
+            if it_day:
+                for ev in events:
+                    if (_day(ev.get('date')) == it_day
+                            and _kid_ok(it.get('child'), ev.get('child'))
+                            and _same_thing(it.get(label), ev.get('title'))):
+                        matched = ev
+                        break
+            if matched is not None:
+                if not matched.get('_why') and it.get('_why'):
+                    matched['_why'] = it['_why']
+                continue  # drop the duplicate representation
+            kept.append(it)
+        parsed_data[key] = kept
+    return parsed_data
+
+
 def _stamp_source_ids(batch_result: dict, batch: list) -> None:
     """Stamp item['gmail_id'] from source_email_num, mirroring the mapping
     parse_emails does (this matters because the dry-run calls _parse_batch
@@ -1484,6 +1551,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             if emails and (user.get('email') or '').strip().lower() in SYNTHESIS_ALLOWLIST:
                 parsed_data = parser.enrich_with_why(
                     parsed_data, emails, model='claude-sonnet-4-6')
+                # Collapse event+action duplicates into one row (runs after
+                # synthesis so the grounded _why can move onto the kept row).
+                parsed_data = _collapse_duplicate_actions_into_events(parsed_data)
         except Exception as e:
             print(f"[Digest] synthesis pass error (non-fatal): {e}")
 
