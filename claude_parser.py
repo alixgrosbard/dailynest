@@ -3893,6 +3893,128 @@ Answer:"""
             print(f"[verifier] error verifying {title!r} on {date_str}: {e}")
             return True  # fail-open
 
+    def enrich_with_why(self, parsed_data: Dict[str, Any], emails: List[Dict],
+                        model: str = None) -> Dict[str, Any]:
+        """SYNTHESIS pass: annotate each item with a one-line "why" — the single
+        most useful sentence from its SOURCE EMAIL that adds a detail the title
+        doesn't already say (time / place / amount / what-to-bring / deadline /
+        context). The model SELECTS a verbatim sentence; it never paraphrases or
+        invents. Before a "why" is kept, code verifies it is a word-for-word
+        substring of the source body — so hallucination is structurally
+        impossible (worst case: a true-but-less-useful sentence).
+
+        Annotate-only + fail-open, exactly like verify_extractions: adds an
+        '_why' field and never adds / removes / re-dates / re-attributes an
+        item. Any error => parsed_data unchanged. Records '_synthesis_stats'
+        (items_with_source, why_proposed, why_kept, why_dropped_ungrounded) for
+        the QA harness.
+        """
+        stats = {'items_with_source': 0, 'why_proposed': 0, 'why_kept': 0,
+                 'why_dropped_ungrounded': 0}
+        out = dict(parsed_data)
+        out['_synthesis_stats'] = stats
+        if not emails:
+            return out
+        try:
+            email_by_id = {e.get('id'): e for e in emails if e.get('id')}
+            specs = [('events', 'title'), ('action_items', 'task'),
+                     ('items_to_bring', 'item')]
+            indexed = []  # (idx, item, title, source_email)
+            for key, label in specs:
+                for item in (parsed_data.get(key) or []):
+                    src = email_by_id.get(item.get('gmail_id', ''))
+                    if not src:
+                        continue
+                    title = (item.get(label) or item.get('title') or '').strip()
+                    if not title:
+                        continue
+                    stats['items_with_source'] += 1
+                    indexed.append((len(indexed), item, title, src))
+            if not indexed:
+                return out
+
+            bodies = {}
+            for _idx, _it, _t, src in indexed:
+                sid = src.get('id')
+                if sid not in bodies:
+                    bodies[sid] = self._compact_body(
+                        src.get('body') or src.get('snippet') or '')[:6000]
+            src_block = '\n\n'.join(f'[EMAIL {sid}]\n{body}'
+                                    for sid, body in bodies.items())
+            item_lines = '\n'.join(
+                f'{idx}. "{title}" (source EMAIL {src.get("id")})'
+                for idx, _it, title, src in indexed)
+            prompt = (
+                "For each ITEM below, find the single most useful sentence FROM ITS "
+                "SOURCE EMAIL that adds a concrete detail the title does NOT already "
+                "say (a time, place, address, dollar amount, what to bring, a "
+                "deadline nuance, or important context). Copy it VERBATIM, word for "
+                "word. If the email adds nothing beyond the title, return null.\n\n"
+                "Rules:\n"
+                "- The sentence MUST be copied word-for-word from THAT item's source "
+                "email. Never paraphrase, summarize, combine, or invent.\n"
+                "- Keep it short (<=160 chars); you may stop at a clause boundary.\n"
+                "- Prefer a concrete fact (time/place/amount/bring/deadline) over "
+                "generic prose.\n\n"
+                f"SOURCE EMAILS:\n{src_block}\n\n"
+                f"ITEMS:\n{item_lines}\n\n"
+                'Return ONLY a JSON object mapping each item number (as a string) to '
+                'its verbatim sentence or null, e.g. '
+                '{"0": "Party begins at 2:00 PM at 109 W 27th St.", "1": null}.'
+            )
+            resp = self.client.messages.create(
+                model=model or self.model,
+                max_tokens=1500,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(resp, caller='parser_synthesis', model=model or self.model,
+                            user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
+            text = (resp.content[0].text or '').strip() if resp.content else ''
+            if text.startswith('```'):
+                lines = text.split('\n')
+                end = next((i for i, ln in enumerate(lines[1:], 1)
+                            if ln.strip() == '```'), -1)
+                text = '\n'.join(lines[1:end]) if end > 0 else '\n'.join(lines[1:])
+            mapping = json.loads(text)
+            if not isinstance(mapping, dict):
+                return out
+            for idx, item, _title, src in indexed:
+                why = mapping.get(str(idx))
+                if not why or not isinstance(why, str):
+                    continue
+                why = why.strip()
+                stats['why_proposed'] += 1
+                body = src.get('body') or src.get('snippet') or ''
+                if self._why_is_grounded(why, body):
+                    item['_why'] = why[:170].strip()
+                    stats['why_kept'] += 1
+                else:
+                    stats['why_dropped_ungrounded'] += 1
+                    print(f"[synthesis] dropped ungrounded why: {why!r}")
+            return out
+        except Exception as e:
+            print(f"[synthesis] enrich_with_why failed (fail-open): {e}")
+            return out
+
+    @staticmethod
+    def _why_is_grounded(why: str, source_body: str) -> bool:
+        """True only when `why` is a verbatim substring of the source body
+        (after case + whitespace normalization, ignoring a trailing period).
+        Makes the 'why' impossible to hallucinate — it must literally appear in
+        the email."""
+        if not why or not source_body:
+            return False
+        def _n(s):
+            return re.sub(r'\s+', ' ', str(s).strip().lower())
+        nw = _n(why).rstrip('.').strip()
+        if len(nw) < 8:
+            return False
+        return nw in _n(source_body)
+
 
 def test_parser():
     """Test the parser with sample data."""

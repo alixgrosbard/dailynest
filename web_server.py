@@ -13818,6 +13818,51 @@ def admin_parse_preview():
                 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/synthesis-preview')
+def admin_synthesis_preview():
+    """Side-effect-free SYNTHESIS QA harness. Re-parses a user's recent emails
+    READ-ONLY, runs the "why" pass, and returns each item with its grounded
+    '_why' + hit-rate stats. Writes nothing, sends nothing. This is how we judge
+    whether the synthesis layer is a real quality win BEFORE wiring it into any
+    digest.
+
+    Usage:
+      /admin/synthesis-preview?key=...&email=...           (last 72h, 8 emails)
+      /admin/synthesis-preview?key=...&email=...&hours=168&max=10
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': "missing 'email' query parameter"}, 400
+    try:
+        hours = max(1, min(int(request.args.get('hours') or 72), 336))
+    except (TypeError, ValueError):
+        hours = 72
+    try:
+        maxn = max(1, min(int(request.args.get('max') or 8), 12))
+    except (TypeError, ValueError):
+        maxn = 8
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'user not found: {email}'}, 404
+    try:
+        from main import dry_run_synthesis
+        result = dry_run_synthesis(user['id'], hours_back=hours, max_emails=maxn)
+        result['email'] = email
+        result['note'] = 'read-only synthesis preview — no writes, no send'
+        return result
+    except Exception as e:
+        import traceback
+        return {'status': 'error', 'email': email, 'error': str(e),
+                'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest-html')
 def admin_last_digest_html():
     """Render the most recent digest_history row's stored body so we can

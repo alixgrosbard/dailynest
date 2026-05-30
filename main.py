@@ -588,6 +588,103 @@ def dry_run_parse_titles(user_id: str, hours_back: int = 72,
     return {'email_count': len(kid_emails), 'items': items}
 
 
+def _stamp_source_ids(batch_result: dict, batch: list) -> None:
+    """Stamp item['gmail_id'] from source_email_num, mirroring the mapping
+    parse_emails does (this matters because the dry-run calls _parse_batch
+    directly, which does not stamp gmail_id). Used by the synthesis harness so
+    each item can be grounded against its source email."""
+    for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+        for item in (batch_result.get(key) or []):
+            num = item.get('source_email_num')
+            try:
+                num = int(num)
+            except (TypeError, ValueError):
+                num = None
+            src = None
+            if num and 1 <= num <= len(batch):
+                src = batch[num - 1]
+            elif len(batch) == 1:
+                src = batch[0]
+            else:
+                subj = (item.get('source_subject') or '').lower()
+                if subj:
+                    src = next((e for e in batch
+                                if subj in (e.get('subject') or '').lower()), None)
+            if not src and batch:
+                src = batch[0]
+            item['gmail_id'] = (src or {}).get('id', '')
+
+
+def dry_run_synthesis(user_id: str, hours_back: int = 72,
+                      max_emails: int = 8) -> dict:
+    """SIDE-EFFECT-FREE synthesis QA harness (no writes, no send). Read-only
+    fetch + write-free batched _parse_batch (with source IDs stamped) +
+    ClaudeParser.enrich_with_why. Returns each item with its grounded '_why'
+    plus '_synthesis_stats' so we can measure the useful-why hit-rate on a
+    user's REAL recent emails before shipping anything to a digest."""
+    from auth import get_user_credentials
+    config = load_config()
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError(f"User {user_id} not found")
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
+    gmail_client = _build_gmail_client_from_creds(creds)
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=user_id, db=db)
+    meta = scanner._fetch_email_metadata(hours_back) or []
+    meta = scanner._exclude_own_emails(meta)
+    auto_ids, _remaining = scanner._keyword_pre_filter(meta)
+    kid_emails = scanner._fetch_full_emails(list(auto_ids)[:max_emails])
+    if not kid_emails:
+        return {'email_count': 0, 'items': [], 'stats': {}}
+
+    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
+    prefs = db.get_user_priorities(user_id) or {}
+    user_name = (user.get('display_name') or '').split()[0] if user.get('display_name') else None
+    parser = ClaudeParser(
+        model=model, user_name=user_name,
+        priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'),
+        skip_topics=prefs.get('skip_topics'),
+        known_children=known_children,
+        user_id=user_id, db=db,
+        timezone=(user.get('timezone') or 'America/New_York'),
+    )
+    bsize = getattr(parser, 'batch_size', 10) or 10
+    merged = {'events': [], 'action_items': [], 'items_to_bring': []}
+    for i in range(0, len(kid_emails), bsize):
+        chunk = kid_emails[i:i + bsize]
+        try:
+            b = parser._parse_batch(chunk) or {}
+        except Exception as e:
+            print(f"[synthesis-preview] batch {i // bsize} failed: {e}")
+            continue
+        _stamp_source_ids(b, chunk)
+        for k in merged:
+            merged[k].extend(b.get(k) or [])
+
+    enriched = parser.enrich_with_why(merged, kid_emails)
+    stats = enriched.get('_synthesis_stats', {})
+    items = []
+    for ev in (enriched.get('events') or []):
+        items.append({'type': 'event', 'title': (ev.get('title') or '').strip(),
+                      'kid': ev.get('child') or 'Family', 'date': ev.get('date') or '',
+                      'why': ev.get('_why') or '', 'source_subject': ev.get('source_subject') or ''})
+    for a in (enriched.get('action_items') or []):
+        items.append({'type': 'action', 'title': (a.get('task') or '').strip(),
+                      'kid': a.get('child') or 'Family', 'date': a.get('deadline') or '',
+                      'why': a.get('_why') or '', 'source_subject': a.get('source_subject') or ''})
+    for br in (enriched.get('items_to_bring') or []):
+        items.append({'type': 'bring', 'title': (br.get('item') or '').strip(),
+                      'kid': br.get('child') or 'Family', 'date': br.get('date_needed') or '',
+                      'why': br.get('_why') or '', 'source_subject': br.get('source_subject') or ''})
+    return {'email_count': len(kid_emails), 'stats': stats, 'items': items}
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):
