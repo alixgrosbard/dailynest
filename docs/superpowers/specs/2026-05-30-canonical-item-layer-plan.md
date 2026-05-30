@@ -1,12 +1,64 @@
 # Canonical-Item Layer — Best-and-Final Plan (design workshop output, 2026-05-30)
 
-> **Status: DESIGN — awaiting founder approval. No implementation has started.**
+> **Status: DIRECTION VALIDATED (GO with modifications) — see verdict banner below.**
 >
 > Produced by a 10-agent design workshop: 4 senior-engineer design lenses
 > (data-model/identity, assembly pipeline, migration/strangler, state/dismiss/affordances)
 > → 5 adversarial red-team agents → 1 synthesizing lead architect.
 > **60 holes** were surfaced (10 critical, 29 high, 18 medium, 3 low); the plan below
 > resolves every critical and high (see §6) and the full list is in the appendix.
+
+## ⚖️ Direction-validation verdict (2026-05-30) — GO WITH MODIFICATIONS
+
+A second, **independent** 5-engineer panel (none of whom wrote this plan) put the *direction*
+itself on trial. Unanimous verdict: **GO_WITH_MODIFICATIONS** (4 high confidence, 1 medium; zero
+pivots). Full record: `docs/superpowers/specs/2026-05-30-canonical-direction-validation.md`.
+
+The direction is correct, but the build is **resequenced** and three things in this spec body are
+corrected:
+
+1. **Sequence by value.** Ship Phase 1 (zero-regret) **plus three cheap targeted fixes** behind the
+   founder flag *first* — grade-guard-on-resurfaced (S4), a stable non-title dismiss key (most of
+   S3), and the safety-net full-member-id dedup — **prove them on the founder's real digest**, and
+   build the durable `canonical_id` matcher/backfill/strangler **only for what the cheap fixes
+   provably leave open** (S1 pajama-3x, and the S2/S3 resurfaced-and-drifted tail). The full matcher
+   is an *explicit conditional gate*, not a foregone commitment. The single decisive proof the
+   layer's core is irreducible: commit `970f36f`→`399f03f` (the parse-time collapse, shipped then
+   rolled back "regressed the pajama party to 3 rows") is in-tree evidence that **no
+   render-time/per-symptom fix can collapse S1** — it spans a DB-resurfaced event + a separate-block
+   schedule-change. That one symptom genuinely needs one assembly stage over all three sources.
+2. **CORRECTION — Symptom 5 premise was wrong.** This spec body claims "there is no working
+   `enrich_with_why`." **False on `main`:** `enrich_with_why` EXISTS and works
+   (`claude_parser.py:3905`, wired `main.py:1552`, thread-aware, gated to `SYNTHESIS_ALLOWLIST`).
+   The real gap is narrow (it only annotates items whose `gmail_id` matches a live email, so
+   DB-resurfaced rows get no why). Deferring context synthesis is still correct; the *rationale* is.
+3. **CORRECTION — `related_event_title` is NOT a phantom (delete hole #2).** It EXISTS and works on
+   `main` (`claude_parser.py:1450`, consumed in `digest_sender.py`). Lean on it as an available
+   action→event confirm signal. All file/line refs in this body were written against
+   `feature/sms-capture`; re-anchor to `main` before coding.
+
+**Three identity-signal holes the panel confirmed and this plan must close BEFORE any merge fires
+on the signal** (a wrong/guessed thread = silent wrong-merge = the #1 fear):
+
+- **Newsletter second-pass** (`claude_parser.py:880-888`) stamps `gmail_id` but **not** `threadId`,
+  and runs *after* the Phase-1 stamp loop → newsletter-sourced facets get `thread_id=''` and
+  reproduce the dup on the highest-volume source. **Phase 1 Task 4 must stamp the newsletter pass
+  too**, or route it to the singleton/legacy path.
+- **Guessed-thread merge** — the `source_email_num` fallback (`claude_parser.py:310-333`) can stamp
+  the *wrong* email's thread onto an item. Tag low-confidence and **refuse to merge on a guessed
+  thread_id.**
+- **`list(set(...))` at `smart_scanner.py:197`** destroys order before batching, so `event_group_id`
+  can't fire across batches. Fix the ordering or demote `event_group_id` to best-effort and pin
+  identity on `thread_id` alone.
+
+**Hard gates before any ramp past the founder:** quantify the signal on the founder's *real*
+persisted rows (% NULL `thread_id`; % multi-facet things sharing a thread; thread-collision rate) as
+a replay-harness output; an **all-user shadow phase** (dry-run merges → log table, founder eyeballs
+every cross-row merge) as the real ramp gate (her 1-person digest can never exercise over-merge);
+the live fail-closed "did-we-drop-an-item" tripwire shipped *with* the founder cutover; per-facet
+`try/except` (singleton-on-error, never crash the digest); and an `assembly_ms` p95 budget +
+concurrency load test for the 7-AM convoy. **Never** run the all-user persisted backfill; **never**
+bundle context synthesis into this project.
 
 ## Editor's verification note (read this first)
 
