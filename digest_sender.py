@@ -811,6 +811,15 @@ NEEDS_YOU_ALLOWLIST = {
 }
 
 
+# Deterministic title cleanup, applied at render time by
+# DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
+# mechanical garbage that the parser passes through verbatim.
+_TITLE_ADDRESS_RE = re.compile(
+    r',\s*\d{1,6}\s+[A-Za-z0-9.\'\- ]+?,\s*[A-Za-z.\'\- ]+,\s*(?:[A-Z]{2}|[A-Z][a-z]+)\s+\d{5}(?:-\d{4})?'
+)
+_TITLE_MARKETING_SUFFIX_RE = re.compile(r'\s+(?:EVENT|PERK|SALE|OFFER|DEAL)\s*$')
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -3258,6 +3267,7 @@ class DigestSender:
         # "RSVP for After School Practice."
         task = self._v2_strip_kid_prefix(raw_task, kid)
         task = self._v2_strip_trailing_date(task)
+        task = self._v2_sanitize_title(task)
         deadline = action_dict.get('deadline') or ''
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = action_dict.get('gmail_id', '')
@@ -3368,6 +3378,61 @@ class DigestSender:
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
+    @staticmethod
+    def _v2_sanitize_title(title: str) -> str:
+        """Deterministic, conservative title cleanup applied at render time
+        to event titles and action tasks. Fixes mechanical garbage that the
+        parser passes through verbatim, without touching well-formed titles:
+          - strips embedded US mailing addresses (they belong in `location`)
+          - strips trailing marketing suffixes (... EVENT / PERK / SALE / ...)
+          - de-SHOUTS: title-cases runs of 2+ consecutive all-caps words and
+            lone all-caps words >= 6 chars, while leaving short acronyms
+            (RSVP, PTA, ECFS, STEM) intact
+          - tidies whitespace + dangling separators
+        Never returns empty (falls back to the original)."""
+        if not title:
+            return title
+        original = title
+        t = title.strip()
+        t = _TITLE_ADDRESS_RE.sub('', t)
+        t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
+
+        tokens = t.split(' ')
+
+        def _core(w):
+            return re.sub(r'[^A-Za-z]', '', w)
+
+        def _is_caps(w):
+            c = _core(w)
+            return len(c) >= 2 and c.isupper()
+
+        lower_idx = set()
+        j, n = 0, len(tokens)
+        while j < n:
+            if _is_caps(tokens[j]):
+                k = j
+                while k < n and _is_caps(tokens[k]):
+                    k += 1
+                if k - j >= 2:               # a SHOUTING run of 2+ words
+                    lower_idx.update(range(j, k))
+                elif len(_core(tokens[j])) >= 6:  # lone long all-caps word
+                    lower_idx.add(j)
+                j = k
+            else:
+                j += 1
+        if lower_idx:
+            tokens = [
+                (re.sub(r'[A-Za-z]+', lambda m: m.group(0).capitalize(), w)
+                 if i in lower_idx else w)
+                for i, w in enumerate(tokens)
+            ]
+            t = ' '.join(tokens)
+
+        t = re.sub(r'\s{2,}', ' ', t).strip()
+        t = re.sub(r'^[\s,;:.\-–]+', '', t)
+        t = re.sub(r'[\s,;:\-–]+$', '', t).strip()
+        return t or original
+
     def _v2_render_needs_you_block(self) -> str:
         """Pinned 'Needs you' block: standing open decisions (RSVPs, forms,
         permission slips, deadlines) read from the DB so they persist across
@@ -3427,6 +3492,7 @@ class DigestSender:
         # strip is end-anchored and guarded against grammar-breaking
         # cases (RSVP by Tuesday stays intact).
         title = self._v2_strip_trailing_date(title)
+        title = self._v2_sanitize_title(title)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
@@ -6418,14 +6484,21 @@ class DigestSender:
         counts = Counter()
         for ev in (this_week or []) + (coming_up or []):
             kid = self._v2_effective_kid(ev)
-            if not kid or kid in ('family', 'unknown', 'both', ''):
-                continue
-            counts[kid] += 1
+            # A school-wide notice can carry a comma-joined multi-kid value
+            # ("charlie,louie"). Split it so each kid is counted on their own
+            # timeline instead of a fabricated "Charlie,louie" pseudo-child.
+            for part in str(kid or '').split(','):
+                kl = part.strip().lower()
+                if not kl or kl in ('family', 'unknown', 'both'):
+                    continue
+                counts[kl] += 1
         if not counts:
             return ''
         rows = []
         for kid_lower, count in counts.most_common():
-            kid_display = kid_lower.capitalize()
+            # Title-case each word so "louie" -> "Louie" and "mary jane" ->
+            # "Mary Jane" (str.capitalize would lowercase the rest).
+            kid_display = ' '.join(w.capitalize() for w in kid_lower.split())
             # Slug is first-token-only, lowercased, alphanumeric. The
             # /k/<name> route resolver also matches on first-token, so the
             # link works for "Mary Jane" → /k/mary as well as single-name

@@ -1421,7 +1421,7 @@ Return your response as a JSON object with this exact structure:
 {{
     "events": [
         {{
-            "title": "Event name. When `child` is a specific kid name, prepend it: 'Jack -- dental treatment with Dr. Smith'. When `child` is 'Family', 'Both', or 'Unknown', use the plain event name with NO prefix: 'Closing Assembly' (NOT 'Family -- Closing Assembly').",
+            "title": "Event name — MUST be specific and well-formed, see EVENT TITLE QUALITY rules below. When `child` is a specific kid name, prepend it: 'Jack -- dental treatment with Dr. Smith'. When `child` is 'Family', 'Both', or 'Unknown', use the plain event name with NO prefix: 'Closing Assembly' (NOT 'Family -- Closing Assembly').",
             "date": "YYYY-MM-DD or YYYY-MM-DD HH:MM if time specified",
             "end_date": "YYYY-MM-DD HH:MM if applicable, otherwise null",
             "all_day": true/false,
@@ -1683,6 +1683,23 @@ ACTION ITEM TITLE QUALITY rules:
   surrounding context for the object (party name, teacher name, event
   title, form name) and include it. If you genuinely cannot identify an
   object, prefer NOT emitting an action item over emitting a vague one.
+
+EVENT TITLE QUALITY rules:
+- The event title is what the parent scans in the digest. It MUST be a
+  self-contained, human-readable phrase that names WHAT the event is.
+- Use normal Title Case. NEVER pass through SHOUTING all-caps from the
+  source: "LITTLE CHAMPS" -> "Little Champs", "OUTDOOR HIIT CAMP" ->
+  "Outdoor HIIT Camp". (Short acronyms like RSVP/PTA/ECFS stay as-is.)
+- NEVER use a bare date range, room code, or fragment as the title:
+  - NO: "MAY 30 & 31"  -> name the event ("Spring Show performances")
+  - NO: "2D" / "- B"   -> name it ("Class 2D end-of-year party")
+  - NO: "Notice of Acceptance" / "Applications Close" with no program named
+- NEVER chop a multi-line itinerary or paragraph into one row per sentence
+  ("Attendees escorted to Mansfield for dinner", "Event begins in LBJ").
+  Emit ONE titled event for the trip/program.
+- NEVER dump raw data into the title. Mailing addresses go in `location`,
+  not the title ("send checks to Camp Cedar" — NOT the full street address).
+- Strip trailing marketing suffixes ("... EVENT", "... PERK", "... SALE").
 
 ACTION-EVENT LINKING rules:
 - The action_items schema has a `related_event_title` field. Populate it
