@@ -80,6 +80,21 @@ def test_open_decisions_empty_for_unknown_user():
     assert db.get_open_decisions("nobody") == []
 
 
+def test_open_decisions_dedupes_repeat_tasks():
+    db = _mk_db()
+    uid = "u4"
+    # One invitation email often produces several identical RSVP rows.
+    db.add_action_item("r1", "RSVP for Franny & Roma's 7th Birthday", uid,
+                       deadline=None, source_email_id="e1")
+    db.add_action_item("r2", "RSVP for Franny & Roma's 7th Birthday", uid,
+                       deadline=None, source_email_id="e2")
+    db.add_action_item("r3", "RSVP for Franny & Roma's 7th Birthday", uid,
+                       deadline=None, source_email_id="e3")
+    out = db.get_open_decisions(uid)
+    tasks = [r["task"] for r in out]
+    assert tasks.count("RSVP for Franny & Roma's 7th Birthday") == 1
+
+
 # ---------------------------------------------------------------------------
 # DigestSender gating + render
 # ---------------------------------------------------------------------------

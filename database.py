@@ -4682,9 +4682,23 @@ class Database:
                      f'-{int(overdue_grace_days)} days',
                      f'+{int(within_days)} days',
                      f'-{int(undated_recent_days)} days',
-                     int(limit))
+                     max(int(limit) * 4, 25))
                 )
-                out = [dict(row) for row in cursor.fetchall()]
+                rows = [dict(row) for row in cursor.fetchall()]
+            # Collapse duplicate tasks before capping: one source email
+            # often yields repeat RSVP/action rows (e.g. two "RSVP for
+            # Franny & Roma" rows), so the block never shows the same
+            # decision twice. Preserves the SQL ordering (soonest dated
+            # first, then most-recent undated).
+            seen = set()
+            for r in rows:
+                key = ' '.join((r.get('task') or '').lower().split())
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                out.append(r)
+                if len(out) >= int(limit):
+                    break
         except Exception as e:
             print(f"[DB] get_open_decisions failed: {e}")
         return out
