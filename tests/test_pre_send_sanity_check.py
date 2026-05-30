@@ -99,6 +99,62 @@ def test_two_kid_household_kid_specific_items_kept():
         )
 
 
+def test_kid_prefixed_family_friday_not_overflipped():
+    """V10 (audit 2026-05-29): a kid-specific 'Family Friday' SERIES titled
+    'Lyla -- Family Friday: 1C ...' must NOT be flipped to Family. A3's old
+    substring match on 'family friday' over-flipped it, contradicting
+    attribution_rules' ^family anchor (and tests/test_attribution_rules.py:99
+    asserts is_all_school_title is False on that exact title). Genuinely
+    school-wide rows must still flip — including ones only is_all_school_title
+    catches (e.g. Field Day), proving the convergence broadened, not narrowed,
+    coverage."""
+    from main import _pre_send_sanity_check
+    db = _fake_db([{'name': 'Lyla'}, {'name': 'Bodie'}])
+    parsed = {
+        'events': [
+            {'title': 'Lyla -- Family Friday: 1C Inclusive Playground', 'child': 'Lyla'},
+            {'title': 'All School Shabbat Dinner', 'child': 'Lyla'},
+            {'title': 'Closing assembly', 'child': 'Lyla'},
+            {'title': 'Early dismissal at 12:00pm', 'child': 'Lyla'},
+            {'title': 'Field Day', 'child': 'Lyla'},
+            {'title': 'PTA Meeting', 'child': 'Lyla'},
+        ],
+        'action_items': [],
+        'items_to_bring': [],
+    }
+    out = _pre_send_sanity_check(parsed, db, 'u1')
+    by_title = {e['title']: e['child'] for e in out['events']}
+    # The kid-specific Family Friday series stays on Lyla (the V10 fix).
+    assert by_title['Lyla -- Family Friday: 1C Inclusive Playground'] == 'Lyla'
+    # ... while genuinely school-wide rows still flip to Family.
+    assert by_title['All School Shabbat Dinner'] == 'Family'
+    assert by_title['Early dismissal at 12:00pm'] == 'Family'  # SANITY substring
+    assert by_title['Field Day'] == 'Family'  # only is_all_school_title catches this
+
+
+def test_leading_family_friday_still_flips():
+    """A genuinely school-wide 'Family Friday' (leading the title, no kid
+    prefix) must STILL flip to Family — handled by is_all_school_title's
+    ^family anchor after the substring phrase was removed."""
+    from main import _pre_send_sanity_check
+    db = _fake_db([{'name': 'Charles'}, {'name': 'Luca'}])
+    parsed = {
+        'events': [
+            {'title': 'Family Friday Potluck', 'child': 'Charles'},
+            {'title': 'All School Shabbat Dinner', 'child': 'Charles'},
+            {'title': 'Closing assembly', 'child': 'Charles'},
+            {'title': 'PTA Meeting', 'child': 'Charles'},
+            {'title': 'Memorial Day', 'child': 'Charles'},
+            {'title': 'Spring break', 'child': 'Charles'},
+        ],
+        'action_items': [],
+        'items_to_bring': [],
+    }
+    out = _pre_send_sanity_check(parsed, db, 'u1')
+    by_title = {e['title']: e['child'] for e in out['events']}
+    assert by_title['Family Friday Potluck'] == 'Family'
+
+
 def test_low_volume_household_unaffected():
     """If total items < SANITY_MIN_ITEMS, random fluctuation could
     make distribution look lopsided. Don't trigger on small batches."""

@@ -58,16 +58,16 @@ _ALL_SCHOOL_PATTERNS = [
     # Closing assembly / closing ceremony
     re.compile(r'\bclosing\s+(?:assembly|ceremony|exercises)\b', re.IGNORECASE),
 
-    # Family Friday / Family Night / Family Day — but ONLY when they
-    # are the LEADING event name (after optional kid-prefix strip).
-    # Some schools use "Family Friday" as the name of a class-specific
-    # series (e.g. "Lyla -- Family Friday: 1C Inclusive Playground")
-    # where the kid attribution is correct and shouldn't be downgraded.
-    # The lookahead `(?=:|\s|$)` requires the phrase to be followed by
-    # a colon, whitespace at title-end, or nothing — catches "Family
-    # Friday" / "Family Friday tomorrow" / "Family Night: details" but
-    # NOT "Family Friday: 1C Inclusive Playground" when the leading
-    # word is a kid-prefix because the prefix tells us it's narrower.
+    # Family Friday / Family Night / Family Day — but ONLY when they are
+    # the LEADING event name. The `^` start anchor is what does this: some
+    # schools use "Family Friday" as the name of a class-specific series
+    # (e.g. "Lyla -- Family Friday: 1C Inclusive Playground"), and because
+    # that title starts with the kid name (not "family"), the ^family anchor
+    # does NOT match, so the kid attribution is preserved. A leading
+    # "Family Friday Potluck" (no kid prefix) DOES match and routes to Family.
+    # (Corrected 2026-05-29 audit: an earlier comment here described a
+    # `(?=:|\s|$)` lookahead that the regex never actually contained — the
+    # start anchor alone provides the leading-only behavior.)
     re.compile(r'^family\s+(?:friday|night|day|event)\b', re.IGNORECASE),
 
     # Last day of school / classes

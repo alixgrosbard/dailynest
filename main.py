@@ -41,10 +41,18 @@ SANITY_DOMINANCE_FLOOR = 0.95  # >= 95% to one kid in a 2+ kid household
 # Family when the distribution looks lopsided. Mirrors the
 # SHARED-SCHOOL OVERRIDE prompt rule (claude_parser.py) — defense in
 # depth in case the prompt rule didn't fire.
+# Unambiguous school-wide substrings A3 flips regardless of position.
+# NOTE (V10, 2026-05-29 audit): 'family friday'/'family night' were REMOVED.
+# Those are position-ambiguous — "Lyla -- Family Friday: 1C ..." is a
+# kid-specific series that must stay on the kid. The leading-only case
+# ("Family Friday Potluck") is now handled by attribution_rules.
+# is_all_school_title's ^family anchor (added to the flip condition below),
+# which matches attribution_rules step 6c exactly so the two layers can't
+# contradict each other.
 SANITY_SCHOOL_WIDE_PHRASES = (
     'all school ', 'school closed', 'all grades', 'early dismissal',
     'closing assembly', 'memorial day', 'spring break',
-    'summer break', 'winter break', 'family friday', 'family night',
+    'summer break', 'winter break',
     'parent committee', 'pta meeting', 'head of school',
     'board meeting', 'town hall', 'parents association',
     'school-wide',
@@ -113,7 +121,18 @@ def _pre_send_sanity_check(parsed_data: dict, db, user_id: str) -> dict:
                 ).strip().lower()
                 if not text:
                     continue
-                if any(phrase in text for phrase in SANITY_SCHOOL_WIDE_PHRASES):
+                # V10: flip on an unambiguous substring OR on the shared
+                # is_all_school_title detector (used by parser step 6c). Using
+                # the same detector converges the two layers: its ^family
+                # anchor keeps "Lyla -- Family Friday" on the kid while still
+                # catching a leading "Family Friday", and it adds coverage
+                # (field day, pride march, open house, etc.) A3 lacked.
+                try:
+                    from attribution_rules import is_all_school_title
+                    _all_school = is_all_school_title(text)
+                except Exception:
+                    _all_school = False
+                if any(phrase in text for phrase in SANITY_SCHOOL_WIDE_PHRASES) or _all_school:
                     it['child'] = 'Family'
                     flipped.append({
                         'bucket': bucket_name,
