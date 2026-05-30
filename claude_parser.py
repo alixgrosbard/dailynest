@@ -609,15 +609,14 @@ class ClaudeParser:
 
         # 5. Filter past deadlines/dates (today and future only).
         #    V11: "today" in the PARENT's tz, not the server's UTC day.
+        #    B-32: keep in-progress multi-day ranges (end_date still future).
         today = today_iso(self.timezone)
-        all_results['events'] = [
-            e for e in all_results['events']
-            if not e.get('date') or (e.get('date') or '')[:10] >= today
-        ]
-        all_results['schedule_changes'] = [
-            s for s in all_results['schedule_changes']
-            if not s.get('date') or (s.get('date') or '')[:10] >= today
-        ]
+        all_results['events'] = self._keep_current_or_future(
+            all_results['events'], today
+        )
+        all_results['schedule_changes'] = self._keep_current_or_future(
+            all_results['schedule_changes'], today
+        )
         all_results['action_items'] = self._filter_past_deadlines(
             all_results['action_items'], 'deadline'
         )
@@ -3744,6 +3743,23 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 print(f"[parser] promo backstop dropped item from {sender!r}: {it.get('title') or it.get('task') or it.get('item') or it.get('change')!r}")
                 continue
             kept.append(it)
+        return kept
+
+    @staticmethod
+    def _keep_current_or_future(items, today, end_field='end_date'):
+        """Keep an item if it's undated, starts today/later, OR its end
+        date is still today/future (an in-progress multi-day range).
+
+        Without the end_date clause a 'June 25 - Aug 14' camp session
+        (extracted as ONE event with end_date by B-5) would be dropped
+        the morning after it starts, even though camp is in session.
+        """
+        kept = []
+        for it in items:
+            d = ((it.get('date') or '')[:10]).strip()
+            e = ((it.get(end_field) or '')[:10]).strip()
+            if (not d) or (d >= today) or (e and e >= today):
+                kept.append(it)
         return kept
 
     def _filter_past_deadlines(self, items: List[Dict], deadline_field: str) -> List[Dict]:

@@ -4317,6 +4317,19 @@ class DigestSender:
         return items
 
     @staticmethod
+    def _event_is_fully_past(ev, today_str):
+        """True only when an event is over: its start date is before today
+        AND it has no end_date still today/future. An in-progress
+        multi-day range (start < today <= end_date) is NOT fully past, so
+        it survives the render filter and a 'June 25 - Aug 14' camp keeps
+        showing all the days it's in session."""
+        d = (ev.get('date') or '')[:10]
+        if not d or d >= today_str:
+            return False
+        e = (ev.get('end_date') or '')[:10]
+        return not (e and e >= today_str)
+
+    @staticmethod
     def _v2_compute_week_boundary(today, is_sunday_week_ahead):
         """Return (start_of_week, end_of_week) for the section split.
 
@@ -4641,7 +4654,7 @@ class DigestSender:
             _horizon_30 = '9999-12-31'
         for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
-            if ev_date < today_str:
+            if self._event_is_fully_past(ev, today_str):
                 continue
             if ev_date and ev_date > _horizon_30:
                 continue
