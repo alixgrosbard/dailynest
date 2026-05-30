@@ -324,3 +324,57 @@ def build_canonical_bundles(parsed_data, registered_kids=frozenset(),
             'representative': rep,
         })
     return bundles
+
+
+def apply_canonical_collapse(parsed_data, bundles):
+    """Mutate parsed_data so each real thing renders ONCE.
+
+    For each bundle with more than one member, keep the representative item in
+    its list and remove the other members from theirs; stash on the
+    representative the laddered source-email ids (so the "why" can draw on
+    EVERY email about the thing, not just the last follow-up) and the member
+    persisted-ids (so one Dismiss click fans out to all of them). A fully
+    DISMISSED bundle removes ALL its members (dismiss the thing, in every form).
+
+    Returns {collapsed, suppressed, members_removed} for the tripwire/audit.
+    Pure dict manipulation — no DB, no I/O.
+    """
+    from collections import defaultdict as _dd
+    to_remove = _dd(set)   # list_key -> set(indices)
+    collapsed = suppressed = 0
+
+    for b in bundles:
+        members = b['member_facets']
+        if b['dismissed']:
+            for m in members:
+                k, i = m['_src']
+                to_remove[k].add(i)
+            suppressed += 1
+            continue
+        if len(members) <= 1:
+            continue
+        rep = b['representative']
+        rk, ri = rep['_src']
+        try:
+            rep_item = parsed_data[rk][ri]
+        except (KeyError, IndexError, TypeError):
+            continue
+        rep_item['_canonical_source_email_ids'] = list(b['source_email_ids'])
+        rep_item['_canonical_also_ids'] = list(b['persisted_ids'])
+        rep_item['_canonical_member_count'] = len(members)
+        for m in members:
+            k, i = m['_src']
+            if (k, i) != (rk, ri):
+                to_remove[k].add(i)
+        collapsed += 1
+
+    members_removed = 0
+    for k, idxs in to_remove.items():
+        lst = parsed_data.get(k)
+        if not isinstance(lst, list):
+            continue
+        members_removed += sum(1 for j in range(len(lst)) if j in idxs)
+        parsed_data[k] = [it for j, it in enumerate(lst) if j not in idxs]
+
+    return {'collapsed': collapsed, 'suppressed': suppressed,
+            'members_removed': members_removed}

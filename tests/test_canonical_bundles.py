@@ -5,7 +5,7 @@ Proves the engine groups one real thing ACROSS parsed_data's separate lists
 this-run vs DB-resurfaced split — and gathers every source email so context
 can ladder up to the one thing.
 """
-from canonical_assembly import build_canonical_bundles
+from canonical_assembly import build_canonical_bundles, apply_canonical_collapse
 
 
 def test_pajama_collapses_across_three_lists():
@@ -71,3 +71,58 @@ def test_distinct_same_day_things_stay_separate_bundles():
     }
     bundles = build_canonical_bundles(parsed, registered_kids={'lucie'})
     assert len(bundles) == 2
+
+
+# ---- collapse: parsed_data renders each thing once ----
+
+def test_collapse_pajama_to_one_row_with_laddered_emails():
+    parsed = {
+        'events': [{'title': 'Oak Room pajama party', 'date': '2026-06-02',
+                    'child': 'Lucie', 'thread_id': 'PJ', 'gmail_id': 'm1'}],
+        'items_to_bring': [{'item': 'Coziest pajamas', 'date_needed': '2026-06-02',
+                            'child': 'Lucie', 'thread_id': 'PJ', 'gmail_id': 'm1'}],
+        'schedule_changes': [{'change': 'Early dismissal pajama day',
+                              'date': '2026-06-02', 'child': 'Lucie',
+                              'thread_id': 'PJ', 'gmail_id': 'm2'}],
+    }
+    bundles = build_canonical_bundles(parsed, registered_kids={'lucie'})
+    summary = apply_canonical_collapse(parsed, bundles)
+    # one event survives; the bring + schedule_change rows are gone
+    assert len(parsed['events']) == 1
+    assert parsed['items_to_bring'] == []
+    assert parsed['schedule_changes'] == []
+    assert summary['collapsed'] == 1
+    # context ladders up onto the survivor: BOTH source emails are attached
+    assert set(parsed['events'][0]['_canonical_source_email_ids']) == {'m1', 'm2'}
+
+
+def test_collapse_suppresses_a_dismissed_thing_entirely():
+    parsed = {
+        'events': [{'title': 'X Party', 'date': '2026-06-05', 'child': 'Lucie',
+                    'thread_id': 'TX', 'gmail_id': 'm'}],
+        'items_to_bring': [{'item': 'snacks', 'date_needed': '2026-06-05',
+                            'child': 'Lucie', 'thread_id': 'TX', 'gmail_id': 'm'}],
+    }
+    bundles = build_canonical_bundles(
+        parsed, registered_kids={'lucie'},
+        dismissed_fn=lambda it: it.get('title') == 'X Party',  # event dismissed
+    )
+    summary = apply_canonical_collapse(parsed, bundles)
+    assert parsed['events'] == []          # the thing is gone, in every form
+    assert parsed['items_to_bring'] == []
+    assert summary['suppressed'] == 1
+
+
+def test_collapse_leaves_distinct_things_untouched():
+    parsed = {
+        'events': [
+            {'title': "Aurora's party", 'date': '2026-06-06', 'child': 'Lucie',
+             'thread_id': 'A', 'gmail_id': 'a'},
+            {'title': "Charlie's party", 'date': '2026-06-06', 'child': 'Lucie',
+             'thread_id': 'B', 'gmail_id': 'b'},
+        ],
+    }
+    bundles = build_canonical_bundles(parsed, registered_kids={'lucie'})
+    summary = apply_canonical_collapse(parsed, bundles)
+    assert len(parsed['events']) == 2     # nothing collapsed or removed
+    assert summary == {'collapsed': 0, 'suppressed': 0, 'members_removed': 0}
