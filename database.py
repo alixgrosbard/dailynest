@@ -4325,6 +4325,37 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_dismissed_event_fingerprints(self, user_id: str, limit: int = 500) -> list:
+        """Cheap-fix S3 support: high-precision fingerprints of the user's
+        DISMISSED pending_events, so a re-scanned copy (which mints a NEW
+        event_id with dismissed_at NULL and thus escapes the per-id dismiss
+        filter) can be suppressed when it resurfaces in Coming Up.
+
+        Returns the most-recent `limit` dismissed rows as dicts with title,
+        child_name, date (start_time[:10]) and thread_id. Bounded so the
+        lookup stays cheap on the 7 AM convoy."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT title, child_name, start_time, thread_id
+                   FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                   ORDER BY dismissed_at DESC
+                   LIMIT ?""",
+                (user_id, limit),
+            )
+            out = []
+            for row in cursor.fetchall():
+                row = dict(row)
+                out.append({
+                    'title': row.get('title') or '',
+                    'child_name': row.get('child_name') or '',
+                    'date': (row.get('start_time') or '')[:10],
+                    'thread_id': row.get('thread_id') or '',
+                })
+            return out
+
     def get_week_ahead_events(self, user_id: str) -> list:
         """
         Get all upcoming pending events for a user (next 60 days).

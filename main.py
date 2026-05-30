@@ -645,6 +645,59 @@ def _grade_guard_resurfaced_events(coming_up, children, user_email):
         return coming_up
 
 
+def _suppress_resurfaced_dismissed(coming_up, dismissed_fps, user_email):
+    """Cheap-fix S3 (founder-gated): a dismissed event re-appears in Coming Up
+    because a re-scan minted a NEW pending_events row (new event_id,
+    dismissed_at NULL) that the title/date-derived dedup didn't collide with
+    the dismissed original — so the per-id dismiss filter never sees it.
+
+    Suppress a resurfaced event ONLY when it matches a previously-DISMISSED
+    row by a HIGH-PRECISION key: same kid (child_name) AND same normalized
+    title AND (same date OR same non-empty thread_id). Requiring kid + title
+    biases to false-NEGATIVE (a missed suppression just means the item
+    reappears — today's status quo, harmless) over false-POSITIVE (suppressing
+    a wanted item — a real loss). Founder-gated; fail-open returns input."""
+    try:
+        if (user_email or '').strip().lower() not in CANONICAL_FIXES_ALLOWLIST:
+            return coming_up
+        if not dismissed_fps:
+            return coming_up
+        from database import _normalize_event_title
+        by_key = {}  # (kid, norm_title) -> {'dates': set, 'threads': set}
+        for fp in dismissed_fps:
+            nt = _normalize_event_title(fp.get('title') or '')
+            if not nt:
+                continue
+            kid = (fp.get('child_name') or '').strip().lower()
+            slot = by_key.setdefault((kid, nt), {'dates': set(), 'threads': set()})
+            d = (fp.get('date') or '')[:10]
+            if d:
+                slot['dates'].add(d)
+            th = (fp.get('thread_id') or '').strip()
+            if th:
+                slot['threads'].add(th)
+        kept = []
+        suppressed = 0
+        for ev in coming_up:
+            nt = _normalize_event_title(ev.get('title') or '')
+            kid = (ev.get('child_name') or ev.get('child') or '').strip().lower()
+            slot = by_key.get((kid, nt)) if nt else None
+            if slot:
+                d = (ev.get('start_time') or ev.get('date') or '')[:10]
+                th = (ev.get('thread_id') or '').strip()
+                if (d and d in slot['dates']) or (th and th in slot['threads']):
+                    suppressed += 1
+                    continue
+            kept.append(ev)
+        if suppressed:
+            print(f"[Digest] Coming Up suppressed {suppressed} resurfaced "
+                  f"dismissed item(s) for {user_email}")
+        return kept
+    except Exception as e:
+        print(f"[Digest] Coming Up dismiss-suppression skipped (non-fatal): {e}")
+        return coming_up
+
+
 _COLLAPSE_STOPWORDS = {
     'school', 'grade', 'class', 'event', 'family', 'today', 'before', 'after',
     'please', 'return', 'complete', 'submit', 'register', 'reminder', 'about',
@@ -1522,6 +1575,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             coming_up = _grade_guard_resurfaced_events(
                 coming_up, db.get_user_children(user_id), user.get('email')
             )
+
+            # Canonical cheap-fix S3 (founder-gated): suppress a resurfaced
+            # event that matches a previously-DISMISSED row by a high-precision
+            # key (a re-scan minted a fresh id the per-id dismiss filter missed).
+            try:
+                coming_up = _suppress_resurfaced_dismissed(
+                    coming_up, db.get_dismissed_event_fingerprints(user_id),
+                    user.get('email'),
+                )
+            except Exception as e:
+                print(f"[Digest] Coming Up dismiss-suppression skipped: {e}")
 
             coming_up.sort(key=lambda e: e.get('start_time') or '')
             parsed_data['coming_up'] = coming_up[:10]

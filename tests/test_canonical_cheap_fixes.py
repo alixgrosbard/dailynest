@@ -45,3 +45,82 @@ def test_s4_fail_open_on_bad_input():
     sentinel = _events()
     out = main._grade_guard_resurfaced_events(sentinel, "not-a-list", FOUNDER)
     assert out is sentinel
+
+
+# ---- S3: suppress resurfaced dismissed items (founder-gated) ----
+
+import uuid
+
+
+def _fp(title, kid="Family", date="2026-06-05", thread=""):
+    return {"title": title, "child_name": kid, "date": date, "thread_id": thread}
+
+
+def _coming(title, kid="Family", date="2026-06-05", thread=""):
+    return {"title": title, "child_name": kid, "start_time": date, "thread_id": thread}
+
+
+def test_s3_suppresses_resurfaced_dismissed_by_title_and_date():
+    coming = [
+        _coming("Submit Student Transportation Form for 2026-27"),
+        _coming("Family Friday Picnic"),
+    ]
+    dismissed = [_fp("Submit Student Transportation Form for 2026-27")]
+    out = main._suppress_resurfaced_dismissed(coming, dismissed, FOUNDER)
+    titles = [e["title"] for e in out]
+    assert "Submit Student Transportation Form for 2026-27" not in titles
+    assert "Family Friday Picnic" in titles
+
+
+def test_s3_suppresses_by_thread_even_if_date_drifted():
+    coming = [_coming("Selby bus contract", date="2026-06-02", thread="th-9")]
+    dismissed = [_fp("Selby bus contract", date="2026-06-01", thread="th-9")]
+    out = main._suppress_resurfaced_dismissed(coming, dismissed, FOUNDER)
+    assert out == []  # same kid+title+thread -> suppressed despite date drift
+
+
+def test_s3_does_not_suppress_different_kid_same_title_date():
+    # Picture Day dismissed for Jack must NOT suppress Picture Day for Lucie.
+    coming = [_coming("Picture Day", kid="Lucie")]
+    dismissed = [_fp("Picture Day", kid="Jack")]
+    out = main._suppress_resurfaced_dismissed(coming, dismissed, FOUNDER)
+    assert [e["title"] for e in out] == ["Picture Day"]
+
+
+def test_s3_does_not_suppress_different_date_no_thread():
+    coming = [_coming("Bake Sale", date="2026-06-20")]
+    dismissed = [_fp("Bake Sale", date="2026-06-05")]   # different day, no thread
+    out = main._suppress_resurfaced_dismissed(coming, dismissed, FOUNDER)
+    assert len(out) == 1   # not a match -> kept
+
+
+def test_s3_noop_for_non_allowlisted_user():
+    coming = [_coming("Submit Student Transportation Form for 2026-27")]
+    dismissed = [_fp("Submit Student Transportation Form for 2026-27")]
+    out = main._suppress_resurfaced_dismissed(coming, dismissed, "other@x.com")
+    assert len(out) == 1   # untouched off-allowlist
+
+
+def test_s3_fail_open_on_bad_input():
+    sentinel = [_coming("X")]
+    out = main._suppress_resurfaced_dismissed(sentinel, "not-a-list", FOUNDER)
+    assert out is sentinel
+
+
+def test_s3_db_fingerprints_only_returns_dismissed(temp_db):
+    uid = temp_db.create_user("s3@x.com", "g-s3", "S3")
+    live = str(uuid.uuid4())
+    dead = str(uuid.uuid4())
+    temp_db.add_pending_event(live, "Live Event", "2026-06-05", user_id=uid,
+                              child_name="Family", thread_id="th-live")
+    temp_db.add_pending_event(dead, "Dead Event", "2026-06-06", user_id=uid,
+                              child_name="Jack", thread_id="th-dead")
+    temp_db.dismiss_event(uid, dead)
+    fps = temp_db.get_dismissed_event_fingerprints(uid)
+    titles = [f["title"] for f in fps]
+    assert "Dead Event" in titles
+    assert "Live Event" not in titles
+    dead_fp = next(f for f in fps if f["title"] == "Dead Event")
+    assert dead_fp["child_name"] == "Jack"
+    assert dead_fp["date"] == "2026-06-06"
+    assert dead_fp["thread_id"] == "th-dead"
