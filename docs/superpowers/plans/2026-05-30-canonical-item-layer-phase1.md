@@ -2,6 +2,40 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+## ✅ Execution status (2026-05-30) — Phase 1 foundation + cheap fixes shipped to `main` (NOT pushed)
+
+Done & engineering-reviewed (suite: **794 passed, 11 xfailed, 19 pre-existing failures**):
+- **Foundation** (Tasks 1–7): additive columns, thread_id persistence (incl. newsletter pass +
+  `_stamp_source_ids`), all 10 persist call sites threaded, red/xfail harness. 3-lens review: **CLEAN**.
+- **Cheap fix S4** (founder-gated): grade-guard on resurfaced Coming Up events. Review: **CLEAN**.
+- **Cheap fix S3** (founder-gated): suppress resurfaced dismissed items. Review caught a **BLOCKER**
+  (thread-arm silently dropped recurring next-occurrences that share a thread) — **fixed**: now
+  matches on `(kid + normalized_title + same DATE)` only, never thread-alone.
+
+### Review findings carried forward (NOT yet actioned)
+
+1. **PRE-EXISTING today-dup bug (separate fix, do NOT bolt onto this batch).** The TODAY SAFETY NET
+   (`digest_sender.py` ~4579-4682) re-injects today events by `event_id` only; unlike actions
+   (post-net `_v2_dedup_actions` pass at ~4691) events get NO post-net dedup, and `_v2_dedup_events`
+   (STEP 2) drops a drifted twin WITHOUT registering it in `_v2_intentionally_dropped_event_ids`, so
+   the net resurrects it → today renders A and B. **Affects ALL users; not introduced by S3/S4.**
+   Preferred fix = option (a): register STEP 2's dropped event_ids into the intentional-drops set so
+   the net won't resurrect them. **Do NOT** add a dedup pass *after* the safety net (option b) — it
+   undermines the net's "last word / never drop today" guarantee (the #1-fear section). Deserves its
+   own focused, carefully-reviewed change.
+2. **#17 re-classified.** The safety net has TWO distinct concerns: (a) the Phase-2 merged-sibling
+   re-injection (genuinely needs canonical bundles → Phase 2), AND (b) the pre-existing standalone
+   today-event-dup above (does NOT need the matcher). The original "no standalone pre-matcher fix"
+   rationale was wrong for (b).
+3. **Phase-2 seams (LOW, from foundation review).** thread_id/event_group_id are NOT backfilled on
+   the dedup/recovery early-return paths (`add_pending_event`/`add_action_item`); columns are
+   tri-valued (`''`/NULL/real). Phase 2 must `(thread_id or '')`-normalize at read time and decide
+   whether the dedup early-return should backfill identity onto the matched row.
+4. **S4 transparency asymmetry (LOW).** The parse-time guard keeps hidden items in `_hidden_events`
+   sidecars so they render in the digest's "we hid…" footer; S4 just drops resurfaced
+   grade-mismatches from `coming_up` with no footer entry. Acceptable for the founder-gated cheap fix;
+   reconsider if/when promoted past the founder.
+
 **Goal:** Lay all the durable plumbing for the canonical-item layer — additive identity columns, real `thread_id` persistence, and a red/xfail merge-vs-split test harness — without changing one byte of what any customer's digest renders or what the LLM extracts.
 
 **Architecture:** Four additive columns (`thread_id`, `event_group_id`, `canonical_key`, `canonical_id`) on `pending_events` + `action_items` via the existing inline `_init_db()` ALTER idiom. The Gmail `threadId` (already returned by `gmail_client._get_email_details`) is stamped onto each parsed item in `claude_parser.parse_emails` and threaded through every `add_pending_event` / `add_action_item` persist call site as a new `thread_id=` kwarg. `event_group_id` plumbing is laid end-to-end (column + DB param + call-site passthrough) but stays NULL in Phase 1 — the LLM prompt field that fills it is deferred to Phase 2 where the matcher consumes it (see **Scope & deviations**). A new red test file pins the Phase-2 merge-vs-split contract as `@pytest.mark.xfail(strict=True)` against a not-yet-existing `canonical_assembly.group_facets_into_canonical`.
