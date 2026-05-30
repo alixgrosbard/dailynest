@@ -599,6 +599,51 @@ SYNTHESIS_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# Canonical cheap-fixes allowlist (2026-05-30). Gates the founder-first,
+# prove-on-real-digest fixes that ride ahead of the durable canonical matcher:
+#  - grade-mismatch guard re-applied to DB-resurfaced "Coming Up" events (S4)
+#  - dismiss-resurrection suppression on resurfaced re-sends (S3, high-precision)
+# "Off" (email not in this set) is byte-identical to today. Grow only after the
+# founder confirms quality on her own digest.
+CANONICAL_FIXES_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+}
+
+
+def _grade_guard_resurfaced_events(coming_up, children, user_email):
+    """Cheap-fix S4: re-apply the grade-mismatch guard to DB-resurfaced
+    "Coming Up" events. The parse-time guard (claude_parser) only sees
+    this-run items, so a grade-mismatched event ("5th Grade Celebration")
+    reaches a wrong-grade parent when it resurfaces from pending_events.
+
+    Founder-gated via CANONICAL_FIXES_ALLOWLIST. Fail-open: any error (or a
+    user not in the allowlist, or no registered grades) returns coming_up
+    unchanged. Reuses the exact registered-grade derivation the parser uses
+    (current_grade, falling back to the legacy grade column)."""
+    try:
+        if (user_email or '').strip().lower() not in CANONICAL_FIXES_ALLOWLIST:
+            return coming_up
+        registered_grades = []
+        for c in (children or []):
+            g = (c.get('current_grade') or '').strip()
+            if not g and c.get('grade') not in (None, ''):
+                g = str(c.get('grade')).strip()
+            if g:
+                registered_grades.append(g)
+        if not registered_grades:
+            return coming_up
+        from grade_utils import apply_grade_mismatch_guard
+        kept, hidden = apply_grade_mismatch_guard(
+            coming_up, registered_grades, item_kind='event'
+        )
+        if hidden:
+            print(f"[Digest] Coming Up grade-guard hid {len(hidden)} "
+                  f"resurfaced event(s) for {user_email}")
+        return kept
+    except Exception as e:
+        print(f"[Digest] Coming Up grade-guard skipped (non-fatal): {e}")
+        return coming_up
+
 
 _COLLAPSE_STOPWORDS = {
     'school', 'grade', 'class', 'event', 'family', 'today', 'before', 'after',
@@ -1469,6 +1514,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     coming_up = validator._enforce_school_routing(coming_up)
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
+
+            # Canonical cheap-fix S4 (founder-gated): the parse-time grade
+            # guard runs ONLY on this-run items, so a grade-mismatched event
+            # ("5th Grade Celebration") reaches a 1st-grade/nursery parent via
+            # the DB-resurfaced Coming Up list. Re-apply the SAME guard here.
+            coming_up = _grade_guard_resurfaced_events(
+                coming_up, db.get_user_children(user_id), user.get('email')
+            )
 
             coming_up.sort(key=lambda e: e.get('start_time') or '')
             parsed_data['coming_up'] = coming_up[:10]
