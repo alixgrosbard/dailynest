@@ -72,6 +72,19 @@ ACTIVITY_PLATFORM_DOMAINS = [
     "procaresoftware.com",
     "operoo.com",
     "membershiptoolkit.com",
+    # Camp / activity booking platforms (B-33). Kept consistent with
+    # attribution_rules._CAMP_PLATFORM_ROOTS so a camp on these auto-
+    # includes at Tier 2.5 instead of relying on AUTO_INCLUDE keyword luck.
+    "campspot.com",
+    "ultracamp.com",
+    "campminder.com",
+    "campbrain.com",
+    "campdoc.com",
+    "iclasspro.com",
+    "activenetwork.com",
+    "sawyer.com",
+    "campwise.com",
+    "daysmartrecreation.com",
 ]
 
 

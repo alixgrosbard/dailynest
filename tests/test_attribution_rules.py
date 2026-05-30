@@ -368,3 +368,33 @@ def test_schedule_change_kid_specific_stays_on_kid():
     )
     assert scs[0]['child'] == 'Jack'
     assert rerouted == 0
+
+
+# B-33 — camp booking platforms must not be treated as marketing
+def test_camp_platform_subdomains_not_marketing():
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("confirmations@email.iclasspro.com")
+    assert not is_marketing_sender("noreply@mail.campspot.com")
+    assert not is_marketing_sender("info@news.ultracamp.com")
+    assert not is_marketing_sender("camp@members.campminder.com")
+    assert not is_marketing_sender("noreply@campbrain.com")
+
+
+def test_non_camp_marketing_subdomains_still_flagged():
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender("noreply@marketing.example.com")
+    assert is_marketing_sender("guestrelations@mg.chuckecheese.com")
+    assert is_marketing_sender("deals@deals.somesite.com")
+
+
+def test_school_domains_still_exempt_after_camp_change():
+    from attribution_rules import is_marketing_sender
+    assert not is_marketing_sender("news@ecfs.org")
+    assert not is_marketing_sender("Mom <mom@gmail.com>")
+
+
+def test_camp_platforms_auto_include_at_tier_2_5():
+    from sender_utils import ACTIVITY_PLATFORM_DOMAINS
+    for d in ("campspot.com", "ultracamp.com", "campminder.com",
+              "campbrain.com", "campdoc.com", "iclasspro.com"):
+        assert d in ACTIVITY_PLATFORM_DOMAINS

@@ -231,6 +231,23 @@ _MARKETING_DOMAINS = (
     'kayak.com',
 )
 
+# Camp / activity BOOKING-PLATFORM registrable roots. Camps routinely
+# send real logistics (confirmations, cabin assignments, packing lists,
+# day-off notices) from transactional subdomains like mail./email./
+# news./members. of these platforms. Because is_marketing_sender runs
+# at scanner Tier 2.1 — ABOVE every positive tier (school-token,
+# kid-name, keyword) — flagging those subdomains silently drops the
+# camp email before its schedule attachment is ever fetched. Exempt the
+# platform ROOT here; the platform's own promo (sales, photo-package
+# upsells) is still caught downstream on subject/label (scanner Tier
+# 6/6.5 + the AI classifier). Named platforms only — never "any .com".
+_CAMP_PLATFORM_ROOTS = frozenset({
+    'campspot.com', 'ultracamp.com', 'campminder.com', 'campbrain.com',
+    'campdoc.com', 'iclasspro.com', 'campwise.com', 'daysmartrecreation.com',
+    'activenetwork.com', 'jackrabbitclass.com', 'jackrabbittech.com',
+    'hisawyer.com', 'sawyer.com',
+})
+
 
 def is_marketing_sender(sender: Optional[str]) -> bool:
     """True when the sender's domain looks like bulk-mail marketing
@@ -247,6 +264,14 @@ def is_marketing_sender(sender: Optional[str]) -> bool:
     if not m:
         return False
     domain = m.group(1).rstrip('.>')
+
+    # Camp/activity booking platforms carry real logistics on their
+    # mail./email./news. subdomains — exempt the registrable root so
+    # Tier 2.1 doesn't drop them before the positive scanner tiers run.
+    # (Their actual promos are caught downstream on subject/label.)
+    root = '.'.join(domain.split('.')[-2:])
+    if root in _CAMP_PLATFORM_ROOTS:
+        return False
 
     # Strict commercial-domain match
     if domain in _MARKETING_DOMAINS:
