@@ -1510,73 +1510,76 @@ def fix_account():
     return resp
 
 
-def _fire_welcome_digest_async(user_id: str) -> None:
-    """If the user has never received a digest, fire one in the background.
+def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
+    """Fire a brand-new customer's first ('sample') digest exactly once,
+    after onboarding completes.
 
-    Triggered on every OAuth callback. We want every new sign-up to see
-    DailyNest in action within minutes — not 24 hours later when their
-    cron schedule next fires, and not gated on billing or kid-setup
-    completion. The point of the welcome digest is to demonstrate value
-    before any commitment.
+    Replaces the old connect-time welcome digest. Firing here — not at OAuth —
+    means the parent's kids are already set up, so the first email they ever
+    see is a real, kid-aware digest instead of a generic everything-summary
+    that misrepresents the product.
 
-    Idempotent: skips if the user already has digest_history. Failures
-    are swallowed (we never want a digest hiccup to break OAuth).
+    Single-fire is enforced by the atomic db.claim_first_digest() guard, so no
+    combination of double-submits or overlapping triggers (onboarding +
+    /billing/success) can double-send. On a permanent send failure the claim
+    is released so a later trigger or a manual "Send Digest Now" can retry.
+
+    Two-phase + async: Phase 1 = 30-day backfill (populates pending_events,
+    child_history, kid_profiles so the digest + dashboard are rich); Phase 2 =
+    the digest itself. Runs in a daemon thread so the request returns at once.
     """
-    try:
-        db = Database()
-        history = db.get_user_digest_history(user_id, limit=1)
-        if history:
-            return  # already has at least one digest, don't double-send
-        # Don't fire if a digest is already running (avoid races on
-        # multiple rapid /auth/callback requests, e.g. browser retries)
-        recent_jobs = []
-        try:
-            with db._connection() as conn:
-                import sqlite3
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT status FROM digest_jobs WHERE user_id = ? "
-                    "AND created_at >= datetime('now', '-30 minutes') "
-                    "ORDER BY created_at DESC LIMIT 5",
-                    (user_id,),
-                )
-                recent_jobs = [dict(r) for r in cursor.fetchall()]
-        except Exception:
-            pass
-        if any(j.get('status') == 'running' for j in recent_jobs):
-            return  # one's already in flight
+    if not user_id:
+        return
+    db = Database()
+    # Atomic single-fire claim — only one caller per user proceeds.
+    if not db.claim_first_digest(user_id):
+        return
+    job_id = db.create_digest_job(user_id, trigger_source=source)
 
-        # Spawn the digest in a daemon thread — auth_callback returns to
-        # the user immediately while the scan + send happen in background.
-        #
-        # Two-phase, mirroring send_first: Phase 1 = initial scan persists
-        # events to pending_events with stable UUIDs; Phase 2 = digest
-        # renders, picking those rows up so event-row affordance gates
-        # (Edit, Dismiss, Who's got it) all have an event_id to bind to.
-        # Without Phase 1, every event row falls through the gates with
-        # event_id='' and customers see only +Calendar / See email.
-        # Backstory: May 7 2026 — Blake, Jenna's first, Jordan's first
-        # all rendered without event-row affordances. Jordan's second
-        # digest (billing-success) was fine because send_first's Phase 1
-        # had already populated pending_events by then.
-        def _run_welcome():
+    def _run(app_context, uid, jid):
+        with app_context:
+            try:
+                _u = db.get_user(uid) or {}
+                _email = _u.get('email', uid)
+            except Exception:
+                _email = uid
+
+            # Phase 1: 30-day backfill. Non-fatal, but alert the founder so a
+            # Dani-shape failure (signup OK but 0 digests) surfaces fast.
             try:
                 from main import run_initial_scan_for_user
-                # Light 24h window — matches the digest's own scan window
-                # so we're not double-charging the parser on the welcome path.
-                run_initial_scan_for_user(user_id, hours_back=24)
+                run_initial_scan_for_user(uid, hours_back=720)
             except Exception as e:
-                print(f"[WelcomeDigest] Phase-1 backfill failed for user_id={user_id}: {e}")
+                import traceback as _tb
+                tb = _tb.format_exc()
+                print(f"[FirstDigest] 30-day backfill failed for user={uid}: {e}\n{tb}")
+                _send_admin_alert(
+                    subject=f"30-day backfill failed for {_email}",
+                    details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
+                )
+
+            # Phase 2: the first digest. On a permanent failure release the
+            # claim so a later trigger / manual send can re-attempt.
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(user_id)
-                print(f"[WelcomeDigest] sent first digest for user_id={user_id}")
+                run_digest_for_user(uid, job_id=jid)
+                print(f"[FirstDigest] sent first digest for user={uid}")
             except Exception as e:
-                print(f"[WelcomeDigest] failed for user_id={user_id}: {e}")
-        threading.Thread(target=_run_welcome, daemon=True).start()
-    except Exception as e:
-        print(f"[WelcomeDigest] schedule failed for user_id={user_id}: {e}")
+                import traceback as _tb
+                tb = _tb.format_exc()
+                print(f"[FirstDigest] first-digest send failed for user={uid}: {e}\n{tb}")
+                try:
+                    db.release_first_digest(uid)
+                except Exception:
+                    pass
+                _send_admin_alert(
+                    subject=f"First digest failed for {_email}",
+                    details=f"User: {_email}\nUser ID: {uid}\nJob ID: {jid}\n\n{tb}",
+                )
+
+    threading.Thread(
+        target=_run, args=(app.app_context(), user_id, job_id), daemon=True
+    ).start()
 
 
 @app.route('/auth/callback')
@@ -1600,14 +1603,13 @@ def auth_callback():
         # they inherit the inviter's digest, not a fresh first send.
         if result.get('is_partner_pair'):
             return redirect(url_for('pair_youre_in'))
-        # Fire a welcome digest in the background for any user who hasn't
-        # received one yet. Doesn't gate on onboarding/billing completion
-        # — we want them to see the product working before they decide
-        # whether to finish setup or pay. Idempotent + async, never blocks.
-        try:
-            _fire_welcome_digest_async(result.get('user_id') or session.get('user_id'))
-        except Exception as e:
-            print(f"[WelcomeDigest] async fire skipped: {e}")
+        # No welcome digest here anymore. The first ('sample') digest now
+        # fires at the END of onboarding (see _fire_first_digest_async, called
+        # from /onboard/schedule), once the parent's kids are set up — so the
+        # first email they ever see is kid-aware, not a generic everything-
+        # summary that misrepresents the product. Users who connect Gmail but
+        # never finish onboarding get the 24h incomplete-onboarding rescue
+        # email instead of a hollow digest.
 
         # POST-data preservation: if the user was bounced through auth
         # while submitting a form (Safari ITP eviction is the typical
@@ -1957,56 +1959,16 @@ def onboard_schedule():
         except Exception as e:
             print(f"[Onboarding] Failed to refresh scheduler for {user_id}: {e}")
 
+        # Fire the first ('sample') digest now that onboarding is complete and
+        # the parent's kids are set up — for ALL users, pre-payment, so the
+        # first email they ever see is kid-aware. Atomic single-fire; the
+        # post-payment /billing/success path no-ops via the same claim.
+        _fire_first_digest_async(user_id)
+
         # Grandfathered users (internal testing, OAuth reviewers, pre-Apr-28
         # signups) skip Stripe checkout entirely — they never get charged.
-        # They also get their first digest auto-fired here for instant value.
         user = db.get_user(user_id)
         if user and user.get('grandfathered'):
-            onboard_job_id = db.create_digest_job(user_id, trigger_source='onboarding')
-
-            def send_first_digest(app_context, uid, jid):
-                with app_context:
-                    try:
-                        _u = db.get_user(uid) or {}
-                        _email = _u.get('email', uid)
-                    except Exception:
-                        _email = uid
-
-                    # Phase 1: 30-day backfill. Populates pending_events,
-                    # child_history, extracted_entities, kid_profiles
-                    # so the timeline is rich on day one. Non-fatal but
-                    # no longer silent — alert the founder so the
-                    # Dani-shape failure surfaces immediately.
-                    try:
-                        from main import run_initial_scan_for_user
-                        run_initial_scan_for_user(uid, hours_back=720)
-                    except Exception as e:
-                        import traceback as _tb
-                        tb = _tb.format_exc()
-                        print(f"[Onboarding] 30-day backfill failed for user={uid}: {e}\n{tb}")
-                        _send_admin_alert(
-                            subject=f"30-day backfill failed for {_email} (grandfathered)",
-                            details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
-                        )
-                    # Phase 2: regular first digest (24h scan + send).
-                    try:
-                        from main import run_digest_for_user
-                        run_digest_for_user(uid, job_id=jid)
-                    except Exception as e:
-                        import traceback as _tb
-                        tb = _tb.format_exc()
-                        print(f"[Onboarding] First-digest send failed for user={uid}: {e}\n{tb}")
-                        _send_admin_alert(
-                            subject=f"First digest failed for {_email} (grandfathered)",
-                            details=f"User: {_email}\nUser ID: {uid}\nJob ID: {jid}\n\n{tb}",
-                        )
-
-            thread = threading.Thread(
-                target=send_first_digest,
-                args=(app.app_context(), user_id, onboard_job_id),
-                daemon=True
-            )
-            thread.start()
             flash(
                 'Setup complete. We\'re scanning the last month of your inbox '
                 'to populate your kids\' timelines, then sending your first '
@@ -2020,8 +1982,8 @@ def onboard_schedule():
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
-        # required up front. The first digest auto-fires from the
-        # /billing/success callback only after Stripe confirms payment.
+        # required up front. Their first digest is already firing in the
+        # background (above); /billing/success no-ops via the claim.
         try:
             from billing import create_checkout_session
             checkout_url = create_checkout_session(
@@ -4152,84 +4114,12 @@ def billing_success():
         session.pop('signup_plan', None)
         session.pop('signup_cadence', None)
 
-    # Send first digest in background with job tracking
-    billing_job_id = db.create_digest_job(user_id, trigger_source='billing_success')
-
-    def send_first(app_context, uid, jid):
-        with app_context:
-            # Look up the user's email once so failure alerts are
-            # actionable. Fail-soft if the lookup itself blows up.
-            try:
-                _u = db.get_user(uid) or {}
-                _email = _u.get('email', uid)
-            except Exception:
-                _email = uid
-
-            # Phase 1: 30-day backfill before the first digest. Same
-            # rationale as the grandfathered onboarding path —
-            # populates pending_events, child_history, entities,
-            # kid_profiles so the new customer's first dashboard +
-            # first digest are immediately rich.
-            try:
-                from main import run_initial_scan_for_user
-                run_initial_scan_for_user(uid, hours_back=720)
-            except Exception as e:
-                # Non-fatal but no longer silent — alert the founder so
-                # the Dani-shape failure (signup + paid + token OK but
-                # 0 digests) surfaces immediately instead of waiting
-                # for a customer to flag it.
-                import traceback as _tb
-                tb = _tb.format_exc()
-                print(f"[Billing] 30-day backfill failed for user={uid}: {e}\n{tb}")
-                _send_admin_alert(
-                    subject=f"30-day backfill failed for {_email}",
-                    details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
-                )
-            # Phase 2: regular first digest (24h scan + send). Failures
-            # here are tracked via digest_jobs (run_digest_for_user
-            # writes status=failed on exception), but the bare except
-            # used to swallow the traceback before it could be alerted.
-            #
-            # Welcome-digest dedup: the OAuth callback may have already
-            # fired a "welcome" digest (web_server.py:_fire_welcome_digest_async)
-            # before the user reached billing. If digest_history already
-            # has a row for this user, skip the billing-success send so
-            # the user doesn't get two digests on signup. Mark the job
-            # 'success' (it would be misleading to flag it failed).
-            # Backstory: May 7 2026 — Jenna/Blake/Jordan signed up live
-            # with Alix, all received a welcome digest at OAuth and a
-            # second send_first attempt 2-4 minutes later. Resend 409s
-            # masked the duplication; once we shipped the body-hash idem
-            # fix, both paths would have delivered.
-            try:
-                already_sent = bool(db.get_user_digest_history(uid, limit=1))
-            except Exception:
-                already_sent = False
-            if already_sent:
-                try:
-                    db.complete_digest_job(
-                        jid,
-                        status='success',
-                        error='Skipped: welcome digest already delivered.',
-                    )
-                except Exception:
-                    pass
-                print(f"[Billing] Skipped first digest for user={uid} — welcome digest already delivered.")
-                return
-            try:
-                from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
-            except Exception as e:
-                import traceback as _tb
-                tb = _tb.format_exc()
-                print(f"[Billing] First-digest send failed for user={uid}: {e}\n{tb}")
-                _send_admin_alert(
-                    subject=f"First digest failed for {_email}",
-                    details=f"User: {_email}\nUser ID: {uid}\nJob ID: {jid}\n\n{tb}",
-                )
-
-    thread = threading.Thread(target=send_first, args=(app.app_context(), user_id, billing_job_id), daemon=True)
-    thread.start()
+    # Fire the first digest in the background, single-fire via the atomic
+    # claim. In the normal flow onboarding already claimed + fired it (with
+    # kid context), so this no-ops. It only actually sends if onboarding's
+    # attempt failed and released the claim — so completing payment still
+    # guarantees the new customer gets a first digest.
+    _fire_first_digest_async(user_id, source='billing_success')
 
     # Register the recurring digest cron immediately. Without this, the
     # new paid user wouldn't appear in the scheduler until the next
@@ -6192,6 +6082,43 @@ def track_click_route():
         except Exception as e:
             print(f"[/track] log failed: {e}")
     return redirect(safe_next, code=302)
+
+
+@app.route('/digest/nudge/<nudge>/dismiss', methods=['GET'])
+def dismiss_digest_nudge(nudge):
+    """One-click dismiss for an in-digest nudge callout (clicked from the
+    email, no login). Token-verified. Today only the 'kids' nudge (the
+    zero-kids 'add your kids' callout) is supported; dismissing snoozes it
+    for 14 days via users.kids_nudge_dismissed_at.
+    """
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if nudge != 'kids' or not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_nudge_dismiss_token
+    if not verify_nudge_dismiss_token(user_id, nudge, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from datetime import datetime as _dt
+    db = Database()
+    db.update_user(user_id, kids_nudge_dismissed_at=_dt.utcnow().strftime('%Y-%m-%d %H:%M:%S'))
+
+    settings_url = f"{request.host_url.rstrip('/')}/settings/children"
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<title>Got it — DailyNest</title></head>'
+        '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+        '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center">'
+        '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:10px">'
+        'Got it.</div>'
+        '<p style="font-size:15px;line-height:1.6;color:#2A2A33">We won’t mention this for a couple of '
+        'weeks. Whenever you’re ready, adding your kids makes every digest sharper.</p>'
+        f'<a href="{settings_url}" style="display:inline-block;margin-top:16px;background:#4A7AE5;'
+        'color:#FFFFFF;text-decoration:none;font-weight:700;padding:11px 22px;border-radius:100px">'
+        'Add your kids &rarr;</a>'
+        '</div></body></html>'
+    )
 
 
 @app.route('/event/<event_id>/dismiss', methods=['GET'])

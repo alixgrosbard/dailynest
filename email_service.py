@@ -282,12 +282,23 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
     )
 
 
-def _build_rescue_v2_html(first_name: str, body_paragraph: str, finish_url: str) -> str:
+def _build_rescue_v2_html(
+    first_name: str, body_paragraph: str, finish_url: str,
+    headline_lead: str = "You started signing up yesterday but didn't finish.",
+    headline_em: str = "Your first digest is waiting.",
+) -> str:
     """Render the v2 brand-styled rescue email shared by the abandoned-billing
     and incomplete-onboarding auto-sends. Cream background, Fraunces serif
     headline with the signature coral-upright + blue-italic pattern, blue
     pill CTA, synthetic preview card. The caller supplies a case-specific
     body paragraph and CTA URL; everything else is identical between cases.
+
+    headline_lead / headline_em parameterize the two-tone headline. They
+    default to the abandoned-billing copy. incomplete-onboarding overrides
+    headline_em because, since first digests now fire only AFTER onboarding,
+    nothing is actually "waiting" for someone who never finished — so the
+    blue phrase becomes a forward promise instead of a false claim.
+
     The synthetic preview card is inline (no DigestSender dependency) so the
     email_service module stays self-contained.
     """
@@ -350,7 +361,7 @@ def _build_rescue_v2_html(first_name: str, body_paragraph: str, finish_url: str)
         </div>
 
         <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
-          You started signing up yesterday but didn't finish. <em style="font-style:italic;font-weight:400;color:#4A7AE5;">Your first digest is waiting.</em>
+          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
         </h1>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
@@ -395,13 +406,17 @@ def _build_rescue_v2_html(first_name: str, body_paragraph: str, finish_url: str)
 </body></html>"""
 
 
-def _build_rescue_v2_text(first_name: str, body_paragraph: str, finish_url: str) -> str:
-    """Plain-text fallback. Mirrors the HTML copy without the preview card."""
+def _build_rescue_v2_text(
+    first_name: str, body_paragraph: str, finish_url: str,
+    intro_line: str = "You started signing up for DailyNest yesterday but didn't finish. Your first digest is waiting.",
+) -> str:
+    """Plain-text fallback. Mirrors the HTML copy without the preview card.
+    intro_line defaults to the abandoned-billing copy; incomplete-onboarding
+    overrides it to drop the false 'waiting' promise."""
     safe_first = first_name or 'there'
     return (
         f"Hi {safe_first},\n\n"
-        "You started signing up for DailyNest yesterday but didn't finish. "
-        "Your first digest is waiting.\n\n"
+        f"{intro_line}\n\n"
         f"{body_paragraph}\n\n"
         f"Finish setup: {finish_url}\n\n"
         "14 days free. $20/month after. Cancel anytime.\n\n"
@@ -475,11 +490,24 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
     )
     finish_url = 'https://dailynest.io'
 
+    # First digests now fire only AFTER onboarding completes, so nothing is
+    # "waiting" for someone who never finished. Reword the blue headline
+    # phrase into an honest forward promise instead.
+    headline_lead = "You signed up yesterday but didn't pick a time."
+    headline_em = "Finish setup and your first digest goes out within minutes."
+    intro_line = (
+        "You signed up for DailyNest yesterday but didn't finish setting up. "
+        "Finish setup and your first digest goes out within minutes."
+    )
+
     send_email(
         to=to_email,
         subject=subject,
-        html_body=_build_rescue_v2_html(first_name, body_paragraph, finish_url),
-        text_body=_build_rescue_v2_text(first_name, body_text, finish_url),
+        html_body=_build_rescue_v2_html(
+            first_name, body_paragraph, finish_url,
+            headline_lead=headline_lead, headline_em=headline_em,
+        ),
+        text_body=_build_rescue_v2_text(first_name, body_text, finish_url, intro_line=intro_line),
         extra_headers={
             'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',

@@ -1372,6 +1372,26 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] explainer_dismissed_at warning: {e}")
 
+            # First-digest single-fire guard + zero-kids digest nudge state.
+            #   first_digest_started_at — atomic claim stamped by
+            #     claim_first_digest() so the post-onboarding first digest
+            #     can never double-fire (OAuth double, onboarding double-submit,
+            #     onboarding+billing overlap). Released back to NULL on a
+            #     permanent send failure so a retry / manual send can re-run.
+            #   kids_nudge_dismissed_at — set when the user dismisses the
+            #     "add your kids for sharper digests" digest callout. 14-day
+            #     cooldown before it re-appears (mirrors partner_nudge).
+            try:
+                cursor.execute("SELECT first_digest_started_at FROM users LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN first_digest_started_at TIMESTAMP")
+                    cursor.execute("ALTER TABLE users ADD COLUMN kids_nudge_dismissed_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added first_digest_started_at + kids_nudge_dismissed_at columns to users")
+                except Exception as e:
+                    print(f"[DB Migration] first-digest/kids-nudge columns warning: {e}")
+
             # Multi-account household membership columns (Phase 1).
             # household_id is backfilled by Task 1.5; for now, new users start
             # NULL and acquire one either via the backfill or via invite-accept.
@@ -2223,7 +2243,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -2234,6 +2254,45 @@ class Database:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+            return cursor.rowcount > 0
+
+    def claim_first_digest(self, user_id: str) -> bool:
+        """Atomically claim the one-time post-onboarding first digest.
+
+        Returns True for exactly ONE caller per user: the UPDATE only matches
+        a row whose first_digest_started_at is still NULL, and SQLite executes
+        it atomically, so simultaneous fires (OAuth double-callback, onboarding
+        double-submit, onboarding+billing overlap) can never both win. Every
+        automatic first-digest path must gate on this; a False return means
+        someone else already claimed it — skip silently.
+
+        Manual / admin "Send Digest Now" does NOT go through this — it's a
+        deliberate re-send and must always be allowed.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET first_digest_started_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND first_digest_started_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount == 1
+
+    def release_first_digest(self, user_id: str) -> bool:
+        """Release a first-digest claim (set first_digest_started_at back to
+        NULL) after a permanent send failure, so a later trigger or a manual
+        re-send can re-attempt. Returns True if a row was updated.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET first_digest_started_at = NULL WHERE id = ?",
+                (user_id,),
+            )
             return cursor.rowcount > 0
 
     def mark_roster_confirmed(self, user_id: str) -> bool:

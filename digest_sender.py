@@ -315,6 +315,33 @@ def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) 
     return hmac.compare_digest(expected, token)
 
 
+def signed_nudge_dismiss_url(base_url: str, user_id: str, nudge: str) -> str:
+    """Build a tamper-proof one-click dismiss link for an in-digest nudge.
+
+    URL: {base_url}/digest/nudge/{nudge}/dismiss?u={user_id}&t={hmac}
+
+    Works from the email with no session login. The HMAC ties
+    (user_id, nudge) to SECRET_KEY so a leaked link can only dismiss THIS
+    nudge for THIS user and can't be forged for others. Used by the
+    "add your kids" zero-kids callout."""
+    if not user_id or not nudge:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"nudge:{user_id}:{nudge}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/digest/nudge/{nudge}/dismiss?u={user_id}&t={sig}"
+
+
+def verify_nudge_dismiss_token(user_id: str, nudge: str, token: str) -> bool:
+    """Counterpart for /digest/nudge/<nudge>/dismiss."""
+    if not user_id or not nudge or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"nudge:{user_id}:{nudge}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def _normalize_also_list(also_event_ids) -> str:
     """Return a deterministic, comma-joined, sorted, de-duped string
     for the also-event-ids list — used inside the signed payload for
@@ -2973,6 +3000,61 @@ class DigestSender:
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
             f'Add a recipient &rarr;</a>'
+            f'</div>'
+        )
+
+    def _v2_render_add_kids_top_callout(self) -> str:
+        """Compact 'Add your kids' callout for households with ZERO
+        registered kids. Sits in the TIPS block at the top of the digest.
+
+        A digest for a parent who never told us who's in their family is a
+        generic everything-summary — it can't zero in. Rather than silently
+        send lower-quality digests forever, we nudge them to add kids (which
+        instantly sharpens every future digest), with a one-click dismiss.
+
+        Gates (returns '' if any fires):
+          - At least one registered child  -> nothing to nudge; vanishes
+            permanently the moment they add a kid.
+          - kids_nudge_dismissed_at within the last 14 days -> snoozed.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+            if children:
+                return ''  # they have kids — no nudge
+            u = self.db.get_user(self.user_id) or {}
+            dismissed = u.get('kids_nudge_dismissed_at')
+            if dismissed:
+                from datetime import datetime as _dt
+                try:
+                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
+                    if (_dt.now() - dt).days < 14:
+                        return ''
+                except Exception:
+                    pass
+        except Exception:
+            return ''
+        add_kids_url = f'{self.base_url.rstrip("/")}/settings/children'
+        dismiss_url = signed_nudge_dismiss_url(self.base_url, self.user_id, 'kids')
+        dismiss_link = (
+            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+            f'font-size:12px;color:#9A958C;text-decoration:underline;'
+            f'margin-left:14px;">Dismiss</a>' if dismiss_url else ''
+        )
+        return (
+            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
+            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
+            f'line-height:1.3;color:#E8726A;margin:0 0 6px 0;">'
+            f'Add your kids’ names and your digests get sharper.</div>'
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+            f'color:#2A2A33;margin:0 0 12px 0;">Right now we’re summarizing everything. Tell us '
+            f'who’s in your family and we’ll zero in on what actually matters for them.</p>'
+            f'<a href="{add_kids_url}" style="display:inline-block;background:#4A7AE5;'
+            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
+            f'Add your kids &rarr;</a>{dismiss_link}'
             f'</div>'
         )
 
@@ -7216,18 +7298,28 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 tips block] share-load callout failed: {e}")
 
-        # Assemble the TIPS block. Renders ONLY when at least one of
-        # the two banners has content. Order: Make DailyNest smarter
-        # (tip) first, then Share the load. TIPS section label is
-        # blue Nunito 12px 800 uppercase letter-spacing 2.4px —
-        # differentiates from the coral accent inside each banner.
+        # Zero-kids callout — nudge parents who never registered a child to
+        # add them (every future digest gets sharper). Self-gating: empty
+        # once they have a kid, or while snoozed via the 14-day dismiss.
+        add_kids_html = ''
+        try:
+            add_kids_html = self._v2_render_add_kids_top_callout()
+        except Exception as e:
+            print(f"[v2 tips block] add-kids callout failed: {e}")
+
+        # Assemble the TIPS block. Renders ONLY when at least one banner
+        # has content. Order: Make DailyNest smarter (tip), Add your kids,
+        # then Share the load. TIPS section label is blue Nunito 12px 800
+        # uppercase letter-spacing 2.4px — differentiates from the coral
+        # accent inside each banner.
         tips_block_html = ''
-        if onboarding_tip_html or share_load_html:
+        if onboarding_tip_html or add_kids_html or share_load_html:
             tips_block_html = (
                 f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
                 f'font-size:12px;font-weight:800;color:#4A7AE5;'
                 f'letter-spacing:2.4px;text-transform:uppercase;">Tips</div>\n'
                 f'{onboarding_tip_html}\n'
+                f'{add_kids_html}\n'
                 f'{share_load_html}\n'
             )
 
