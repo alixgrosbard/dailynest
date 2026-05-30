@@ -1251,3 +1251,42 @@ class TestChildCampField:
         assert k["camp"] == "Camp Walden"
         assert k["school"] == school_after_add  # camp update must not clobber school
         assert k["school"]  # still set
+
+
+class TestInProgressRangeSurvival:
+    """B-31 — A multi-day event whose start date has already passed but
+    whose end_date is still in the future (an in-progress camp session,
+    e.g. "June 25 - Aug 14") must keep surfacing in the week-ahead read."""
+
+    def test_get_week_ahead_includes_in_progress_range(self, temp_db):
+        uid = temp_db.create_user("camp@x.com", "g-ip1", "Camp")
+        today = datetime.now()
+        start = (today - timedelta(days=10)).strftime('%Y-%m-%d')
+        end = (today + timedelta(days=30)).strftime('%Y-%m-%d')
+        temp_db.add_pending_event(
+            str(uuid.uuid4()), "Camp Walden session", start,
+            end_time=end, all_day=True, user_id=uid,
+        )
+        titles = [e['title'] for e in temp_db.get_week_ahead_events(uid)]
+        assert "Camp Walden session" in titles
+
+    def test_get_week_ahead_excludes_fully_past(self, temp_db):
+        uid = temp_db.create_user("past@x.com", "g-ip2", "Past")
+        today = datetime.now()
+        start = (today - timedelta(days=40)).strftime('%Y-%m-%d')
+        end = (today - timedelta(days=10)).strftime('%Y-%m-%d')
+        temp_db.add_pending_event(
+            str(uuid.uuid4()), "Old finished camp", start,
+            end_time=end, all_day=True, user_id=uid,
+        )
+        titles = [e['title'] for e in temp_db.get_week_ahead_events(uid)]
+        assert "Old finished camp" not in titles
+
+    def test_get_week_ahead_still_includes_future(self, temp_db):
+        uid = temp_db.create_user("fut@x.com", "g-ip3", "Fut")
+        start = (datetime.now() + timedelta(days=5)).strftime('%Y-%m-%d')
+        temp_db.add_pending_event(
+            str(uuid.uuid4()), "Future picnic", start, user_id=uid,
+        )
+        titles = [e['title'] for e in temp_db.get_week_ahead_events(uid)]
+        assert "Future picnic" in titles

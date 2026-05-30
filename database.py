@@ -4390,7 +4390,7 @@ class Database:
             cursor.execute(
                 """SELECT * FROM pending_events
                    WHERE user_id = ?
-                   AND start_time >= date('now')
+                   AND (start_time >= date('now') OR end_time >= date('now'))
                    AND start_time < date('now', '+61 days')
                    AND dismissed_at IS NULL
                    ORDER BY start_time ASC""",
