@@ -60,6 +60,48 @@ def test_why_is_grounded_facts_must_match_but_phrasing_is_free():
     assert not ClaudeParser._why_is_grounded("", body)
 
 
+# --- cross-thread context laddering (the canonical "why") -------------------
+
+def test_why_ladders_across_threads_via_canonical_source_emails(monkeypatch):
+    # The row points at the follow-up, but the canonical layer laddered the
+    # ORIGINAL announcement (a different thread) onto it. The "why" can now
+    # ground against the origin's richer detail. (Alix's "give cards to
+    # teachers" case: the helpful context lives in the origin, not the reminder.)
+    parser = _parser_with_response(
+        monkeypatch, json.dumps({"0": "Cards go in Room 1J by June 8."}))
+    emails = [
+        {"id": "orig", "threadId": "O", "subject": "1S End of Year Thank You Card",
+         "body": "Please drop teacher thank-you cards in Room 1J by Monday, June 8."},
+        {"id": "follow", "threadId": "F", "subject": "Reminder: cards",
+         "body": "Quick reminder about the cards!"},
+    ]
+    parsed = {"events": [], "items_to_bring": [], "schedule_changes": [],
+              "action_items": [{"task": "Give cards to teachers (1J)",
+                                "gmail_id": "follow",
+                                "_canonical_source_email_ids": ["orig", "follow"]}]}
+    out = parser.enrich_with_why(parsed, emails)
+    assert out["action_items"][0].get("_why") == "Cards go in Room 1J by June 8."
+
+
+def test_why_dropped_without_the_ladder(monkeypatch):
+    # Same item, same proposed why — but WITHOUT the canonical ladder the row
+    # only sees the follow-up, whose body lacks the facts, so the why is
+    # dropped. Proves the laddered origin is what makes it groundable.
+    parser = _parser_with_response(
+        monkeypatch, json.dumps({"0": "Cards go in Room 1J by June 8."}))
+    emails = [
+        {"id": "orig", "threadId": "O", "subject": "origin",
+         "body": "Please drop teacher thank-you cards in Room 1J by Monday, June 8."},
+        {"id": "follow", "threadId": "F", "subject": "Reminder",
+         "body": "Quick reminder about the cards!"},
+    ]
+    parsed = {"events": [], "items_to_bring": [], "schedule_changes": [],
+              "action_items": [{"task": "Give cards to teachers (1J)",
+                                "gmail_id": "follow"}]}
+    out = parser.enrich_with_why(parsed, emails)
+    assert out["action_items"][0].get("_why") is None
+
+
 # --- enrich_with_why (mocked model) ------------------------------------
 
 def test_enrich_keeps_grounded_drops_invented(monkeypatch):

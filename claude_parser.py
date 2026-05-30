@@ -3964,44 +3964,65 @@ Answer:"""
             for e in emails:
                 if e.get('id'):
                     threads.setdefault(_tid(e), []).append(e)
-            needed = {_tid(src) for _idx, _it, _t, src in indexed}
-            thread_pool_body = {}   # tid -> combined RAW body (for grounding)
-            thread_block = []
-            for tid in needed:
-                msgs = threads.get(tid, [])
-                if not msgs:
-                    continue
-                thread_pool_body[tid] = re.sub(
+
+            # Per-item context POOL = the item's own thread PLUS every email the
+            # canonical layer laddered onto its thing (member facets' source
+            # emails, possibly in OTHER threads — the original announcement +
+            # later reminders). This lets the "why" draw on the ORIGIN + best
+            # email, not just whichever follow-up the row's gmail_id points at.
+            # Grounding stays scoped to this pool ONLY, so a fact can never be
+            # borrowed from an unrelated event elsewhere in the inbox.
+            pool_by_idx = {}    # idx -> list of source emails
+            ground_body = {}    # idx -> combined RAW body (for grounding)
+            for idx, item, _t, src in indexed:
+                pool, seen = [], set()
+                for sid in ([src.get('id')]
+                            + list(item.get('_canonical_source_email_ids') or [])):
+                    base = email_by_id.get(sid) if sid else None
+                    if not base:
+                        continue
+                    for m in threads.get(_tid(base), [base]):
+                        mid = m.get('id')
+                        if mid and mid not in seen:
+                            seen.add(mid)
+                            pool.append(m)
+                if not pool:
+                    pool = [src]
+                pool_by_idx[idx] = pool
+                ground_body[idx] = re.sub(
                     r'\s+', ' ',
-                    ' '.join((m.get('body') or m.get('snippet') or '') for m in msgs))
+                    ' '.join((m.get('body') or m.get('snippet') or '') for m in pool))
+
+            item_blocks = []
+            for idx, _it, title, _src in indexed:
                 shown = '\n'.join(
                     f'  - (subject: {(m.get("subject") or "")[:80]}) '
                     f'{self._compact_body(m.get("body") or m.get("snippet") or "")[:4000]}'
-                    for m in msgs)
-                thread_block.append(f'[THREAD {tid}] ({len(msgs)} email(s))\n{shown}')
-            src_block = '\n\n'.join(thread_block)
-            item_lines = '\n'.join(
-                f'{idx}. "{title}" (in THREAD {_tid(src)})'
-                for idx, _it, title, src in indexed)
+                    for m in pool_by_idx[idx])
+                item_blocks.append(f'ITEM {idx}: "{title}"\nSOURCE EMAILS:\n{shown}')
+            src_block = '\n\n'.join(item_blocks)
             prompt = (
                 "For each ITEM below, write a SHORT, natural one-line note (like a "
                 "friend texting the one detail that matters) that adds something the "
                 "title does NOT already say: a time, place/address, dollar amount, "
-                "what to bring, or a deadline nuance. If the thread adds nothing "
+                "what to bring, or a deadline nuance. If the source adds nothing "
                 "beyond the title, return null.\n\n"
-                "Each item belongs to a THREAD (a conversation, sometimes several "
-                "emails). You MAY use a detail from ANY email in that item's thread, "
-                "but ONLY from that item's own thread.\n\n"
+                "Each item lists ITS OWN source emails (sometimes several — the "
+                "original announcement AND later reminders about the same thing). You "
+                "MAY use a detail from ANY of that item's source emails, but ONLY from "
+                "that item's own SOURCE EMAILS block.\n\n"
                 "GROUNDING RULES (critical):\n"
-                "- Use ONLY facts stated in that item's THREAD. Never invent or guess.\n"
+                "- Use ONLY facts stated in that item's source emails. Never invent or guess.\n"
                 "- Every number, time, date, dollar amount, address, and proper name "
-                "in your note MUST match the thread exactly. You may phrase the "
+                "in your note MUST match the source exactly. You may phrase the "
                 "connecting words naturally, but facts are copied, never changed.\n"
-                "- If you are not certain a detail is in the thread, leave it out or "
+                "- Prefer the most useful detail across the item's emails — the "
+                "original announcement often carries the real context a later "
+                "reminder leaves out.\n"
+                "- If you are not certain a detail is in the source, leave it out or "
                 "return null. A missing note is fine; a wrong fact is not.\n"
                 "- Keep it under ~140 chars. No emojis, no em-dashes.\n\n"
-                f"SOURCE THREADS:\n{src_block}\n\n"
-                f"ITEMS:\n{item_lines}\n\n"
+                f"ITEMS AND THEIR SOURCE EMAILS:\n{src_block}\n\n"
                 'Return ONLY a JSON object mapping each item number (as a string) to '
                 'its note or null, e.g. '
                 '{"0": "Starts 2:00 PM at 109 W 27th St.", "1": null}.'
@@ -4032,10 +4053,10 @@ Answer:"""
                     continue
                 why = why.strip()
                 stats['why_proposed'] += 1
-                # Ground against the item's whole THREAD (its own email + reply
-                # siblings) — never other threads, so a fact can't be borrowed
-                # from an unrelated event.
-                body = thread_pool_body.get(_tid(src)) or src.get('body') or src.get('snippet') or ''
+                # Ground against the item's whole POOL (its own thread + the
+                # canonical siblings' emails laddered on) — never unrelated
+                # threads, so a fact can't be borrowed from a different event.
+                body = ground_body.get(idx) or src.get('body') or src.get('snippet') or ''
                 if self._why_is_grounded(why, body):
                     item['_why'] = why[:170].strip()
                     stats['why_kept'] += 1
