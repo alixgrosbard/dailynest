@@ -336,10 +336,12 @@ class ClaudeParser:
                             item['gmail_id'] = source_email.get('id', '')
                             item['source_sender'] = source_email.get('sender', '')
                             item['source_subject_full'] = source_email.get('subject', '')
+                            item['thread_id'] = source_email.get('threadId', '')
                         else:
                             item['gmail_id'] = ''
                             item['source_sender'] = ''
                             item['source_subject_full'] = ''
+                            item['thread_id'] = ''
 
                 # Merge results
                 all_results['events'].extend(batch_result.get('events', []))
@@ -883,6 +885,11 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                 ev['source_subject'] = email.get('subject', '')
                 ev['source_subject_full'] = email.get('subject', '')
                 ev['source_sender'] = email.get('sender', '')
+                # Canonical Phase 1: newsletter second-pass events must carry
+                # the Gmail thread too, or the highest-volume source lands with
+                # thread_id='' and reproduces the cross-facet duplicate the
+                # canonical layer exists to kill (panel identity-hole #1).
+                ev['thread_id'] = email.get('threadId', '')
                 # Tag for the Smart Dismiss eligibility check — newsletter
                 # second-pass items are the most likely to be noise.
                 ev['_extracted_via'] = 'newsletter_pass'

@@ -688,6 +688,7 @@ def _stamp_source_ids(batch_result: dict, batch: list) -> None:
             if not src and batch:
                 src = batch[0]
             item['gmail_id'] = (src or {}).get('id', '')
+            item['thread_id'] = (src or {}).get('threadId', '')
 
 
 def dry_run_synthesis(user_id: str, hours_back: int = 72,
