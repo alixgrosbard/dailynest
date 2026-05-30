@@ -28,6 +28,17 @@ html2text==2024.2.26
 # PDF extraction (for school newsletters delivered as attachments)
 pypdf==5.1.0
 
+# B-27/28/29/30 — additional attachment formats. Camp emails especially
+# rely on these: .ics confirmations, .docx packing lists, .xlsx
+# schedules, image flyers/schedules.
+# .ics is parsed in-house (ics_parser.py) — no dep needed.
+python-docx==1.1.2
+openpyxl==3.1.5
+# Image OCR — pytesseract is the Python binding; tesseract-ocr binary
+# must be available at runtime (included in Render's default image).
+pytesseract==0.3.13
+Pillow==11.0.0
+
 # Database (for tracking processed emails)
 # Using SQLite (built-in), no extra package needed
 

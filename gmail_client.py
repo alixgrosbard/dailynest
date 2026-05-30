@@ -169,10 +169,11 @@ class GmailClient:
                 elif name == 'date':
                     date = header.get('value', '')
 
-            # Extract body and any PDF attachments
+            # Extract body and any PDF / .ics attachments
             payload = message.get('payload', {})
             body = self._extract_body(payload)
             pdf_text = self._extract_pdf_attachments(payload, message_id)
+            ics_text = self._extract_ics_attachments(payload, message_id)
 
             # If the email had a PDF, append its text so the parser sees it
             # as part of the email content. Marker line lets the parser
@@ -183,6 +184,45 @@ class GmailClient:
                 else:
                     body = pdf_text
 
+            # B-27: same for .ics calendar invites. Camp confirmations,
+            # sports schedules, doctor appointments routinely ship as
+            # .ics — without this the date+time are entirely invisible
+            # to the parser even though they're the most authoritative
+            # source.
+            if ics_text:
+                if body:
+                    body = body + '\n\n--- CALENDAR ATTACHMENT (.ics) ---\n\n' + ics_text
+                else:
+                    body = ics_text
+
+            # B-28: .docx Word documents (camp packing lists, registration
+            # forms, school handbooks).
+            docx_text = self._extract_docx_attachments(payload, message_id)
+            if docx_text:
+                if body:
+                    body = body + '\n\n--- DOCX ATTACHMENT ---\n\n' + docx_text
+                else:
+                    body = docx_text
+
+            # B-29: .xlsx spreadsheets (camp/sports schedules,
+            # registration rosters).
+            xlsx_text = self._extract_xlsx_attachments(payload, message_id)
+            if xlsx_text:
+                if body:
+                    body = body + '\n\n--- XLSX ATTACHMENT ---\n\n' + xlsx_text
+                else:
+                    body = xlsx_text
+
+            # B-30: image attachments (schedule screenshots, flyers).
+            # Uses OCR via pytesseract. Best-effort: low-quality OCR
+            # output still beats invisibility.
+            image_text = self._extract_image_attachments(payload, message_id)
+            if image_text:
+                if body:
+                    body = body + '\n\n--- IMAGE ATTACHMENT (OCR) ---\n\n' + image_text
+                else:
+                    body = image_text
+
             return {
                 'id': message_id,
                 'subject': subject,
@@ -191,6 +231,10 @@ class GmailClient:
                 'body': body,
                 'snippet': message.get('snippet', ''),
                 'has_pdf': bool(pdf_text),
+                'has_ics': bool(ics_text),
+                'has_docx': bool(docx_text),
+                'has_xlsx': bool(xlsx_text),
+                'has_image': bool(image_text),
             }
 
         except HttpError as error:
@@ -285,6 +329,266 @@ class GmailClient:
             return
         for part in payload.get('parts', []) or []:
             self._collect_pdf_parts(part, out)
+
+    def _extract_ics_attachments(self, payload: Dict, message_id: str) -> str:
+        """B-27: walk MIME parts and pull text out of any .ics calendar
+        attachments. Returns the concatenated prose of all .ics files
+        in the message. Empty string if none or all extractions failed.
+        Fails open — a bad .ics doesn't drop the email.
+
+        Camp confirmations, doctor appointments, sports schedules
+        routinely include .ics. Without this the only signal would be
+        whatever the human-readable email body says — often just
+        'See attached invite.'
+        """
+        try:
+            from ics_parser import parse_ics_to_prose
+        except ImportError as e:
+            print(f"[Gmail] ics_parser not available: {e}")
+            return ''
+
+        ics_parts: List[Dict] = []
+        self._collect_ics_parts(payload, ics_parts)
+        if not ics_parts:
+            return ''
+
+        chunks: List[str] = []
+        for part in ics_parts:
+            try:
+                body = part.get('body', {}) or {}
+                attachment_id = body.get('attachmentId')
+                data = body.get('data')
+                if attachment_id and not data:
+                    att = self.service.users().messages().attachments().get(
+                        userId='me',
+                        messageId=message_id,
+                        id=attachment_id,
+                    ).execute()
+                    data = att.get('data')
+                if not data:
+                    continue
+                raw_bytes = base64.urlsafe_b64decode(data)
+                try:
+                    ics_text = raw_bytes.decode('utf-8')
+                except UnicodeDecodeError:
+                    ics_text = raw_bytes.decode('utf-8', errors='replace')
+                prose = parse_ics_to_prose(ics_text)
+                if prose:
+                    filename = part.get('filename') or 'invite.ics'
+                    chunks.append(f'[{filename}]\n{prose}')
+            except Exception as e:
+                print(f"[Gmail] .ics extraction failed for one part: {e}")
+                continue
+
+        if not chunks:
+            return ''
+        return '\n\n'.join(chunks)
+
+    def _extract_docx_attachments(self, payload: Dict, message_id: str) -> str:
+        """B-28: extract text from .docx Word attachments. Camp emails
+        often ship packing lists, registration forms, and parent
+        handbooks as .docx. Fails open."""
+        try:
+            from docx import Document  # python-docx
+        except ImportError:
+            return ''
+        import io
+        parts: List[Dict] = []
+        self._collect_docx_parts(payload, parts)
+        if not parts:
+            return ''
+        chunks: List[str] = []
+        for part in parts:
+            try:
+                body = part.get('body', {}) or {}
+                attachment_id = body.get('attachmentId')
+                data = body.get('data')
+                if attachment_id and not data:
+                    att = self.service.users().messages().attachments().get(
+                        userId='me', messageId=message_id, id=attachment_id,
+                    ).execute()
+                    data = att.get('data')
+                if not data:
+                    continue
+                raw = base64.urlsafe_b64decode(data)
+                doc = Document(io.BytesIO(raw))
+                paragraphs = [p.text for p in doc.paragraphs if p.text]
+                # Tables — flatten as 'col1 | col2 | col3' per row
+                for table in doc.tables:
+                    for row in table.rows:
+                        cells = [c.text.strip() for c in row.cells]
+                        if any(cells):
+                            paragraphs.append(' | '.join(cells))
+                if paragraphs:
+                    filename = part.get('filename') or 'document.docx'
+                    chunks.append(f"[{filename}]\n" + '\n'.join(paragraphs))
+            except Exception as e:
+                print(f"[Gmail] .docx extraction failed for one part: {e}")
+                continue
+        return '\n\n'.join(chunks)
+
+    def _collect_docx_parts(self, payload: Dict, out: List[Dict]):
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        if 'wordprocessingml' in mime_type or filename.endswith('.docx'):
+            out.append(payload)
+            return
+        for part in payload.get('parts', []) or []:
+            self._collect_docx_parts(part, out)
+
+    def _extract_xlsx_attachments(self, payload: Dict, message_id: str) -> str:
+        """B-29: extract text from .xlsx Excel attachments. Camp /
+        sports schedules + class rosters often ship as .xlsx. Fails
+        open. Output is row-by-row tab-separated, capped per sheet to
+        keep token budget bounded."""
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            return ''
+        import io
+        parts: List[Dict] = []
+        self._collect_xlsx_parts(payload, parts)
+        if not parts:
+            return ''
+        chunks: List[str] = []
+        MAX_ROWS_PER_SHEET = 100  # cap to bound token cost
+        for part in parts:
+            try:
+                body = part.get('body', {}) or {}
+                attachment_id = body.get('attachmentId')
+                data = body.get('data')
+                if attachment_id and not data:
+                    att = self.service.users().messages().attachments().get(
+                        userId='me', messageId=message_id, id=attachment_id,
+                    ).execute()
+                    data = att.get('data')
+                if not data:
+                    continue
+                raw = base64.urlsafe_b64decode(data)
+                wb = load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+                sheet_chunks = []
+                for ws in wb.worksheets:
+                    rows = []
+                    for i, row in enumerate(ws.iter_rows(values_only=True)):
+                        if i >= MAX_ROWS_PER_SHEET:
+                            rows.append(f'[truncated after {MAX_ROWS_PER_SHEET} rows]')
+                            break
+                        cells = [
+                            (str(c).strip() if c is not None else '')
+                            for c in row
+                        ]
+                        if any(cells):
+                            rows.append('\t'.join(cells))
+                    if rows:
+                        sheet_chunks.append(f"[Sheet: {ws.title}]\n" + '\n'.join(rows))
+                wb.close()
+                if sheet_chunks:
+                    filename = part.get('filename') or 'spreadsheet.xlsx'
+                    chunks.append(f"[{filename}]\n" + '\n\n'.join(sheet_chunks))
+            except Exception as e:
+                print(f"[Gmail] .xlsx extraction failed for one part: {e}")
+                continue
+        return '\n\n'.join(chunks)
+
+    def _collect_xlsx_parts(self, payload: Dict, out: List[Dict]):
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        if 'spreadsheetml' in mime_type or filename.endswith('.xlsx'):
+            out.append(payload)
+            return
+        for part in payload.get('parts', []) or []:
+            self._collect_xlsx_parts(part, out)
+
+    def _extract_image_attachments(self, payload: Dict, message_id: str) -> str:
+        """B-30: OCR text from image attachments. Schedule screenshots,
+        flyers, registration forms. Tesseract is best-effort — flyer
+        OCR may be poor. Empty result is fine; we degrade gracefully.
+
+        IGNORES embedded inline images that are part of the HTML body
+        (signatures, logos) by skipping parts with Content-ID headers
+        but no filename suggesting an attachment.
+        """
+        try:
+            import pytesseract
+            from PIL import Image
+        except ImportError:
+            return ''
+        import io
+        parts: List[Dict] = []
+        self._collect_image_parts(payload, parts)
+        if not parts:
+            return ''
+        chunks: List[str] = []
+        MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB — anything larger we skip
+        for part in parts:
+            try:
+                body = part.get('body', {}) or {}
+                size = body.get('size') or 0
+                if size and size > MAX_IMAGE_SIZE:
+                    continue
+                attachment_id = body.get('attachmentId')
+                data = body.get('data')
+                if attachment_id and not data:
+                    att = self.service.users().messages().attachments().get(
+                        userId='me', messageId=message_id, id=attachment_id,
+                    ).execute()
+                    data = att.get('data')
+                if not data:
+                    continue
+                raw = base64.urlsafe_b64decode(data)
+                img = Image.open(io.BytesIO(raw))
+                text = pytesseract.image_to_string(img) or ''
+                text = text.strip()
+                if text:
+                    filename = part.get('filename') or 'image.png'
+                    chunks.append(f'[{filename}]\n{text}')
+            except Exception as e:
+                print(f"[Gmail] image OCR failed for one part: {e}")
+                continue
+        return '\n\n'.join(chunks)
+
+    def _collect_image_parts(self, payload: Dict, out: List[Dict]):
+        """Match image/* MIME types. Skips inline images (those carry
+        a Content-ID header and are typically logos/signatures, not
+        the attachment we care about)."""
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        # Skip parts without a filename (likely inline body images)
+        is_image = mime_type.startswith('image/') or any(
+            filename.endswith(ext) for ext in (
+                '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tiff', '.webp'
+            )
+        )
+        if is_image and filename:
+            out.append(payload)
+            return
+        for part in payload.get('parts', []) or []:
+            self._collect_image_parts(part, out)
+
+    def _collect_ics_parts(self, payload: Dict, out: List[Dict]):
+        """B-27: recursively walk MIME parts collecting any
+        text/calendar or .ics-named attachments. Mirrors
+        _collect_pdf_parts. Two MIME-type variants seen in the wild:
+          text/calendar           — Google Calendar / Outlook invites
+          application/ics         — some clients
+          application/octet-stream + .ics filename — generic file attach
+        """
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        if mime_type in ('text/calendar', 'application/ics') \
+                or filename.endswith('.ics') or filename.endswith('.ical'):
+            out.append(payload)
+            return
+        for part in payload.get('parts', []) or []:
+            self._collect_ics_parts(part, out)
 
     def _extract_body(self, payload: Dict) -> str:
         """Extract and clean the email body text."""
