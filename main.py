@@ -497,6 +497,82 @@ def _finalize_digest_job(db, job_id, cleanup=False):
                   f"(non-fatal): {type(e).__name__}: {e}")
 
 
+def dry_run_parse_titles(user_id: str, hours_back: int = 72,
+                         max_emails: int = 12) -> dict:
+    """SIDE-EFFECT-FREE parser title preview (QA only — NEVER call in the live
+    digest path). Re-runs the parser on a user's recent kid-related emails and
+    returns the titles it produces, so we can judge title *substance* on real
+    mail. Provably write-free:
+      * reads via the scanner's metadata / keyword-prefilter / full-fetch
+        helpers (all guarded reads — no writes)
+      * NEVER calls SmartScanner.scan() (marks emails processed) or
+        _classify_emails (writes classification + learned-sender rows)
+      * uses ClaudeParser._parse_batch (extraction only — none of the routing /
+        learned-sender upserts that parse_emails performs)
+      * sends nothing
+    Returns {'email_count', 'items': [{type, raw_title, sanitized_title, kid,
+    date, source_subject}]}. raw_title is straight from the parser (shows the
+    PROMPT's effect on substance); sanitized_title applies the render-time
+    cleanup on top.
+    """
+    config = load_config()
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError(f"User {user_id} not found")
+
+    from auth import get_user_credentials
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
+    gmail_client = _build_gmail_client_from_creds(creds)
+
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=user_id, db=db)
+    # Read-only fetch + keyword pre-filter ONLY. Deliberately skip scan() and
+    # _classify_emails so nothing is ever persisted.
+    meta = scanner._fetch_email_metadata(hours_back) or []
+    meta = scanner._exclude_own_emails(meta)
+    auto_ids, _remaining = scanner._keyword_pre_filter(meta)
+    kid_emails = scanner._fetch_full_emails(list(auto_ids)[:max_emails])
+    if not kid_emails:
+        return {'email_count': 0, 'items': []}
+
+    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
+    prefs = db.get_user_priorities(user_id) or {}
+    user_name = (user.get('display_name') or '').split()[0] if user.get('display_name') else None
+    parser = ClaudeParser(
+        model=model, user_name=user_name,
+        priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'),
+        skip_topics=prefs.get('skip_topics'),
+        known_children=known_children,
+        user_id=user_id, db=db,
+        timezone=(user.get('timezone') or 'America/New_York'),
+    )
+    batch = parser._parse_batch(kid_emails) or {}
+
+    from digest_sender import DigestSender
+    san = DigestSender._v2_sanitize_title
+    items = []
+    for ev in (batch.get('events') or []):
+        rt = (ev.get('title') or '').strip()
+        items.append({'type': 'event', 'raw_title': rt,
+                      'sanitized_title': san(rt),
+                      'kid': ev.get('child') or 'Family',
+                      'date': ev.get('date') or '',
+                      'source_subject': ev.get('source_subject') or ''})
+    for a in (batch.get('action_items') or []):
+        rt = (a.get('task') or '').strip()
+        items.append({'type': 'action', 'raw_title': rt,
+                      'sanitized_title': san(rt),
+                      'kid': a.get('child') or 'Family',
+                      'date': a.get('deadline') or '',
+                      'source_subject': a.get('source_subject') or ''})
+    return {'email_count': len(kid_emails), 'items': items}
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):

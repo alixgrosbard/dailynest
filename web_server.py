@@ -13774,6 +13774,50 @@ def admin_customers_csv():
     }
 
 
+@app.route('/admin/parse-preview')
+def admin_parse_preview():
+    """Side-effect-free parser title preview (QA). Re-parses a user's recent
+    emails READ-ONLY and returns the titles the current parser produces —
+    raw_title (the prompt's effect) vs sanitized_title (render-time cleanup).
+    Writes nothing, sends nothing.
+
+    Usage:
+      /admin/parse-preview?key=...&email=...            (last 72h, 12 emails)
+      /admin/parse-preview?key=...&email=...&hours=168&max=20
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': "missing 'email' query parameter"}, 400
+    try:
+        hours = max(1, min(int(request.args.get('hours') or 72), 336))
+    except (TypeError, ValueError):
+        hours = 72
+    try:
+        maxn = max(1, min(int(request.args.get('max') or 12), 30))
+    except (TypeError, ValueError):
+        maxn = 12
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'user not found: {email}'}, 404
+    try:
+        from main import dry_run_parse_titles
+        result = dry_run_parse_titles(user['id'], hours_back=hours, max_emails=maxn)
+        result['email'] = email
+        result['note'] = 'read-only parser preview — no writes, no send'
+        return result
+    except Exception as e:
+        import traceback
+        return {'status': 'error', 'email': email, 'error': str(e),
+                'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest-html')
 def admin_last_digest_html():
     """Render the most recent digest_history row's stored body so we can
