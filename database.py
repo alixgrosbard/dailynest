@@ -1850,6 +1850,34 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Canonical-item layer (Phase 1, 2026-05-30) — additive identity
+            # columns on pending_events + action_items. thread_id (the Gmail
+            # thread) + the parser-emitted event_group_id (Phase 2) seed a
+            # durable cross-facet identity; canonical_key + canonical_id are
+            # written by a later phase. All NULL on existing rows; nothing
+            # reads them yet (ships nothing to render).
+            for _canon_table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"ALTER TABLE {_canon_table} ADD COLUMN thread_id TEXT")
+                    print(f"[DB Migration] Added thread_id column to {_canon_table}")
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    cursor.execute(f"ALTER TABLE {_canon_table} ADD COLUMN event_group_id INTEGER")
+                    print(f"[DB Migration] Added event_group_id column to {_canon_table}")
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    cursor.execute(f"ALTER TABLE {_canon_table} ADD COLUMN canonical_key TEXT")
+                    print(f"[DB Migration] Added canonical_key column to {_canon_table}")
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    cursor.execute(f"ALTER TABLE {_canon_table} ADD COLUMN canonical_id TEXT")
+                    print(f"[DB Migration] Added canonical_id column to {_canon_table}")
+                except sqlite3.OperationalError:
+                    pass
+
             # ============ LUP Phase B.0 — aggregator schema prep ============
             # Six columns added to learned_patterns so Phase B can persist
             # frozen human-readable labels + the evidence triplet that
@@ -3959,7 +3987,9 @@ class Database:
                           source_subject: str = None, source_sender: str = None,
                           memory_type: str = 'durable',
                           activity_type: str = None,
-                          priority: bool = False) -> str:
+                          priority: bool = False,
+                          thread_id: str = '',
+                          event_group_id: int = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -4173,13 +4203,15 @@ class Database:
                 """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
-                    source_sender, memory_type, activity_type, priority)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_sender, memory_type, activity_type, priority,
+                    thread_id, event_group_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
-                 activity_type, 1 if priority else 0)
+                 activity_type, 1 if priority else 0,
+                 thread_id, event_group_id)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -4377,7 +4409,8 @@ class Database:
                         child_name: str = None, source_email_id: str = None,
                         source_subject: str = None, item_type: str = 'action',
                         activity_type: str = None,
-                        priority: bool = False) -> str:
+                        priority: bool = False,
+                        thread_id: str = '', event_group_id: int = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -4469,11 +4502,11 @@ class Database:
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
                     source_email_id, source_subject, item_type, activity_type,
-                    priority)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    priority, thread_id, event_group_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
-                 1 if priority else 0)
+                 1 if priority else 0, thread_id, event_group_id)
             )
             conn.commit()
             return item_id
