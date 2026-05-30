@@ -376,6 +376,85 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     return deduped, members, primary_user_id
 
 
+def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
+    """Persist parsed action_items + items_to_bring to the action_items
+    table, drop the ones the parent already marked done/dismissed, and stamp
+    a _done_url on the survivors.
+
+    Extracted from run_digest_for_user (audit V3, 2026-05-29) so the
+    per-item failure isolation is unit-testable. Mutates parsed_data in
+    place.
+
+    Per-item try/except (V3 fix): a single add_action_item failure (e.g.
+    sqlite3.OperationalError 'database is locked' under in-process scheduler
+    write contention) must skip ONLY that item — not abort the loop and ship
+    the raw, unfiltered parser list (which would resurface done/dismissed
+    items and strip every 'mark done' link). Mirrors the events-persist loop.
+    """
+    filtered_actions = []
+    for item in parsed_data.get('action_items', []):
+        try:
+            task = (item.get('task') or '').strip()
+            if not task:
+                continue
+            action_id = db.add_action_item(
+                item_id=str(uuid.uuid4()),
+                task=task,
+                user_id=user_id,
+                deadline=item.get('deadline'),
+                urgency=item.get('urgency', 'low'),
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject_full') or '',
+                item_type='action',
+                activity_type=_normalize_activity_type(item.get('activity_type')),
+                priority=bool(item.get('priority')),
+            )
+            if db.is_action_done(action_id):
+                continue
+            if db.is_action_dismissed(action_id):
+                continue  # User said "I don't care" — skip in digest
+            item['_action_id'] = action_id
+            item['_done_url'] = f"{base_url}/done/{action_id}"
+            filtered_actions.append(item)
+        except Exception as inner:
+            _task = (item.get('task') if isinstance(item, dict) else '') or ''
+            print(f"[Digest persist-fail action] uid={user_id} task={_task!r} "
+                  f"exc_type={type(inner).__name__} exc={inner!r}")
+            continue
+    parsed_data['action_items'] = filtered_actions
+
+    filtered_bring = []
+    for item in parsed_data.get('items_to_bring', []):
+        try:
+            text = (item.get('item') or '').strip()
+            if not text:
+                continue
+            action_id = db.add_action_item(
+                item_id=str(uuid.uuid4()),
+                task=text,
+                user_id=user_id,
+                deadline=item.get('date_needed'),
+                urgency='low',
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject_full') or '',
+                item_type='bring',
+                activity_type='admin',
+                priority=bool(item.get('priority')),
+            )
+            if not db.is_action_done(action_id):
+                item['_action_id'] = action_id
+                item['_done_url'] = f"{base_url}/done/{action_id}"
+                filtered_bring.append(item)
+        except Exception as inner:
+            _txt = (item.get('item') if isinstance(item, dict) else '') or ''
+            print(f"[Digest persist-fail bring] uid={user_id} item={_txt!r} "
+                  f"exc_type={type(inner).__name__} exc={inner!r}")
+            continue
+    parsed_data['items_to_bring'] = filtered_bring
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):
@@ -709,59 +788,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Persist action items and filter out done ones (before summary generation)
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
-        try:
-            filtered_actions = []
-            for item in parsed_data.get('action_items', []):
-                task = (item.get('task') or '').strip()
-                if not task:
-                    continue
-                action_id = db.add_action_item(
-                    item_id=str(uuid.uuid4()),
-                    task=task,
-                    user_id=user_id,
-                    deadline=item.get('deadline'),
-                    urgency=item.get('urgency', 'low'),
-                    child_name=item.get('child'),
-                    source_email_id=item.get('gmail_id') or '',
-                    source_subject=item.get('source_subject_full') or '',
-                    item_type='action',
-                    activity_type=_normalize_activity_type(item.get('activity_type')),
-                    priority=bool(item.get('priority')),
-                )
-                if db.is_action_done(action_id):
-                    continue
-                if db.is_action_dismissed(action_id):
-                    continue  # User said "I don't care" — skip in digest
-                item['_action_id'] = action_id
-                item['_done_url'] = f"{base_url}/done/{action_id}"
-                filtered_actions.append(item)
-            parsed_data['action_items'] = filtered_actions
-
-            filtered_bring = []
-            for item in parsed_data.get('items_to_bring', []):
-                text = (item.get('item') or '').strip()
-                if not text:
-                    continue
-                action_id = db.add_action_item(
-                    item_id=str(uuid.uuid4()),
-                    task=text,
-                    user_id=user_id,
-                    deadline=item.get('date_needed'),
-                    urgency='low',
-                    child_name=item.get('child'),
-                    source_email_id=item.get('gmail_id') or '',
-                    source_subject=item.get('source_subject_full') or '',
-                    item_type='bring',
-                    activity_type='admin',
-                    priority=bool(item.get('priority')),
-                )
-                if not db.is_action_done(action_id):
-                    item['_action_id'] = action_id
-                    item['_done_url'] = f"{base_url}/done/{action_id}"
-                    filtered_bring.append(item)
-            parsed_data['items_to_bring'] = filtered_bring
-        except Exception as e:
-            print(f"[Digest] Warning: could not filter done actions: {e}")
+        _persist_and_filter_action_items(db, parsed_data, user_id, base_url)
 
         # Persist freshly-parsed events to pending_events so On Deck has
         # a stable event_id the picker URL can resolve. add_pending_event
