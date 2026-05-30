@@ -795,6 +795,16 @@ FIX_IT_ALLOWLIST = {
 }
 
 
+# "Needs you" pinned open-decisions block — gated to a 1-email allowlist
+# for first-on-self testing (2026-05-30). Surfaces standing RSVPs / forms /
+# permission slips / deadlines that would otherwise silently vanish once
+# they leave a run's parse. Grow the set, or swap for an all-users gate,
+# once it's validated on the founder's own digest.
+NEEDS_YOU_ALLOWLIST = {
+    'alixgrosbard@gmail.com',
+}
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -806,6 +816,9 @@ class DigestSender:
         # for every event/action.
         self._cached_user_email = None
         self._fix_it_enabled = self._compute_fix_it_enabled()
+        # "Needs you" block gate. _compute_fix_it_enabled (above) already
+        # populated self._cached_user_email, so reuse it — no extra DB hit.
+        self._needs_you_enabled = (self._cached_user_email or '') in NEEDS_YOU_ALLOWLIST
         # Survey card paused 2026-05-06. The 'recap cadence' question
         # was sizing demand for a Saturday-only recap that has since
         # been renamed to a content-triggered magazine block — the
@@ -3344,6 +3357,48 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
+        )
+
+    def _v2_render_needs_you_block(self) -> str:
+        """Pinned 'Needs you' block: standing open decisions (RSVPs, forms,
+        permission slips, deadlines) read from the DB so they persist across
+        days until handled — closing the orphan gap where an un-acted RSVP
+        silently stopped rendering once it left a run's parse.
+
+        Gated by self._needs_you_enabled. Reuses _v2_render_action_row for
+        per-item styling + affordances. Returns '' when nothing is open."""
+        if not (self.db and self.user_id):
+            return ''
+        try:
+            rows = self.db.get_open_decisions(self.user_id)
+        except Exception as e:
+            print(f"[Needs you] get_open_decisions failed: {e}")
+            return ''
+        if not rows:
+            return ''
+        item_html = []
+        for r in rows:
+            action_dict = {
+                'child': r.get('child_name') or 'Family',
+                'task': r.get('task') or '',
+                'deadline': r.get('deadline') or '',
+                'gmail_id': r.get('source_email_id') or '',
+                '_action_id': r.get('item_id') or '',
+            }
+            try:
+                row_html = self._v2_render_action_row(action_dict)
+                if row_html:
+                    item_html.append(row_html)
+            except Exception as e:
+                print(f"[Needs you] row render failed: {e}")
+        if not item_html:
+            return ''
+        return (
+            self._v2_eyebrow('Needs you')
+            + '<table role="presentation" cellpadding="0" cellspacing="0" '
+              'border="0" style="width:100%;border-collapse:collapse;">'
+            + ''.join(item_html)
+            + '</table>'
         )
 
     def _v2_render_event_row(self, event_dict: Dict) -> str:
@@ -6874,6 +6929,20 @@ class DigestSender:
                 sections.append(top_strip_html)
         except Exception as e:
             print(f"[v2 OnDeck] top strip render failed: {e}")
+
+        # "Needs you" — standing open decisions (RSVPs, forms, deadlines)
+        # pinned above the dated sections so they persist across days until
+        # handled, instead of silently vanishing once they leave a run's
+        # parse. Gated to NEEDS_YOU_ALLOWLIST; wrapped so a failure can
+        # never break the digest. Appended before the pre-v3 snapshot below
+        # so it survives the v3 -> legacy fallback.
+        try:
+            if getattr(self, '_needs_you_enabled', False):
+                needs_you_html = self._v2_render_needs_you_block()
+                if needs_you_html:
+                    sections.append(needs_you_html)
+        except Exception as e:
+            print(f"[Needs you] block render failed for user_id={self.user_id}: {e}")
 
         # v3 two-state framing — gate on allowlist + non-legacy state.
         # Splits the legacy "Today / Coming up this week / Looking ahead"

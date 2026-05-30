@@ -4634,6 +4634,61 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_open_decisions(self, user_id: str, within_days: int = 10,
+                           overdue_grace_days: int = 3,
+                           undated_recent_days: int = 21,
+                           limit: int = 5) -> List[Dict]:
+        """Standing open decisions for the "Needs you" block.
+
+        Returns action items that still need the parent (NOT done, NOT
+        dismissed, NOT hidden) in two buckets:
+          * dated: deadline within [today - overdue_grace_days, today + within_days]
+          * undated: no / unparseable deadline but created within
+            undated_recent_days. Catches deadline-less RSVPs/forms (the
+            Mia/Sheera orphan class) that otherwise silently stop rendering
+            once they leave a run's parse.
+        Dated items sort first (soonest deadline), then recent undated items.
+        Capped at `limit` so the block stays a glance. Read-only; fail-safe
+        (returns [] on any error so it can never break a digest)."""
+        out: List[Dict] = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT * FROM action_items
+                       WHERE user_id = ?
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NULL
+                         AND (
+                           (deadline IS NOT NULL AND deadline != ''
+                            AND date(substr(deadline, 1, 10)) IS NOT NULL
+                            AND date(substr(deadline, 1, 10)) >= date('now', ?)
+                            AND date(substr(deadline, 1, 10)) <= date('now', ?))
+                           OR
+                           ((deadline IS NULL OR deadline = ''
+                             OR date(substr(deadline, 1, 10)) IS NULL)
+                            AND date(substr(created_at, 1, 10)) >= date('now', ?))
+                         )
+                       ORDER BY
+                         CASE WHEN deadline IS NOT NULL
+                                   AND date(substr(deadline, 1, 10)) IS NOT NULL
+                              THEN 0 ELSE 1 END ASC,
+                         date(substr(deadline, 1, 10)) ASC,
+                         created_at DESC
+                       LIMIT ?""",
+                    (user_id,
+                     f'-{int(overdue_grace_days)} days',
+                     f'+{int(within_days)} days',
+                     f'-{int(undated_recent_days)} days',
+                     int(limit))
+                )
+                out = [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_open_decisions failed: {e}")
+        return out
+
     def log_digest(self, email_count: int, items_extracted: int, content: str,
                    user_id: str = None, digest_state: str = None,
                    resend_message_id: str = None):
