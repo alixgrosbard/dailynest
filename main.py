@@ -1551,9 +1551,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             if emails and (user.get('email') or '').strip().lower() in SYNTHESIS_ALLOWLIST:
                 parsed_data = parser.enrich_with_why(
                     parsed_data, emails, model='claude-sonnet-4-6')
-                # Collapse event+action duplicates into one row (runs after
-                # synthesis so the grounded _why can move onto the kept row).
-                parsed_data = _collapse_duplicate_actions_into_events(parsed_data)
+                # NOTE: parse-time collapse (_collapse_duplicate_actions_into_events)
+                # was rolled back 2026-05-30 — it only saw this-run items, so it
+                # merged transportation but regressed the pajama party to 3 rows
+                # (the duplicate spans a DB-resurfaced event + a schedule-change
+                # it couldn't see). The correct fix is the render-time canonical
+                # assembly layer (design workshop in progress). The function +
+                # its tests are kept for that rebuild.
         except Exception as e:
             print(f"[Digest] synthesis pass error (non-fatal): {e}")
 
