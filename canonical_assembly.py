@@ -326,6 +326,27 @@ def build_canonical_bundles(parsed_data, registered_kids=frozenset(),
     return bundles
 
 
+def should_resurface_dismissed(event, activity_keywords):
+    """Imminence override: an IMMINENT (today/tomorrow) dismissed event is
+    significant enough to resurface (un-hide) when it's a MILESTONE (recital,
+    performance, celebration) OR its title names a REGISTERED ACTIVITY keyword
+    (e.g. 'ballet' / 'dance' in the child's activities). An old dismiss — often
+    of a noisy sender's promos — must not bury the real event happening
+    tomorrow. Caller restricts to imminent + dismissed; this is the
+    significance test. Un-hide only, so a false positive is a visible extra
+    row, never a loss."""
+    if (event.get('memory_type') or '').strip().lower() == 'milestone':
+        return True
+    toks = set(_normalize_event_title(event.get('title') or '').split())
+    if not toks:
+        return False
+    for kw in (activity_keywords or []):
+        nk = _normalize_event_title(str(kw or '')).strip()
+        if nk and all(w in toks for w in nk.split()):
+            return True
+    return False
+
+
 def apply_canonical_collapse(parsed_data, bundles):
     """Mutate parsed_data so each real thing renders ONCE.
 

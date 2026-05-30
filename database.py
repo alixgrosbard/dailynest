@@ -4325,6 +4325,24 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_imminent_dismissed_events(self, user_id: str,
+                                      start_date: str, end_date: str) -> list:
+        """Imminence override: DISMISSED pending_events whose date falls in
+        [start_date, end_date] (today..tomorrow). Returned so the digest can
+        RESURFACE the significant ones (milestones / registered activities) —
+        an old dismiss must never silently bury a recital happening tomorrow.
+        The caller decides which qualify; this just fetches the candidates."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                     AND substr(start_time, 1, 10) >= ?
+                     AND substr(start_time, 1, 10) <= ?""",
+                (user_id, start_date, end_date))
+            return [dict(r) for r in cur.fetchall()]
+
     def get_week_ahead_events(self, user_id: str) -> list:
         """
         Get all upcoming pending events for a user (next 60 days).

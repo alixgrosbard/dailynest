@@ -1601,6 +1601,47 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     if _g:
                         _reg_grades.append(_g)
 
+                # Imminence override: an event happening today/tomorrow that is
+                # a MILESTONE or a REGISTERED ACTIVITY resurfaces even if it was
+                # dismissed earlier — an old dismiss (often of a noisy sender's
+                # promos) must not silently bury Lucie's recital tomorrow.
+                # Un-hide ONLY: can add a row, never drop one. Flagged so the row
+                # tells her she'd hidden it. Runs BEFORE the grade guard so a
+                # resurfaced wrong-grade milestone still gets grade-checked.
+                try:
+                    from canonical_assembly import should_resurface_dismissed
+                    _today = today_iso(user_tz)
+                    _tomorrow = (datetime.strptime(_today, '%Y-%m-%d')
+                                 + timedelta(days=1)).strftime('%Y-%m-%d')
+                    _acts = []
+                    for _c in _children:
+                        for _a in (_c.get('activities') or []):
+                            if _a:
+                                _acts.append(str(_a))
+                        for _k in (_c.get('keywords') or []):
+                            if _k:
+                                _acts.append(str(_k))
+                    _cu = parsed_data.setdefault('coming_up', [])
+                    _have = {(e.get('event_id') or '') for e in _cu}
+                    _resurfaced = 0
+                    for _row in db.get_imminent_dismissed_events(
+                            user_id, _today, _tomorrow):
+                        if (_row.get('event_id') or '') in _have:
+                            continue
+                        if should_resurface_dismissed(_row, _acts):
+                            _row['child'] = _row.get('child_name') or 'Family'
+                            _row['gmail_id'] = _row.get('source_email_id') or ''
+                            _row['_resurface_override'] = True
+                            _row['_resurfaced_dismissed'] = True
+                            _cu.append(_row)
+                            _resurfaced += 1
+                    if _resurfaced:
+                        print(f"[canonical] resurfaced {_resurfaced} imminent "
+                              f"dismissed milestone/activity event(s) for "
+                              f"{user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] imminence-override skipped: {_e}")
+
                 # (1) Grade-mismatch guard on the UNIFIED set — the parse-time
                 # guard only saw this-run items; this catches the resurfaced
                 # Coming Up + any action/bring, in one place. NOTE: this
@@ -1624,6 +1665,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # (2-4) One thing: group facets, suppress dismissed things,
                 # collapse to one row, ladder source emails onto the survivor.
                 def _canon_dismissed(item):
+                    # An intentionally-resurfaced imminent milestone/activity is
+                    # NOT treated as dismissed (else the collapse would re-bury
+                    # the recital we just un-hid).
+                    if item.get('_resurface_override'):
+                        return False
                     eid = item.get('event_id') or ''
                     aid = item.get('_action_id') or item.get('item_id') or ''
                     try:

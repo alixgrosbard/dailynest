@@ -3255,15 +3255,27 @@ class DigestSender:
     def _v2_why_subtitle(item: dict) -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
-        synthesis-enabled users, and is byte-identical to today otherwise."""
+        synthesis-enabled users, and is byte-identical to today otherwise.
+
+        Also renders a small coral flag when an imminent item was RESURFACED
+        from a past dismiss (the imminence override) so the parent knows they'd
+        hidden it — we surface it anyway because it's happening now."""
+        out = ''
+        if item.get('_resurfaced_dismissed'):
+            out += (
+                '<div style="font-family:Nunito,-apple-system,sans-serif;'
+                'font-size:12px;line-height:1.4;color:#E8726A;font-weight:700;'
+                'margin:5px 0 0 0;">You’d hidden this — showing it because '
+                'it’s happening now.</div>'
+            )
         why = (item.get('_why') or '').strip()
-        if not why:
-            return ''
-        return (
-            f'<div style="font-family:Nunito,-apple-system,sans-serif;'
-            f'font-size:13px;line-height:1.45;color:#6b6b73;'
-            f'margin:5px 0 0 0;">{_esc(why)}</div>'
-        )
+        if why:
+            out += (
+                f'<div style="font-family:Nunito,-apple-system,sans-serif;'
+                f'font-size:13px;line-height:1.45;color:#6b6b73;'
+                f'margin:5px 0 0 0;">{_esc(why)}</div>'
+            )
+        return out
 
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         """Render an action item (RSVP, signup, permission slip, etc).
