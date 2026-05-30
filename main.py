@@ -1662,12 +1662,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                                 _lst, _reg_grades, item_kind=_kind)
                             parsed_data[_key] = _kept
 
+                # Durable dismiss: titles/tasks of everything the user has
+                # dismissed, so a re-worded weekly re-send of the same recurring
+                # thing stays dismissed (the transportation/survey pattern).
+                from canonical_assembly import matches_dismissed_topic
+                _dismissed_titles = []
+                try:
+                    _dismissed_titles = db.get_dismissed_titles(user_id)
+                except Exception as _e:
+                    print(f"[canonical] dismissed-titles load skipped: {_e}")
+
                 # (2-4) One thing: group facets, suppress dismissed things,
                 # collapse to one row, ladder source emails onto the survivor.
                 def _canon_dismissed(item):
                     # An intentionally-resurfaced imminent milestone/activity is
                     # NOT treated as dismissed (else the collapse would re-bury
-                    # the recital we just un-hid).
+                    # the recital we just un-hid). Checked FIRST so the override
+                    # also wins over the durable-topic match below.
                     if item.get('_resurface_override'):
                         return False
                     eid = item.get('event_id') or ''
@@ -1679,6 +1690,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         pass
                     try:
                         if aid and db.is_action_dismissed(aid):
+                            return True
+                    except Exception:
+                        pass
+                    # Durable "dismiss the recurring thing": the per-id checks
+                    # miss a re-worded weekly re-send (new id). If this item's
+                    # topic core EXACTLY matches something the user dismissed,
+                    # it's the same recurring thing -> keep it dismissed.
+                    try:
+                        _t = (item.get('title') or item.get('task')
+                              or item.get('item') or item.get('change') or '')
+                        if matches_dismissed_topic(_t, _dismissed_titles):
                             return True
                     except Exception:
                         pass

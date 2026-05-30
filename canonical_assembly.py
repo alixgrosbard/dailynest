@@ -32,9 +32,55 @@ a wrong merge that loses a real item is the #1 fear and is engineered out):
 There is NO title-only fallback for identity and NO cross-thread action merge —
 absent a referential signal we mint a singleton.
 """
+import re
 from collections import defaultdict
 
 from database import _normalize_event_title, _leading_possessor
+
+# Durable dismiss ("dismiss the recurring thing"): the action VERB and the
+# DATE/YEAR are exactly what the parser re-words across a recurring sender's
+# weekly re-sends ("Complete"->"Submit", deadline 5/29 -> 6/5 extended). Strip
+# them — plus filler — and what's left is the stable TOPIC CORE. Two items are
+# "the same recurring thing" iff their cores are EQUAL (not merely overlapping —
+# equality is what keeps 'Pizza Lunch' and 'Pizza Party' apart).
+_DISMISS_ACTION_VERBS = {
+    'complete', 'submit', 'sign', 'return', 'bring', 'pay', 'rsvp', 'register',
+    'fill', 'finish', 'send', 'order', 'buy', 'purchase', 'review', 'read',
+    'enroll', 'renew', 'add', 'join', 'check', 'update', 'confirm', 'reply',
+}
+_DISMISS_CORE_STOP = {
+    'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
+    'is', 'your', 'please', 'by', 'out', 'up', 'this', 'our', 'all',
+}
+
+
+def _topic_core(title):
+    """The stable topic core of a title: normalized words minus action verbs,
+    filler, and pure number/year/ordinal tokens. Used to recognize a re-worded
+    weekly re-send of the same recurring thing."""
+    core = set()
+    for w in _normalize_event_title(title or '').split():
+        if w in _DISMISS_ACTION_VERBS or w in _DISMISS_CORE_STOP:
+            continue
+        if re.fullmatch(r'\d+(?:st|nd|rd|th)?', w):
+            continue
+        core.add(w)
+    return core
+
+
+def matches_dismissed_topic(title, dismissed_titles):
+    """True when `title` is the SAME recurring thing as a previously-dismissed
+    item — its topic core EXACTLY equals a dismissed item's core. Requires a
+    core of >=2 meaningful tokens so a one-word dismissal ('Assembly') can't
+    blanket-suppress everything. Equality (not overlap/substring) keeps
+    'Pizza Lunch' from matching 'Pizza Party'."""
+    core = _topic_core(title)
+    if len(core) < 2:
+        return False
+    for dt in (dismissed_titles or []):
+        if _topic_core(dt) == core:
+            return True
+    return False
 
 _GENERIC_KIDS = {'', 'family', 'both', 'unknown'}
 

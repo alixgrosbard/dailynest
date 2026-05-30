@@ -4325,6 +4325,28 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_dismissed_titles(self, user_id: str, limit: int = 400) -> list:
+        """Durable-dismiss support: titles/tasks of the user's recently
+        DISMISSED items from BOTH pending_events and action_items, so a
+        re-worded weekly re-send of the same recurring thing can be recognized
+        by its topic core (canonical_assembly.matches_dismissed_topic) and stay
+        dismissed. Bounded per table."""
+        out = []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT title FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                   ORDER BY dismissed_at DESC LIMIT ?""", (user_id, limit))
+            out.extend((r['title'] or '') for r in cur.fetchall())
+            cur.execute(
+                """SELECT task FROM action_items
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                   ORDER BY dismissed_at DESC LIMIT ?""", (user_id, limit))
+            out.extend((r['task'] or '') for r in cur.fetchall())
+        return [t for t in out if t]
+
     def get_imminent_dismissed_events(self, user_id: str,
                                       start_date: str, end_date: str) -> list:
         """Imminence override: DISMISSED pending_events whose date falls in
