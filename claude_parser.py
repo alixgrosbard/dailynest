@@ -224,6 +224,11 @@ class ClaudeParser:
                 'summary': 'No school emails found. Enjoy the quiet!'
             }
 
+        # Track emails lost to an unrecoverable batch failure so the loss is
+        # durable/greppable instead of silent (V1, audit 2026-05-29). Reset
+        # per run; main.py / ops can read it to detect a degraded digest.
+        self._dropped_email_ids = []
+
         # Process emails in batches
         all_results = {
             'events': [],
@@ -348,7 +353,14 @@ class ClaudeParser:
                 if batch_headline and len(batch_headline) > len(all_results['recap_magazine_headline']):
                     all_results['recap_magazine_headline'] = batch_headline
             except Exception as e:
-                print(f"  Error processing batch {batch_num}: {e}")
+                # V1: a failed batch must not vanish silently. Record the
+                # dropped Gmail ids (durable signal ops can grep / main.py can
+                # read) instead of just a stdout print + continue.
+                ids = [em.get('id', '') for em in batch]
+                self._dropped_email_ids.extend(ids)
+                print(f"  [parser] DROPPED_BATCH {batch_num}/{total_batches} "
+                      f"({len(batch)} emails) gmail_ids={ids} "
+                      f"exc={type(e).__name__}: {e}")
                 continue
 
         # NOTE: dedup runs LATE now (after routing) so attribution is
@@ -1854,7 +1866,21 @@ Return ONLY the JSON object, no other text."""
         try:
             return json.loads(response_text)
         except json.JSONDecodeError as e:
-            print(f"    JSON parse error: {e}")
+            # V1 (audit 2026-05-29): make the drop observable. A truncated
+            # response (model hit max_tokens mid-JSON on a heavy batch) and a
+            # genuinely malformed one both used to return an empty dict with a
+            # stdout-only print — invisible data loss. Detect truncation, emit
+            # a greppable marker, and record the dropped Gmail ids so the loss
+            # is durable. Returning empty still degrades gracefully; the
+            # split-retry recovery is a documented follow-up.
+            stop = getattr(response, 'stop_reason', None)
+            ids = [em.get('id', '') for em in emails]
+            try:
+                self._dropped_email_ids.extend(ids)
+            except AttributeError:
+                self._dropped_email_ids = list(ids)
+            marker = 'TRUNCATED_BATCH max_tokens' if stop == 'max_tokens' else 'BATCH_JSON_MALFORMED'
+            print(f"    [parser] {marker} ({len(emails)} emails) gmail_ids={ids}: {e}")
             print(f"    Response snippet: {response_text[:200]}...")
             return {'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
 
