@@ -551,7 +551,22 @@ def dry_run_parse_titles(user_id: str, hours_back: int = 72,
         user_id=user_id, db=db,
         timezone=(user.get('timezone') or 'America/New_York'),
     )
-    batch = parser._parse_batch(kid_emails) or {}
+    # Mirror the live parser: process in bounded batches so a heavy user's
+    # emails never become one oversized synchronous Claude call (the cause of
+    # the 502s — the worker timed out). Per-batch try/except so one bad batch
+    # doesn't sink the whole preview.
+    bsize = getattr(parser, 'batch_size', 10) or 10
+    ev_all, act_all = [], []
+    for i in range(0, len(kid_emails), bsize):
+        chunk = kid_emails[i:i + bsize]
+        try:
+            b = parser._parse_batch(chunk) or {}
+        except Exception as e:
+            print(f"[parse-preview] batch {i // bsize} failed: {e}")
+            continue
+        ev_all.extend(b.get('events') or [])
+        act_all.extend(b.get('action_items') or [])
+    batch = {'events': ev_all, 'action_items': act_all}
 
     from digest_sender import DigestSender
     san = DigestSender._v2_sanitize_title

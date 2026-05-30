@@ -13798,7 +13798,7 @@ def admin_parse_preview():
     except (TypeError, ValueError):
         hours = 72
     try:
-        maxn = max(1, min(int(request.args.get('max') or 12), 30))
+        maxn = max(1, min(int(request.args.get('max') or 8), 16))
     except (TypeError, ValueError):
         maxn = 12
 
