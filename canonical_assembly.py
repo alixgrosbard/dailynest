@@ -32,7 +32,6 @@ a wrong merge that loses a real item is the #1 fear and is engineered out):
 There is NO title-only fallback for identity and NO cross-thread action merge —
 absent a referential signal we mint a singleton.
 """
-import re
 from collections import defaultdict
 
 from database import _normalize_event_title, _leading_possessor
@@ -48,24 +47,33 @@ _DISMISS_ACTION_VERBS = {
     'fill', 'finish', 'send', 'order', 'buy', 'purchase', 'review', 'read',
     'enroll', 'renew', 'add', 'join', 'check', 'update', 'confirm', 'reply',
 }
+# NOTE: directional particles ('up'/'out'/'down') are deliberately NOT filler —
+# they flip meaning ('sign up' vs 'sign in', 'check out' vs 'check in').
 _DISMISS_CORE_STOP = {
     'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
-    'is', 'your', 'please', 'by', 'out', 'up', 'this', 'our', 'all',
+    'is', 'your', 'please', 'by', 'this', 'our', 'all',
 }
 
 
 def _topic_core(title):
-    """The stable topic core of a title: normalized words minus action verbs,
-    filler, and pure number/year/ordinal tokens. Used to recognize a re-worded
-    weekly re-send of the same recurring thing."""
-    core = set()
-    for w in _normalize_event_title(title or '').split():
-        if w in _DISMISS_ACTION_VERBS or w in _DISMISS_CORE_STOP:
-            continue
-        if re.fullmatch(r'\d+(?:st|nd|rd|th)?', w):
-            continue
-        core.add(w)
-    return core
+    """The stable topic core of a title: normalized words minus the LEADING
+    action verb (the re-worded action prefix) and filler. Used to recognize a
+    re-worded weekly re-send of the same recurring thing.
+
+    NUMBERS ARE KEPT — they are usually the discriminator between distinct
+    items in a SERIES (Camp Week 1 vs Week 2, Slot 1 vs Slot 2, Size 6 vs 10,
+    Grade 3 vs 5 trip), and stripping them would let one dismiss bury the whole
+    series. Only the LEADING verb is dropped, never a mid-title word, so
+    'Book Review Club' (review = content) is not equated to 'Book Club'."""
+    toks = _normalize_event_title(title or '').split()
+    # drop leading filler, then a single leading action verb, so both
+    # 'Complete X' and 'Please complete X' reduce to the same core as 'Submit X'
+    i = 0
+    while i < len(toks) and toks[i] in _DISMISS_CORE_STOP:
+        i += 1
+    if i < len(toks) and toks[i] in _DISMISS_ACTION_VERBS:
+        toks = toks[:i] + toks[i + 1:]
+    return {w for w in toks if w not in _DISMISS_CORE_STOP}
 
 
 def matches_dismissed_topic(title, dismissed_titles):
