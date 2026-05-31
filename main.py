@@ -1702,8 +1702,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 try:
                     from canonical_assembly import should_resurface_dismissed
                     _today = today_iso(user_tz)
-                    _tomorrow = (datetime.strptime(_today, '%Y-%m-%d')
-                                 + timedelta(days=1)).strftime('%Y-%m-%d')
+                    # Resurface a dismissed MILESTONE / registered-activity event
+                    # any time in the NEXT 7 DAYS, not just today/tomorrow — a
+                    # recital a kid has been building toward all year must show
+                    # with real lead time, not appear only the morning of (the
+                    # 2026-05-31 "Dance with Miss Rachel recital buried a full
+                    # week by a bulk dismiss" bug). should_resurface_dismissed
+                    # still gates to SIGNIFICANT items (milestone or registered-
+                    # activity), so ordinary dismissed noise is never resurfaced.
+                    _resurface_end = (datetime.strptime(_today, '%Y-%m-%d')
+                                      + timedelta(days=7)).strftime('%Y-%m-%d')
                     _acts = []
                     for _c in _children:
                         for _a in (_c.get('activities') or []):
@@ -1716,7 +1724,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     _have = {(e.get('event_id') or '') for e in _cu}
                     _resurfaced = 0
                     for _row in db.get_imminent_dismissed_events(
-                            user_id, _today, _tomorrow):
+                            user_id, _today, _resurface_end):
                         if (_row.get('event_id') or '') in _have:
                             continue
                         if should_resurface_dismissed(_row, _acts):

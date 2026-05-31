@@ -3312,7 +3312,7 @@ class DigestSender:
                 '<div style="font-family:Nunito,-apple-system,sans-serif;'
                 'font-size:12px;line-height:1.4;color:#E8726A;font-weight:700;'
                 'margin:5px 0 0 0;">You’d hidden this — showing it because '
-                'it’s happening now.</div>'
+                'it’s coming up.</div>'
             )
         why = (item.get('_why') or '').strip()
         if why:
