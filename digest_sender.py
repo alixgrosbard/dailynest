@@ -7376,6 +7376,25 @@ class DigestSender:
             # Later tonight = today's events whose start time is still
             # in the future. Past-time filter already ran upstream.
             v3_later_tonight = [e for e in v3_today_e]
+            # Evening actual-time guard (#30 gap fix 2026-05-31): an
+            # evening-SCHEDULED user (7pm) is in tomorrow_focused state, so
+            # today's events route HERE, to 'Later tonight'. But a passed /
+            # date-only-stale event (e.g. a daytime party with no time) is NOT
+            # "still upcoming tonight" — it must not sit under 'Later tonight'.
+            # Use the SAME _v2_marquee_still_live predicate as the hero + the
+            # TODAY split, and RELOCATE the stale ones to an 'Earlier today'
+            # recap (relocate-not-drop, disjoint by object id). Morning /
+            # not-evening: predicate keeps everything -> _lt_earlier empty ->
+            # byte-identical.
+            _lt_earlier = []
+            if self._v2_evening_actual():
+                _now_lt = self._v2_now_local()
+                _live_lt = [e for e in v3_later_tonight
+                            if self._v2_marquee_still_live(e, True, _now_lt)]
+                _live_lt_ids = {id(e) for e in _live_lt}
+                _lt_earlier = [e for e in v3_later_tonight
+                               if id(e) not in _live_lt_ids]
+                v3_later_tonight = _live_lt
 
             # Today section — only fires in today_focused state with
             # today populated. In tomorrow_focused state, today's events
@@ -7433,6 +7452,18 @@ class DigestSender:
                     sections.append(
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{v3_lt_rows}</table>'
+                    )
+            # Earlier today recap (#30 gap fix): passed/date-only-stale events
+            # that were relocated out of 'Later tonight' on an evening send.
+            # Only renders when something was relocated (evening + actually
+            # stale) -> morning / non-evening emit nothing here.
+            if v3_state == DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT and _lt_earlier:
+                _lt_er_rows = self._v2_render_sorted_rows([], _lt_earlier)
+                if _lt_er_rows:
+                    sections.append(self._v2_eyebrow('Earlier today'))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{_lt_er_rows}</table>'
                     )
 
             # Tomorrow — fires whenever populated, in either state band.
