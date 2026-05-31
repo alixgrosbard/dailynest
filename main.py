@@ -613,6 +613,14 @@ SYNTHESIS_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# Holistic A/B (2026-05-31): users who, alongside their NORMAL scheduled digest,
+# also receive the NEW-system holistic briefing at their send time — so they can
+# compare both in one sitting. Founder-only during the test. Fail-open: the
+# extra briefing never affects the real digest that already shipped.
+HOLISTIC_AB_EMAILS = {
+    'alixgrosbard@gmail.com',
+}
+
 # Canonical assembly allowlist (2026-05-30). Gates the founder-first canonical
 # engine: the single pass that, on the unified set, filters grade-mismatches,
 # collapses every facet of one real thing into one row, suppresses a thing if
@@ -2070,6 +2078,25 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             raise ValueError(f"Failed to send digest email to any recipient ({recipient_emails})")
 
         print(f"Digest sent to {recipient_emails}")
+
+        # Founder A/B (2026-05-31): alongside the normal scheduled digest, also
+        # send the NEW-system holistic briefing so the founder gets BOTH at her
+        # 7am send time to compare. Founder-gated + fully fail-open: any error
+        # here is logged and NEVER affects the digest that already shipped above.
+        try:
+            _ab_email = (user.get('email') or '').strip().lower()
+            if _ab_email in HOLISTIC_AB_EMAILS:
+                from email_service import send_email as _ab_send
+                _ab = generate_holistic_briefing(user_id)
+                _ab_subj = (f"DailyNest — new-system preview "
+                            f"({datetime.now().strftime('%b %-d')})")
+                _ab_send(_ab_email, _ab_subj, _ab['briefing_html'])
+                _ab_cost = round(_ab.get('input_tokens', 0) * 3 / 1e6
+                                 + _ab.get('output_tokens', 0) * 15 / 1e6, 4)
+                print(f"[holistic A/B] new-system briefing sent to {_ab_email} "
+                      f"(model {_ab.get('model')}, ~${_ab_cost})")
+        except Exception as _abe:
+            print(f"[holistic A/B] skipped (non-fatal): {_abe}")
 
         # Save parsed items to child history timeline
         try:
