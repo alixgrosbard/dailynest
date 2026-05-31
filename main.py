@@ -982,59 +982,14 @@ def _hb_is_family_must_show(title: str) -> bool:
     return bool(_HB_PARTY.search(t) or _HB_LOGIS.search(t))
 
 
-def _hb_grade_to_age_range(grade):
-    """Approx (low, high) age for a US grade label. None if unparseable.
-    Pre-K ~ 3-4, K ~ 5-6, grade g ~ (g+5, g+6). Not foolproof — an educated
-    guess used only to attribute a friend's birthday party to the closest-aged
-    kid."""
-    g = (grade or '').strip().lower()
-    if not g:
-        return None
-    if 'pre' in g and ('k' in g or 'kind' in g):      # pre-k, prek, pre-kindergarten
-        return (3, 4)
-    if g in ('k', 'kg') or 'kinder' in g:
-        return (5, 6)
-    m = re.search(r'(\d+)', g)
-    if m:
-        n = int(m.group(1))
-        if 1 <= n <= 12:
-            return (n + 5, n + 6)
-    words = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
-             'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
-             'eleventh': 11, 'twelfth': 12}
-    for w, n in words.items():
-        if w in g:
-            return (n + 5, n + 6)
-    return None
-
-
-def _hb_party_age(title):
-    """Age from an 'Nth birthday' party title (e.g. 'Mia's 7th Birthday' -> 7).
-    None if not an explicitly-aged birthday."""
-    m = re.search(r'(?i)\b(\d{1,2})\s*(?:st|nd|rd|th)\s*birthday\b', title or '')
-    return int(m.group(1)) if m else None
-
-
-def _hb_infer_party_kid(title, children):
-    """Educated guess at WHICH registered kid a friend's 'Nth birthday' party is
-    for, by matching the party age to the kid whose grade-age is closest. Returns
-    a kid name only if EXACTLY ONE kid is within ~1yr of the party age; otherwise
-    None (-> stay 'Family'). children: dicts with 'name' + 'current_grade'/'grade'."""
-    age = _hb_party_age(title)
-    if age is None:
-        return None
-    matches = []
-    for c in (children or []):
-        name = (c.get('name') or '').strip()
-        if not name:
-            continue
-        rng = _hb_grade_to_age_range(c.get('current_grade') or c.get('grade') or '')
-        if not rng:
-            continue
-        lo, hi = rng
-        if lo - 1 <= age <= hi + 1:
-            matches.append(name)
-    return matches[0] if len(matches) == 1 else None
+# Age-based friend-party attribution helpers now live in attribution_rules.py
+# (single source of truth — also used at parse time by apply_attribution_rules).
+# Re-exported here under the historical _hb_ names for the holistic code paths.
+from attribution_rules import (
+    _grade_to_age_range as _hb_grade_to_age_range,
+    _party_age as _hb_party_age,
+    _infer_party_kid as _hb_infer_party_kid,
+)
 
 
 def _hb_toks(s):

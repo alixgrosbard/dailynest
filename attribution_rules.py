@@ -316,6 +316,66 @@ def _is_only_kid_at_their_school(kid_name, children_list):
     return len(same) == 1
 
 
+# --- Age-based friend-party attribution -------------------------------------
+# A friend's "Nth birthday" party tells you the birthday child's AGE; matching
+# that to a registered kid's grade-age is a good (not foolproof) guess at which
+# of your kids is invited. Single source of truth — also imported by main.py.
+
+def _grade_to_age_range(grade):
+    """Approx (low, high) age for a US grade label. None if unparseable.
+    Pre-K ~ 3-4, K ~ 5-6, grade g ~ (g+5, g+6)."""
+    g = (grade or '').strip().lower()
+    if not g:
+        return None
+    if 'pre' in g and ('k' in g or 'kind' in g):      # pre-k, prek, pre-kindergarten
+        return (3, 4)
+    if g in ('k', 'kg') or 'kinder' in g:
+        return (5, 6)
+    m = re.search(r'(\d+)', g)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 12:
+            return (n + 5, n + 6)
+    words = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
+             'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
+             'eleventh': 11, 'twelfth': 12}
+    for w, n in words.items():
+        if w in g:
+            return (n + 5, n + 6)
+    return None
+
+
+def _party_age(title):
+    """Age from an 'Nth birthday' party title (e.g. 'Mia's 7th Birthday' -> 7).
+    None if not an explicitly-aged birthday."""
+    m = re.search(r'(?i)\b(\d{1,2})\s*(?:st|nd|rd|th)\s*birthday\b', title or '')
+    return int(m.group(1)) if m else None
+
+
+def _infer_party_kid(title, children_list):
+    """Educated guess at WHICH registered kid a friend's 'Nth birthday' party is
+    for, by matching the party age to the kid whose grade-age is closest. Returns
+    a kid name only if EXACTLY ONE kid is within ~1yr of the party age; otherwise
+    None (-> stay 'Family'). children_list: dicts with 'name' + grade."""
+    age = _party_age(title)
+    if age is None:
+        return None
+    matches = []
+    for c in (children_list or []):
+        if not isinstance(c, dict):
+            continue
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        rng = _grade_to_age_range(c.get('current_grade') or c.get('grade') or '')
+        if not rng:
+            continue
+        lo, hi = rng
+        if lo - 1 <= age <= hi + 1:
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
+
 def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                             apply_marketing: bool = True,
                             single_kid_school_keep: bool = False):
@@ -377,6 +437,22 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                 else:
                     it[child_field] = 'Family'
                     it['_routing_source'] = 'all_school_title'
+                    rerouted += 1
+
+        # Age-based friend-party attribution (events + actions only). A friend's
+        # "Nth birthday" party with a GENERIC child is attributed to the
+        # registered kid whose grade-age matches N (Mia's 7th -> Jack). Runs
+        # AFTER the all-school block, so an all-school title already demoted to
+        # Family is re-checked here — but an all-school title is not an "Nth
+        # birthday", so _infer_party_kid no-ops there. Ambiguous (2+ kids match)
+        # or no explicit age -> None -> stays Family.
+        if item_kind in ('event', 'action'):
+            current = (it.get(child_field) or '').strip().lower()
+            if current in ('', 'family', 'both', 'unknown'):
+                guess = _infer_party_kid(title, children_list)
+                if guess:
+                    it[child_field] = guess
+                    it['_routing_source'] = 'age_party'
                     rerouted += 1
 
         # Marketing sender → mark for hide. Skipped when apply_marketing is
