@@ -13957,6 +13957,37 @@ def admin_holistic_send():
                 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/block-sender')
+def admin_block_sender():
+    """ADMIN: add a SENDER address to a user's Tier-0 blocklist (always wins in
+    the scanner — drops the sender's mail in both the current pipeline and the
+    new system). Deliberately sender-only: never blocks a whole domain (e.g.
+    gmail.com) which would nuke legitimate senders. Reversible via /settings.
+    Usage: /admin/block-sender?key=...&email=USER&block=sender@example.com
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    block = (request.args.get('block') or '').strip().lower()
+    if not email or not block or '@' not in block:
+        return {'error': "need 'email' (user) and 'block' (a full sender address)"}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'user not found: {email}'}, 404
+    try:
+        db.block_sender(user['id'], block)
+        return {'status': 'blocked', 'email': email, 'blocked_sender': block,
+                'blocked_senders': [r.get('sender_email')
+                                    for r in db.get_blocked_senders(user['id'])]}
+    except Exception as e:
+        import traceback
+        return {'status': 'error', 'email': email, 'error': str(e),
+                'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest-html')
 def admin_last_digest_html():
     """Render the most recent digest_history row's stored body so we can
