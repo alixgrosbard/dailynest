@@ -46,9 +46,18 @@ _DISMISS_ACTION_VERBS = {
     'complete', 'submit', 'sign', 'return', 'bring', 'pay', 'rsvp', 'register',
     'fill', 'finish', 'send', 'order', 'buy', 'purchase', 'review', 'read',
     'enroll', 'renew', 'add', 'join', 'check', 'update', 'confirm', 'reply',
+    # Added 2026-05-30: alternate command verbs the parser drifts to on weekly
+    # re-sends of the SAME recurring ask (the survey/transportation reword
+    # pattern). The LEADING-verb-only strip (see _topic_core) means a mid-title
+    # occurrence stays content, and EQUALITY (not subset) keeps distinct longer
+    # asks un-suppressed — so widening here can only catch more re-wordings of a
+    # thing already dismissed, never merge two genuinely different items.
+    'respond', 'take', 'provide', 'give', 'share', 'answer', 'request', 'vote',
 }
 # NOTE: directional particles ('up'/'out'/'down') are deliberately NOT filler —
-# they flip meaning ('sign up' vs 'sign in', 'check out' vs 'check in').
+# they flip meaning ('sign up' vs 'sign in', 'check out' vs 'check in'). Do NOT
+# add them to _DISMISS_CORE_STOP even to absorb 'fill out' — it would equate
+# 'check out X' with 'check in X' and over-suppress.
 _DISMISS_CORE_STOP = {
     'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
     'is', 'your', 'please', 'by', 'this', 'our', 'all',

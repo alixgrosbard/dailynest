@@ -70,6 +70,66 @@ def test_sign_up_vs_sign_in_not_collapsed():
     assert not matches_dismissed_topic('Field Day Sign Up', ['Field Day Sign In'])
 
 
+# --- widened leading-verb set (2026-05-30): the parser drifts to alternate
+#     command verbs on weekly re-sends; these must still match the same
+#     dismissed thing, WITHOUT widening over-suppression ---
+
+def test_reworded_survey_respond_verb_matches():
+    assert matches_dismissed_topic(
+        'Respond to P+T Social Venues and Recommendations Survey',
+        ['Complete P+T Social Venues and Recommendations Survey'])
+
+
+def test_reworded_survey_take_verb_matches():
+    assert matches_dismissed_topic(
+        'Take the P+T Social Venues and Recommendations Survey',
+        ['Complete P+T Social Venues and Recommendations Survey'])
+
+
+def test_give_verb_drift_matches_same_thing():
+    # "Provide photos for the teacher gift" vs "Share photos for teacher gift"
+    assert matches_dismissed_topic(
+        'Share photos for teacher gift card',
+        ['Provide photos for teacher gift card'])
+
+
+# --- over-suppression guards for the widened verbs: a SHORT dismissed core must
+#     not hide a genuinely LONGER distinct ask (equality, never subset) ---
+
+def test_field_trip_short_dismiss_does_not_hide_permission_slip():
+    assert not matches_dismissed_topic('Submit Field Trip Permission Slip',
+                                       ['Field Trip'])
+
+
+def test_book_fair_short_dismiss_does_not_hide_volunteer_signup():
+    assert not matches_dismissed_topic('Book Fair Volunteer Signup',
+                                       ['Book Fair'])
+
+
+def test_picture_day_short_dismiss_does_not_hide_order_form():
+    assert not matches_dismissed_topic('Picture Day Order Form',
+                                       ['Picture Day'])
+
+
+def test_take_home_folder_does_not_collapse_distinct_takes():
+    # 'take' is now a leading verb, but two distinct asks stay split
+    assert not matches_dismissed_topic('Take home reading log',
+                                       ['Take home art project'])
+
+
+def test_widened_verbs_keep_series_split():
+    # number discriminator still wins even with a new leading verb
+    assert not matches_dismissed_topic('Take Camp Week 2 Survey',
+                                       ['Complete Camp Week 1 Survey'])
+
+
+def test_check_out_vs_check_in_still_split():
+    # directional particle protection preserved — 'out' was NOT added to the
+    # stop set, so 'check out' and 'check in' must not collapse
+    assert not matches_dismissed_topic('Check out library books',
+                                       ['Check in library books'])
+
+
 def test_get_dismissed_titles_pulls_both_tables(temp_db):
     uid = temp_db.create_user('dt@x.com', 'g-dt', 'DT')
     eid = str(uuid.uuid4())

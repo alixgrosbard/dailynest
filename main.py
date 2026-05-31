@@ -1642,43 +1642,30 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] imminence-override skipped: {_e}")
 
-                # (1) Grade-mismatch guard on the UNIFIED set — the parse-time
-                # guard only saw this-run items; this catches the resurfaced
-                # Coming Up + any action/bring, in one place. NOTE: this
-                # founder-gated path intentionally HARD-DROPS a grade-mismatched
-                # resurfaced item (we discard the guard's `filtered` return) —
-                # it does not route it to the "we hid…" footer the parse-time
-                # path uses. A wrong-grade item reaching the wrong parent is the
-                # bug; a footer note for it is not worth re-persisting hidden
-                # state here. (Engineering review 2026-05-30, LOW.)
-                if _reg_grades:
-                    from grade_utils import apply_grade_mismatch_guard
-                    for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
-                                        ('action_items', 'action'),
-                                        ('items_to_bring', 'action')):
-                        _lst = parsed_data.get(_key)
-                        if isinstance(_lst, list) and _lst:
-                            _kept, _ = apply_grade_mismatch_guard(
-                                _lst, _reg_grades, item_kind=_kind)
-                            parsed_data[_key] = _kept
-
-                # Durable dismiss: titles/tasks of everything the user has
-                # dismissed, so a re-worded weekly re-send of the same recurring
-                # thing stays dismissed (the transportation/survey pattern).
+                # Durable dismiss titles + the per-item dismiss test. Loaded
+                # FIRST so the dismiss can run as its OWN independently-wrapped
+                # pass BEFORE the grade guard / collapse. ROOT CAUSE of the
+                # 2026-05-30 re-worded-survey leak: dismiss-stick used to run
+                # only INSIDE build_canonical_bundles, so when an earlier step
+                # (grade guard / bundling) threw, the whole block fell through
+                # fail-open and the dismissed survey re-rendered. Decoupling +
+                # per-step wrapping below means a failure in any one step can no
+                # longer silently skip suppression. (Engineering review
+                # 2026-05-30 — fragility fix, not a patch.)
                 from canonical_assembly import matches_dismissed_topic
                 _dismissed_titles = []
                 try:
                     _dismissed_titles = db.get_dismissed_titles(user_id)
                 except Exception as _e:
                     print(f"[canonical] dismissed-titles load skipped: {_e}")
+                print(f"[canonical] dismissed_titles_loaded="
+                      f"{len(_dismissed_titles)} for {user.get('email')}")
 
-                # (2-4) One thing: group facets, suppress dismissed things,
-                # collapse to one row, ladder source emails onto the survivor.
                 def _canon_dismissed(item):
                     # An intentionally-resurfaced imminent milestone/activity is
-                    # NOT treated as dismissed (else the collapse would re-bury
-                    # the recital we just un-hid). Checked FIRST so the override
-                    # also wins over the durable-topic match below.
+                    # NOT treated as dismissed (else we'd re-bury the recital we
+                    # just un-hid). Checked FIRST so the override also wins over
+                    # the durable-topic match below.
                     if item.get('_resurface_override'):
                         return False
                     eid = item.get('event_id') or ''
@@ -1706,19 +1693,107 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         pass
                     return False
 
-                _bundles = build_canonical_bundles(
-                    parsed_data, registered_kids=_reg_kids,
-                    dismissed_fn=_canon_dismissed)
-                _summary = apply_canonical_collapse(parsed_data, _bundles)
-                # Hand the collapsed/suppressed persisted ids to the renderer so
-                # the TODAY SAFETY NET (which re-queries the DB for today) does
-                # NOT re-inject and thereby un-collapse / un-dismiss them.
-                parsed_data['_canonical_dropped_event_ids'] = _summary.get('dropped_event_ids', [])
-                parsed_data['_canonical_dropped_action_ids'] = _summary.get('dropped_action_ids', [])
-                print(f"[canonical] collapsed={_summary['collapsed']} "
-                      f"suppressed={_summary['suppressed']} "
-                      f"removed={_summary['members_removed']} "
-                      f"for {user.get('email')}")
+                # (A) STANDALONE dismiss pass — robust + independent of the
+                # collapse/grade steps below. Removes every dismissed item
+                # (per-id OR re-worded-topic) directly from the render lists and
+                # records its persisted id for the TODAY SAFETY NET. Never
+                # touches a _resurface_override row. This is the suppression that
+                # MUST hold; collapse below is a best-effort nicety on top.
+                _predropped_event_ids = set()
+                _predropped_action_ids = set()
+                try:
+                    _dismiss_removed = 0
+                    for _key, _is_event in (('events', True), ('coming_up', True),
+                                            ('schedule_changes', True),
+                                            ('action_items', False),
+                                            ('items_to_bring', False)):
+                        _lst = parsed_data.get(_key)
+                        if not isinstance(_lst, list) or not _lst:
+                            continue
+                        _keep = []
+                        for _it in _lst:
+                            if isinstance(_it, dict) and _canon_dismissed(_it):
+                                _pid = (_it.get('event_id') or _it.get('_action_id')
+                                        or _it.get('item_id') or '')
+                                if _pid:
+                                    (_predropped_event_ids if _is_event
+                                     else _predropped_action_ids).add(str(_pid))
+                                _dismiss_removed += 1
+                                continue
+                            _keep.append(_it)
+                        parsed_data[_key] = _keep
+                    if _dismiss_removed:
+                        print(f"[canonical] dismiss pass removed {_dismiss_removed} "
+                              f"dismissed item(s) for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] dismiss pass skipped (non-fatal): {_e}")
+
+                # (B) Grade-mismatch guard on the UNIFIED set — the parse-time
+                # guard only saw this-run items; this catches the resurfaced
+                # Coming Up + any action/bring, in one place. HARD-DROPS a
+                # grade-mismatched item (discards the guard's `filtered` return)
+                # — a wrong-grade item reaching the wrong parent is the bug.
+                # Wrapped so a guard failure can't cascade past dismiss above.
+                try:
+                    if _reg_grades:
+                        from grade_utils import apply_grade_mismatch_guard
+                        for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
+                                            ('action_items', 'action'),
+                                            ('items_to_bring', 'action')):
+                            _lst = parsed_data.get(_key)
+                            if isinstance(_lst, list) and _lst:
+                                _kept, _ = apply_grade_mismatch_guard(
+                                    _lst, _reg_grades, item_kind=_kind)
+                                parsed_data[_key] = _kept
+                except Exception as _e:
+                    print(f"[canonical] grade guard skipped (non-fatal): {_e}")
+
+                # (C) Collapse duplicates + ladder source emails onto survivors
+                # (so the "why" can draw on EVERY email about the thing). Dismiss
+                # already applied in (A), so if this throws, suppression still
+                # held. Wrapped independently.
+                _dropped_event_ids = set(_predropped_event_ids)
+                _dropped_action_ids = set(_predropped_action_ids)
+                try:
+                    _bundles = build_canonical_bundles(
+                        parsed_data, registered_kids=_reg_kids,
+                        dismissed_fn=_canon_dismissed)
+                    _summary = apply_canonical_collapse(parsed_data, _bundles)
+                    _dropped_event_ids |= set(_summary.get('dropped_event_ids', []))
+                    _dropped_action_ids |= set(_summary.get('dropped_action_ids', []))
+                    print(f"[canonical] collapsed={_summary['collapsed']} "
+                          f"suppressed={_summary['suppressed']} "
+                          f"removed={_summary['members_removed']} "
+                          f"for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] collapse skipped (non-fatal): {_e}")
+
+                # Hand every removed persisted id (dismiss pass + collapse) to the
+                # renderer so the TODAY SAFETY NET (which re-queries the DB for
+                # today) does NOT re-inject and thereby un-collapse / un-dismiss
+                # the very rows we removed.
+                parsed_data['_canonical_dropped_event_ids'] = sorted(_dropped_event_ids)
+                parsed_data['_canonical_dropped_action_ids'] = sorted(_dropped_action_ids)
+
+                # (D) Leak detector — if anything that SURVIVED still topic-
+                # matches a dismissed title (and isn't an intentional resurface),
+                # log it so the next real run names exactly what slipped. Under
+                # the fix this should be silent; a LEAK-WARN line is the tripwire.
+                try:
+                    for _key in ('events', 'coming_up', 'action_items',
+                                 'items_to_bring'):
+                        for _it in (parsed_data.get(_key) or []):
+                            if (not isinstance(_it, dict)
+                                    or _it.get('_resurface_override')):
+                                continue
+                            _t = (_it.get('title') or _it.get('task')
+                                  or _it.get('item') or '')
+                            if _t and matches_dismissed_topic(_t, _dismissed_titles):
+                                print(f"[canonical] LEAK-WARN dismissed-topic "
+                                      f"survived in {_key}: {_t!r} for "
+                                      f"{user.get('email')}")
+                except Exception:
+                    pass
         except Exception as e:
             print(f"[canonical] assembly skipped (non-fatal): {e}")
 
