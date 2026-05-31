@@ -890,28 +890,49 @@ def _clean_email_text(body: str, cap: int = 3500) -> str:
     return t[:cap]
 
 
-_HOLISTIC_BRAND_SHELL = (
-    '<!doctype html><html><head><meta charset="utf-8">'
-    '<style>body{{margin:0;background:#FDF8F3;}}'
-    '.dnh{{max-width:600px;margin:0 auto;background:#FDF8F3;padding:28px 22px;'
-    "font-family:Nunito,-apple-system,Segoe UI,Roboto,sans-serif;color:#2b2b30;}}"
-    ".dnh h1{{font-family:Fraunces,Georgia,serif;font-weight:600;font-size:26px;"
-    'color:#E8726A;margin:0 0 6px 0;letter-spacing:-0.3px;}}'
-    ".dnh h2{{font-family:Nunito,sans-serif;font-size:12px;font-weight:800;"
-    'text-transform:uppercase;letter-spacing:2px;color:#E8726A;margin:24px 0 10px 0;}}'
-    '.dnh p{{font-size:15px;line-height:1.55;margin:0 0 10px 0;}}'
-    '.dnh ul{{margin:0 0 12px 0;padding:0 0 0 2px;list-style:none;}}'
-    ".dnh li{{font-size:15px;line-height:1.5;margin:0 0 12px 0;padding:0 0 0 14px;"
-    'border-left:3px solid #E4DCD0;}}'
-    '.dnh li strong{{color:#1a1a1f;}}'
-    '.dnh .why{{display:block;font-size:13px;color:#6b6b73;margin-top:3px;}}'
-    '.dnh .brand{{font-family:Fraunces,Georgia,serif;font-size:18px;margin-bottom:18px;}}'
-    '.dnh .brand b{{color:#4A7AE5;}}.dnh .brand i{{color:#E8726A;font-style:normal;}}'
-    '.dnh .tag{{font-size:11px;font-weight:800;color:#8a8a93;text-transform:uppercase;'
-    'letter-spacing:1.5px;margin-bottom:14px;}}</style></head>'
-    '<body><div class="dnh"><div class="brand"><b>Daily</b><i>Nest</i></div>'
-    '<div class="tag">New system &mdash; preview</div>{body}</div></body></html>'
-)
+_NUNITO = 'Nunito,Helvetica,Arial,sans-serif'
+_FRAUNCES = 'Fraunces,Georgia,serif'
+
+
+def _wrap_holistic_brand(body: str) -> str:
+    """Wrap the model's semantic HTML in the brand, with INLINE styles only.
+    Gmail strips <style> blocks + class selectors, so the first cut rendered as
+    unstyled raw HTML ('weird format'). The existing digest uses inline styles
+    for exactly this reason; we match that. Deterministic — re-styles each tag
+    the model emits (h1/h2/p/ul/li/strong + the .why span)."""
+    b = body or ''
+    b = re.sub(r'<h1\b[^>]*>',
+               f'<h1 style="font-family:{_FRAUNCES};font-weight:600;font-size:24px;'
+               'color:#E8726A;line-height:1.2;margin:0 0 8px 0;">', b)
+    b = re.sub(r'<h2\b[^>]*>',
+               f'<h2 style="font-family:{_NUNITO};font-size:12px;font-weight:800;'
+               'text-transform:uppercase;letter-spacing:2px;color:#E8726A;'
+               'margin:22px 0 8px 0;">', b)
+    b = re.sub(r'<p\b[^>]*>',
+               f'<p style="font-family:{_NUNITO};font-size:15px;line-height:1.55;'
+               'color:#2b2b30;margin:0 0 10px 0;">', b)
+    b = re.sub(r'<ul\b[^>]*>',
+               '<ul style="margin:0 0 12px 0;padding:0;list-style:none;">', b)
+    b = re.sub(r'<li\b[^>]*>',
+               f'<li style="font-family:{_NUNITO};font-size:15px;line-height:1.5;'
+               'color:#2b2b30;margin:0 0 12px 0;padding:0 0 0 14px;'
+               'border-left:3px solid #E4DCD0;">', b)
+    b = re.sub(r'<strong\b[^>]*>',
+               '<strong style="color:#1a1a1f;font-weight:800;">', b)
+    b = re.sub(r'<span\b[^>]*class=["\']?why["\']?[^>]*>',
+               f'<span style="display:block;font-family:{_NUNITO};font-size:13px;'
+               'color:#6b6b73;margin-top:4px;">', b)
+    return (
+        f'<div style="background:#FDF8F3;padding:26px 20px;font-family:{_NUNITO};">'
+        '<div style="max-width:600px;margin:0 auto;">'
+        f'<div style="font-family:{_FRAUNCES};font-size:18px;margin-bottom:6px;">'
+        '<span style="color:#4A7AE5;font-weight:600;">Daily</span>'
+        '<span style="color:#E8726A;font-weight:600;">Nest</span></div>'
+        f'<div style="font-family:{_NUNITO};font-size:11px;font-weight:800;'
+        'color:#8a8a93;text-transform:uppercase;letter-spacing:1.5px;'
+        'margin-bottom:16px;">New system &mdash; preview</div>'
+        + b + '</div></div>'
+    )
 
 
 def generate_holistic_briefing(user_id: str, hours_back: int = 240,
@@ -1040,7 +1061,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     in_tok = getattr(usage, 'input_tokens', 0) or 0
     out_tok = getattr(usage, 'output_tokens', 0) or 0
     return {
-        'briefing_html': _HOLISTIC_BRAND_SHELL.format(body=body_html),
+        'briefing_html': _wrap_holistic_brand(body_html),
         'inner_html': body_html,
         'model': model,
         'email_count': len(recent),
