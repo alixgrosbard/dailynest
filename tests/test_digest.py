@@ -133,6 +133,51 @@ class TestSubjectLines:
         assert sender._thread_unique_subject("", stamp="May 31") == ""
 
 
+class TestComingUpCompleteness:
+    """Win 2: near-term kid events must not be dropped by the 8-item cap."""
+
+    def test_rescues_near_term_kid_event(self, sender):
+        cap = 3
+        coming = [
+            {'title': 'Family A', 'date': '2026-06-02', 'child': 'Family'},
+            {'title': 'Family B', 'date': '2026-06-03', 'child': 'Family'},
+            {'title': 'Family C', 'date': '2026-06-04', 'child': 'Family'},
+            {'title': "Gabe's Birthday", 'date': '2026-06-07', 'child': 'Jack'},
+        ]
+        out = sender._v2_promote_near_term_kids(
+            coming, cap, kid_names={'jack', 'lucie'}, today_str='2026-05-31')
+        titles = [e['title'] for e in out]
+        assert "Gabe's Birthday" in titles          # rescued past the cap
+        assert len(out) == cap                       # cap still enforced
+        dates = [e['date'] for e in out]
+        assert dates == sorted(dates)                # displayed chronologically
+
+    def test_no_kids_is_plain_chronological_cap(self, sender):
+        coming = [{'title': f'E{i}', 'date': f'2026-06-0{i}', 'child': 'Family'}
+                  for i in range(1, 6)]
+        out = sender._v2_promote_near_term_kids(
+            coming, 3, kid_names=set(), today_str='2026-05-31')
+        assert [e['title'] for e in out] == ['E1', 'E2', 'E3']
+
+    def test_far_future_kid_event_not_promoted(self, sender):
+        # A kid event > 14 days out is NOT force-kept (it's not near-term).
+        cap = 2
+        coming = [
+            {'title': 'Near Family', 'date': '2026-06-02', 'child': 'Family'},
+            {'title': 'Near Family 2', 'date': '2026-06-03', 'child': 'Family'},
+            {'title': 'Fall Baseball', 'date': '2026-09-12', 'child': 'Jack'},
+        ]
+        out = sender._v2_promote_near_term_kids(
+            coming, cap, kid_names={'jack'}, today_str='2026-05-31')
+        assert 'Fall Baseball' not in [e['title'] for e in out]
+
+    def test_under_cap_returns_all(self, sender):
+        coming = [{'title': 'A', 'date': '2026-06-02', 'child': 'Family'}]
+        out = sender._v2_promote_near_term_kids(
+            coming, 8, kid_names={'jack'}, today_str='2026-05-31')
+        assert len(out) == 1
+
+
 class TestChildTagCSS:
     def test_named_child_returns_inline_style(self, sender):
         result = sender._get_child_class("Jack")

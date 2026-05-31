@@ -5367,6 +5367,44 @@ class DigestSender:
                 seen.append((kid, words))
         return deduped
 
+    def _v2_promote_near_term_kids(self, coming_up, cap, kid_names=None, today_str=None):
+        """Cap 'Looking ahead' WITHOUT dropping near-term kid events. The plain
+        chronological [:cap] cut real upcoming kid events when earlier-dated
+        family items filled the slots. Guarantee every near-term (<=14d)
+        kid-attributed event is kept (up to the cap), fill remaining slots
+        chronologically, then return in chronological order. kid_names/today_str
+        are injectable for tests; in prod they come from the roster + local
+        clock. Fail-safe: any error -> plain chronological cap."""
+        try:
+            if len(coming_up) <= cap:
+                return list(coming_up)
+            if kid_names is None:
+                kid_names = {(c.get('name') or '').strip().lower()
+                             for c in (self.db.get_user_children(self.user_id) or [])
+                             if c.get('name')}
+            if today_str is None:
+                today_str = self._v2_now_local().strftime('%Y-%m-%d')
+            from datetime import datetime as _dt, timedelta as _td
+            horizon = (_dt.strptime(today_str, '%Y-%m-%d') + _td(days=14)).strftime('%Y-%m-%d')
+
+            def _near_term_kid(e):
+                d = (e.get('date') or '')[:10]
+                if not d or d > horizon:
+                    return False
+                return self._v2_effective_kid(e) in kid_names
+
+            must = [e for e in coming_up if _near_term_kid(e)]
+            rest = [e for e in coming_up if not _near_term_kid(e)]
+            kept = must[:cap]
+            for e in rest:
+                if len(kept) >= cap:
+                    break
+                kept.append(e)
+            return sorted(kept, key=lambda e: (e.get('date') or ''))
+        except Exception as _e:
+            print(f"[v2 coming-up promote] failed, plain cap: {_e}")
+            return list(coming_up)[:cap]
+
     @staticmethod
     def _v2_effective_kid(event_dict: Dict) -> str:
         """Derive a stable kid identifier for dedup. The parser is
@@ -7263,7 +7301,11 @@ class DigestSender:
         coming_up_overflow = max(0, len(coming_up) - COMING_UP_CAP)
         rest_actions = rest_actions[:REST_ACTIONS_CAP]
         rest_this_week = rest_this_week[:REST_EVENTS_CAP]
-        coming_up_capped = coming_up[:COMING_UP_CAP]
+        # Win 2 (completeness): the plain chronological [:cap] silently dropped
+        # real near-term kid events (e.g. Gabe's birthday Jun 7, child=Jack) when
+        # earlier-dated family items filled the 8 slots. Rescue near-term kid
+        # events into the kept set, then display chronologically.
+        coming_up_capped = self._v2_promote_near_term_kids(coming_up, COMING_UP_CAP)
 
         def _overflow_link(count: int) -> str:
             if count <= 0:
