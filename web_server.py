@@ -13949,7 +13949,8 @@ def admin_holistic_send():
             'store_count': res.get('store_count'), 'refetched': res.get('refetched'),
             'input_tokens': res.get('input_tokens'),
             'output_tokens': res.get('output_tokens'), 'est_cost_usd': cost,
-            'inner_html': (res.get('inner_html') or '')[:6000],
+            'item_count': res.get('item_count'),
+            'inner_html': (res.get('inner_html') or '')[:80000],
         }
     except Exception as e:
         import traceback
