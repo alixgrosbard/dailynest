@@ -3443,7 +3443,12 @@ class DigestSender:
         if not title:
             return title
         original = title
-        t = title.strip()
+        # Bound the work: real event titles are short (<150 chars). Capping
+        # before the suffix regexes removes any chance of O(n^2) backtracking on
+        # a pathological long-whitespace title (defensive; titles are parser-
+        # sourced and effectively bounded, but this is free insurance for the
+        # all-users path).
+        t = title.strip()[:500]
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
         t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
@@ -5660,24 +5665,42 @@ class DigestSender:
 
     def _v2_marquee_still_live(self, item, is_event, now_local) -> bool:
         """Should this TODAY item still be allowed to LEAD the digest (hero +
-        subject marquee)? Timed + future-or-within-15min-grace -> True; timed +
-        already past -> False; date-only / all-day today -> True only before the
-        local evening cutoff. Fail-open: any parse problem -> True (keep
-        leading), so this can never blank a headline. Selection-only — the item
-        still renders in the Today section regardless."""
+        subject marquee)?
+          - timed + future-or-within-15min-grace -> True
+          - timed + already past                 -> False
+          - GENUINELY date-only / all-day today  -> True only before the local
+            evening cutoff
+          - present-but-ambiguous time ('7pm', '7:00 PM', junk, out-of-range)
+            -> True (FAIL OPEN — never blank a real event's lead on a sloppy
+            time string)
+        Selection-only — the item still renders in the Today section regardless.
+        """
         from datetime import timedelta as _td_live
         try:
             raw = ((item.get('date') if is_event
                     else item.get('deadline')) or '').strip()
             if len(raw) < 10:
                 return True
-            time_part = raw[10:].strip().lstrip('T').strip()
-            if len(time_part) < 4:
-                # date-only / all-day today: leads only before the cutoff
+            time_part = raw[10:].strip().lstrip('Tt').strip()
+            if not time_part:
+                # GENUINELY no time -> date-only / all-day today: leads only
+                # before the local evening cutoff.
                 return now_local.hour < _MARQUEE_DATE_ONLY_STALE_HOUR
-            bits = time_part.split(':')
-            hh = int(bits[0])
-            mm = int(bits[1][:2]) if len(bits) > 1 else 0
+            # A time IS present. Only judge "past" when we can read it
+            # CONFIDENTLY as 24h HH:MM. Anything ambiguous (bare '7pm', '9',
+            # garbage, out-of-range) fails OPEN so the lead is never wrongly
+            # blanked. 12-hour am/pm is normalized before the compare.
+            m = re.match(r'^(\d{1,2}):(\d{2})\b', time_part)
+            if not m:
+                return True
+            hh, mm = int(m.group(1)), int(m.group(2))
+            low = time_part.lower()
+            if 'pm' in low and hh < 12:
+                hh += 12
+            elif 'am' in low and hh == 12:
+                hh = 0
+            if hh > 23 or mm > 59:
+                return True
             ev_local = now_local.replace(hour=hh, minute=mm,
                                          second=0, microsecond=0)
             return ev_local + _td_live(minutes=15) >= now_local
@@ -6952,13 +6975,18 @@ class DigestSender:
             text = (sc_today[0].get('change') or '').strip()
             return f"DailyNest: {text[:90]}"
 
-        # 2. Today's most urgent action.
+        # 2. Today's most urgent action. Time-aware filter (founder) so the
+        # subject agrees with the hero: a today action whose time has passed
+        # (incl. a date-only one in the evening) drops here and we fall through.
         actions_today = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
+        if actions_today and _time_aware:
+            actions_today = [a for a in actions_today
+                             if self._v2_marquee_still_live(a, False, _now_local)]
         if actions_today:
             high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
             pick = (high or actions_today)[0]
             raw_task = (pick.get('task') or '').strip()
-            task = self._v2_strip_trailing_date(raw_task)
+            task = self._v2_sanitize_title(self._v2_strip_trailing_date(raw_task))
             kid = pick.get('child') or ''
             if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
                 return f"DailyNest: {task[:80]} for {kid} today."
@@ -6976,7 +7004,7 @@ class DigestSender:
         if events_today:
             ev = events_today[0]
             raw_title = (ev.get('title') or '').strip()
-            title = self._v2_strip_trailing_date(raw_title)
+            title = self._v2_sanitize_title(self._v2_strip_trailing_date(raw_title))
             return f"DailyNest: {title[:90]} today."
 
         # 4. Next upcoming event (this week then beyond). For the founder, a

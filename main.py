@@ -1781,13 +1781,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # the fix this should be silent; a LEAK-WARN line is the tripwire.
                 try:
                     for _key in ('events', 'coming_up', 'action_items',
-                                 'items_to_bring'):
+                                 'items_to_bring', 'schedule_changes'):
                         for _it in (parsed_data.get(_key) or []):
                             if (not isinstance(_it, dict)
                                     or _it.get('_resurface_override')):
                                 continue
                             _t = (_it.get('title') or _it.get('task')
-                                  or _it.get('item') or '')
+                                  or _it.get('item') or _it.get('change') or '')
                             if _t and matches_dismissed_topic(_t, _dismissed_titles):
                                 print(f"[canonical] LEAK-WARN dismissed-topic "
                                       f"survived in {_key}: {_t!r} for "

@@ -67,6 +67,39 @@ def test_timed_within_grace_still_leads():
     assert 'Pickup' in coral
 
 
+# ---- fail-open on sloppy time formats (adversarial review MEDIUM) ----
+
+def test_sloppy_7pm_format_fails_open_and_leads_in_evening():
+    # '7pm' (no colon) can't be confidently parsed -> keep leading, don't blank
+    ev = {'child': 'Lucie', 'title': 'Spring Concert', 'date': '2026-05-30 7pm'}
+    coral, _ = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 17, 30))._v2_compose_daily_headline(
+        [], [], [ev], state=None)
+    assert 'Spring Concert' in coral
+
+
+def test_twelve_hour_pm_parsed_correctly_leads():
+    # '7:00 PM' must be read as 19:00 (not 07:00) -> still upcoming at 17:30
+    ev = {'child': 'Lucie', 'title': 'Spring Concert', 'date': '2026-05-30 7:00 PM'}
+    coral, _ = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 17, 30))._v2_compose_daily_headline(
+        [], [], [ev], state=None)
+    assert 'Spring Concert' in coral
+
+
+def test_twelve_hour_am_event_demoted_in_evening():
+    # '9:00 AM' is genuinely past by 17:30 -> demoted from the lead
+    ev = {'child': 'Lucie', 'title': 'Morning Sing', 'date': '2026-05-30 9:00 AM'}
+    coral, _ = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 17, 30))._v2_compose_daily_headline(
+        [], [], [ev], state=None)
+    assert 'Morning Sing' not in coral
+
+
+def test_out_of_range_time_fails_open():
+    ev = {'child': 'Jack', 'title': 'Garbled Event', 'date': '2026-05-30 24:99'}
+    coral, _ = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 17, 30))._v2_compose_daily_headline(
+        [], [], [ev], state=None)
+    assert 'Garbled Event' in coral
+
+
 # ---- subject line ----
 
 def test_subject_falls_through_to_next_upcoming_in_evening():
