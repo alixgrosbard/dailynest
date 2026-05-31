@@ -914,6 +914,18 @@ class DigestSender:
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
 
+        # Advisory coherence review (founder-gated, fail-open, no-op otherwise).
+        # Logs '[coherence] WARN ...' and appends a founder-only HTML COMMENT
+        # (invisible to readers; visible in 'view source' / via
+        # /admin/last-digest-html) so we can observe what it flags during
+        # validation. Never mutates the digest content.
+        try:
+            _coherence_comment = self._v2_coherence_review(base_subject)
+            if _coherence_comment and isinstance(base_html, str):
+                base_html = base_html + _coherence_comment
+        except Exception as _ce:
+            print(f"[coherence] wiring skipped (non-fatal): {_ce}")
+
         # Map recipient email → first name for per-recipient personalization.
         # The account holder is NOT in digest_recipients (they're in users),
         # so they always fall through to the base render with their own name.
@@ -5676,6 +5688,102 @@ class DigestSender:
             return self._v2_now_local().hour >= _MARQUEE_DATE_ONLY_STALE_HOUR
         except Exception:
             return False
+
+    def _v2_coherence_review(self, base_subject) -> str:
+        """ADVISORY 'does this make sense?' pass (founder-gated, fail-open).
+        After the digest is assembled, ask a cheap model whether anything is
+        incoherent given the REAL local time — morning copy at night, an item
+        listed under 'today' whose time has already passed, a count that
+        contradicts the items, an obvious mislabel. v1 LOGS issues as
+        '[coherence] WARN ...' and returns a founder-only HTML COMMENT (visible
+        only in 'view source' / via /admin/last-digest-html, never to a reader)
+        for observability. It NEVER mutates the digest — it cannot drop or
+        corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
+        only (never email bodies), hard input cap, max_tokens small. Any error
+        is a no-op. Returns '' when gated off / on any failure."""
+        try:
+            if (self._cached_user_email or '') not in _MARQUEE_TIME_AWARE_EMAILS:
+                return ''
+            api_key = os.environ.get('ANTHROPIC_API_KEY')
+            if not api_key:
+                return ''
+            now = self._v2_now_local()
+            sc, actions, this_week, coming_up = getattr(
+                self, '_v2_last_buckets', ([], [], [], []))
+            lines = []
+
+            def _add(kind, title, when, kid):
+                t = (title or '').strip()
+                if t:
+                    lines.append(
+                        f"- [{kind}] {(kid or 'Family')}: {t[:80]} @ {(when or '')[:16]}")
+            for s in (sc or [])[:6]:
+                _add('change', s.get('change') or s.get('title'), s.get('date'), s.get('child'))
+            for a in (actions or [])[:10]:
+                _add('todo', a.get('task'), a.get('deadline'), a.get('child'))
+            for e in (this_week or [])[:10]:
+                _add('event', e.get('title'), e.get('date'), e.get('child'))
+            for c in (coming_up or [])[:6]:
+                _add('coming', c.get('title'), c.get('start_time') or c.get('date'), c.get('child'))
+            lines = lines[:20]
+            summary = (
+                f"LOCAL TIME NOW: {now.strftime('%A %Y-%m-%d %H:%M')}\n"
+                f"TODAY: {now.strftime('%Y-%m-%d')}\n"
+                f"SUBJECT: {(base_subject or '')[:120]}\n"
+                f"ITEMS:\n" + "\n".join(lines)
+            )[:4000]
+            prompt = (
+                "You are reviewing an already-assembled parenting digest email. "
+                "Given the CURRENT LOCAL TIME and the content below, flag ONLY "
+                "clear incoherences a careful human would notice — e.g. an item "
+                "listed under today whose time has already passed relative to "
+                "LOCAL TIME NOW; a subject that contradicts the items; an item "
+                "whose title labels it one thing but plainly describes another. "
+                "Do NOT rewrite anything, do NOT invent facts, do NOT flag "
+                "anything ambiguous. If everything is coherent, return an empty "
+                "array.\n\n"
+                f"DIGEST:\n{summary}\n\n"
+                'Return ONLY JSON: {"issues":[{"severity":"warn|info",'
+                '"where":"subject|today|item|other","what":"...","suggestion":"..."}]}'
+            )
+            from anthropic import Anthropic
+            client = Anthropic(api_key=api_key)
+            resp = client.messages.create(
+                model='claude-haiku-4-5-20251001',  # cheap verifier model
+                max_tokens=400,
+                messages=[{'role': 'user', 'content': prompt}],
+            )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(resp, caller='coherence_review',
+                            model='claude-haiku-4-5-20251001',
+                            user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
+            raw = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or []))
+            import json as _json
+            import re as _re_co
+            m = _re_co.search(r'\{.*\}', raw, _re_co.S)
+            issues = []
+            if m:
+                try:
+                    issues = (_json.loads(m.group(0)).get('issues') or [])
+                except Exception:
+                    issues = []
+            issues = [i for i in issues if isinstance(i, dict)][:10]
+            for iss in issues:
+                print(f"[coherence] {str(iss.get('severity', 'warn')).upper()} "
+                      f"where={iss.get('where')} :: {iss.get('what')} "
+                      f"-> {iss.get('suggestion', '')}")
+            if issues:
+                import html as _html_co
+                body = '; '.join(
+                    f"{i.get('where')}:{i.get('what')}" for i in issues)
+                return f"<!-- coherence: {_html_co.escape(body)[:1000]} -->"
+            return "<!-- coherence: ok -->"
+        except Exception as e:
+            print(f"[coherence] review skipped (non-fatal): {e}")
+            return ''
 
     def _v2_marquee_still_live(self, item, is_event, now_local) -> bool:
         """Should this TODAY item still be allowed to LEAD the digest (hero +
