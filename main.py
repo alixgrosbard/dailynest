@@ -15,6 +15,8 @@ service is started by gunicorn (see render.yaml) and the digest jobs
 are scheduled via APScheduler inside web_server.py.
 """
 
+import os
+import re
 import sys
 import uuid
 from datetime import datetime, timedelta
