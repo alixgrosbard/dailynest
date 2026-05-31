@@ -793,6 +793,79 @@ def dry_run_synthesis(user_id: str, hours_back: int = 72,
     return {'email_count': len(kid_emails), 'stats': stats, 'items': items}
 
 
+def dry_run_holistic_source(user_id: str, hours_back: int = 72,
+                            max_emails: int = 30) -> dict:
+    """READ-ONLY export of the RAW inputs a HOLISTIC briefing pass would reason
+    over: the scanner-selected relevant emails (full bodies, capped) + the
+    household state (kids/schools/grades/activities, dismissed titles, the local
+    clock, the schedule). No parse, no enrich, no LLM, no writes, no send.
+
+    This is the prototype harness for the 'reason over the whole context at once'
+    approach — we export the same inputs the per-email pipeline consumes, then
+    reason over them externally and compare the output to the current digest."""
+    from auth import get_user_credentials
+    config = load_config()
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError(f"User {user_id} not found")
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
+    gmail_client = _build_gmail_client_from_creds(creds)
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=user_id, db=db)
+    meta = scanner._fetch_email_metadata(hours_back) or []
+    meta = scanner._exclude_own_emails(meta)
+    auto_ids, _remaining = scanner._keyword_pre_filter(meta)
+    full = scanner._fetch_full_emails(list(auto_ids)[:max_emails]) or []
+
+    BODY_CAP = 3500
+    emails = []
+    for e in full:
+        emails.append({
+            'subject': (e.get('subject') or '')[:200],
+            'from': (e.get('sender') or e.get('from') or '')[:160],
+            'date': e.get('date') or e.get('internal_date') or '',
+            'gmail_id': e.get('id') or '',
+            'thread_id': e.get('threadId') or e.get('thread_id') or '',
+            'body': (e.get('body') or e.get('snippet') or '')[:BODY_CAP],
+        })
+
+    children = [c for c in (db.get_user_children(user_id) or []) if c.get('name')]
+    kids = [{
+        'name': c.get('name'),
+        'school': c.get('school') or '',
+        'grade': c.get('current_grade') or c.get('grade') or '',
+        'activities': c.get('activities') or [],
+        'keywords': c.get('keywords') or [],
+    } for c in children]
+    try:
+        dismissed = db.get_dismissed_titles(user_id)
+    except Exception:
+        dismissed = []
+    tz = user.get('timezone') or 'America/New_York'
+    try:
+        import pytz
+        now = datetime.now(pytz.timezone(tz))
+    except Exception:
+        now = datetime.now()
+    return {
+        'household': {
+            'kids': kids,
+            'dismissed_titles': (dismissed or [])[:200],
+            'timezone': tz,
+            'digest_time': user.get('digest_time') or '07:00',
+            'now_local': now.strftime('%A %Y-%m-%d %H:%M %Z'),
+            'user_first_name': ((user.get('display_name') or '').split()[0]
+                                if user.get('display_name') else ''),
+        },
+        'email_count': len(emails),
+        'emails': emails,
+    }
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):

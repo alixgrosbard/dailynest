@@ -13863,6 +13863,51 @@ def admin_synthesis_preview():
                 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/holistic-source')
+def admin_holistic_source():
+    """READ-ONLY export of the raw inputs for the HOLISTIC briefing prototype:
+    the scanner-selected relevant emails (bodies capped) + household state
+    (kids/schools/grades/activities, dismissed titles, local clock, schedule).
+    No LLM, no parse, no writes, no send. We reason over this externally and
+    compare to the current digest.
+
+    Usage:
+      /admin/holistic-source?key=...&email=...              (last 72h, 30 emails)
+      /admin/holistic-source?key=...&email=...&hours=168&max=40
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': "missing 'email' query parameter"}, 400
+    try:
+        hours = max(1, min(int(request.args.get('hours') or 72), 336))
+    except (TypeError, ValueError):
+        hours = 72
+    try:
+        maxn = max(1, min(int(request.args.get('max') or 30), 50))
+    except (TypeError, ValueError):
+        maxn = 30
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'user not found: {email}'}, 404
+    try:
+        from main import dry_run_holistic_source
+        result = dry_run_holistic_source(user['id'], hours_back=hours, max_emails=maxn)
+        result['email'] = email
+        result['note'] = 'read-only holistic source export — no LLM, no writes, no send'
+        return result
+    except Exception as e:
+        import traceback
+        return {'status': 'error', 'email': email, 'error': str(e),
+                'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest-html')
 def admin_last_digest_html():
     """Render the most recent digest_history row's stored body so we can
