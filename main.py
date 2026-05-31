@@ -617,14 +617,12 @@ SYNTHESIS_ALLOWLIST = {
 # also receive the NEW-system holistic briefing at their send time — so they can
 # compare both in one sitting. Founder-only during the test. Fail-open: the
 # extra briefing never affects the real digest that already shipped.
-HOLISTIC_AB_EMAILS = {
-    'alixgrosbard@gmail.com',
-    # 2026-05-31: side-by-side test group (founder + 2 friendlies) for a few
-    # days. Each gets the new-system briefing alongside their normal 7am digest.
-    # Fully fail-open — can only ever ADD a second email, never touch the real one.
-    'beckykatzdavis@gmail.com',
-    'jpkafenbaum@gmail.com',
-}
+HOLISTIC_AB_EMAILS = set()  # PAUSED 2026-05-31: auto side-by-side OFF while we
+# decide direction. The from-scratch generative briefing hallucinated (e.g.
+# "RSVP via Greenvelope"), couldn't reliably attach dates (so past parties leaked
+# with no date), bloated to 40+ items, and dropped the dismiss/see-email/edit
+# buttons users actually use. Nothing auto-sends. Manual /admin/holistic-send
+# still works for on-demand examples while we choose the path forward.
 
 # Canonical assembly allowlist (2026-05-30). Gates the founder-first canonical
 # engine: the single pass that, on the unified set, filters grade-mismatches,
