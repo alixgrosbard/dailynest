@@ -817,9 +817,20 @@ NEEDS_YOU_ALLOWLIST = {
 # event led the digest hours after it happened). Demotes such items from the
 # single most-prominent slot ONLY — they still render in the Today section.
 _MARQUEE_TIME_AWARE_EMAILS = frozenset({'alixgrosbard@gmail.com'})
+# Ramped to ALL users 2026-05-31 (time-aware headline + evening 'Earlier today'
+# relocation are selection-only / relocate-not-drop — no item loss, proven in
+# review). Frozenset PARKED for one-line rollback: set this flag False to
+# re-gate. NOTE: the coherence reviewer is gated SEPARATELY (below) and stays
+# founder-only — it is advisory and must not run for all users.
+_MARQUEE_TIME_AWARE_ALL_USERS = True
 # Local hour after which a DATE-ONLY (all-day) today item no longer leads the
 # digest. Matches the brand 'evening' boundary used elsewhere in this file.
 _MARQUEE_DATE_ONLY_STALE_HOUR = 17
+# Coherence reviewer (#31) stays FOUNDER-ONLY — advisory-only (logs + an
+# invisible QA comment), so widening it would just burn model calls and put a
+# QA comment in every customer's HTML for zero reader benefit. Kept on its own
+# gate so the marquee ramp above does not switch it on.
+_COHERENCE_REVIEW_EMAILS = frozenset({'alixgrosbard@gmail.com'})
 
 
 # Deterministic title cleanup, applied at render time by
@@ -5671,9 +5682,11 @@ class DigestSender:
         return True
 
     def _v2_marquee_time_aware(self) -> bool:
-        """True only for founder-gated mailboxes that get the time-aware
-        marquee re-rank. Everyone else keeps today's behavior byte-identical."""
-        return (self._cached_user_email or '') in _MARQUEE_TIME_AWARE_EMAILS
+        """Whether this send gets the time-aware marquee + evening framing.
+        Ramped to all users 2026-05-31 (_MARQUEE_TIME_AWARE_ALL_USERS); the
+        parked frozenset is the rollback dial."""
+        return (_MARQUEE_TIME_AWARE_ALL_USERS
+                or (self._cached_user_email or '') in _MARQUEE_TIME_AWARE_EMAILS)
 
     def _v2_evening_actual(self) -> bool:
         """Founder-gated, fail-open. True only when the ACTUAL local send time is
@@ -5702,7 +5715,7 @@ class DigestSender:
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
         try:
-            if (self._cached_user_email or '') not in _MARQUEE_TIME_AWARE_EMAILS:
+            if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
                 return ''
             api_key = os.environ.get('ANTHROPIC_API_KEY')
             if not api_key:

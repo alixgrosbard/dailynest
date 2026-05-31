@@ -44,11 +44,12 @@ def test_dateonly_event_leads_in_morning_for_founder():
     assert coral == 'Lucie: Ramapo PLAY Date'
 
 
-def test_gate_nonfounder_leads_even_in_evening():
-    # the gate is OFF for everyone else — byte-identical to today's behavior
+def test_ramped_nonfounder_also_demotes_in_evening():
+    # RAMPED to all users 2026-05-31: a non-founder now ALSO gets the time-aware
+    # demote in the evening (gate flipped from the parked frozenset to all).
     coral, _ = _sender(OTHER, _evening())._v2_compose_daily_headline(
         [], [], [DATEONLY_TODAY], state=None)
-    assert coral == 'Lucie: Ramapo PLAY Date'
+    assert 'Ramapo' not in coral
 
 
 def test_timed_past_excluded_future_leads():
@@ -112,8 +113,12 @@ def test_evening_actual_founder_morning_false():
     assert _sender(FOUNDER, _dt.datetime(2026, 5, 30, 16, 59))._v2_evening_actual() is False
 
 
-def test_evening_actual_nonfounder_always_false():
-    assert _sender(OTHER, _dt.datetime(2026, 5, 30, 20, 30))._v2_evening_actual() is False
+def test_evening_actual_ramped_to_all_users():
+    # RAMPED 2026-05-31: evening framing now applies to all users (flag on),
+    # so a non-founder in the evening is evening-actual too.
+    assert _sender(OTHER, _dt.datetime(2026, 5, 30, 20, 30))._v2_evening_actual() is True
+    # still time-gated: any user before the cutoff is False
+    assert _sender(OTHER, _dt.datetime(2026, 5, 30, 7, 0))._v2_evening_actual() is False
 
 
 def test_narrative_swaps_schedule_change_copy_in_evening():
@@ -131,11 +136,13 @@ def test_narrative_keeps_morning_copy_in_morning():
     assert 'before the day gets going' in html
 
 
-def test_narrative_nonfounder_unchanged_in_evening():
+def test_narrative_ramped_nonfounder_gets_evening_copy():
+    # RAMPED 2026-05-31: evening copy now applies to all users in the evening.
     s = _sender(OTHER, _dt.datetime(2026, 5, 30, 20, 30))
     sc = [{'change': 'Last day of school - dismissal at 12:00pm', 'date': '2026-06-09'}]
     html = s._v2_narrative_html({}, sc, [], [], [], state=None)
-    assert 'before the day gets going' in html  # gate off -> morning copy
+    assert 'before the day gets going' not in html
+    assert 'before tomorrow' in html
 
 
 # ---- subject line ----
@@ -154,7 +161,11 @@ def test_subject_leads_today_in_morning():
     assert 'Ramapo PLAY Date today' in subj
 
 
-def test_subject_nonfounder_unchanged_in_evening():
+def test_subject_ramped_nonfounder_falls_through_in_evening():
+    # RAMPED 2026-05-31: a non-founder's evening subject now also drops the
+    # passed date-only event and falls through to the next upcoming item.
+    nextwk = {'child': 'Jack', 'title': 'Field Day', 'date': '2026-06-05'}
     subj = _sender(OTHER, _evening())._v2_subject_for_combined(
-        [], [], [DATEONLY_TODAY], [])
-    assert 'Ramapo PLAY Date today' in subj
+        [], [], [DATEONLY_TODAY, nextwk], [])
+    assert 'today' not in subj.lower()
+    assert 'Field Day' in subj

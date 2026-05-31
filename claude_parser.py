@@ -697,18 +697,24 @@ class ClaudeParser:
             # Founder-gated kid-aware all-school demote: when only ONE registered
             # kid is at the sending school, an all-school notice (e.g. ECFS "last
             # day of school for all grades") stays with that kid (-> Jack)
-            # instead of demoting to Family. Gated to the founder during
-            # validation — the all-school->Family rule is still correct for
-            # households where 2+ kids share a school (e.g. Neha's Bodie+Lyla at
-            # ECFS), so those stay Family. Fail open to today's behavior.
+            # instead of demoting to Family. The all-school->Family rule still
+            # holds for households where 2+ kids share a school (e.g. Neha's
+            # Bodie+Lyla at ECFS) because _is_only_kid_at_their_school returns
+            # False there. Fail open to today's behavior.
+            # Ramped to ALL users 2026-05-31 (the keep only fires when the kid
+            # is the SOLE enrollee at their school — safe for every household).
+            # _KID_KEEP_EMAILS is PARKED for one-line rollback: set
+            # _KID_KEEP_ALL_USERS = False to re-gate to the allowlist.
             _KID_KEEP_EMAILS = {'alixgrosbard@gmail.com'}
-            _kid_keep = False
-            try:
-                if self.user_id and self.db:
-                    _u = self.db.get_user(self.user_id) or {}
-                    _kid_keep = (_u.get('email') or '').strip().lower() in _KID_KEEP_EMAILS
-            except Exception:
-                _kid_keep = False
+            _KID_KEEP_ALL_USERS = True
+            _kid_keep = _KID_KEEP_ALL_USERS
+            if not _kid_keep:
+                try:
+                    if self.user_id and self.db:
+                        _u = self.db.get_user(self.user_id) or {}
+                        _kid_keep = (_u.get('email') or '').strip().lower() in _KID_KEEP_EMAILS
+                except Exception:
+                    _kid_keep = False
 
             def _ev_sender(it):
                 return it.get('source_sender') or it.get('source_email_sender')

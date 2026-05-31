@@ -134,6 +134,18 @@ def _pre_send_sanity_check(parsed_data: dict, db, user_id: str) -> dict:
                 except Exception:
                     _all_school = False
                 if any(phrase in text for phrase in SANITY_SCHOOL_WIDE_PHRASES) or _all_school:
+                    # Converge with the parser's single-kid-school rule: if the
+                    # dominant kid is the SOLE enrollee at their school, an
+                    # all-school notice from that school is legitimately theirs
+                    # — don't re-flip it to Family (that would undo the
+                    # attribution fix). Stays Family when siblings share the
+                    # school. Fail-open: any error -> flip as before.
+                    try:
+                        from attribution_rules import _is_only_kid_at_their_school
+                        if _is_only_kid_at_their_school(dominant_kid, children):
+                            continue
+                    except Exception:
+                        pass
                     it['child'] = 'Family'
                     flipped.append({
                         'bucket': bucket_name,
@@ -609,6 +621,11 @@ SYNTHESIS_ALLOWLIST = {
 CANONICAL_FIXES_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
+# Ramped to ALL users 2026-05-31 after founder validation + adversarial review.
+# The frozenset above is PARKED for one-line rollback: set this flag back to
+# False to re-gate to the allowlist. Fail-open is unchanged (the whole canonical
+# block stays wrapped in try/except).
+CANONICAL_FIXES_ALL_USERS = True
 
 
 _COLLAPSE_STOPWORDS = {
@@ -1587,7 +1604,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # Fully gated + fail-open: a non-allowlisted user or any error leaves
         # parsed_data byte-identical to today.
         try:
-            if (user.get('email') or '').strip().lower() in CANONICAL_FIXES_ALLOWLIST:
+            if (CANONICAL_FIXES_ALL_USERS
+                    or (user.get('email') or '').strip().lower() in CANONICAL_FIXES_ALLOWLIST):
                 from canonical_assembly import (build_canonical_bundles,
                                                 apply_canonical_collapse)
                 _children = db.get_user_children(user_id)
