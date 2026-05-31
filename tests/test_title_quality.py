@@ -10,6 +10,31 @@ from digest_sender import DigestSender
 S = DigestSender._v2_sanitize_title
 
 
+# --- reschedule / meta-date suffix (the "(1J) - alternate date" noise) ---
+
+def test_strips_alternate_date_suffix():
+    assert S("Give cards to teachers (1J) - alternate date") \
+        == "Give cards to teachers (1J)"
+
+
+def test_strips_various_reschedule_suffixes():
+    assert S("Spring Concert - new date") == "Spring Concert"
+    assert S("Bake Sale (rescheduled)") == "Bake Sale"
+    assert S("Field Day - date change") == "Field Day"
+    assert S("Picnic – updated date") == "Picnic"
+
+
+def test_reschedule_strip_never_empties():
+    # a title that is ONLY the meta-phrase falls back to the original
+    assert S("alternate date") == "alternate date"
+
+
+def test_reschedule_strip_leaves_midtitle_date_words_alone():
+    # 'date' mid-title is content (e.g. a real date-night event), not a suffix
+    assert S("Parent Date Night") == "Parent Date Night"
+    assert S("Update your contact info") == "Update your contact info"
+
+
 # --- de-shouting --------------------------------------------------------
 
 def test_deshouts_caps_runs():

@@ -829,6 +829,18 @@ _TITLE_ADDRESS_RE = re.compile(
     r',\s*\d{1,6}\s+[A-Za-z0-9.\'\- ]+?,\s*[A-Za-z.\'\- ]+,\s*(?:[A-Z]{2}|[A-Z][a-z]+)\s+\d{5}(?:-\d{4})?'
 )
 _TITLE_MARKETING_SUFFIX_RE = re.compile(r'\s+(?:EVENT|PERK|SALE|OFFER|DEAL)\s*$')
+# Trailing reschedule / meta-date noise the parser bakes into a title when it
+# extracts from a follow-up email (e.g. "Give cards to teachers (1J) - alternate
+# date"). The real date renders in its own row, so this suffix is pure noise.
+# Anchored to the END only; conservative; never strips event content.
+_TITLE_RESCHEDULE_SUFFIX_RE = re.compile(
+    r'\s*[\-–(]\s*'
+    r'(?:(?:alternate|alt|new|revised|updated|changed|moved|rescheduled)\s+date'
+    r'|date\s+(?:change|changed|update|updated|tbd)'
+    r'|rescheduled)'
+    r'\)?\s*$',
+    re.IGNORECASE,
+)
 
 
 class DigestSender:
@@ -3434,6 +3446,7 @@ class DigestSender:
         t = title.strip()
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
+        t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
 
         tokens = t.split(' ')
 
