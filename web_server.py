@@ -13908,6 +13908,55 @@ def admin_holistic_source():
                 'traceback': traceback.format_exc()}, 500
 
 
+@app.route('/admin/holistic-send')
+def admin_holistic_send():
+    """Generate the NEW-SYSTEM holistic briefing (one model reasons over clean
+    emails + the durable event store + the clock) and email it to the user, for
+    A/B comparison against the current-pipeline digest. ADMIN_KEY-gated.
+    Usage:
+      /admin/holistic-send?key=...&email=...&self=1   (send to the user)
+      /admin/holistic-send?key=...&email=...&dry=1    (return HTML, do not send)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': "missing 'email' query parameter"}, 400
+    dry = (request.args.get('dry') or '') in ('1', 'true', 'yes')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'user not found: {email}'}, 404
+    try:
+        from main import generate_holistic_briefing
+        from datetime import datetime as _dt
+        res = generate_holistic_briefing(user['id'])
+        subject = f"DailyNest — new-system preview ({_dt.now().strftime('%b %-d')})"
+        sent_to = None
+        if not dry:
+            from email_service import send_email
+            send_email(email, subject, res['briefing_html'])
+            sent_to = email
+        # rough cost at Sonnet 4.6 ($3/M input, $15/M output)
+        cost = round(res.get('input_tokens', 0) * 3 / 1e6
+                     + res.get('output_tokens', 0) * 15 / 1e6, 4)
+        return {
+            'status': 'sent' if sent_to else 'dry',
+            'email': email, 'sent_to': sent_to, 'subject': subject,
+            'model': res.get('model'), 'email_count': res.get('email_count'),
+            'store_count': res.get('store_count'), 'refetched': res.get('refetched'),
+            'input_tokens': res.get('input_tokens'),
+            'output_tokens': res.get('output_tokens'), 'est_cost_usd': cost,
+            'inner_html': (res.get('inner_html') or '')[:6000],
+        }
+    except Exception as e:
+        import traceback
+        return {'status': 'error', 'email': email, 'error': str(e),
+                'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/last-digest-html')
 def admin_last_digest_html():
     """Render the most recent digest_history row's stored body so we can

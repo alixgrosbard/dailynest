@@ -866,6 +866,181 @@ def dry_run_holistic_source(user_id: str, hours_back: int = 72,
     }
 
 
+def _clean_email_text(body: str, cap: int = 3500) -> str:
+    """Strip HTML/CSS so the REAL content (a Paperless Post invite's date/time/
+    address, buried under <head> CSS) survives the cap — the truncation that
+    starved the first prototype."""
+    if not body:
+        return ''
+    import html as _html
+    t = re.sub(r'(?is)<(style|script|head)\b.*?</\1>', ' ', body)
+    t = re.sub(r'(?s)<[^>]+>', ' ', t)
+    t = _html.unescape(t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t[:cap]
+
+
+_HOLISTIC_BRAND_SHELL = (
+    '<!doctype html><html><head><meta charset="utf-8">'
+    '<style>body{{margin:0;background:#FDF8F3;}}'
+    '.dnh{{max-width:600px;margin:0 auto;background:#FDF8F3;padding:28px 22px;'
+    "font-family:Nunito,-apple-system,Segoe UI,Roboto,sans-serif;color:#2b2b30;}}"
+    ".dnh h1{{font-family:Fraunces,Georgia,serif;font-weight:600;font-size:26px;"
+    'color:#E8726A;margin:0 0 6px 0;letter-spacing:-0.3px;}}'
+    ".dnh h2{{font-family:Nunito,sans-serif;font-size:12px;font-weight:800;"
+    'text-transform:uppercase;letter-spacing:2px;color:#E8726A;margin:24px 0 10px 0;}}'
+    '.dnh p{{font-size:15px;line-height:1.55;margin:0 0 10px 0;}}'
+    '.dnh ul{{margin:0 0 12px 0;padding:0 0 0 2px;list-style:none;}}'
+    ".dnh li{{font-size:15px;line-height:1.5;margin:0 0 12px 0;padding:0 0 0 14px;"
+    'border-left:3px solid #E4DCD0;}}'
+    '.dnh li strong{{color:#1a1a1f;}}'
+    '.dnh .why{{display:block;font-size:13px;color:#6b6b73;margin-top:3px;}}'
+    '.dnh .brand{{font-family:Fraunces,Georgia,serif;font-size:18px;margin-bottom:18px;}}'
+    '.dnh .brand b{{color:#4A7AE5;}}.dnh .brand i{{color:#E8726A;font-style:normal;}}'
+    '.dnh .tag{{font-size:11px;font-weight:800;color:#8a8a93;text-transform:uppercase;'
+    'letter-spacing:1.5px;margin-bottom:14px;}}</style></head>'
+    '<body><div class="dnh"><div class="brand"><b>Daily</b><i>Nest</i></div>'
+    '<div class="tag">New system &mdash; preview</div>{body}</div></body></html>'
+)
+
+
+def generate_holistic_briefing(user_id: str, hours_back: int = 240,
+                               max_emails: int = 30, model: str = None,
+                               refetch_cap: int = 12) -> dict:
+    """The 'new system': ONE model reasons over the full relevant context to
+    produce a Google-style briefing. Inputs = clean recent emails (HTML stripped)
+    + the durable upcoming-event store (with re-fetched source content for events
+    learned long ago, so cross-email linking works) + household state + the clock.
+    Returns the briefing as wrapped HTML. Read-only; the caller decides to send."""
+    from auth import get_user_credentials
+    config = load_config()
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError(f"User {user_id} not found")
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f"No OAuth credentials for {user_id}")
+    gmail_client = _build_gmail_client_from_creds(creds)
+    model = model or config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=user_id, db=db)
+    meta = scanner._exclude_own_emails(scanner._fetch_email_metadata(hours_back) or [])
+    auto_ids, _rem = scanner._keyword_pre_filter(meta)
+    full = scanner._fetch_full_emails(list(auto_ids)[:max_emails]) or []
+    recent_ids = {e.get('id') for e in full if e.get('id')}
+    recent = [{
+        'subject': (e.get('subject') or '')[:200],
+        'from': (e.get('sender') or e.get('from') or '')[:160],
+        'date': e.get('date') or e.get('internal_date') or '',
+        'text': _clean_email_text(e.get('body') or e.get('snippet') or ''),
+    } for e in full]
+
+    # Durable upcoming-event store + re-fetched source content for aged-out ones.
+    store = []
+    _refetched = 0
+    for ev in (db.get_week_ahead_events(user_id) or []):
+        sid = ev.get('source_email_id') or ''
+        excerpt = ''
+        if sid and sid not in recent_ids and _refetched < refetch_cap:
+            try:
+                em = gmail_client._get_email_details(sid)
+                if em:
+                    excerpt = _clean_email_text(em.get('body') or em.get('snippet') or '', cap=2200)
+                    _refetched += 1
+            except Exception:
+                pass
+        store.append({
+            'title': ev.get('title') or '', 'when': ev.get('start_time') or '',
+            'child': ev.get('child_name') or 'Family',
+            'source_excerpt': excerpt,
+        })
+
+    children = [c for c in (db.get_user_children(user_id) or []) if c.get('name')]
+    kids = [f"{c.get('name')} (school: {c.get('school') or '?'}, grade: "
+            f"{c.get('current_grade') or c.get('grade') or '?'}, activities: "
+            f"{', '.join(str(a) for a in (c.get('activities') or [])) or 'none'})"
+            for c in children]
+    try:
+        dismissed = (db.get_dismissed_titles(user_id) or [])[:200]
+    except Exception:
+        dismissed = []
+    tz = user.get('timezone') or 'America/New_York'
+    try:
+        import pytz
+        now = datetime.now(pytz.timezone(tz))
+    except Exception:
+        now = datetime.now()
+    first = ((user.get('display_name') or '').split()[0]
+             if user.get('display_name') else '')
+
+    import json as _json
+    prompt = (
+        "You are composing a working parent's daily email briefing from their "
+        "kid-related inbox. Reason over the WHOLE set of context below at once — "
+        "do not treat emails in isolation.\n\n"
+        f"PARENT: {first or 'the parent'}\n"
+        f"LOCAL TIME NOW: {now.strftime('%A %Y-%m-%d %H:%M %Z')}\n"
+        f"KIDS: {kids}\n\n"
+        "RULES:\n"
+        "1. GROUP related items (one school's RSVPs together; an event + its prep/"
+        "waiver/bring as ONE thing).\n"
+        "2. LINK across emails + the saved-events store: if a waiver/receipt/"
+        "confirmation refers to an event described elsewhere, state the REAL event "
+        "(e.g. 'waiver for <kids>' attendance at <party> at <time>, <address>'), not "
+        "the vendor's product name.\n"
+        "3. Keep PRECISE details verbatim: exact times, dates, addresses, deadlines, "
+        "amounts, and WHICH child. Use the saved-events store for things learned long "
+        "ago (their source_excerpt has the detail).\n"
+        "4. ATTRIBUTE to the right child by school/activities. An all-school notice "
+        "from a school where only ONE kid is enrolled is THAT kid's; a thing affecting "
+        "kids at different schools is 'Family'.\n"
+        "5. TIME-AWARE vs LOCAL TIME NOW: never present an already-passed event as "
+        "upcoming; something earlier today is past. Lead with what's still ahead.\n"
+        "6. RESPECT DISMISSALS as FINAL: do NOT include anything whose topic matches a "
+        "DISMISSED title. Never resurface a dismissed item.\n"
+        "7. FILTER NOISE: drop other families' forwarded mail for schools none of these "
+        "kids attend, pure marketing, and newsletters with nothing actionable.\n"
+        "8. PRIORITIZE most time-sensitive first. Add a short grounded why (one line, "
+        "facts only) and an effort estimate where useful.\n"
+        "VOICE: calm capable friend, short sentences, contractions, no emojis, no "
+        "em-dashes, no corporate/AI buzzwords.\n\n"
+        "OUTPUT: ONLY semantic HTML for the briefing body (no <html>/<head>/<body>): "
+        "one <h1> headline; a one-sentence <p> intro; <h2> uppercase section labels; "
+        "<ul><li> items with <strong> on the key noun and a <span class=\"why\"> "
+        "one-line why. Nothing else.\n\n"
+        f"DISMISSED TITLES (never show these): {_json.dumps(dismissed)[:6000]}\n\n"
+        f"SAVED UPCOMING EVENTS (durable store): {_json.dumps(store)[:18000]}\n\n"
+        f"RECENT RELEVANT EMAILS: {_json.dumps(recent)[:90000]}"
+    )
+
+    from anthropic import Anthropic
+    client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'))
+    resp = client.messages.create(model=model, max_tokens=4000,
+                                  messages=[{'role': 'user', 'content': prompt}])
+    try:
+        from claude_usage import log as _log
+        _log(resp, caller='holistic_briefing', model=model, user_id=user_id)
+    except Exception:
+        pass
+    body_html = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
+    # Strip a stray markdown/code fence if the model added one.
+    body_html = re.sub(r'^```[a-z]*\n?|\n?```$', '', body_html).strip()
+    usage = getattr(resp, 'usage', None)
+    in_tok = getattr(usage, 'input_tokens', 0) or 0
+    out_tok = getattr(usage, 'output_tokens', 0) or 0
+    return {
+        'briefing_html': _HOLISTIC_BRAND_SHELL.format(body=body_html),
+        'inner_html': body_html,
+        'model': model,
+        'email_count': len(recent),
+        'store_count': len(store),
+        'refetched': _refetched,
+        'input_tokens': in_tok,
+        'output_tokens': out_tok,
+    }
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None):
