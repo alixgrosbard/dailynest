@@ -619,6 +619,11 @@ SYNTHESIS_ALLOWLIST = {
 # extra briefing never affects the real digest that already shipped.
 HOLISTIC_AB_EMAILS = {
     'alixgrosbard@gmail.com',
+    # 2026-05-31: side-by-side test group (founder + 2 friendlies) for a few
+    # days. Each gets the new-system briefing alongside their normal 7am digest.
+    # Fully fail-open — can only ever ADD a second email, never touch the real one.
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
 }
 
 # Canonical assembly allowlist (2026-05-30). Gates the founder-first canonical
@@ -935,6 +940,121 @@ def _wrap_holistic_brand(body: str) -> str:
     )
 
 
+# ---- Holistic-briefing completeness helpers (shared by the store
+# serialization and the conservation tripwire). Deterministic + unit-testable.
+# Wrong-grade / adult-calendar noise, applied to ALL roster rows (even
+# kid-attributed) so a mis-tagged "Jack | 5th Grade Graduation" or a
+# "Lucie | ...Legacy Concert" never enters the must-show floor.
+_HB_NOISE = re.compile(
+    r'(?i)(\b(2nd|3rd|4th|5th|6th|7th|8th|9th|10th|11th|12th)\s*grade\b'
+    r'|college night|\bprimary\b|primaries|symphony|concert|conducts'
+    r'|music performance|transition night|mathy|\belection\b)')
+# "Nth Birthday" / "birthday party" / "birthday celebration" is the child's
+# AGE, not a grade — overrides _HB_NOISE so friend-party invites stay must-show.
+_HB_PARTY = re.compile(
+    r'(?i)(\b\d+(st|nd|rd|th)\s*birthday\b|birthday party|birthday celebration)')
+# Family-logistics that genuinely affect the parent's day. No unanchored "bus"
+# token (it false-matched "Selby bus routes contract deadline").
+_HB_LOGIS = re.compile(
+    r'(?i)(early dismissal|closing assembly|pajama|last day of school)')
+
+
+def _hb_is_noise(title: str) -> bool:
+    t = title or ''
+    return bool(_HB_NOISE.search(t)) and not _HB_PARTY.search(t)
+
+
+def _hb_days_until(when, now_date):
+    """Days from now_date to the ISO date prefix in `when`. None if unparseable."""
+    try:
+        from datetime import date as _date
+        w = (when or '')[:10]
+        return (_date(int(w[:4]), int(w[5:7]), int(w[8:10])) - now_date).days
+    except Exception:
+        return None
+
+
+def _hb_is_family_must_show(title: str) -> bool:
+    """A Family-tagged row is a guaranteed must-show ONLY if it carries a
+    high-salience attending-party or parent-logistics signal AND is not
+    wrong-grade/adult noise. Deliberately narrow."""
+    t = title or ''
+    if _hb_is_noise(t):
+        return False
+    return bool(_HB_PARTY.search(t) or _HB_LOGIS.search(t))
+
+
+def _hb_toks(s):
+    """Lowercase alphanumeric token set of an HTML/text string."""
+    import html as _html
+    s = re.sub(r'<[^>]+>', ' ', s or '')
+    s = _html.unescape(s).lower()
+    return set(re.findall(r"[a-z0-9']+", s))
+
+
+def _hb_conservation_append(body_html, roster, tasks, dismissed, now_date):
+    """Deterministic completeness floor: the model can NEVER silently drop a
+    near-term kid event or open task. Build MUST_SHOW (within 14d, kid-attributed
+    OR a genuine Family logistics/party row OR an open task; never a noise/
+    wrong-grade row), drop anything whose topic matches a dismissed title (honors
+    'dismiss means dismiss'), fuzzy-check each against the emitted HTML, and
+    append only the genuinely missing ones under ALSO THIS WEEK. Pure + testable;
+    returns the (possibly augmented) body_html."""
+    from canonical_assembly import matches_dismissed_topic as _matches_dismissed
+    import html as _html
+
+    emitted = _hb_toks(body_html)
+
+    def _present(title):
+        ct = {w for w in _hb_toks(title) if len(w) > 2}
+        if len(ct) < 2:
+            return True  # too short to judge; never spam a duplicate
+        return len(ct & emitted) >= max(2, int(round(len(ct) * 0.6)))
+
+    must = []  # (child, title, when)
+    for r in (roster or []):
+        if _hb_is_noise(r.get('t') or ''):
+            continue
+        d = _hb_days_until(r.get('w') or '', now_date)
+        if d is None or not (-3 <= d <= 14):
+            continue
+        if r.get('kid') or _hb_is_family_must_show(r.get('t') or ''):
+            must.append((r.get('c') or 'Family', r.get('t') or '', r.get('w') or ''))
+    for t in (tasks or []):
+        when = t.get('w') or ''
+        d = _hb_days_until(when, now_date) if when else 0
+        if d is not None and -3 <= d <= 14 and not _hb_is_noise(t.get('t') or ''):
+            tc = (t.get('c') or 'Family').strip().lower()
+            if t.get('kid') or tc in ('family', 'both', 'unknown', ''):
+                must.append((t.get('c') or 'Family', t.get('t') or '', when))
+
+    missing, seen = [], set()
+    for child, title, when in must:
+        if not title:
+            continue
+        if _matches_dismissed(title, dismissed or []):
+            continue  # never resurface a dismissed item
+        if _present(title):
+            continue
+        core = ' '.join(sorted(_hb_toks(title)))
+        if not core or core in seen:
+            continue
+        seen.add(core)
+        missing.append((child, title, when))
+
+    if missing:
+        lis = []
+        for child, title, when in missing:
+            wlabel = f" · {when}" if when else ''
+            lis.append(f'<li><strong>{_html.escape(title)}</strong>'
+                       f'<span class="why">{_html.escape(str(child))}'
+                       f'{_html.escape(wlabel)}</span></li>')
+        body_html += ('<h2>ALSO THIS WEEK</h2><ul>' + ''.join(lis) + '</ul>')
+        print(f"[holistic] conservation tripwire appended {len(missing)} "
+              f"dropped must-show item(s)")
+    return body_html
+
+
 def generate_holistic_briefing(user_id: str, hours_back: int = 240,
                                max_emails: int = 30, model: str = None,
                                refetch_cap: int = 12) -> dict:
@@ -967,25 +1087,10 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         'text': _clean_email_text(e.get('body') or e.get('snippet') or ''),
     } for e in full]
 
-    # Durable upcoming-event store + re-fetched source content for aged-out ones.
-    store = []
-    _refetched = 0
-    for ev in (db.get_week_ahead_events(user_id) or []):
-        sid = ev.get('source_email_id') or ''
-        excerpt = ''
-        if sid and sid not in recent_ids and _refetched < refetch_cap:
-            try:
-                em = gmail_client._get_email_details(sid)
-                if em:
-                    excerpt = _clean_email_text(em.get('body') or em.get('snippet') or '', cap=2200)
-                    _refetched += 1
-            except Exception:
-                pass
-        store.append({
-            'title': ev.get('title') or '', 'when': ev.get('start_time') or '',
-            'child': ev.get('child_name') or 'Family',
-            'source_excerpt': excerpt,
-        })
+    # The upcoming-event ROSTER + EXCERPTS + OPEN TASKS are built below, after
+    # the clock + kid roster are known. A compact roster that can never be
+    # truncated replaces the old json.dumps(store)[:18000] that front-loaded
+    # ~2.2k-char excerpts and silently cut everything past ~7 days out.
 
     children = [c for c in (db.get_user_children(user_id) or []) if c.get('name')]
     kids = [f"{c.get('name')} (school: {c.get('school') or '?'}, grade: "
@@ -1006,6 +1111,64 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
              if user.get('display_name') else '')
 
     import json as _json
+
+    # Build the upcoming-event ROSTER (always sent WHOLE — structurally
+    # impossible to truncate a near-term kid row) + a SEPARATE, tightly-budgeted
+    # EXCERPTS block keyed by roster index, + the durable OPEN TASKS block.
+    kid_names = {(c.get('name') or '').strip().lower() for c in children}
+    events = db.get_week_ahead_events(user_id) or []  # dismissed-excluded, deduped, child-filtered, chrono
+    roster = []
+    _excerpt_cands = []  # (priority, n, source_email_id)
+    for n, ev in enumerate(events):
+        when = ev.get('start_time') or ''
+        child = ev.get('child_name') or 'Family'
+        is_kid = child.strip().lower() in kid_names
+        d = _hb_days_until(when, now.date()) if when else None
+        within14 = (d is not None and -3 <= d <= 14)
+        roster.append({'n': n, 't': ev.get('title') or '', 'w': when,
+                       'c': child, 'kid': is_kid})
+        sid = ev.get('source_email_id') or ''
+        if sid and sid not in recent_ids:
+            pr = (0 if (within14 and is_kid and not _hb_is_noise(ev.get('title') or ''))
+                  else 1 if within14 else 2)
+            _excerpt_cands.append((pr, n, sid))
+    roster_json = _json.dumps(roster, separators=(',', ':'))
+    # Safety valve only (founder store measures ~6.6k). If ever huge, drop the
+    # furthest-out (>14d) Family rows first — never a within-14d or kid row.
+    if len(roster_json) > 40000:
+        roster = [r for r in roster
+                  if (r['kid'] or (_hb_days_until(r['w'], now.date()) or 99) <= 14)]
+        roster_json = _json.dumps(roster, separators=(',', ':'))[:40000]
+    # Excerpts: nearest-kid-first, each capped small, joined cap well under the
+    # roster's headroom so the roster is structurally safe from displacement.
+    _excerpt_cands.sort(key=lambda x: x[0])
+    excerpts = []
+    _refetched = 0
+    for _pr, _n, _sid in _excerpt_cands:
+        if _refetched >= refetch_cap:
+            break
+        try:
+            em = gmail_client._get_email_details(_sid)
+            if em:
+                _x = _clean_email_text(em.get('body') or em.get('snippet') or '', cap=700)
+                if _x:
+                    excerpts.append({'n': _n, 'x': _x})
+                    _refetched += 1
+        except Exception:
+            pass
+    excerpts_json = _json.dumps(excerpts, separators=(',', ':'))[:9000]
+    # Durable OPEN tasks — never fed to the new system before, so deadline-bound
+    # to-dos (e.g. a recital costume) had no path in.
+    _open_tasks = db.get_open_action_items(user_id) or []
+    tasks = []
+    for _i, a in enumerate(_open_tasks):
+        _tc = a.get('child_name') or 'Family'
+        tasks.append({'at': f'a{_i}', 't': a.get('task') or '',
+                      'w': a.get('deadline') or '',
+                      'c': _tc, 'kid': _tc.strip().lower() in kid_names})
+    tasks_json = _json.dumps(tasks, separators=(',', ':'))[:6000]
+    store = roster  # keep store_count meaningful in the return dict
+
     prompt = (
         "You are composing a working parent's daily email briefing from their "
         "kid-related inbox. Reason over the WHOLE set of context below at once — "
@@ -1034,6 +1197,16 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         "kids attend, pure marketing, and newsletters with nothing actionable.\n"
         "8. PRIORITIZE most time-sensitive first. Add a short grounded why (one line, "
         "facts only) and an effort estimate where useful.\n"
+        "9. COMPLETENESS FOR THE NEXT 14 DAYS: every ROSTER or TASK row marked "
+        "kid:true, and every row dated within the next 14 days that clearly affects "
+        "one of THESE kids or the parent's day (pickup/dismissal logistics, a party "
+        "one of these kids attends, a registered-activity recital/start, a signed-form "
+        "deadline), MUST appear somewhere. A Family-tagged row naming a grade these "
+        "kids are NOT in (2nd/3rd/4th/5th/7th/11th grade, etc.) or another school "
+        "these kids do not attend is NOT theirs: DROP it even if dated soon. An 'Nth "
+        "Birthday' / 'birthday party' is the child's AGE, never a grade: keep it as an "
+        "attending-kid party. You may still drop pure adult/marketing rows (concert "
+        "series, primaries) even if dated soon.\n"
         "VOICE: calm capable friend, short sentences, contractions, no emojis, no "
         "em-dashes, no corporate/AI buzzwords.\n\n"
         "OUTPUT: ONLY semantic HTML for the briefing body (no <html>/<head>/<body>): "
@@ -1041,7 +1214,13 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         "<ul><li> items with <strong> on the key noun and a <span class=\"why\"> "
         "one-line why. Nothing else.\n\n"
         f"DISMISSED TITLES (never show these): {_json.dumps(dismissed)[:6000]}\n\n"
-        f"SAVED UPCOMING EVENTS (durable store): {_json.dumps(store)[:18000]}\n\n"
+        "UPCOMING EVENTS ROSTER (complete and authoritative; treat nothing outside "
+        "this or RECENT EMAILS as upcoming. Each row: n=id, t=title, w=when, c=child, "
+        f"kid=is-one-of-these-kids): {roster_json}\n\n"
+        "EXCERPTS (extra source detail; x belongs to the roster row whose n matches; "
+        f"use for the exact time/address/which-child): {excerpts_json}\n\n"
+        "OPEN TASKS (durable to-dos; at=id, t=task, w=deadline, c=child, kid=flag; "
+        f"treat like roster rows and group each with the event it preps): {tasks_json}\n\n"
         f"RECENT RELEVANT EMAILS: {_json.dumps(recent)[:90000]}"
     )
 
@@ -1057,6 +1236,13 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     body_html = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
     # Strip a stray markdown/code fence if the model added one.
     body_html = re.sub(r'^```[a-z]*\n?|\n?```$', '', body_html).strip()
+
+    # Conservation tripwire (deterministic completeness floor). Fully fail-open.
+    try:
+        body_html = _hb_conservation_append(body_html, roster, tasks, dismissed, now.date())
+    except Exception as _twe:
+        print(f"[holistic] conservation tripwire skipped (non-fatal): {_twe}")
+
     usage = getattr(resp, 'usage', None)
     in_tok = getattr(usage, 'input_tokens', 0) or 0
     out_tok = getattr(usage, 'output_tokens', 0) or 0

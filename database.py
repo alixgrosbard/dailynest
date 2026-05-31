@@ -4776,6 +4776,71 @@ class Database:
             print(f"[DB] get_open_decisions failed: {e}")
         return out
 
+    def get_open_action_items(self, user_id: str, horizon_days: int = 61,
+                              overdue_grace_days: int = 3,
+                              undated_recent_days: int = 30) -> List[Dict]:
+        """Durable OPEN action items for the holistic briefing, analogous to
+        get_week_ahead_events (events). The per-email pipeline's action_items
+        were never fed to the new system, so deadline-bound to-dos (e.g. a
+        recital costume) had no durable path in. OPEN = NOT done, NOT dismissed,
+        NOT hidden. Dated items with a deadline in [today-grace, today+horizon]
+        PLUS undated items created within undated_recent_days (deadline-less
+        RSVPs/forms). Unlike get_open_decisions this has NO glance LIMIT and a
+        wider horizon. Child-filtered with parity to get_week_ahead_events.
+        Read-only; fail-safe (returns [] on any error)."""
+        rows: List[Dict] = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT * FROM action_items
+                       WHERE user_id = ?
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NULL
+                         AND (
+                           (deadline IS NOT NULL AND deadline != ''
+                            AND date(substr(deadline, 1, 10)) IS NOT NULL
+                            AND date(substr(deadline, 1, 10)) >= date('now', ?)
+                            AND date(substr(deadline, 1, 10)) <= date('now', ?))
+                           OR
+                           ((deadline IS NULL OR deadline = ''
+                             OR date(substr(deadline, 1, 10)) IS NULL)
+                            AND date(substr(created_at, 1, 10)) >= date('now', ?))
+                         )
+                       ORDER BY
+                         CASE WHEN deadline IS NOT NULL
+                                   AND date(substr(deadline, 1, 10)) IS NOT NULL
+                              THEN 0 ELSE 1 END ASC,
+                         date(substr(deadline, 1, 10)) ASC,
+                         created_at DESC""",
+                    (user_id,
+                     f'-{int(overdue_grace_days)} days',
+                     f'+{int(horizon_days)} days',
+                     f'-{int(undated_recent_days)} days'))
+                rows = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_open_action_items failed: {e}")
+            return []
+        # Dedup by collapsed task text (same as get_open_decisions), preserve order.
+        seen, deduped = set(), []
+        for r in rows:
+            key = ' '.join((r.get('task') or '').lower().split())
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            deduped.append(r)
+        # Child-filter with parity to get_week_ahead_events keep_event.
+        known = {c['name'].strip().lower()
+                 for c in (self.get_user_children(user_id) or []) if c.get('name')}
+        if known:
+            def keep(it):
+                c = (it.get('child_name') or '').strip().lower()
+                return (not c) or c in ('family', 'both', 'unknown') or c in known
+            deduped = [r for r in deduped if keep(r)]
+        return deduped
+
     def log_digest(self, email_count: int, items_extracted: int, content: str,
                    user_id: str = None, digest_state: str = None,
                    resend_message_id: str = None):
