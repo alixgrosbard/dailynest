@@ -24,7 +24,7 @@ from typing import List, Dict, Tuple
 import anthropic
 
 
-CALENDAR_PARSER_MODEL = 'claude-sonnet-4-20250514'
+CALENDAR_PARSER_MODEL = 'claude-sonnet-4-6'
 
 # Hard caps on how much text we send to Claude. School calendars are
 # rarely more than 4-6 pages of substantive text; 30k chars is generous.

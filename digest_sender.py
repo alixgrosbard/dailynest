@@ -7014,7 +7014,7 @@ class DigestSender:
                 f"{joined_narratives}"
             )
             resp = client.messages.create(
-                model='claude-sonnet-4-20250514',
+                model='claude-sonnet-4-6',
                 max_tokens=120,
                 temperature=0.4,
                 messages=[{'role': 'user', 'content': prompt}],
@@ -7022,7 +7022,7 @@ class DigestSender:
             try:
                 from claude_usage import log as _log_claude
                 _log_claude(resp, caller='recap_headline',
-                             model='claude-sonnet-4-20250514',
+                             model='claude-sonnet-4-6',
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass

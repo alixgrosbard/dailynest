@@ -1109,6 +1109,24 @@ STRICT RULES:
      "Permission slip due Wednesday"
        -> deadline = "<computed Wednesday>"  (no time-of-day word, date only is fine)
 
+2e-EVENTS. CAPTURE THE EVENT START TIME — THIS IS CRITICAL. When an event email
+   states ANY clock time — "2:00 PM", "doors at 6", "10:30am", "starts at noon",
+   "from 3:30-4:20", a Paperless Post/Evite "** When" time line, "drop-off 9am" —
+   the event's `date` field MUST include it as "YYYY-MM-DD HH:MM". NEVER store an
+   event date-only when the email gives a time. This is the #1 cause of a real
+   bug: a date-only event can't be time-filtered, so a 2pm birthday party still
+   shows as "later tonight"/upcoming in a 7pm digest, hours after it ended. If a
+   time RANGE is given ("2-4pm", "3:30-4:20pm"), use the START time. If only a
+   time-of-day WORD is given (no clock time), apply the 2e rubric above. Only
+   leave an event date-only when the email genuinely states no time at all.
+   Examples:
+     "Franny & Roma's 7th Birthday ... Sat May 31, 2:00 PM, 109 W 27th St"
+       -> date = "2026-05-31 14:00"
+     "Closing Assembly at 10:30am, dismissal at 12:00pm"
+       -> the assembly event date = "2026-06-09 10:30"
+     "Field Day (rain date TBD)"  (no time stated)
+       -> date = "<computed date>"  (date only is correct here)
+
 2f. ALL DEADLINES MUST BE IN THE FUTURE OR TODAY.
    If your computed deadline is in the past relative to TODAY'S DATE (ISO) at the top of this
    prompt, you computed it wrong — re-derive from the email's send date or skip the item.

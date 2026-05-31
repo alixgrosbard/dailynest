@@ -30,7 +30,7 @@ from typing import List, Dict, Set
 import anthropic
 
 
-DISCOVERY_MODEL = "claude-sonnet-4-20250514"
+DISCOVERY_MODEL = "claude-sonnet-4-6"
 
 
 # Personal email domains — emails from these are individuals, not

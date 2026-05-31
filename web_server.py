@@ -8528,7 +8528,7 @@ def admin_preview_rescue_email_mock():
 
                     scanner = SmartScanner(
                         gmail_client=gmail_client,
-                        model='claude-sonnet-4-20250514',
+                        model='claude-sonnet-4-6',
                         user_id=user_id,
                         db=db,
                     )
@@ -8539,7 +8539,7 @@ def admin_preview_rescue_email_mock():
                         prefs = db.get_user_priorities(user_id)
                         kids = [c for c in db.get_user_children(user_id) if c.get('name')]
                         parser = ClaudeParser(
-                            model='claude-sonnet-4-20250514',
+                            model='claude-sonnet-4-6',
                             user_name=first_name if first_name != 'there' else None,
                             priorities=prefs,
                             known_children=kids,
@@ -11123,7 +11123,7 @@ def admin_dashboard():
         'claude-opus-4-7':              (15.0, 75.0),
         'claude-opus-4-7[1m]':          (15.0, 75.0),
         'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-20250514':     (3.0,  15.0),
+        'claude-sonnet-4-6':     (3.0,  15.0),
         'claude-haiku-4-5-20251001':    (1.0,  5.0),
         'claude-haiku-4-5':             (1.0,  5.0),
     }
@@ -17132,7 +17132,7 @@ def _lup_backfill_classify_batch(rows):
     for attempt in range(4):
         try:
             resp = client.messages.create(
-                model='claude-sonnet-4-20250514',
+                model='claude-sonnet-4-6',
                 max_tokens=512,
                 messages=[{'role': 'user', 'content': prompt}],
             )

@@ -33,4 +33,4 @@ calendar:
 
 # Claude API settings
 claude:
-  model: "claude-sonnet-4-20250514"  # Good balance of speed and quality
+  model: "claude-sonnet-4-6"  # Sonnet 4.6 (updated 2026-05-31 from 4-20250514)
