@@ -810,6 +810,17 @@ NEEDS_YOU_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# Time-aware MARQUEE selection (founder-gated). The hero headline + subject must
+# not LEAD with a today item whose time has already passed — including a
+# date-only / all-day event late in the day, which the time-of-day filter can't
+# catch (the 2026-05-30 5:03pm "Lucie: Ramapo PLAY Date" regression: a date-only
+# event led the digest hours after it happened). Demotes such items from the
+# single most-prominent slot ONLY — they still render in the Today section.
+_MARQUEE_TIME_AWARE_EMAILS = frozenset({'alixgrosbard@gmail.com'})
+# Local hour after which a DATE-ONLY (all-day) today item no longer leads the
+# digest. Matches the brand 'evening' boundary used elsewhere in this file.
+_MARQUEE_DATE_ONLY_STALE_HOUR = 17
+
 
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
@@ -5629,6 +5640,37 @@ class DigestSender:
                     return False
         return True
 
+    def _v2_marquee_time_aware(self) -> bool:
+        """True only for founder-gated mailboxes that get the time-aware
+        marquee re-rank. Everyone else keeps today's behavior byte-identical."""
+        return (self._cached_user_email or '') in _MARQUEE_TIME_AWARE_EMAILS
+
+    def _v2_marquee_still_live(self, item, is_event, now_local) -> bool:
+        """Should this TODAY item still be allowed to LEAD the digest (hero +
+        subject marquee)? Timed + future-or-within-15min-grace -> True; timed +
+        already past -> False; date-only / all-day today -> True only before the
+        local evening cutoff. Fail-open: any parse problem -> True (keep
+        leading), so this can never blank a headline. Selection-only — the item
+        still renders in the Today section regardless."""
+        from datetime import timedelta as _td_live
+        try:
+            raw = ((item.get('date') if is_event
+                    else item.get('deadline')) or '').strip()
+            if len(raw) < 10:
+                return True
+            time_part = raw[10:].strip().lstrip('T').strip()
+            if len(time_part) < 4:
+                # date-only / all-day today: leads only before the cutoff
+                return now_local.hour < _MARQUEE_DATE_ONLY_STALE_HOUR
+            bits = time_part.split(':')
+            hh = int(bits[0])
+            mm = int(bits[1][:2]) if len(bits) > 1 else 0
+            ev_local = now_local.replace(hour=hh, minute=mm,
+                                         second=0, microsecond=0)
+            return ev_local + _td_live(minutes=15) >= now_local
+        except Exception:
+            return True
+
     def _v2_compose_daily_headline(self, schedule_changes: list,
                                     actions: list, this_week: list,
                                     state: str = None,
@@ -5678,6 +5720,25 @@ class DigestSender:
                         if (e.get('date') or '')[:10] == today_str]
         today_count = len(actions_today) + len(events_today)
 
+        # Time-aware MARQUEE re-rank (founder-gated, fail-open). today_count is
+        # left untouched so the narrative's "things today" wording is unchanged;
+        # only the single most-prominent slot (hero + subject) stops promoting a
+        # today item whose time has already passed. For everyone else
+        # marquee_* == *_today, so the count branches below are byte-identical.
+        marquee_events_today = events_today
+        marquee_actions_today = actions_today
+        if self._v2_marquee_time_aware():
+            marquee_events_today = sorted(
+                [e for e in events_today
+                 if self._v2_marquee_still_live(e, True, today)],
+                key=lambda e: (e.get('date') or ''))
+            marquee_actions_today = sorted(
+                [a for a in actions_today
+                 if self._v2_marquee_still_live(a, False, today)],
+                key=lambda a: (a.get('deadline') or ''))
+        marquee_today = marquee_events_today + marquee_actions_today
+        marquee_count = len(marquee_today)
+
         # ===== State-specific empty + tomorrow templates =====
         if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
             coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
@@ -5721,13 +5782,18 @@ class DigestSender:
             coral = f"{change}, today" if change else f"Schedule change for {sc_kid}"
             return (coral, "")
 
-        # ===== Today populated: count-based templates =====
-        if today_count >= 6:
+        # ===== Today populated: count-based templates (time-aware marquee) =====
+        # Uses marquee_count/marquee_today so the founder's hero never leads with
+        # a today item whose time has passed. marquee_count == today_count for
+        # all other users. When marquee_count == 0 (founder: every today item is
+        # already past) we fall THROUGH to the greeting below instead of leading
+        # with a stale event — the items still render in the body.
+        if marquee_count >= 6:
             return ("Big day for the family", "")
-        if today_count >= 2:
-            return (f"{today_count} on the calendar today", "")
-        if today_count == 1:
-            item = (events_today + actions_today)[0]
+        if marquee_count >= 2:
+            return (f"{marquee_count} on the calendar today", "")
+        if marquee_count == 1:
+            item = marquee_today[0]
             kid = (item.get('child') or '').strip()
             title = (item.get('title') or item.get('task') or '').strip()
             title = self._v2_strip_kid_prefix(title, kid)
@@ -6863,7 +6929,9 @@ class DigestSender:
         """Subject line that leads with the most specific upcoming item,
         not a count. Falls back through schedule changes → today's most
         urgent action → next event → quiet day."""
-        today_str = self._v2_now_local().strftime('%Y-%m-%d')
+        _now_local = self._v2_now_local()
+        today_str = _now_local.strftime('%Y-%m-%d')
+        _time_aware = self._v2_marquee_time_aware()
 
         # 1. Schedule change today wins — highest signal.
         sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
@@ -6883,16 +6951,32 @@ class DigestSender:
                 return f"DailyNest: {task[:80]} for {kid} today."
             return f"DailyNest: {task[:80]} today."
 
-        # 3. Today's events.
+        # 3. Today's events. Founder-gated time-aware filter so the subject
+        # marquee agrees with the body hero: a today event whose time has passed
+        # (incl. a date-only event in the evening) is dropped here and we fall
+        # through to step 4 (next upcoming event), preserving the empty-state
+        # subject fix that names the next item rather than a stale one.
         events_today = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
+        if events_today and _time_aware:
+            events_today = [e for e in events_today
+                            if self._v2_marquee_still_live(e, True, _now_local)]
         if events_today:
             ev = events_today[0]
             raw_title = (ev.get('title') or '').strip()
             title = self._v2_strip_trailing_date(raw_title)
             return f"DailyNest: {title[:90]} today."
 
-        # 4. Next upcoming event (this week then beyond).
+        # 4. Next upcoming event (this week then beyond). For the founder, a
+        # today-dated event whose time has passed (incl. a date-only event in
+        # the evening) is NOT "upcoming" — drop it so the subject names the next
+        # genuinely-ahead item instead of re-surfacing the stale one.
         upcoming = list(this_week) + list(coming_up)
+        if _time_aware:
+            upcoming = [
+                e for e in upcoming
+                if (e.get('date') or '')[:10] != today_str
+                or self._v2_marquee_still_live(e, True, _now_local)
+            ]
         upcoming.sort(key=lambda e: (e.get('date') or ''))
         if upcoming:
             ev = upcoming[0]
