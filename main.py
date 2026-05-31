@@ -984,6 +984,61 @@ def _hb_is_family_must_show(title: str) -> bool:
     return bool(_HB_PARTY.search(t) or _HB_LOGIS.search(t))
 
 
+def _hb_grade_to_age_range(grade):
+    """Approx (low, high) age for a US grade label. None if unparseable.
+    Pre-K ~ 3-4, K ~ 5-6, grade g ~ (g+5, g+6). Not foolproof — an educated
+    guess used only to attribute a friend's birthday party to the closest-aged
+    kid."""
+    g = (grade or '').strip().lower()
+    if not g:
+        return None
+    if 'pre' in g and ('k' in g or 'kind' in g):      # pre-k, prek, pre-kindergarten
+        return (3, 4)
+    if g in ('k', 'kg') or 'kinder' in g:
+        return (5, 6)
+    m = re.search(r'(\d+)', g)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 12:
+            return (n + 5, n + 6)
+    words = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
+             'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
+             'eleventh': 11, 'twelfth': 12}
+    for w, n in words.items():
+        if w in g:
+            return (n + 5, n + 6)
+    return None
+
+
+def _hb_party_age(title):
+    """Age from an 'Nth birthday' party title (e.g. 'Mia's 7th Birthday' -> 7).
+    None if not an explicitly-aged birthday."""
+    m = re.search(r'(?i)\b(\d{1,2})\s*(?:st|nd|rd|th)\s*birthday\b', title or '')
+    return int(m.group(1)) if m else None
+
+
+def _hb_infer_party_kid(title, children):
+    """Educated guess at WHICH registered kid a friend's 'Nth birthday' party is
+    for, by matching the party age to the kid whose grade-age is closest. Returns
+    a kid name only if EXACTLY ONE kid is within ~1yr of the party age; otherwise
+    None (-> stay 'Family'). children: dicts with 'name' + 'current_grade'/'grade'."""
+    age = _hb_party_age(title)
+    if age is None:
+        return None
+    matches = []
+    for c in (children or []):
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        rng = _hb_grade_to_age_range(c.get('current_grade') or c.get('grade') or '')
+        if not rng:
+            continue
+        lo, hi = rng
+        if lo - 1 <= age <= hi + 1:
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _hb_toks(s):
     """Lowercase alphanumeric token set of an HTML/text string."""
     import html as _html
@@ -1053,6 +1108,221 @@ def _hb_conservation_append(body_html, roster, tasks, dismissed, now_date):
         print(f"[holistic] conservation tripwire appended {len(missing)} "
               f"dropped must-show item(s)")
     return body_html
+
+
+def _hb_conserve_items(items, roster, tasks, dismissed, now_date):
+    """Item-level completeness floor for the structured render. Guarantees every
+    within-14d must-show roster event / open task is represented among `items`;
+    appends any genuinely missing one (never a noise/wrong-grade/dismissed item).
+    Operates on the structured item list (cleaner than HTML token matching).
+    Returns the (possibly augmented) items list."""
+    from canonical_assembly import matches_dismissed_topic as _md
+    emitted = [_hb_toks(it.get('title') or '') for it in items]
+
+    def present(title):
+        ct = {w for w in _hb_toks(title) if len(w) > 2}
+        if len(ct) < 2:
+            return True
+        for et in emitted:
+            if len(ct & et) >= max(2, int(round(len(ct) * 0.6))):
+                return True
+        return False
+
+    must = []  # (kid, title, when)
+    for r in (roster or []):
+        if _hb_is_noise(r.get('t') or ''):
+            continue
+        d = _hb_days_until(r.get('w') or '', now_date)
+        if d is None or not (-3 <= d <= 14):
+            continue
+        if r.get('kid') or _hb_is_family_must_show(r.get('t') or ''):
+            must.append((r.get('c') or 'Family', r.get('t') or '', r.get('w') or ''))
+    for t in (tasks or []):
+        when = t.get('w') or ''
+        d = _hb_days_until(when, now_date) if when else 0
+        if d is not None and -3 <= d <= 14 and not _hb_is_noise(t.get('t') or ''):
+            tc = (t.get('c') or 'Family').strip().lower()
+            if t.get('kid') or tc in ('family', 'both', 'unknown', ''):
+                must.append((t.get('c') or 'Family', t.get('t') or '', when))
+
+    seen = set()
+    for kid, title, when in must:
+        if not title or _md(title, dismissed or []):
+            continue
+        if present(title):
+            continue
+        core = ' '.join(sorted(_hb_toks(title)))
+        if core in seen:
+            continue
+        seen.add(core)
+        items.append({'kid': kid, 'title': title, 'when': when, 'why': '', 'urgent': False})
+        emitted.append(_hb_toks(title))
+    return items
+
+
+# Per-kid pill colors, assigned by registration order (data-driven, not hardcoded
+# to one household). Drawn from the brand category-pill tints.
+_HB_PILL_PALETTE = [('#DCE7FB', '#3565C7'), ('#F4EFDA', '#8A6914'),
+                    ('#E6F1ED', '#2D6A4F'), ('#F4E6EE', '#8B4A6B')]
+_HB_PILL_NEUTRAL = ('#F8F0E6', '#8A8A94')
+
+
+def _render_holistic_email(data, children, now_dt, first=''):
+    """Render the model's STRUCTURED items into the brand-compliant, soonest-first,
+    skimmable email (Gmail-safe inline-styled tables). Presentation lives HERE, not
+    in the model, so brand fidelity + the title-dominant hierarchy are guaranteed
+    every send. data = {headline, headline_emphasis, intro, items:[{kid,title,when,
+    why,urgent}]}. Buckets are computed from each item's date in the user's tz."""
+    import html as _html
+    NUN = 'Nunito,Helvetica,Arial,sans-serif'
+    FRA = 'Fraunces,Georgia,serif'
+    pill_map = {}
+    for i, c in enumerate(children or []):
+        nm = (c.get('name') or '').strip().lower()
+        if nm:
+            pill_map[nm] = _HB_PILL_PALETTE[i % len(_HB_PILL_PALETTE)]
+
+    def esc(s):
+        return _html.escape(str(s or ''))
+
+    def pill(kid):
+        bg, fg = pill_map.get((kid or '').strip().lower(), _HB_PILL_NEUTRAL)
+        label = kid if (kid and str(kid).strip()) else 'Family'
+        return ('<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+                f'<td style="font-family:{NUN};font-size:11px;font-weight:800;letter-spacing:0.6px;'
+                f'text-transform:uppercase;color:{fg};background-color:{bg};border-radius:11px;'
+                f'padding:3px 10px;">{esc(label)}</td></tr></table>')
+
+    def datelabel(when):
+        try:
+            from datetime import date as _d
+            w = (when or '')[:10]
+            return _d(int(w[:4]), int(w[5:7]), int(w[8:10])).strftime('%a %b %-d')
+        except Exception:
+            return ''
+
+    now_date = now_dt.date()
+    buckets = {'today': [], 'tomorrow': [], 'this_week': [], 'looking_ahead': []}
+    for it in (data.get('items') or []):
+        when = it.get('when') or ''
+        d = _hb_days_until(when, now_date) if when else None
+        if d is None:
+            key = 'this_week'        # undated open tasks/RSVPs
+        elif d < 0:
+            continue                 # past — drop
+        elif d == 0:
+            key = 'today'
+        elif d == 1:
+            key = 'tomorrow'
+        elif d <= 7:
+            key = 'this_week'
+        else:
+            key = 'looking_ahead'
+        buckets[key].append(it)
+    buckets['today'].sort(key=lambda it: 0 if it.get('urgent') else 1)
+
+    def eyebrow(label):
+        return (f'<tr><td style="padding:30px 8px 10px 8px;font-family:{NUN};font-size:12px;'
+                'font-weight:800;letter-spacing:2.4px;text-transform:uppercase;color:#E8726A;">'
+                f'{label}</td></tr>')
+
+    def spotlight(it):
+        why = it.get('why') or ''
+        return ('<tr><td style="padding:0 8px 12px 8px;">'
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+                'style="background-color:#FFFFFF;border:1px solid #E4DCD0;border-radius:14px;'
+                'border-left:4px solid #E8726A;"><tr><td style="padding:18px 20px;">'
+                + pill(it.get('kid'))
+                + f'<div style="font-family:{FRA};font-size:21px;line-height:1.25;font-weight:700;'
+                f'color:#1A1A1F;padding-top:11px;">{esc(it.get("title"))}</div>'
+                + (f'<div style="font-family:{NUN};font-size:13px;line-height:1.55;font-weight:500;'
+                   f'color:#8A8A94;padding-top:6px;">{esc(why)}</div>' if why else '')
+                + '</td></tr></table></td></tr>')
+
+    def row(it, last, show_date):
+        why = it.get('why') or ''
+        dl = datelabel(it.get('when')) if show_date else ''
+        border = '' if last else 'border-bottom:1px solid #E4DCD0;'
+        out = f'<tr><td style="padding:16px 18px;{border}">'
+        if dl:
+            out += (f'<div style="font-family:{NUN};font-size:11px;font-weight:800;'
+                    f'letter-spacing:0.8px;text-transform:uppercase;color:#8A8A94;'
+                    f'padding-bottom:7px;">{esc(dl)}</div>')
+        out += pill(it.get('kid'))
+        out += (f'<div style="font-family:{NUN};font-size:17px;line-height:1.3;font-weight:800;'
+                f'color:#1A1A1F;padding-top:9px;">{esc(it.get("title"))}</div>')
+        if why:
+            out += (f'<div style="font-family:{NUN};font-size:13px;line-height:1.5;font-weight:500;'
+                    f'color:#8A8A94;padding-top:4px;">{esc(why)}</div>')
+        out += '</td></tr>'
+        return out
+
+    def card_group(rows_html):
+        return ('<tr><td style="padding:0 8px 4px 8px;"><table role="presentation" width="100%" '
+                'cellpadding="0" cellspacing="0" border="0" style="background-color:#FFFFFF;'
+                'border:1px solid #E4DCD0;border-radius:14px;">' + rows_html + '</table></td></tr>')
+
+    P = []
+    P.append('<div style="margin:0;padding:0;background-color:#FDF8F3;">'
+             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+             'style="background-color:#FDF8F3;"><tr><td align="center" style="padding:24px 12px 40px 12px;">'
+             '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" '
+             'style="width:600px;max-width:600px;">')
+    # wordmark
+    P.append(f'<tr><td style="padding:8px 8px 22px 8px;font-family:{FRA};font-size:24px;font-weight:700;'
+             'letter-spacing:-0.2px;"><span style="color:#4A7AE5;">Daily</span>'
+             '<span style="color:#E8726A;">Nest</span></td></tr>')
+    # eyebrow + hero
+    P.append(f'<tr><td style="padding:0 8px 6px 8px;font-family:{NUN};font-size:12px;font-weight:800;'
+             'letter-spacing:2.4px;text-transform:uppercase;color:#E8726A;">'
+             f'{esc(now_dt.strftime("%A briefing"))} &middot; {esc(now_dt.strftime("%b %-d"))}</td></tr>')
+    headline = data.get('headline') or (f'Your week ahead, {first}.' if first else 'Your week ahead.')
+    emph = data.get('headline_emphasis') or "Here's what's coming."
+    P.append(f'<tr><td style="padding:0 8px 10px 8px;font-family:{FRA};font-size:32px;line-height:1.18;'
+             f'font-weight:600;color:#E8726A;">{esc(headline)} '
+             f'<i style="color:#4A7AE5;font-style:italic;">{esc(emph)}</i></td></tr>')
+    if data.get('intro'):
+        P.append(f'<tr><td style="padding:0 8px 26px 8px;font-family:{NUN};font-size:15px;line-height:1.5;'
+                 f'color:#4A4A52;font-weight:500;">{esc(data.get("intro"))}</td></tr>')
+
+    any_section = False
+    # TODAY
+    today = buckets['today']
+    if today:
+        any_section = True
+        urgent = [it for it in today if it.get('urgent')]
+        rest = [it for it in today if not it.get('urgent')]
+        P.append(eyebrow('Today &middot; action needed' if urgent else 'Today'))
+        for it in urgent:
+            P.append(spotlight(it))
+        if rest:
+            P.append(card_group(''.join(row(it, i == len(rest) - 1, False) for i, it in enumerate(rest))))
+    # TOMORROW
+    tom = buckets['tomorrow']
+    if tom:
+        any_section = True
+        tom_lbl = (now_dt + timedelta(days=1)).strftime('%a %b %-d')
+        P.append(eyebrow(f'Tomorrow &middot; {esc(tom_lbl)}'))
+        P.append(card_group(''.join(row(it, i == len(tom) - 1, False) for i, it in enumerate(tom))))
+    # THIS WEEK / LOOKING AHEAD (show per-item date)
+    for key, label in [('this_week', 'This week'), ('looking_ahead', 'Looking ahead')]:
+        its = sorted(buckets[key], key=lambda it: (it.get('when') or '9999'))
+        if not its:
+            continue
+        any_section = True
+        P.append(eyebrow(label))
+        P.append(card_group(''.join(row(it, i == len(its) - 1, True) for i, it in enumerate(its))))
+
+    if not any_section:
+        P.append(f'<tr><td style="padding:8px;font-family:{NUN};font-size:15px;color:#4A4A52;">'
+                 "You're all clear for the week. Enjoy it.</td></tr>")
+    # footer
+    P.append(f'<tr><td style="padding:30px 8px 0 8px;font-family:{NUN};font-size:12px;color:#8A8A94;">'
+             'New system preview &middot; '
+             '<a href="https://dailynest.io/dashboard" style="color:#4A7AE5;text-decoration:none;">'
+             'Open dashboard</a></td></tr>')
+    P.append('</table></td></tr></table></div>')
+    return ''.join(P)
 
 
 def generate_holistic_briefing(user_id: str, hours_back: int = 240,
@@ -1209,10 +1479,23 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         "series, primaries) even if dated soon.\n"
         "VOICE: calm capable friend, short sentences, contractions, no emojis, no "
         "em-dashes, no corporate/AI buzzwords.\n\n"
-        "OUTPUT: ONLY semantic HTML for the briefing body (no <html>/<head>/<body>): "
-        "one <h1> headline; a one-sentence <p> intro; <h2> uppercase section labels; "
-        "<ul><li> items with <strong> on the key noun and a <span class=\"why\"> "
-        "one-line why. Nothing else.\n\n"
+        "OUTPUT: ONLY a JSON object (no prose, no markdown fence) with keys:\n"
+        f"  headline: a warm Fraunces hero phrase, e.g. \"Your week ahead, {first or 'there'}.\"\n"
+        "  headline_emphasis: the upbeat second phrase, e.g. \"Here's what's coming.\"\n"
+        "  intro: ONE short sentence framing the week.\n"
+        "  items: an array. Each item = {kid, title, when, why, urgent}.\n"
+        "    - kid: exactly one of the registered kid names above, or \"Family\". For a "
+        "friend's 'Nth birthday' party, pick the registered child whose age (Pre-K~4, "
+        "K~5, grade g ~ g+6) best matches N; if none clearly matches, use \"Family\".\n"
+        "    - title: a SHORT scannable headline noun phrase, with the key time folded in "
+        "(e.g. \"Mia's 7th birthday party, 4 to 5:30pm\"). NO trailing context here.\n"
+        "    - when: the event/deadline date as YYYY-MM-DD (or \"\" if truly undated).\n"
+        "    - why: ONE short secondary sentence (facts only: place, what to bring, "
+        "deadline nuance, effort). This renders smaller and muted beneath the title.\n"
+        "    - urgent: true ONLY for something that needs action TODAY.\n"
+        "  Do NOT group by kid and do NOT bucket by time yourself — emit a flat items "
+        "list; the renderer orders by date. One real thing = one item (group its prep/"
+        "waiver/bring into that item's why).\n\n"
         f"DISMISSED TITLES (never show these): {_json.dumps(dismissed)[:6000]}\n\n"
         "UPCOMING EVENTS ROSTER (complete and authoritative; treat nothing outside "
         "this or RECENT EMAILS as upcoming. Each row: n=id, t=title, w=when, c=child, "
@@ -1233,26 +1516,47 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         _log(resp, caller='holistic_briefing', model=model, user_id=user_id)
     except Exception:
         pass
-    body_html = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
-    # Strip a stray markdown/code fence if the model added one.
-    body_html = re.sub(r'^```[a-z]*\n?|\n?```$', '', body_html).strip()
-
-    # Conservation tripwire (deterministic completeness floor). Fully fail-open.
+    raw = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
+    # Strip a stray markdown/code fence if the model added one, then parse JSON.
+    raw = re.sub(r'^```[a-z]*\n?|\n?```$', '', raw).strip()
     try:
-        body_html = _hb_conservation_append(body_html, roster, tasks, dismissed, now.date())
+        data = _json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
+            raise ValueError('unexpected briefing JSON shape')
+    except Exception as _pe:
+        print(f"[holistic] JSON parse failed ({_pe}); fail-soft to floor-only render")
+        data = {'headline': (f'Your week ahead, {first}.' if first else 'Your week ahead.'),
+                'headline_emphasis': "Here's what's coming.", 'intro': '', 'items': []}
+
+    items = data.get('items') or []
+    # Age-based friend-party attribution: override a generic 'Family' party to the
+    # closest-aged registered kid (Mia's 7th -> Jack). Deterministic + reliable.
+    for it in items:
+        k = (it.get('kid') or '').strip().lower()
+        if k in ('', 'family', 'both', 'unknown'):
+            guess = _hb_infer_party_kid(it.get('title') or '', children)
+            if guess:
+                it['kid'] = guess
+    # Deterministic completeness floor on the structured items.
+    try:
+        items = _hb_conserve_items(items, roster, tasks, dismissed, now.date())
     except Exception as _twe:
-        print(f"[holistic] conservation tripwire skipped (non-fatal): {_twe}")
+        print(f"[holistic] item conservation skipped (non-fatal): {_twe}")
+    data['items'] = items
+
+    rendered = _render_holistic_email(data, children, now, first)
 
     usage = getattr(resp, 'usage', None)
     in_tok = getattr(usage, 'input_tokens', 0) or 0
     out_tok = getattr(usage, 'output_tokens', 0) or 0
     return {
-        'briefing_html': _wrap_holistic_brand(body_html),
-        'inner_html': body_html,
+        'briefing_html': rendered,
+        'inner_html': rendered,
         'model': model,
         'email_count': len(recent),
         'store_count': len(store),
         'refetched': _refetched,
+        'item_count': len(items),
         'input_tokens': in_tok,
         'output_tokens': out_tok,
     }

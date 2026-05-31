@@ -193,3 +193,104 @@ def test_get_open_action_items_horizon_and_filters(temp_db):
 
 def test_get_open_action_items_failsafe_unknown_user(temp_db):
     assert temp_db.get_open_action_items('no-such-user') == []
+
+
+# ----------------- friend-party kid attribution (age guess) -------------
+
+def test_hb_grade_to_age_range():
+    assert main._hb_grade_to_age_range('1st') == (6, 7)
+    assert main._hb_grade_to_age_range('Grade 1') == (6, 7)
+    assert main._hb_grade_to_age_range('first') == (6, 7)
+    assert main._hb_grade_to_age_range('2nd') == (7, 8)
+    assert main._hb_grade_to_age_range('Pre-K') == (3, 4)
+    assert main._hb_grade_to_age_range('PreK') == (3, 4)
+    assert main._hb_grade_to_age_range('K') == (5, 6)
+    assert main._hb_grade_to_age_range('Kindergarten') == (5, 6)
+    assert main._hb_grade_to_age_range('') is None
+    assert main._hb_grade_to_age_range('toddler') is None
+
+
+def test_hb_party_age():
+    assert main._hb_party_age("Mia's 7th Birthday Party") == 7
+    assert main._hb_party_age("Charlie's 4th Birthday") == 4
+    assert main._hb_party_age("Celina's 4th Birthday Party") == 4
+    assert main._hb_party_age("Friday Play Club") is None
+    assert main._hb_party_age("Birthday party") is None  # no explicit age
+
+
+def test_hb_infer_party_kid_mia_seventh_to_jack():
+    kids = [{'name': 'Jack', 'current_grade': '1st'},
+            {'name': 'Lucie', 'current_grade': 'Pre-K'}]
+    assert main._hb_infer_party_kid("Mia's 7th Birthday Party", kids) == 'Jack'
+
+
+def test_hb_infer_party_kid_young_party_to_lucie():
+    kids = [{'name': 'Jack', 'current_grade': '1st'},
+            {'name': 'Lucie', 'current_grade': 'Pre-K'}]
+    assert main._hb_infer_party_kid("Charlie's 4th Birthday", kids) == 'Lucie'
+    assert main._hb_infer_party_kid("Celina's 4th Birthday Party", kids) == 'Lucie'
+
+
+def test_hb_infer_party_kid_ambiguous_returns_none():
+    # A 7th-birthday with both a 1st (6-7) and 2nd (7-8) grader -> ambiguous.
+    kids = [{'name': 'Jack', 'current_grade': '1st'},
+            {'name': 'Sam', 'current_grade': '2nd'}]
+    assert main._hb_infer_party_kid("Max's 7th Birthday", kids) is None
+
+
+def test_hb_infer_party_kid_no_age_or_no_match_returns_none():
+    kids = [{'name': 'Jack', 'current_grade': '1st'}]
+    assert main._hb_infer_party_kid("Friday Play Club", kids) is None      # no age
+    # A 12th birthday matches no young kid.
+    assert main._hb_infer_party_kid("Aiden's 12th Birthday", kids) is None
+
+
+# ----------------- item-level completeness floor (structured) -----------
+
+def test_conserve_items_appends_missing_not_noise():
+    items = [{'kid': 'Family', 'title': "Mia's 7th birthday party", 'when': '2026-05-31', 'why': '', 'urgent': True}]
+    roster = [
+        {'n': 0, 't': "Gabe's Birthday Celebration", 'w': '2026-06-07', 'c': 'Jack', 'kid': True},
+        {'n': 1, 't': "Glenn Branca's Symphony No. 13", 'w': '2026-06-12', 'c': 'Family', 'kid': False},
+        {'n': 2, 't': "Mia's 7th birthday party", 'w': '2026-05-31', 'c': 'Family', 'kid': False},  # already present
+    ]
+    tasks = [{'at': 'a0', 't': "Second costume for dancers", 'w': '2026-05-31', 'c': 'Lucie', 'kid': True}]
+    out = main._hb_conserve_items(items, roster, tasks, [], NOW)
+    titles = [i['title'] for i in out]
+    assert "Gabe's Birthday Celebration" in titles      # missing kid event appended
+    assert "Second costume for dancers" in titles        # missing task appended
+    assert not any('Symphony' in t for t in titles)      # noise never appended
+    assert sum(1 for t in titles if 'Mia' in t) == 1     # not double-listed
+
+
+def test_conserve_items_respects_dismissed():
+    items = []
+    roster = [{'n': 0, 't': "Pajama Party", 'w': '2026-06-02', 'c': 'Lucie', 'kid': True}]
+    out = main._hb_conserve_items(items, roster, [], ["Pajama Party"], NOW)
+    assert out == []                                     # dismissed -> never re-added
+
+
+def test_render_holistic_email_is_brand_and_gmail_safe():
+    import re as _re
+    now = __import__('datetime').datetime(2026, 5, 31, 8, 0)
+    children = [{'name': 'Jack', 'current_grade': '1st'}, {'name': 'Lucie', 'current_grade': 'Pre-K'}]
+    data = {'headline': 'Your week ahead, Alix.', 'headline_emphasis': "Here's what's coming.",
+            'intro': 'A few things today.', 'items': [
+                {'kid': 'Jack', 'title': "Mia's party", 'when': '2026-05-31', 'why': 'at 4pm', 'urgent': True},
+                {'kid': 'Lucie', 'title': 'Pajama party', 'when': '2026-06-02', 'why': 'wear pjs', 'urgent': False},
+            ]}
+    h = main._render_holistic_email(data, children, now, 'Alix')
+    assert not _re.search(r'(?is)<style\b', h)            # Gmail strips <style>
+    assert 'display:flex' not in h and 'display:grid' not in h
+    assert '#FDF8F3' in h                                 # cream bg
+    assert 'Daily</span>' in h and 'Nest</span>' in h     # two-tone wordmark
+    assert '#3565C7' in h                                 # Jack pill (SCHOOL blue)
+    assert 'TODAY' in h.upper() and 'THIS WEEK' in h.upper()
+    # titles are HTML-escaped (Mia&#x27;s); check apostrophe-free substrings
+    assert 'Mia' in h and 'party' in h and 'Pajama party' in h
+
+
+def test_render_holistic_email_empty_is_all_clear():
+    now = __import__('datetime').datetime(2026, 5, 31, 8, 0)
+    h = main._render_holistic_email({'items': []}, [], now, 'Alix')
+    assert 'all clear' in h.lower()
