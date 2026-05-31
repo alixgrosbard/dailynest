@@ -1692,54 +1692,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     if _g:
                         _reg_grades.append(_g)
 
-                # Imminence override: an event happening today/tomorrow that is
-                # a MILESTONE or a REGISTERED ACTIVITY resurfaces even if it was
-                # dismissed earlier — an old dismiss (often of a noisy sender's
-                # promos) must not silently bury Lucie's recital tomorrow.
-                # Un-hide ONLY: can add a row, never drop one. Flagged so the row
-                # tells her she'd hidden it. Runs BEFORE the grade guard so a
-                # resurfaced wrong-grade milestone still gets grade-checked.
-                try:
-                    from canonical_assembly import should_resurface_dismissed
-                    _today = today_iso(user_tz)
-                    # Resurface a dismissed MILESTONE / registered-activity event
-                    # any time in the NEXT 7 DAYS, not just today/tomorrow — a
-                    # recital a kid has been building toward all year must show
-                    # with real lead time, not appear only the morning of (the
-                    # 2026-05-31 "Dance with Miss Rachel recital buried a full
-                    # week by a bulk dismiss" bug). should_resurface_dismissed
-                    # still gates to SIGNIFICANT items (milestone or registered-
-                    # activity), so ordinary dismissed noise is never resurfaced.
-                    _resurface_end = (datetime.strptime(_today, '%Y-%m-%d')
-                                      + timedelta(days=7)).strftime('%Y-%m-%d')
-                    _acts = []
-                    for _c in _children:
-                        for _a in (_c.get('activities') or []):
-                            if _a:
-                                _acts.append(str(_a))
-                        for _k in (_c.get('keywords') or []):
-                            if _k:
-                                _acts.append(str(_k))
-                    _cu = parsed_data.setdefault('coming_up', [])
-                    _have = {(e.get('event_id') or '') for e in _cu}
-                    _resurfaced = 0
-                    for _row in db.get_imminent_dismissed_events(
-                            user_id, _today, _resurface_end):
-                        if (_row.get('event_id') or '') in _have:
-                            continue
-                        if should_resurface_dismissed(_row, _acts):
-                            _row['child'] = _row.get('child_name') or 'Family'
-                            _row['gmail_id'] = _row.get('source_email_id') or ''
-                            _row['_resurface_override'] = True
-                            _row['_resurfaced_dismissed'] = True
-                            _cu.append(_row)
-                            _resurfaced += 1
-                    if _resurfaced:
-                        print(f"[canonical] resurfaced {_resurfaced} imminent "
-                              f"dismissed milestone/activity event(s) for "
-                              f"{user.get('email')}")
-                except Exception as _e:
-                    print(f"[canonical] imminence-override skipped: {_e}")
+                # Imminence override REMOVED 2026-05-31. It used to resurface a
+                # dismissed milestone/registered-activity that was coming up — but
+                # that OVERRIDES the user's explicit choice. Dismiss must mean
+                # dismiss: it's the contract the dismiss-stick work exists to
+                # protect, and auto-resurfacing is the exact "dismissed things
+                # reappear" behavior we killed. The right remedy for an ACCIDENTAL
+                # dismiss is a user-controlled UNDO / restore, NOT the system
+                # second-guessing the parent. (should_resurface_dismissed and
+                # get_imminent_dismissed_events remain defined but unused; cleanup
+                # + the restore affordance are tracked for the redesign.)
 
                 # Durable dismiss titles + the per-item dismiss test. Loaded
                 # FIRST so the dismiss can run as its OWN independently-wrapped
