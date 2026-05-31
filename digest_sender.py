@@ -988,6 +988,11 @@ class DigestSender:
                 text_to_send = base_text
                 subject_to_send = base_subject
 
+            # Per-day date stamp so each digest starts its OWN Gmail thread
+            # instead of piling into one ever-growing conversation. Covers
+            # every subject path (v3 states, Saturday recap, Sunday, legacy).
+            subject_to_send = self._thread_unique_subject(subject_to_send)
+
             # Idempotency key: deterministic hash of user + day + recipient
             # + trigger_source + BODY HASH. The body hash is critical —
             # without it, two concurrent paths (e.g. billing_success'
@@ -1099,6 +1104,26 @@ class DigestSender:
                 return f"DailyNest | {today} | {', '.join(parts)}"
             else:
                 return f"DailyNest | {today} | All quiet"
+
+    def _thread_unique_subject(self, subject: str, stamp: str = None) -> str:
+        """Keep each day's digest in its OWN email thread.
+
+        Gmail threads messages by SUBJECT (not just References/In-Reply-To
+        headers), so a constant subject collapses every daily digest into one
+        ever-growing conversation. The v3 subjects are constant day-to-day
+        ("Today from DailyNest", "Tomorrow from DailyNest"), which is exactly
+        why digests kept landing in an old thread. Appending a per-day date
+        token makes each day's subject unique, so Gmail starts a fresh thread.
+        Idempotent: never double-stamps a subject that already carries the date
+        (the empty-state subjects already end in '· May 9')."""
+        if not subject:
+            return subject
+        if stamp is None:
+            try:
+                stamp = self._v2_now_local().strftime('%b %-d')
+            except Exception:
+                stamp = datetime.now().strftime('%b %-d')
+        return subject if stamp in subject else f"{subject} · {stamp}"
 
     def _get_child_style(self, child_name: str, child_map: Dict) -> Dict:
         """Get consistent color for a child name."""

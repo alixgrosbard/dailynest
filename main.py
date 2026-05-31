@@ -1216,8 +1216,11 @@ def _render_holistic_email(data, children, now_dt, first=''):
             key = 'tomorrow'
         elif d <= 7:
             key = 'this_week'
-        else:
+        elif d <= 31:
             key = 'looking_ahead'
+        else:
+            continue          # beyond the ~1-month briefing horizon; still
+                              # tracked in the store, surfaces as it nears.
         buckets[key].append(it)
     buckets['today'].sort(key=lambda it: 0 if it.get('urgent') else 1)
 

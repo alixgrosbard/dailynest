@@ -116,6 +116,22 @@ class TestSubjectLines:
         subject = sender._generate_subject(data)
         assert "All Quiet" in subject
 
+    def test_thread_unique_subject_stamps_date(self, sender):
+        # Gmail threads by subject; a constant subject collapses every daily
+        # digest into one thread. The date stamp makes each day unique.
+        assert sender._thread_unique_subject("Today from DailyNest", stamp="May 31") == \
+            "Today from DailyNest · May 31"
+        assert sender._thread_unique_subject("Tomorrow from DailyNest", stamp="Jun 1") == \
+            "Tomorrow from DailyNest · Jun 1"
+
+    def test_thread_unique_subject_idempotent(self, sender):
+        # A subject that already carries the date is not double-stamped.
+        assert sender._thread_unique_subject("DailyNest · May 31", stamp="May 31") == \
+            "DailyNest · May 31"
+
+    def test_thread_unique_subject_handles_empty(self, sender):
+        assert sender._thread_unique_subject("", stamp="May 31") == ""
+
 
 class TestChildTagCSS:
     def test_named_child_returns_inline_style(self, sender):
