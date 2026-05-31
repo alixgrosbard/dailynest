@@ -294,8 +294,31 @@ def kids_sharing_school(children_list) -> bool:
                               if isinstance(c, dict) and (c.get('school') or '').strip()])
 
 
+def _is_only_kid_at_their_school(kid_name, children_list):
+    """True when `kid_name` is a registered kid who has a school on record AND is
+    the ONLY registered kid at that school. Used to decide whether an all-school
+    notice (from that school) is really about this one kid (keep the attribution)
+    or genuinely whole-household (2+ siblings share the school -> stay Family)."""
+    target = (kid_name or '').strip().lower()
+    if not target or not children_list:
+        return False
+    kid = next((c for c in children_list
+                if isinstance(c, dict)
+                and (c.get('name') or '').strip().lower() == target), None)
+    if not kid:
+        return False
+    sch = (kid.get('school') or '').strip().lower()
+    if not sch:
+        return False
+    same = [c for c in children_list
+            if isinstance(c, dict)
+            and (c.get('school') or '').strip().lower() == sch]
+    return len(same) == 1
+
+
 def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
-                            apply_marketing: bool = True):
+                            apply_marketing: bool = True,
+                            single_kid_school_keep: bool = False):
     """Walk a list of items and apply attribution + marketing rules.
 
     Mutates each item dict in place:
@@ -339,13 +362,22 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
     for it in items:
         title = (it.get(title_field) or '').strip()
 
-        # All-school override → Family
+        # All-school override → Family. EXCEPTION (single_kid_school_keep,
+        # founder-gated): an all-school notice from a school where only ONE
+        # registered kid is enrolled is really about that kid — keep the
+        # attribution instead of demoting (ECFS "last day of school for all
+        # grades" -> Jack when only Jack is at ECFS). Still demotes to Family
+        # when 2+ siblings share the sending school (genuinely whole-household).
         if title and is_all_school_title(title):
             current = (it.get(child_field) or '').strip()
             if current and current.lower() not in ('family', 'both', 'unknown', ''):
-                it[child_field] = 'Family'
-                it['_routing_source'] = 'all_school_title'
-                rerouted += 1
+                if single_kid_school_keep and _is_only_kid_at_their_school(
+                        current, children_list):
+                    it['_routing_source'] = 'all_school_title_single_kid'
+                else:
+                    it[child_field] = 'Family'
+                    it['_routing_source'] = 'all_school_title'
+                    rerouted += 1
 
         # Marketing sender → mark for hide. Skipped when apply_marketing is
         # False (schedule_changes): they are re-attributed but never hidden.

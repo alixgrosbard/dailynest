@@ -694,6 +694,22 @@ class ClaudeParser:
         try:
             from attribution_rules import apply_attribution_rules
 
+            # Founder-gated kid-aware all-school demote: when only ONE registered
+            # kid is at the sending school, an all-school notice (e.g. ECFS "last
+            # day of school for all grades") stays with that kid (-> Jack)
+            # instead of demoting to Family. Gated to the founder during
+            # validation — the all-school->Family rule is still correct for
+            # households where 2+ kids share a school (e.g. Neha's Bodie+Lyla at
+            # ECFS), so those stay Family. Fail open to today's behavior.
+            _KID_KEEP_EMAILS = {'alixgrosbard@gmail.com'}
+            _kid_keep = False
+            try:
+                if self.user_id and self.db:
+                    _u = self.db.get_user(self.user_id) or {}
+                    _kid_keep = (_u.get('email') or '').strip().lower() in _KID_KEEP_EMAILS
+            except Exception:
+                _kid_keep = False
+
             def _ev_sender(it):
                 return it.get('source_sender') or it.get('source_email_sender')
 
@@ -704,16 +720,19 @@ class ClaudeParser:
                 all_results['events'], 'event',
                 sender_lookup=_ev_sender,
                 children_list=self.known_children or [],
+                single_kid_school_keep=_kid_keep,
             )
             ac_rerouted, ac_marketing = apply_attribution_rules(
                 all_results['action_items'], 'action',
                 sender_lookup=_ac_sender,
                 children_list=self.known_children or [],
+                single_kid_school_keep=_kid_keep,
             )
             br_rerouted, br_marketing = apply_attribution_rules(
                 all_results['items_to_bring'], 'action',
                 sender_lookup=_ac_sender,
                 children_list=self.known_children or [],
+                single_kid_school_keep=_kid_keep,
             )
             # V8 (2026-05-29 audit): schedule_changes also need the all-school
             # reroute (their text is in 'change'), or an "early dismissal for
@@ -724,6 +743,7 @@ class ClaudeParser:
                 sender_lookup=_ev_sender,
                 children_list=self.known_children or [],
                 apply_marketing=False,
+                single_kid_school_keep=_kid_keep,
             )
             if ev_rerouted or ac_rerouted or br_rerouted or sc_rerouted or ev_marketing or ac_marketing or br_marketing:
                 print(

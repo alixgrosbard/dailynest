@@ -20,6 +20,69 @@ import pytest
 
 
 # =================================================================
+# single_kid_school_keep (founder-gated kid-aware all-school demote)
+# =================================================================
+
+JACK_ECFS = {'name': 'Jack', 'school': 'ECFS'}
+LUCIE_ECFS = {'name': 'Lucie', 'school': 'ECFS'}
+LUCIE_OAK = {'name': 'Lucie', 'school': 'Oak Room Preschool'}
+_LASTDAY = 'Last day of school - dismissal at 12:00pm from classrooms for all grades'
+
+
+def _sc(child):
+    return [{'change': _LASTDAY, 'child': child}]
+
+
+def test_single_kid_at_school_keeps_kid_when_enabled():
+    from attribution_rules import apply_attribution_rules
+    items = _sc('Jack')
+    apply_attribution_rules(items, 'schedule_change', sender_lookup=lambda i: None,
+                            children_list=[JACK_ECFS, LUCIE_OAK],
+                            apply_marketing=False, single_kid_school_keep=True)
+    assert items[0]['child'] == 'Jack'
+    assert items[0]['_routing_source'] == 'all_school_title_single_kid'
+
+
+def test_two_kids_same_school_still_demotes_to_family():
+    from attribution_rules import apply_attribution_rules
+    items = _sc('Jack')
+    apply_attribution_rules(items, 'schedule_change', sender_lookup=lambda i: None,
+                            children_list=[JACK_ECFS, LUCIE_ECFS],
+                            apply_marketing=False, single_kid_school_keep=True)
+    # both kids share ECFS -> genuinely whole-household -> Family
+    assert items[0]['child'] == 'Family'
+    assert items[0]['_routing_source'] == 'all_school_title'
+
+
+def test_keep_off_demotes_to_family_legacy_behavior():
+    from attribution_rules import apply_attribution_rules
+    items = _sc('Jack')
+    apply_attribution_rules(items, 'schedule_change', sender_lookup=lambda i: None,
+                            children_list=[JACK_ECFS, LUCIE_OAK],
+                            apply_marketing=False, single_kid_school_keep=False)
+    # gate off (non-founder) -> unchanged legacy demote
+    assert items[0]['child'] == 'Family'
+
+
+def test_keep_requires_school_on_record():
+    from attribution_rules import apply_attribution_rules
+    items = _sc('Jack')
+    apply_attribution_rules(items, 'schedule_change', sender_lookup=lambda i: None,
+                            children_list=[{'name': 'Jack'}, LUCIE_OAK],  # Jack no school
+                            apply_marketing=False, single_kid_school_keep=True)
+    assert items[0]['child'] == 'Family'  # can't claim it's Jack's school
+
+
+def test_non_all_school_title_untouched_with_keep():
+    from attribution_rules import apply_attribution_rules
+    items = [{'change': 'Oak Room pajama party - send children in pajamas', 'child': 'Lucie'}]
+    apply_attribution_rules(items, 'schedule_change', sender_lookup=lambda i: None,
+                            children_list=[JACK_ECFS, LUCIE_OAK],
+                            apply_marketing=False, single_kid_school_keep=True)
+    assert items[0]['child'] == 'Lucie'  # not an all-school title -> branch never fires
+
+
+# =================================================================
 # is_all_school_title
 # =================================================================
 
