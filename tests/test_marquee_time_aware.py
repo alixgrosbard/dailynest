@@ -100,6 +100,44 @@ def test_out_of_range_time_fails_open():
     assert 'Garbled Event' in coral
 
 
+# ---- evening / actual-time framing (#30) ----
+
+def test_evening_actual_founder_evening_true():
+    assert _sender(FOUNDER, _dt.datetime(2026, 5, 30, 17, 0))._v2_evening_actual() is True
+    assert _sender(FOUNDER, _dt.datetime(2026, 5, 30, 20, 30))._v2_evening_actual() is True
+
+
+def test_evening_actual_founder_morning_false():
+    assert _sender(FOUNDER, _dt.datetime(2026, 5, 30, 7, 0))._v2_evening_actual() is False
+    assert _sender(FOUNDER, _dt.datetime(2026, 5, 30, 16, 59))._v2_evening_actual() is False
+
+
+def test_evening_actual_nonfounder_always_false():
+    assert _sender(OTHER, _dt.datetime(2026, 5, 30, 20, 30))._v2_evening_actual() is False
+
+
+def test_narrative_swaps_schedule_change_copy_in_evening():
+    s = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 20, 30))
+    sc = [{'change': 'Last day of school - dismissal at 12:00pm', 'date': '2026-06-09'}]
+    html = s._v2_narrative_html({}, sc, [], [], [], state=None)
+    assert 'before the day gets going' not in html
+    assert 'before tomorrow' in html
+
+
+def test_narrative_keeps_morning_copy_in_morning():
+    s = _sender(FOUNDER, _dt.datetime(2026, 5, 30, 7, 0))
+    sc = [{'change': 'Last day of school - dismissal at 12:00pm', 'date': '2026-06-09'}]
+    html = s._v2_narrative_html({}, sc, [], [], [], state=None)
+    assert 'before the day gets going' in html
+
+
+def test_narrative_nonfounder_unchanged_in_evening():
+    s = _sender(OTHER, _dt.datetime(2026, 5, 30, 20, 30))
+    sc = [{'change': 'Last day of school - dismissal at 12:00pm', 'date': '2026-06-09'}]
+    html = s._v2_narrative_html({}, sc, [], [], [], state=None)
+    assert 'before the day gets going' in html  # gate off -> morning copy
+
+
 # ---- subject line ----
 
 def test_subject_falls_through_to_next_upcoming_in_evening():

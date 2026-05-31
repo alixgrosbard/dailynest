@@ -5663,6 +5663,20 @@ class DigestSender:
         marquee re-rank. Everyone else keeps today's behavior byte-identical."""
         return (self._cached_user_email or '') in _MARQUEE_TIME_AWARE_EMAILS
 
+    def _v2_evening_actual(self) -> bool:
+        """Founder-gated, fail-open. True only when the ACTUAL local send time is
+        at/after the evening cutoff — i.e. a digest generated/delivered in the
+        evening (a late or catch-up send of a morning-scheduled digest). Reuses
+        the SAME founder gate + cutoff as the marquee fix so a single rollback
+        covers both, and so hero/body/copy all flip at the same moment. Any
+        error -> False -> existing (morning) behavior."""
+        try:
+            if not self._v2_marquee_time_aware():
+                return False
+            return self._v2_now_local().hour >= _MARQUEE_DATE_ONLY_STALE_HOUR
+        except Exception:
+            return False
+
     def _v2_marquee_still_live(self, item, is_event, now_local) -> bool:
         """Should this TODAY item still be allowed to LEAD the digest (hero +
         subject marquee)?
@@ -5886,8 +5900,10 @@ class DigestSender:
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
         # variations.
+        _eve = self._v2_evening_actual()
         if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
-            text = "Quiet morning. Here's what's coming up."
+            text = ("Here's what's coming up." if _eve
+                    else "Quiet morning. Here's what's coming up.")
         elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
             text = "Nothing on the radar."
         elif state == DIGEST_STATE_TOMORROW_EMPTY:
@@ -5918,7 +5934,9 @@ class DigestSender:
                 # on the radar from earlier emails — that's the actual
                 # product promise.
                 if schedule_changes:
-                    text = "Schedule change to flag at the top. Skim the alert below before the day gets going."
+                    text = ("Schedule change to flag at the top. Worth a look before tomorrow."
+                            if _eve else
+                            "Schedule change to flag at the top. Skim the alert below before the day gets going.")
                 elif actions_today or events_today:
                     # Shortened May 9 2026 to remove count-word
                     # duplication with the coral hero, which already
@@ -5926,9 +5944,11 @@ class DigestSender:
                     # or "Jack: Soccer practice").
                     text = "Plus a quick look at the rest of your week."
                 elif this_week:
-                    text = "Quiet morning. Here's what's still on the radar this week."
+                    text = ("Here's what's still on the radar this week." if _eve
+                            else "Quiet morning. Here's what's still on the radar this week.")
                 elif coming_up:
-                    text = "Quiet morning. Here's what's still ahead from earlier emails."
+                    text = ("Here's what's still ahead from earlier emails." if _eve
+                            else "Quiet morning. Here's what's still ahead from earlier emails.")
                 else:
                     text = "All clear. Nothing new, nothing on the calendar."
         return (
@@ -7242,8 +7262,28 @@ class DigestSender:
             # redundant "Today" prefix on per-row eyebrows; sorted
             # render interleaves actions + events by date.
             if v3_state == DIGEST_STATE_TODAY_POPULATED:
+                # Evening actual-time split (founder-gated, fail-open): on a
+                # late/evening send, today items whose time has already passed
+                # (incl. date-only items past the evening cutoff) move OUT of the
+                # 'Today' lead into an 'Earlier today' recap. RELOCATE-not-drop:
+                # the live/earlier sets are disjoint by object identity, so
+                # nothing is lost and nothing double-renders. Reuses the exact
+                # _v2_marquee_still_live predicate the hero/subject already use,
+                # so all surfaces agree. Non-founder + morning: _earlier stays
+                # empty -> byte-identical (no 'Earlier today' section emitted).
+                _live_a, _live_e = v3_today_a, v3_today_e
+                _earlier_a, _earlier_e = [], []
+                if self._v2_evening_actual():
+                    _now_l = self._v2_now_local()
+                    _live_a = [a for a in v3_today_a
+                               if self._v2_marquee_still_live(a, False, _now_l)]
+                    _live_e = [e for e in v3_today_e
+                               if self._v2_marquee_still_live(e, True, _now_l)]
+                    _live_ids = {id(x) for x in _live_a} | {id(x) for x in _live_e}
+                    _earlier_a = [a for a in v3_today_a if id(a) not in _live_ids]
+                    _earlier_e = [e for e in v3_today_e if id(e) not in _live_ids]
                 self._v2_active_section_label = 'today'
-                v3_today_rows = self._v2_render_sorted_rows(v3_today_a, v3_today_e)
+                v3_today_rows = self._v2_render_sorted_rows(_live_a, _live_e)
                 self._v2_active_section_label = None
                 if v3_today_rows:
                     sections.append(self._v2_eyebrow('Today'))
@@ -7251,6 +7291,14 @@ class DigestSender:
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{v3_today_rows}</table>'
                     )
+                if _earlier_a or _earlier_e:
+                    _er_rows = self._v2_render_sorted_rows(_earlier_a, _earlier_e)
+                    if _er_rows:
+                        sections.append(self._v2_eyebrow('Earlier today'))
+                        sections.append(
+                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                            f'style="width:100%;border-collapse:collapse;">{_er_rows}</table>'
+                        )
 
             # Later tonight — only fires in tomorrow_focused with future
             # tonight events. Renders chronologically before Tomorrow.
