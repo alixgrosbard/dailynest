@@ -158,9 +158,10 @@ def apply_family_noise_guard(
         if not isinstance(it, dict):
             kept.append(it)
             continue
-        # kid-attributed OR already-hidden OR a sender-cluster group survivor
-        # (carries _group_more_count, set upstream) → not our business here
-        if not _is_family_attributed(it) or it.get('hidden_at') or it.get('_group_more_count'):
+        # kid-attributed OR already-hidden → not our business here. (Grouping
+        # now runs AFTER this filter, on survivors, so there's no group-survivor
+        # to exempt here — the noise drop happens first, then clustering.)
+        if not _is_family_attributed(it) or it.get('hidden_at'):
             kept.append(it)
             continue
         v = deterministic_verdict(it, item_kind)

@@ -2284,49 +2284,6 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as _ce:
                 print(f"[Digest] season-collapse skipped: {_ce}")
 
-            # Sender-cluster grouping (founder 2026-06-01: "group the chess
-            # tournaments that are not Today/Tomorrow"). A single sender that
-            # emails a long run of events — a chess circuit's 18 tournaments, a
-            # museum series — should show as ONE row, not 18. When ONE sender
-            # contributes >=4 Family (non-all-school) events DATED BEYOND
-            # TOMORROW, keep the SOONEST as the visible row (tagged with
-            # _group_more_count so it renders "+N more like this -> see all"),
-            # and drop the rest from THIS digest only. The rest are NOT hidden —
-            # they stay normal pending_events on the dashboard/timeline, which is
-            # where "see all" points. Today/Tomorrow events are never grouped
-            # (caught by the > tomorrow date gate), so anything imminent stays a
-            # full row. Reuses the cultural-collapse idea but clusters by SENDER
-            # (across emails) instead of a single source_email_id.
-            try:
-                from attribution_rules import is_all_school_title as _gis_all_school
-                from datetime import datetime as _g_dt, timedelta as _g_td
-                _g_tom = (_g_dt.now() + _g_td(days=1)).strftime('%Y-%m-%d')
-                _g_by_sender = {}
-                for _e in coming_up:
-                    _snd = (_e.get('source_sender') or '').strip().lower()
-                    _ch = (_e.get('child_name') or '').strip().lower()
-                    _d = (_e.get('start_time') or _e.get('date') or '')[:10]
-                    if (_snd and _d and _d > _g_tom
-                            and _ch in ('', 'family', 'both', 'unknown')
-                            and not _gis_all_school(_e.get('title') or '')):
-                        _g_by_sender.setdefault(_snd, []).append(_e)
-                _g_drop_ids = set()
-                _g_clusters = 0
-                for _snd, _evs in _g_by_sender.items():
-                    if len(_evs) < 4:
-                        continue
-                    _g_clusters += 1
-                    _srt = sorted(_evs, key=lambda e: (e.get('start_time') or e.get('date') or ''))
-                    _srt[0]['_group_more_count'] = len(_srt) - 1   # survivor carries the count
-                    for _e in _srt[1:]:
-                        _g_drop_ids.add(id(_e))
-                if _g_drop_ids:
-                    coming_up = [_e for _e in coming_up if id(_e) not in _g_drop_ids]
-                    print(f"[Digest] sender-grouped {len(_g_drop_ids)} non-imminent event(s) "
-                          f"into {_g_clusters} cluster row(s)")
-            except Exception as _ge:
-                print(f"[Digest] sender-grouping skipped: {_ge}")
-
             # Merge same-day fragments of ONE event that share a title prefix
             # (e.g. "Family Friday - give cards" + "Family Friday - Publishing
             # Party" on Jun 5 -> one row, keeping the richest description). Same
@@ -2733,6 +2690,49 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     pass
         except Exception as e:
             print(f"[canonical] assembly skipped (non-fatal): {e}")
+
+        # Sender-cluster grouping — runs AFTER every drop (noise filter,
+        # cultural-collapse, canonical collapse) so it clusters ONLY what
+        # SURVIVED. Founder 2026-06-01: "drop everything we decided to drop and
+        # cluster anything that's left — don't bring anything back." When ONE
+        # sender still has >=4 Family (non-all-school) survivors dated beyond
+        # tomorrow, keep the soonest as the visible row (tagged _group_more_count
+        # -> renders "+N more like this -> See all") and drop the rest from THIS
+        # digest; the rest stay normal pending_events on the dashboard/timeline,
+        # where "See all" points. Today/Tomorrow events are never grouped (the
+        # > tomorrow date gate). Anything the noise filter dropped is already
+        # gone and never reaches here, so grouping can't resurrect it.
+        try:
+            from attribution_rules import is_all_school_title as _gis_all_school
+            from datetime import datetime as _g_dt, timedelta as _g_td
+            _g_tom = (_g_dt.now() + _g_td(days=1)).strftime('%Y-%m-%d')
+            _g_cu = parsed_data.get('coming_up')
+            if isinstance(_g_cu, list) and _g_cu:
+                _g_by_sender = {}
+                for _e in _g_cu:
+                    _snd = (_e.get('source_sender') or '').strip().lower()
+                    _ch = (_e.get('child_name') or _e.get('child') or '').strip().lower()
+                    _d = (_e.get('start_time') or _e.get('date') or '')[:10]
+                    if (_snd and _d and _d > _g_tom
+                            and _ch in ('', 'family', 'both', 'unknown')
+                            and not _gis_all_school(_e.get('title') or '')):
+                        _g_by_sender.setdefault(_snd, []).append(_e)
+                _g_drop_ids = set()
+                _g_clusters = 0
+                for _snd, _evs in _g_by_sender.items():
+                    if len(_evs) < 4:
+                        continue
+                    _g_clusters += 1
+                    _srt = sorted(_evs, key=lambda e: (e.get('start_time') or e.get('date') or ''))
+                    _srt[0]['_group_more_count'] = len(_srt) - 1
+                    for _e in _srt[1:]:
+                        _g_drop_ids.add(id(_e))
+                if _g_drop_ids:
+                    parsed_data['coming_up'] = [_e for _e in _g_cu if id(_e) not in _g_drop_ids]
+                    print(f"[Digest] sender-grouped {len(_g_drop_ids)} surviving event(s) "
+                          f"into {_g_clusters} cluster row(s) for {user.get('email')}")
+        except Exception as _ge:
+            print(f"[Digest] sender-grouping skipped: {_ge}")
 
         # Synthesis "why" pass — runs LAST (after every pass that can drop /
         # re-attribute / re-date / cluster an item), so it annotates the exact
