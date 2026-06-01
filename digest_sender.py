@@ -3952,6 +3952,23 @@ class DigestSender:
         # a <td> is not consistently honored by table-rendering
         # engines). Trade-off accepted: minor desktop-aesthetic loss
         # for full mobile-render reliability across clients.
+        # Sender-cluster group survivor: this row stands in for a run of similar
+        # non-imminent events (e.g. a chess circuit's tournaments) that were
+        # collapsed upstream. Render a quiet "+N more like this -> See all" line;
+        # the others remain on the dashboard/timeline (where See all points).
+        _gmc = event_dict.get('_group_more_count') or 0
+        group_more_html = ''
+        try:
+            if int(_gmc) > 0:
+                group_more_html = (
+                    f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                    f'font-weight:600;color:#8a8a94;margin:6px 0 0 0;">'
+                    f'+{int(_gmc)} more like this '
+                    f'<a href="{self.base_url}/dashboard" style="color:#4A7AE5;'
+                    f'text-decoration:none;">See all &rarr;</a></div>'
+                )
+        except Exception:
+            group_more_html = ''
         return (
             f'<tr>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
@@ -3967,6 +3984,7 @@ class DigestSender:
             f'{attached_brings_html}'
             f'{attached_actions_html}'
             f'{cluster_badge_html}'
+            f'{group_more_html}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
