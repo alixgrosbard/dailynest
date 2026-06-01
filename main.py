@@ -2223,6 +2223,40 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
 
+            # Collapse a cultural "season" email that exploded into many events
+            # (e.g. a Lincoln Center brochure -> ~10 performances). When ONE
+            # source email contributes >=3 events that are ALL Family (no
+            # registered kid) AND none are all-school notices, keep only the
+            # soonest one. Real ECFS all-school events (is_all_school_title) and
+            # any kid-attributed event are never touched. Founder 2026-05-31:
+            # "if it's one event fine ... but this is a lot."
+            try:
+                from attribution_rules import is_all_school_title as _is_all_school
+                _cu_kids = {(c.get('name') or '').strip().lower()
+                            for c in (db.get_user_children(user_id) or []) if c.get('name')}
+                _by_src = {}
+                for _e in coming_up:
+                    _sid = (_e.get('source_email_id') or '').strip()
+                    if _sid:
+                        _by_src.setdefault(_sid, []).append(_e)
+
+                def _cu_is_cultural(_e):
+                    _ch = (_e.get('child_name') or '').strip().lower()
+                    return (_ch in ('', 'family', 'both', 'unknown')
+                            and not _is_all_school(_e.get('title') or ''))
+
+                _cu_drop = set()
+                for _sid, _evs in _by_src.items():
+                    if len(_evs) >= 3 and all(_cu_is_cultural(_e) for _e in _evs):
+                        for _e in sorted(_evs, key=lambda e: e.get('start_time') or '')[1:]:
+                            _cu_drop.add(id(_e))
+                if _cu_drop:
+                    coming_up = [_e for _e in coming_up if id(_e) not in _cu_drop]
+                    print(f"[Digest] collapsed {len(_cu_drop)} cultural-series events "
+                          f"from shared source email(s)")
+            except Exception as _ce:
+                print(f"[Digest] season-collapse skipped: {_ce}")
+
             # NOTE: grade-mismatch filtering of resurfaced Coming Up events and
             # dismissed-thing suppression now happen ONCE in the canonical
             # assembly pass below (over the unified this-run + resurfaced set),
