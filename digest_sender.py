@@ -7653,14 +7653,9 @@ class DigestSender:
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{v3_today_rows}</table>'
                     )
-                if _earlier_a or _earlier_e:
-                    _er_rows = self._v2_render_sorted_rows(_earlier_a, _earlier_e)
-                    if _er_rows:
-                        sections.append(self._v2_eyebrow('Earlier today'))
-                        sections.append(
-                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                            f'style="width:100%;border-collapse:collapse;">{_er_rows}</table>'
-                        )
+                # 'Earlier today' removed 2026-05-31 (founder): a forward-looking
+                # digest never recaps the past. Passed-today items
+                # (_earlier_a/_earlier_e) are dropped, not relocated.
 
             # Later tonight — only fires in tomorrow_focused with future
             # tonight events. Renders chronologically before Tomorrow.
@@ -7675,18 +7670,10 @@ class DigestSender:
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{v3_lt_rows}</table>'
                     )
-            # Earlier today recap (#30 gap fix): passed/date-only-stale events
-            # that were relocated out of 'Later tonight' on an evening send.
-            # Only renders when something was relocated (evening + actually
-            # stale) -> morning / non-evening emit nothing here.
-            if v3_state == DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT and _lt_earlier:
-                _lt_er_rows = self._v2_render_sorted_rows([], _lt_earlier)
-                if _lt_er_rows:
-                    sections.append(self._v2_eyebrow('Earlier today'))
-                    sections.append(
-                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                        f'style="width:100%;border-collapse:collapse;">{_lt_er_rows}</table>'
-                    )
+            # 'Earlier today' recap removed 2026-05-31 (founder): passed-today
+            # items relocated out of 'Later tonight' are dropped, not recapped.
+            # (_lt_earlier intentionally unused — the split still keeps 'Later
+            # tonight' clean of stale items.)
 
             # Tomorrow — fires whenever populated, in either state band.
             # Section flag suppresses the redundant "Tomorrow" prefix

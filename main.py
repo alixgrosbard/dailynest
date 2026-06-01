@@ -2200,6 +2200,33 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
             coming_up = [e for e in upcoming if not _is_dup_of_today(e)]
 
+            # Drop events from senders the user has blocked (e.g. an adult
+            # cultural institution like Lincoln Center). block_sender only
+            # excludes FUTURE scans; this also suppresses already-stored events
+            # from a now-blocked sender/domain. Matches by sender email
+            # substring or domain.
+            try:
+                _blk_emails = {(b.get('sender_email') or '').lower()
+                               for b in (db.get_blocked_senders(user_id) or [])}
+                _blk_domains = {(b.get('domain') or '').lower()
+                                for b in (db.get_blocked_domains(user_id) or [])}
+                if _blk_emails or _blk_domains:
+                    import re as _re_blk
+
+                    def _sender_blocked(e):
+                        s = (e.get('source_sender') or '').lower()
+                        if not s:
+                            return False
+                        if any(be and be in s for be in _blk_emails):
+                            return True
+                        m = _re_blk.search(r'@([\w.-]+)', s)
+                        dom = (m.group(1).strip('>').strip() if m else '')
+                        return any(bd and (dom == bd or dom.endswith('.' + bd))
+                                   for bd in _blk_domains)
+                    coming_up = [e for e in coming_up if not _sender_blocked(e)]
+            except Exception as _be:
+                print(f"[Digest] blocked-sender filter skipped: {_be}")
+
             # Re-apply school routing to Coming Up. Old pending_events rows
             # may have been tagged for the wrong kid back when the parser
             # wasn't strict about cross-school routing — this catches them
@@ -2256,6 +2283,36 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                           f"from shared source email(s)")
             except Exception as _ce:
                 print(f"[Digest] season-collapse skipped: {_ce}")
+
+            # Merge same-day fragments of ONE event that share a title prefix
+            # (e.g. "Family Friday - give cards" + "Family Friday - Publishing
+            # Party" on Jun 5 -> one row, keeping the richest description). Same
+            # date + same 2-word title start is a strong same-event signal;
+            # different honorees ("Charlie's" vs "Celina's") never share a
+            # prefix, so this can't merge two genuinely different things.
+            try:
+                import re as _re_pfx
+                def _pfx2(t):
+                    ws = _re_pfx.sub(r'[^a-z0-9 ]', ' ', (t or '').lower()).split()
+                    return ' '.join(ws[:2]) if len(ws) >= 2 else ''
+                _pgroups = {}
+                for _e in coming_up:
+                    _d = (_e.get('start_time') or '')[:10]
+                    _p = _pfx2(_e.get('title'))
+                    if _d and _p:
+                        _pgroups.setdefault((_d, _p), []).append(_e)
+                _pdrop = set()
+                for _key, _evs in _pgroups.items():
+                    if len(_evs) < 2:
+                        continue
+                    for _e in sorted(_evs, key=lambda e: len(e.get('description') or ''),
+                                     reverse=True)[1:]:
+                        _pdrop.add(id(_e))
+                if _pdrop:
+                    coming_up = [_e for _e in coming_up if id(_e) not in _pdrop]
+                    print(f"[Digest] merged {len(_pdrop)} same-day title-prefix fragment(s)")
+            except Exception as _pe:
+                print(f"[Digest] prefix-merge skipped: {_pe}")
 
             # NOTE: grade-mismatch filtering of resurfaced Coming Up events and
             # dismissed-thing suppression now happen ONCE in the canonical
