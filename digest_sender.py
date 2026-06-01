@@ -4623,9 +4623,21 @@ class DigestSender:
         # vs coming_up.
         this_week_events = []
         coming_up_events = []
+        # 30-day digest horizon. Nothing further out than ~a month renders, so a
+        # Lincoln-Center-style "season" email can't trail concerts into July/Aug,
+        # and the email stays under Gmail's ~102KB clip threshold. Items beyond
+        # still live in the store + the /history timeline.
+        from datetime import datetime as _dt30, timedelta as _td30
+        try:
+            _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
+                           + _td30(days=30)).strftime('%Y-%m-%d')
+        except Exception:
+            _horizon_30 = '9999-12-31'
         for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
             if ev_date < today_str:
+                continue
+            if ev_date and ev_date > _horizon_30:
                 continue
             # Drop today's events whose start TIME has already passed.
             # All-day events on today (no time component) survive; timed
