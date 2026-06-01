@@ -238,3 +238,42 @@ class TestScheduleDriftAudit:
         assert "ok@example.com" not in html
         assert "America/New_York &rarr; America/Chicago" in html or \
                "America/New_York → America/Chicago" in html
+
+
+class TestChildCampCapture:
+    """Settings Kid Info: the Camp field saves and renders.
+
+    Uses the established direct-view-call workaround (see
+    TestOnboardChildrenContinue): SESSION_COOKIE_SECURE + the cookie
+    domain break the test client's cookie round-trip on http://localhost,
+    so we drive the view via app.test_request_context with the session
+    pre-populated, bypassing the cookie.
+    """
+
+    def test_update_child_saves_camp(self, app, temp_db):
+        from flask import session
+        from web_server import update_child
+        uid = temp_db.create_user("campsave@x.com", "g-cs1", "CampSave")
+        # grandfathered → passes the onboarding_required billing gate
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        cid = temp_db.add_child(uid, "Maya", school="PS 234")
+        with app.test_request_context(
+            f"/settings/children/{cid}/update", method="POST",
+            data={"name": "Maya", "camp": "Ramapo Day Camp"},
+        ):
+            session["user_id"] = uid
+            resp = update_child(cid)
+        assert resp.status_code in (302, 303)
+        assert temp_db.get_user_children(uid)[0]["camp"] == "Ramapo Day Camp"
+
+    def test_settings_children_page_has_camp_field(self, app, temp_db):
+        from flask import session
+        from web_server import settings_children
+        uid = temp_db.create_user("campui@x.com", "g-cs2", "CampUI")
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        temp_db.add_child(uid, "Leo")
+        with app.test_request_context("/settings/children", method="GET"):
+            session["user_id"] = uid
+            result = settings_children()
+        html = result if isinstance(result, str) else result.get_data(as_text=True)
+        assert 'name="camp"' in html

@@ -3119,6 +3119,7 @@ def update_child(child_id):
     name = (request.form.get('name') or '').strip()
     nicknames = _csv_to_list(request.form.get('nicknames', ''))
     school = (request.form.get('school') or '').strip()
+    camp = (request.form.get('camp') or '').strip()
     class_identifier = (request.form.get('class_identifier') or '').strip()
     keywords = _csv_to_list(request.form.get('keywords', ''))
     allergies = _csv_to_list(request.form.get('allergies', ''))
@@ -3133,6 +3134,7 @@ def update_child(child_id):
         child_id,
         name=name,
         school=school or None,
+        camp=camp or None,
         class_identifier=class_identifier or None,
         keywords=keywords,
         allergies=allergies,

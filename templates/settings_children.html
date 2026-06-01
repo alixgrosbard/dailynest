@@ -150,6 +150,11 @@
                 <input type="text" id="school-{{ child.id }}" name="school" placeholder="e.g., PS 234" value="{{ clean_school }}">
             </div>
             <div class="form-group">
+                <label for="camp-{{ child.id }}">Camp</label>
+                <input type="text" id="camp-{{ child.id }}" name="camp" placeholder="e.g., Ramapo Day Camp" value="{{ child.camp or '' }}">
+                <small class="text-muted">Your kid's summer camp(s). We'll watch for their emails and pull dates and packing into your briefing.</small>
+            </div>
+            <div class="form-group">
                 <label for="grade-{{ child.id }}">Grade{% if child.grade is none %}<span class="text-muted" style="margin-left: 8px; font-size: 12px; color: var(--coral-deep);">Not set yet</span>{% endif %}</label>
                 <select id="grade-{{ child.id }}" name="grade">
                     <option value="">Select a grade…</option>
