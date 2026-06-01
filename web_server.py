@@ -15509,7 +15509,15 @@ def admin_set_child_grade(email):
 
     before = {'current_grade': match.get('current_grade'),
               'grade': match.get('grade')}
-    db.update_child(match['id'], current_grade=grade)
+    # current_grade (TEXT) is what the guard reads first; also sync the
+    # legacy `grade` INTEGER (LUP grade-distance reads it) when the text is
+    # a plain ordinal like "1st"/"2nd" — leave it untouched for non-numeric
+    # grades ("nursery", "pre-k") which have no integer form.
+    update_kwargs = {'current_grade': grade}
+    _m = re.match(r'^\s*(\d{1,2})\b', grade)
+    if _m:
+        update_kwargs['grade'] = int(_m.group(1))
+    db.update_child(match['id'], **update_kwargs)
     after = db.get_user_children(user['id'])
     after_match = next((c for c in after if c.get('id') == match['id']), {})
     return {

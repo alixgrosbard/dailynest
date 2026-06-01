@@ -658,6 +658,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # current_grade (TEXT) — the canonical grade the grade-mismatch
+            # guard reads FIRST (falling back to the `grade` INTEGER above),
+            # and the field the /settings/children inline-grades UI writes
+            # ("1st", "nursery", "pre-k"). It was added to the CREATE TABLE
+            # but never given an ALTER, so every pre-existing DB (i.e. prod)
+            # lacked the column: writes were silently dropped (current_grade
+            # also wasn't in update_child's allowed_fields) and the guard
+            # always fell through to the legacy INTEGER. Backfilling it here
+            # makes Settings grade edits actually persist.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN current_grade TEXT")
+                print("[DB Migration] Added current_grade column to children")
+            except sqlite3.OperationalError:
+                pass
+
             # Two-pass migration on class_identifier / grade.
             # Pass 1: backfill children.grade from existing class_identifier
             # values like "3rd Grade", "Kindergarten", "Pre-K", "daycare".
