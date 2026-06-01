@@ -3339,7 +3339,21 @@ class DigestSender:
                 'margin:5px 0 0 0;">You’d hidden this — showing it because '
                 'it’s coming up.</div>'
             )
+        # Prefer the synthesized grounded why; otherwise fall back to the
+        # parser's stored description ("1-2 concrete sentences pulled from the
+        # email explaining what this is and what action it enables" —
+        # claude_parser:1566). It's extracted from the source email, so it can't
+        # hallucinate, and it's what makes an opaque title like "Summer Loan
+        # Program" self-explanatory. Trimmed to one tidy line, and skipped when
+        # it's just the title restated.
         why = (item.get('_why') or '').strip()
+        if not why:
+            import re as _re
+            desc = _re.sub(r'\s+', ' ', (item.get('description') or '').strip())
+            title_norm = _re.sub(r'[^a-z0-9 ]', '', (item.get('title') or item.get('task') or '').lower()).strip()
+            if desc and _re.sub(r'[^a-z0-9 ]', '', desc.lower()).strip() != title_norm:
+                m = _re.search(r'(.+?[.!?])(\s|$)', desc)
+                why = (m.group(1) if (m and len(m.group(1)) >= 25) else desc)[:180].strip()
         if why:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
