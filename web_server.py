@@ -1763,6 +1763,7 @@ def onboard_children():
         name = request.form.get('name', '').strip()
         nicknames = _csv_to_list(request.form.get('nicknames', ''))
         school = request.form.get('school', '').strip()
+        camp = request.form.get('camp', '').strip()
         class_identifier = request.form.get('class_identifier', '').strip()
         keywords = _csv_to_list(request.form.get('keywords', ''))
         allergies = _csv_to_list(request.form.get('allergies', ''))
@@ -1773,6 +1774,7 @@ def onboard_children():
             db.add_child(
                 user_id, name,
                 school=school or None,
+                camp=camp or None,
                 class_identifier=class_identifier or None,
                 keywords=keywords or None,
                 allergies=allergies or None,

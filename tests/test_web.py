@@ -277,3 +277,30 @@ class TestChildCampCapture:
             result = settings_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
         assert 'name="camp"' in html
+
+
+class TestOnboardCampCapture:
+    """Onboarding kid step: the Camp field saves and renders.
+    onboard_children is @login_required only (no billing gate)."""
+
+    def test_onboard_children_saves_camp(self, app, temp_db):
+        from flask import session
+        from web_server import onboard_children
+        uid = temp_db.create_user("obcamp@x.com", "g-ob1", "ObCamp")
+        with app.test_request_context(
+            "/onboard/children", method="POST",
+            data={"name": "Maya", "camp": "Ramapo Day Camp"},
+        ):
+            session["user_id"] = uid
+            onboard_children()
+        assert temp_db.get_user_children(uid)[0]["camp"] == "Ramapo Day Camp"
+
+    def test_onboard_children_page_has_camp_field(self, app, temp_db):
+        from flask import session
+        from web_server import onboard_children
+        uid = temp_db.create_user("obcampui@x.com", "g-ob2", "ObCampUI")
+        with app.test_request_context("/onboard/children", method="GET"):
+            session["user_id"] = uid
+            result = onboard_children()
+        html = result if isinstance(result, str) else result.get_data(as_text=True)
+        assert 'name="camp"' in html
