@@ -210,6 +210,62 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
     return list(grades)
 
 
+# School-LEVEL (division) detection for titles that signal a band but name no
+# explicit grade. High-school-only events (Prom, Commencement, Senior X,
+# Varsity, college process) routinely carry no "Nth grade" token, so the
+# explicit-grade guard above misses them — yet they clearly don't apply to a
+# lower- or middle-school family (Samantha R. / Dalton: "Prom 2026" and
+# "Class of 2026 Commencement" landed on her 2nd grader). Deliberately narrow
+# to the UNAMBIGUOUS high-school vocabulary (no school calls a 2nd grader a
+# "senior"). Bare "Middle School" is intentionally NOT matched — the 5th-grade
+# boundary varies by school, and explicit "7th Grade ..." titles are already
+# caught above.
+_HIGH_SCHOOL_RE = re.compile(
+    r'\bhigh\s+school\b'
+    r'|\bupper\s+school\b'
+    r'|\bcommencement\b'
+    r'|\bprom\b'
+    r'|\bseniors?\b'
+    r'|\bfreshman\b|\bsophomore\b'
+    r'|\bvarsity\b'
+    r'|\bcollege\s+(?:process|application|admissions?|counsel(?:ing|or)?|essay|fair|night|search)\b',
+    re.IGNORECASE,
+)
+
+
+def title_school_level(title: Optional[str]) -> Optional[str]:
+    """Return 'high' when the title carries an unambiguous high-school-only
+    signal (Prom / Commencement / Senior / Upper School / Varsity / college
+    process), else None. Used to filter clearly-out-of-band events that name
+    no explicit grade. Deliberately narrow to avoid false positives."""
+    if not title or not isinstance(title, str):
+        return None
+    if _HIGH_SCHOOL_RE.search(title):
+        return 'high'
+    return None
+
+
+def _grade_token_level(token: Optional[str]) -> Optional[str]:
+    """Map a canonical grade token to a coarse school level.
+      pre-k / nursery / kindergarten / 1st-4th -> 'lower'
+      5th-8th                                   -> 'middle'
+      9th-12th                                  -> 'high'
+    """
+    if not token:
+        return None
+    if token in ('pre-k', 'nursery', 'kindergarten'):
+        return 'lower'
+    m = re.match(r'(\d{1,2})(?:st|nd|rd|th)\s+grade$', token)
+    if m:
+        n = int(m.group(1))
+        if n <= 4:
+            return 'lower'
+        if n <= 8:
+            return 'middle'
+        return 'high'
+    return None
+
+
 def apply_grade_mismatch_guard(
     items: List[Dict],
     registered_grades: Iterable[str],
@@ -248,6 +304,13 @@ def apply_grade_mismatch_guard(
     if not normalized_registered:
         return list(items), []
 
+    registered_levels = {
+        lvl
+        for tok in normalized_registered
+        for lvl in [_grade_token_level(tok)]
+        if lvl
+    }
+
     title_field = 'title' if item_kind == 'event' else 'task'
     kept: List[Dict] = []
     filtered: List[Dict] = []
@@ -259,6 +322,19 @@ def apply_grade_mismatch_guard(
             continue
         grades_named = _all_grades_in_title(title)
         if not grades_named:
+            # No explicit grade named. Catch clearly-out-of-band events
+            # (high-school-only: Prom, Commencement, Senior X, Varsity,
+            # college process) that no registered kid's level could include.
+            level = title_school_level(title)
+            if level and registered_levels and level not in registered_levels:
+                it['_filter_reason'] = 'grade_mismatch'
+                filtered.append(it)
+                print(
+                    f"[grade-mismatch filter] dropping {item_kind} "
+                    f"(school_level={level}) title={title!r} "
+                    f"registered_levels={sorted(registered_levels)}"
+                )
+                continue
             kept.append(it)
             continue
         # When the title lists multiple grades and AT LEAST ONE matches
