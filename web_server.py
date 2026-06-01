@@ -15468,60 +15468,88 @@ def admin_add_child(email):
 
 @app.route('/admin/grouping-preview')
 def admin_grouping_preview():
-    """READ-ONLY cross-user scan: which active users have a sender-cluster the
-    new grouping would collapse — >=N Family (non-all-school) events dated beyond
-    tomorrow from ONE sender. No mutation, no send. Mirrors the live grouping
-    criteria in main.py. Usage: /admin/grouping-preview?key=...&min=4"""
+    """Cross-user scan of sender-clusters AFTER the noise drop — which accounts
+    still contain a >=N Family (non-all-school, beyond-tomorrow) same-sender
+    cluster ONCE the family-noise filter has dropped the junk (drop-then-cluster,
+    the live order). Runs the real filter (incl the LLM) so it's accurate; that's
+    slow across users, so it computes in a BACKGROUND thread (worker stays free).
+      GET ?key=...            -> start the compute
+      GET ?key=...&poll=1     -> result (or {'status':'computing'})
+      &min=4 cluster threshold ; &nodrop=1 raw pre-drop view (fast, no LLM)"""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+    if request.args.get('poll'):
+        return getattr(app, '_grouping_preview_result', None) or {'status': 'computing or not started'}
     try:
         min_n = max(2, int(request.args.get('min', '4')))
     except ValueError:
         min_n = 4
-    from attribution_rules import is_all_school_title
-    from datetime import datetime as _dt, timedelta as _td
-    tom = (_dt.now() + _td(days=1)).strftime('%Y-%m-%d')
-    db = Database()
-    users = db.get_active_users() or []
-    out = []
-    for u in users:
-        uid = u.get('id')
-        if not uid:
-            continue
-        try:
-            evs = db.get_week_ahead_events(uid) or []
-        except Exception:
-            continue
+    use_drop = not request.args.get('nodrop')
+
+    def _cluster(evs, tom):
+        from attribution_rules import is_all_school_title
         by_sender = {}
         for e in evs:
             snd = (e.get('source_sender') or '').strip()
-            ch = (e.get('child_name') or '').strip().lower()
+            ch = (e.get('child_name') or e.get('child') or '').strip().lower()
             d = (e.get('start_time') or e.get('date') or '')[:10]
             if (snd and d and d > tom and ch in ('', 'family', 'both', 'unknown')
                     and not is_all_school_title(e.get('title') or '')):
                 by_sender.setdefault(snd, []).append(e)
-        clusters = [(snd, lst) for snd, lst in by_sender.items() if len(lst) >= min_n]
-        if clusters:
-            clusters.sort(key=lambda x: -len(x[1]))
-            out.append({
-                'email': u.get('email'),
-                'rows_saved': sum(len(lst) - 1 for _, lst in clusters),
-                'clusters': [{
-                    'sender': snd[:70],
-                    'count': len(lst),
-                    'sample': [(e.get('title') or '')[:38] for e in lst[:3]],
-                } for snd, lst in clusters],
-            })
-    out.sort(key=lambda r: -r['rows_saved'])
-    return {
-        'min_cluster_size': min_n,
-        'users_scanned': len(users),
-        'users_affected': len(out),
-        'total_rows_collapsed': sum(r['rows_saved'] for r in out),
-        'users': out,
-    }
+        return [(snd, lst) for snd, lst in by_sender.items() if len(lst) >= min_n]
+
+    def _compute(app_ctx):
+        with app_ctx:
+            from datetime import datetime as _dt, timedelta as _td
+            tom = (_dt.now() + _td(days=1)).strftime('%Y-%m-%d')
+            _db = Database()
+            users = _db.get_active_users() or []
+            out = []
+            for u in users:
+                uid = u.get('id')
+                if not uid:
+                    continue
+                try:
+                    evs = _db.get_week_ahead_events(uid) or []
+                except Exception:
+                    continue
+                if not _cluster(evs, tom):
+                    continue  # no cluster at all -> skip (and skip the LLM)
+                surv = evs
+                if use_drop:
+                    try:
+                        from family_filters import apply_family_noise_guard
+                        surv, _ = apply_family_noise_guard(list(evs), item_kind='event', use_llm=True)
+                    except Exception:
+                        surv = evs  # fail-open -> fall back to pre-drop clusters
+                clusters = _cluster(surv, tom)
+                if clusters:
+                    clusters.sort(key=lambda x: -len(x[1]))
+                    out.append({
+                        'email': u.get('email'),
+                        'rows_saved': sum(len(lst) - 1 for _, lst in clusters),
+                        'clusters': [{
+                            'sender': snd[:70], 'count': len(lst),
+                            'sample': [(e.get('title') or '')[:38] for e in lst[:3]],
+                        } for snd, lst in clusters],
+                    })
+            out.sort(key=lambda r: -r['rows_saved'])
+            app._grouping_preview_result = {
+                'status': 'done',
+                'mode': 'post-drop' if use_drop else 'pre-drop',
+                'min_cluster_size': min_n,
+                'users_scanned': len(users),
+                'users_affected': len(out),
+                'total_rows_collapsed': sum(r['rows_saved'] for r in out),
+                'users': out,
+            }
+
+    app._grouping_preview_result = {'status': 'computing'}
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'mode': 'post-drop' if use_drop else 'pre-drop',
+            'poll': 'GET this URL again with &poll=1'}
 
 
 @app.route('/admin/family-noise-preview/<email>')
