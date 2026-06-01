@@ -836,19 +836,53 @@ class ClaudeParser:
         return hits >= 5
 
     def _extract_newsletter_dates(self, email: Dict) -> List[Dict]:
-        """Single-purpose Claude call that extracts EVERY dated bullet
-        from a long newsletter. Stripped-down prompt — no filtering, no
-        summarizing, just exhaustive date extraction. Output is then
-        merged into the main parse and runs through the standard
-        validator + dedup pipeline.
+        """Extract EVERY dated bullet from a long newsletter.
+
+        Chunks the WHOLE compacted body (with overlap) and runs the focused
+        per-chunk extractor on each, merging + deduping. Replaces the old
+        head-only body[:12000] truncation, which silently dropped the
+        bottom-of-newsletter "Upcoming Dates" calendar on long Blackbaud
+        issues (Dalton's "Sunday Blast" runs 18-23K compacted) — so only the
+        top-of-issue recap (past) dates survived and the digest got 0 future
+        events. Bounded to MAX_CHUNKS to respect the gunicorn worker timeout.
         """
         body = email.get('body') or email.get('snippet') or ''
         if not body:
             return []
         body = self._compact_body(body)
-        if len(body) > self.max_body_length:
-            body = body[:self.max_body_length]
 
+        chunk_size = self.max_body_length  # 12000
+        if len(body) <= chunk_size:
+            chunks = [body]
+        else:
+            MAX_CHUNKS = 4          # ~4 x 11K span ~= 45K, well past the longest
+            overlap = 1000          # observed blast (~23K); overlap keeps an item
+            chunks = []             # straddling a boundary whole in one chunk
+            start = 0
+            while start < len(body) and len(chunks) < MAX_CHUNKS:
+                chunks.append(body[start:start + chunk_size])
+                start += chunk_size - overlap
+
+        all_events = []
+        for chunk in chunks:
+            all_events.extend(self._extract_dates_from_chunk(chunk, email))
+
+        # Dedup across chunks (overlap repeats / same item in two chunks) on
+        # (normalized title, date).
+        seen = set()
+        deduped = []
+        for ev in all_events:
+            key = ((ev.get('title') or '').strip().lower(), (ev.get('date') or '')[:10])
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(ev)
+        return deduped
+
+    def _extract_dates_from_chunk(self, body: str, email: Dict) -> List[Dict]:
+        """Exhaustive dated-bullet extraction from ONE <=max_body_length chunk
+        of a newsletter body. Called per-chunk by _extract_newsletter_dates;
+        results are merged + deduped there."""
         email_date = self._email_date_to_iso(email.get('date', ''))
         prompt = f"""You are extracting EVERY dated bullet from a school newsletter.
 
