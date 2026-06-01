@@ -193,6 +193,75 @@ def process_abandoned_billing_emails(db: Database = None):
             print(f"[AbandonedBilling] Founder alert failed for {user['email']}: {e}")
 
 
+# Local hour (24h) at which the summer camp blast goes out in each user's
+# own timezone. The hourly processor fires for a user only when their local
+# clock is exactly this hour.
+SUMMER_CAMP_SEND_HOUR = 10
+
+
+def _summer_camp_blast_enabled() -> bool:
+    """Arm switch + kill switch for the summer camp blast, read at call time
+    (a Render env flip takes effect on the next hourly tick). Off by default
+    so the feature deploys dormant and the founder arms it when ready."""
+    import os
+    return os.environ.get('SUMMER_CAMP_BLAST_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def process_summer_camp_blast(db: Database = None, now_utc=None, sender=None):
+    """Hourly per-timezone processor for the one-time summer camp blast.
+
+    Sends to each eligible user when their LOCAL clock reaches SUMMER_CAMP_SEND_HOUR
+    (10am), then marks them so no later tick double-sends. The result is a send
+    that trickles out timezone by timezone over the day. Gated on
+    SUMMER_CAMP_BLAST_ENABLED.
+
+    now_utc / sender are injectable for tests; production defaults hit the wall
+    clock and the real Resend send.
+    """
+    if not _summer_camp_blast_enabled():
+        return {'sent': 0, 'skipped_disabled': True}
+
+    import pytz
+    db = db or Database()
+    if now_utc is None:
+        now_utc = datetime.now(pytz.utc)
+    if sender is None:
+        from email_service import send_summer_camp_email
+        sender = send_summer_camp_email
+
+    try:
+        candidates = db.get_summer_camp_blast_candidates()
+    except Exception as e:
+        print(f"[SummerCampBlast] Error querying candidates: {e}")
+        return {'sent': 0, 'error': str(e)}
+
+    sent = 0
+    for user in candidates:
+        tz_name = user.get('timezone') or 'America/New_York'
+        try:
+            local_hour = now_utc.astimezone(pytz.timezone(tz_name)).hour
+        except Exception as e:
+            print(f"[SummerCampBlast] bad tz {tz_name!r} for {user.get('email')}: {e}")
+            continue
+        if local_hour != SUMMER_CAMP_SEND_HOUR:
+            continue
+        try:
+            sender(user)
+        except Exception as e:
+            # Do NOT mark sent — leave the user eligible so a later tick retries.
+            print(f"[SummerCampBlast] send failed for {user.get('email')}: {e}")
+            continue
+        try:
+            db.mark_summer_camp_email_sent(user['id'])
+            sent += 1
+        except Exception as e:
+            print(f"[SummerCampBlast] mark failed for {user.get('email')}: {e}")
+    if sent:
+        print(f"[SummerCampBlast] sent {sent} this tick")
+    return {'sent': sent}
+
+
 def process_incomplete_onboarding_emails(db: Database = None):
     """Send the incomplete-onboarding follow-up email.
 

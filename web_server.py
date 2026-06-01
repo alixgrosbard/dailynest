@@ -446,6 +446,7 @@ def _start_scheduler():
             process_pending_drips,
             process_abandoned_billing_emails,
             process_incomplete_onboarding_emails,
+            process_summer_camp_blast,
         )
         from apscheduler.triggers.interval import IntervalTrigger
 
@@ -497,6 +498,18 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Incomplete-onboarding follow-up processor started (every 1 hour)")
+
+        # Summer camp blast: hourly per-timezone send at each user's local 10am.
+        # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
+        # env (the founder's "arm" step). One-shot per user via the sent-guard.
+        scheduler.scheduler.add_job(
+            func=_threaded(process_summer_camp_blast, 'summer_camp_blast'),
+            trigger=IntervalTrigger(hours=1),
+            id='summer_camp_blast_processor',
+            name='Summer camp blast processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Summer camp blast processor started (every 1 hour; dormant until armed)")
 
         # Stale digest sweep with auto-retry: when Render rolls a
         # restart mid-digest, the in-flight job dies and digest_jobs.
@@ -7330,6 +7343,120 @@ def health():
         checks['status'] = 'degraded'
     status_code = 200 if checks['status'] == 'ok' else 503
     return checks, status_code
+
+
+@app.route('/unsubscribe', methods=['GET', 'POST'])
+def unsubscribe():
+    """One-click marketing/announcement unsubscribe.
+
+    Tokenized per user (email_service.signed_unsubscribe_url) so a leaked link
+    can't opt out a different account. Honors Gmail's RFC 8058 one-click flow:
+    the List-Unsubscribe-Post header makes the mail client POST here, which
+    must return a 2xx. A human clicking the footer link hits the same route
+    via GET and sees a confirmation page.
+
+    This opt-out governs announcement blasts ONLY. The paid daily digest is
+    unaffected — its send path never consults email_unsubscribed_at.
+    """
+    from email_service import verify_unsubscribe_token
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    valid = bool(user_id) and verify_unsubscribe_token(user_id, token)
+
+    if valid:
+        try:
+            Database().mark_user_unsubscribed(user_id)
+        except Exception as e:
+            print(f"[unsubscribe] mark failed for u={user_id}: {e}")
+
+    # Gmail/Apple one-click sends POST and only needs a 2xx; no body required.
+    if request.method == 'POST':
+        return ('', 200) if valid else ('', 400)
+
+    if not valid:
+        body = (
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
+            "It may have expired or been copied incorrectly. You can manage "
+            "your emails by replying to any DailyNest message and we'll help.</p>"
+        )
+    else:
+        body = (
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">You're unsubscribed</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;font-size:16px;"
+            "line-height:1.6;\">You won't get announcement emails from DailyNest "
+            "anymore. <strong>Your daily digest keeps arriving as usual</strong> — "
+            "this only turns off occasional updates like this.</p>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;font-size:14px;\">"
+            "Changed your mind? Just reply to any DailyNest email and we'll turn "
+            "them back on.</p>"
+        )
+    page = (
+        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>DailyNest</title></head>"
+        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;\">"
+        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
+        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
+        f"{body}</div></body></html>"
+    )
+    return page
+
+
+@app.route('/admin/summer-blast')
+def admin_summer_blast():
+    """Preview / dry-run surface for the one-time summer camp blast.
+
+      ?key=...&dry=1         -> audience count + sample + arm-flag state; sends nothing
+      ?key=...&test=<email>  -> sends ONE real preview email to <email>; no DB writes,
+                                nobody marked sent, audience untouched
+
+    The actual blast is fired by the hourly scheduler job once
+    SUMMER_CAMP_BLAST_ENABLED is set; this endpoint never sends to the list.
+    """
+    admin_key = request.args.get('key', '')
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or admin_key != expected:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    test_addr = (request.args.get('test') or '').strip()
+    if test_addr:
+        from email_service import send_summer_camp_email
+        send_summer_camp_email({'id': 'preview', 'email': test_addr,
+                                'display_name': 'there'})
+        return {'status': 'sent', 'to': test_addr,
+                'note': 'preview only — no audience touched, nobody marked sent'}
+
+    # Default + ?dry=1: count the audience, send nothing.
+    import pytz
+    from drip_scheduler import SUMMER_CAMP_SEND_HOUR
+    candidates = db.get_summer_camp_blast_candidates()
+    now_utc = datetime.now(pytz.utc)
+    at_send_hour_now = 0
+    for u in candidates:
+        try:
+            if now_utc.astimezone(
+                    pytz.timezone(u.get('timezone') or 'America/New_York')
+                    ).hour == SUMMER_CAMP_SEND_HOUR:
+                at_send_hour_now += 1
+        except Exception:
+            pass
+    armed = os.environ.get('SUMMER_CAMP_BLAST_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    return {
+        'audience_count': len(candidates),
+        'sample': [u['email'] for u in candidates[:10]],
+        'send_hour_local': SUMMER_CAMP_SEND_HOUR,
+        'at_send_hour_right_now': at_send_hour_now,
+        'armed': armed,
+        'note': (f"ARMED — the hourly job sends at each user's local "
+                 f"{SUMMER_CAMP_SEND_HOUR}:00"
+                 if armed else
+                 "NOT armed — set SUMMER_CAMP_BLAST_ENABLED=1 in Render to start sending"),
+    }
 
 
 @app.route('/debug/last-error')

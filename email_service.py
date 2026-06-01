@@ -6,12 +6,45 @@ Uses Resend API to send digest emails instead of user's Gmail.
 import os
 import time
 import threading
+import hmac
+import hashlib
 import requests
 
 
 RESEND_API_URL = 'https://api.resend.com/emails'
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
+
+
+def signed_unsubscribe_url(user_id: str, base_url: str = 'https://dailynest.io') -> str:
+    """Build a tamper-proof per-user one-click unsubscribe URL.
+
+    Mirrors the HMAC signed-link pattern used for the digest "View source
+    email" / On Deck links (digest_sender.signed_email_url): the token binds
+    this user_id to the server SECRET_KEY so a leaked link can't be forged
+    for, or replayed against, a different account.
+
+    URL format: {base_url}/unsubscribe?u={user_id}&t={hmac}
+
+    This opt-out governs marketing/announcement emails only, never the paid
+    daily digest.
+    """
+    if not user_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub:{user_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/unsubscribe?u={user_id}&t={sig}"
+
+
+def verify_unsubscribe_token(user_id: str, token: str) -> bool:
+    """Counterpart used by the /unsubscribe route."""
+    if not user_id or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub:{user_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
 
 
 # Resend's account default is ~5 requests/second. The Sunday Lookahead
@@ -884,3 +917,100 @@ def send_household_announcement(user, household):
     html = _build_household_announcement_html(user, household)
     subject = "Now you can add another inbox"
     return send_email(to=user['email'], subject=subject, html_body=html)
+
+
+SUMMER_CAMP_SUBJECT = "Help us prepare for summer"
+
+
+def build_summer_camp_email(user):
+    """Branded HTML + plaintext for the one-time summer "tell us your camps"
+    blast. Returns (html, text).
+
+    Asks the parent to add their kids' camps/programs to the Kids Profile (or
+    reply), explains we read schedules behind links, and sets the expectation
+    that login-gated camps need a forwarded PDF or the uploader. Regular
+    classes/activities are picked up as usual.
+    """
+    from drip_emails import _branded_shell, _greeting_block, _para, _cta_button
+
+    first_name = (user.get('display_name') or 'there').split()[0]
+    unsub_url = signed_unsubscribe_url(user.get('id', ''))
+
+    content = (
+        _greeting_block(f"Hi {first_name},")
+        + _para(
+            "Camp season's kicking off, and your inbox is about to fill up with "
+            "schedules, packing lists, and forms."
+        )
+        + _para(
+            "<strong>There's one quick thing that makes summer coverage much "
+            "sharper: tell us which camps and programs your kids are in.</strong> "
+            "It works for whatever your summer looks like, sleepaway, day camp, a "
+            "specialty program, or a few different ones across the weeks. Just list "
+            "them all."
+        )
+        + _para("The easiest way is right in your Kids Profile:")
+        + _cta_button("https://dailynest.io/settings/children", "Add your camps")
+        + _para(
+            "Prefer not to click around? <strong>Just reply to this email</strong> "
+            "with the camp names and which kid, and we'll take care of it for you."
+        )
+        + _para(
+            "One heads-up: a handful of camps keep everything behind a login or "
+            "portal, and that's the one place we can't always reach. If yours is "
+            "like that, <strong>just forward the schedule or PDF to yourself once "
+            "it lands, to the same inbox DailyNest reads, or drop it into our "
+            "uploader at <a href=\"https://dailynest.io/upload\" "
+            "style=\"color:#4A7AE5;\">dailynest.io/upload</a>.</strong> Either way, "
+            "we'll pull the dates, deadlines, and pack lists into your morning "
+            "email. Still stuck? Just reply and we'll sort it out."
+        )
+        + _para(
+            "Your regular classes and activities? We pick those up as usual, "
+            "nothing to add. This is just about summer camps and programs."
+        )
+        + _para("The DailyNest team")
+    )
+    html = _branded_shell(content, unsubscribe_url=unsub_url)
+
+    text = (
+        f"Hi {first_name},\n\n"
+        "Camp season's kicking off, and your inbox is about to fill up with "
+        "schedules, packing lists, and forms.\n\n"
+        "There's one quick thing that makes summer coverage much sharper: tell us "
+        "which camps and programs your kids are in. Sleepaway, day camp, a "
+        "specialty program, or a few different ones across the weeks. Just list "
+        "them all.\n\n"
+        "Add them in your Kids Profile: https://dailynest.io/settings/children\n"
+        "Or just reply to this email with the camp names and which kid, and we'll "
+        "take care of it for you.\n\n"
+        "One heads-up: a handful of camps keep everything behind a login or portal, "
+        "and that's the one place we can't always reach. If yours is like that, "
+        "forward the schedule or PDF to yourself (the inbox DailyNest reads), or "
+        "drop it into our uploader at https://dailynest.io/upload. Either way, "
+        "we'll pull the dates, deadlines, and pack lists into your morning email. "
+        "Still stuck? Just reply and we'll sort it out.\n\n"
+        "Your regular classes and activities? We pick those up as usual, nothing "
+        "to add. This is just about summer camps and programs.\n\n"
+        "The DailyNest team\n\n"
+        f"Unsubscribe: {unsub_url}"
+    )
+    return html, text
+
+
+def send_summer_camp_email(user):
+    """Send the one-time summer camp blast to a single user dict
+    (needs id, email, display_name)."""
+    html, text = build_summer_camp_email(user)
+    unsub_url = signed_unsubscribe_url(user.get('id', ''))
+    return send_email(
+        to=user['email'],
+        subject=SUMMER_CAMP_SUBJECT,
+        html_body=html,
+        text_body=text,
+        extra_headers={
+            'List-Unsubscribe': f'<{unsub_url}>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+        idempotency_key=f"summercamp:{user.get('id', '')}",
+    )

@@ -146,7 +146,7 @@ def _format_time_label(digest_time: str) -> str:
 # ============ EMAIL SHELL ============
 
 
-def _branded_shell(content_html: str) -> str:
+def _branded_shell(content_html: str, unsubscribe_url: str = None) -> str:
     """Wrap drip body content in the brand-v2 email shell.
 
     Cream paper bg (#FDF8F3 not the old cool gray), brand-kit
@@ -154,7 +154,12 @@ def _branded_shell(content_html: str) -> str:
     Fonts, branded footer matching the digest. Same chrome family
     as the daily digest so a recipient on the drip flow recognizes
     the visual system without confusion.
+
+    unsubscribe_url: optional per-user tokenized one-click unsubscribe link
+    for the footer. Defaults to the bare /unsubscribe path for backward
+    compatibility with callers that don't (yet) pass a tokenized link.
     """
+    unsub_href = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -196,7 +201,7 @@ def _branded_shell(content_html: str) -> str:
     <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>
     <a href="https://dailynest.io/settings" style="color:#4A7AE5;text-decoration:none;">Settings</a>
     <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>
-    <a href="https://dailynest.io/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>
+    <a href="{unsub_href}" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>
   <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">
     <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>
 </table>

@@ -508,6 +508,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Marketing/announcement opt-out. Set by the one-click /unsubscribe
+            # route. Governs announcement blasts ONLY — never the paid daily
+            # digest, which is the product the customer pays for.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN email_unsubscribed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # One-shot guard for the summer "tell us your camps" blast, so the
+            # hourly per-timezone processor never sends the same user twice.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN summer_camp_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # Onboarding kid-roster confirmation. Set when the parent
             # ticks "I've added all my kids" on /onboard/children and
             # clicks Continue. The confirmation is an explicit signal
@@ -8310,6 +8325,64 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE users SET abandoned_billing_email_sent_at = ? WHERE id = ?",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def mark_user_unsubscribed(self, user_id: str):
+        """Opt a user out of marketing/announcement emails (one-click
+        unsubscribe). Idempotent: preserves the original opt-out timestamp
+        so a repeated unsubscribe doesn't reset it. Does NOT affect the paid
+        daily digest."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET email_unsubscribed_at = ? "
+                "WHERE id = ? AND email_unsubscribed_at IS NULL",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def is_user_unsubscribed(self, user_id: str) -> bool:
+        """True if the user has opted out of marketing/announcement emails."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT email_unsubscribed_at FROM users WHERE id = ?", (user_id,)
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0])
+
+    def get_summer_camp_blast_candidates(self) -> List[Dict]:
+        """Audience for the one-time summer "tell us your camps" blast.
+
+        Active (paying or trialing) + onboarding complete + not unsubscribed
+        + not already sent. Onboarding-complete is required because the CTA
+        points at the Kids Profile, which only exists post-onboarding. Local
+        11am gating is applied by the processor, not here — this returns the
+        full not-yet-sent pool with the timezone each one needs."""
+        import sqlite3 as _sqlite3
+        with self._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, email, display_name, timezone
+                  FROM users
+                 WHERE is_active = 1
+                   AND onboarding_complete = 1
+                   AND email_unsubscribed_at IS NULL
+                   AND summer_camp_email_sent_at IS NULL
+                   AND email IS NOT NULL AND email != ''
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_summer_camp_email_sent(self, user_id: str):
+        """Record that the summer camp blast was sent to this user. Idempotent:
+        preserves the first send timestamp so re-runs / hourly ticks never
+        double-send."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET summer_camp_email_sent_at = ? "
+                "WHERE id = ? AND summer_camp_email_sent_at IS NULL",
                 (datetime.now().isoformat(), user_id)
             )
 
