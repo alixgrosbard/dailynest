@@ -5548,11 +5548,47 @@ class DigestSender:
                 return prefix
         return 'family'
 
+    def _v2_drop_dup_family(self, events: list) -> list:
+        """Collapse kid/Family duplicate copies: when the SAME event (same
+        core title + same date) appears both attributed to a named kid AND as
+        'Family', drop the Family copy and keep the named-kid one. All-school
+        events (Shabbat dinner, last day of classes, enrichment fair) routinely
+        get stored twice — once via a kid's school binding, once as Family —
+        and render as two near-identical rows the same-kid dedup can't catch
+        (different effective_kid). Render-layer only; stored rows untouched.
+        Conservative: requires identical normalized core title + identical date,
+        so two genuinely different same-day items never collapse.
+        """
+        def core(ev):
+            t = ev.get('title') or ''
+            if '--' in t:                       # strip a leading "Name -- " prefix
+                t = t.split('--', 1)[1]
+            return self._v2_normalize_text(t)
+        named_keys = set()
+        for ev in events:
+            if self._v2_effective_kid(ev) not in ('family', 'unknown', 'both'):
+                c = core(ev); d = (ev.get('date') or '')[:10]
+                if c and d:
+                    named_keys.add((c, d))
+        if not named_keys:
+            return events
+        out = []
+        for ev in events:
+            if self._v2_effective_kid(ev) in ('family', 'unknown', 'both'):
+                c = core(ev); d = (ev.get('date') or '')[:10]
+                if c and d and (c, d) in named_keys:
+                    print(f"[v2 dedup] dropping Family copy of kid event {ev.get('title')!r} on {d}")
+                    continue
+            out.append(ev)
+        return out
+
     def _v2_dedup_events(self, events: list) -> list:
         """Same effective-kid + fuzzy-similar title within 3 days → keep
         earliest. Catches parser hallucinations that invent neighboring
         dates with slightly different titles or inconsistent kid
-        attribution."""
+        attribution. First collapses kid/Family duplicate copies of the
+        same all-school event (_v2_drop_dup_family)."""
+        events = self._v2_drop_dup_family(events)
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
