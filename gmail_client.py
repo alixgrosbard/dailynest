@@ -592,36 +592,54 @@ class GmailClient:
             self._collect_ics_parts(part, out)
 
     def _extract_body(self, payload: Dict) -> str:
-        """Extract and clean the email body text."""
-        body = ''
+        """Extract and clean the email body text.
 
+        Reads the RICHER of the text/plain vs text/html alternatives rather
+        than blindly taking text/plain first. Bulk-email platforms
+        (Blackbaud/myschoolemails, Mailchimp, etc.) send multipart/alternative
+        where the text/plain part is a stripped teaser ("Having trouble
+        viewing this email? Click here") and the real content lives in
+        text/html. Taking text/plain first meant we ingested the teaser and
+        extracted ZERO events from newsletters that actually listed dozens of
+        dated items (Samantha R. / Dalton, 2026-05-31). We now keep both
+        candidates and use the html when the plain part is a thin teaser (or
+        the html is dramatically richer); otherwise we keep the plain text
+        (cleaner) so normal emails are unaffected.
+        """
         if 'body' in payload and payload['body'].get('data'):
-            body = base64.urlsafe_b64decode(payload['body']['data']).decode('utf-8')
-        elif 'parts' in payload:
-            for part in payload['parts']:
-                mime_type = part.get('mimeType', '')
-                if mime_type == 'text/plain':
-                    if part.get('body', {}).get('data'):
-                        body = base64.urlsafe_b64decode(
-                            part['body']['data']
-                        ).decode('utf-8')
-                        break
-                elif mime_type == 'text/html':
-                    if part.get('body', {}).get('data'):
-                        html_body = base64.urlsafe_b64decode(
-                            part['body']['data']
-                        ).decode('utf-8')
-                        # Convert HTML to plain text
-                        h = html2text.HTML2Text()
-                        h.ignore_links = False
-                        h.ignore_images = True
-                        body = h.handle(html_body)
-                        break
-                elif 'parts' in part:
-                    # Nested multipart
-                    body = self._extract_body(part)
-                    if body:
-                        break
+            return base64.urlsafe_b64decode(
+                payload['body']['data']
+            ).decode('utf-8', 'replace').strip()
+
+        plain_text = ''
+        html_text = ''
+        for part in payload.get('parts', []):
+            mime_type = part.get('mimeType', '')
+            data = part.get('body', {}).get('data')
+            if mime_type == 'text/plain' and data and not plain_text:
+                plain_text = base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
+            elif mime_type == 'text/html' and data and not html_text:
+                html_body = base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
+                # Convert HTML to plain text
+                h = html2text.HTML2Text()
+                h.ignore_links = False
+                h.ignore_images = True
+                html_text = h.handle(html_body)
+            elif 'parts' in part:
+                # Nested multipart — recurse and treat the result as an
+                # html-grade candidate (it already chose its own richer part).
+                nested = self._extract_body(part)
+                if len(nested) > len(html_text):
+                    html_text = nested
+
+        # A bulk-mail teaser text/plain is short; the real content is in the
+        # html. Use the html when the plain part is a thin teaser (< 600 chars)
+        # OR the html is dramatically richer (> 3x); otherwise keep the plain.
+        TEASER_MAX = 600
+        if html_text and (len(plain_text) < TEASER_MAX or len(html_text) > 3 * len(plain_text)):
+            body = html_text
+        else:
+            body = plain_text or html_text
 
         return body.strip()
 
