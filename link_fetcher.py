@@ -14,6 +14,7 @@ Everything fails open: a bad/unsupported link never drops the email.
 """
 import re
 import io
+import os
 import socket
 import ipaddress
 import html as _htmllib
@@ -451,3 +452,59 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
         except Exception as e:
             outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
     return ('\n'.join(pieces), outcomes)
+
+
+# ===================== production transport + wiring ==================
+
+def _camp_link_fetch_enabled() -> bool:
+    """Kill switch, read at call time (Render flip takes effect next scan)."""
+    return os.environ.get('CAMP_LINK_FETCH_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def _urllib_http_get(url):
+    """Default transport: a single GET, NO automatic redirect following
+    (fetch_content handles + re-validates each hop), with a timeout. Returns
+    (status, headers_dict, fileobj). A 3xx comes back as (code, headers, err)
+    so the caller can read the Location header and follow it itself."""
+    import urllib.request
+    import urllib.error
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(
+        url, headers={'User-Agent': 'DailyNest-CampReader/1.0'})
+    try:
+        resp = opener.open(req, timeout=FETCH_TIMEOUT)
+        return (getattr(resp, 'status', 200), dict(resp.headers), resp)
+    except urllib.error.HTTPError as e:
+        # 3xx (no-redirect) + 4xx/5xx land here; e exposes .code/.headers and reads.
+        return (e.code, dict(e.headers or {}), e)
+
+
+def augment_body_with_camp_links(body, sender='', subject='', *,
+                                 http_get=None, resolver=socket.gethostbyname,
+                                 enabled=None):
+    """If camp-link-fetch is enabled AND the email is camp-related, fetch its
+    linked guide content and append it to the email body so the existing
+    parser can extract the dates. Fail-open: returns the ORIGINAL body on
+    anything unexpected — never raises, never drops the email. The flag
+    (CAMP_LINK_FETCH_ENABLED) is read at call time."""
+    if enabled is None:
+        enabled = _camp_link_fetch_enabled()
+    if not enabled or not body:
+        return body
+    try:
+        getter = http_get or _urllib_http_get
+        appended, outcomes = fetch_linked_camp_content(
+            body, sender, subject, http_get=getter, resolver=resolver)
+        if outcomes:
+            print(f"[CampLinkReader] sender={(sender or '')[:40]!r} "
+                  f"outcomes={[(o['reason'], o['chars']) for o in outcomes]}")
+        return body + appended if appended else body
+    except Exception as e:
+        print(f"[CampLinkReader] fail-open ({type(e).__name__}): {e}")
+        return body

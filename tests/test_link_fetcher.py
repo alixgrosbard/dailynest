@@ -346,3 +346,46 @@ class TestChecksEveryContentLink:
             assert any(frag in u for u in links), f"{frag} was dropped"
         # non-content still excluded
         assert not any('unsubscribe' in u.lower() or 'facebook' in u.lower() for u in links)
+
+
+# ===== Slice 2: flag-gated, fail-open body augmentation ===============
+
+from link_fetcher import augment_body_with_camp_links
+
+class TestAugmentBody:
+    def test_appends_linked_camp_content_when_enabled(self):
+        body = ('<a href="https://docs.google.com/document/d/HB/edit">Parent Handbook</a>'
+                ' — camp packing')
+        g, _ = _seq_get([(200, {'Content-Type': 'text/plain'},
+                          b'Opening Day Sat June 27. Visiting Day Fri July 24.')])
+        out = augment_body_with_camp_links(
+            body, sender='noreply@campvega.com', subject='Packing',
+            http_get=g, resolver=_resolver({'docs.google.com': '142.250.1.1'}),
+            enabled=True)
+        assert body in out                      # original preserved
+        assert 'Opening Day' in out and 'Visiting Day' in out
+
+    def test_noop_when_flag_disabled(self):
+        body = '<a href="https://docs.google.com/document/d/HB/edit">Handbook</a> camp'
+        def boom(u):
+            raise AssertionError("must not fetch when disabled")
+        out = augment_body_with_camp_links(body, sender='x@campvega.com',
+                                           subject='x', http_get=boom, enabled=False)
+        assert out == body
+
+    def test_fail_open_on_fetch_error(self):
+        body = 'camp packing <a href="https://docs.google.com/document/d/HB/edit">Handbook</a>'
+        def boom(u):
+            raise RuntimeError("network down")
+        out = augment_body_with_camp_links(
+            body, sender='x@campvega.com', subject='x', http_get=boom,
+            resolver=_resolver({'docs.google.com': '142.250.1.1'}), enabled=True)
+        assert out == body                       # fail-open: unchanged
+
+    def test_noop_for_non_camp_email(self):
+        body = '<a href="https://docs.google.com/document/d/HB/edit">Q3 report</a> board meeting'
+        g, _ = _seq_get([(200, {'Content-Type': 'text/plain'}, b'numbers')])
+        out = augment_body_with_camp_links(
+            body, sender='ceo@biz.com', subject='Q3', http_get=g,
+            resolver=_resolver({'docs.google.com': '142.250.1.1'}), enabled=True)
+        assert out == body

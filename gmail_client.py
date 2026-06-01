@@ -223,6 +223,16 @@ class GmailClient:
                 else:
                     body = image_text
 
+            # B-37/38: camp link-reader. When a camp email links its guide
+            # (rather than attaching it), fetch + read that linked content so
+            # the parser sees the dates. Flag-gated (CAMP_LINK_FETCH_ENABLED)
+            # and fail-open — returns the body unchanged on any error.
+            try:
+                import link_fetcher
+                body = link_fetcher.augment_body_with_camp_links(body, sender, subject)
+            except Exception as _camp_e:
+                print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
+
             return {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
