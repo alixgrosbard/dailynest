@@ -15466,6 +15466,64 @@ def admin_add_child(email):
     }
 
 
+@app.route('/admin/grouping-preview')
+def admin_grouping_preview():
+    """READ-ONLY cross-user scan: which active users have a sender-cluster the
+    new grouping would collapse — >=N Family (non-all-school) events dated beyond
+    tomorrow from ONE sender. No mutation, no send. Mirrors the live grouping
+    criteria in main.py. Usage: /admin/grouping-preview?key=...&min=4"""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        min_n = max(2, int(request.args.get('min', '4')))
+    except ValueError:
+        min_n = 4
+    from attribution_rules import is_all_school_title
+    from datetime import datetime as _dt, timedelta as _td
+    tom = (_dt.now() + _td(days=1)).strftime('%Y-%m-%d')
+    db = Database()
+    users = db.get_active_users() or []
+    out = []
+    for u in users:
+        uid = u.get('id')
+        if not uid:
+            continue
+        try:
+            evs = db.get_week_ahead_events(uid) or []
+        except Exception:
+            continue
+        by_sender = {}
+        for e in evs:
+            snd = (e.get('source_sender') or '').strip()
+            ch = (e.get('child_name') or '').strip().lower()
+            d = (e.get('start_time') or e.get('date') or '')[:10]
+            if (snd and d and d > tom and ch in ('', 'family', 'both', 'unknown')
+                    and not is_all_school_title(e.get('title') or '')):
+                by_sender.setdefault(snd, []).append(e)
+        clusters = [(snd, lst) for snd, lst in by_sender.items() if len(lst) >= min_n]
+        if clusters:
+            clusters.sort(key=lambda x: -len(x[1]))
+            out.append({
+                'email': u.get('email'),
+                'rows_saved': sum(len(lst) - 1 for _, lst in clusters),
+                'clusters': [{
+                    'sender': snd[:70],
+                    'count': len(lst),
+                    'sample': [(e.get('title') or '')[:38] for e in lst[:3]],
+                } for snd, lst in clusters],
+            })
+    out.sort(key=lambda r: -r['rows_saved'])
+    return {
+        'min_cluster_size': min_n,
+        'users_scanned': len(users),
+        'users_affected': len(out),
+        'total_rows_collapsed': sum(r['rows_saved'] for r in out),
+        'users': out,
+    }
+
+
 @app.route('/admin/family-noise-preview/<email>')
 def admin_family_noise_preview(email):
     """DRY-RUN: show what the Family-noise guard (Cut 2) WOULD hide for a user's
