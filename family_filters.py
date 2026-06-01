@@ -66,7 +66,14 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     title = _title_of(item, item_kind)
     if not title:
         return 'keep'  # nothing to judge → don't drop
-    # 1. HARD-KEEP fences
+    # 1. DETERMINISTIC DROP FIRST — a marketing-platform sender is marketing
+    #    regardless of how the parser tagged the activity. (A 'kid_party'-tagged
+    #    Chuck E Cheese PROMO — "$.99 Cotton Candy PERK" — must drop, not be
+    #    fence-kept.) is_marketing_sender is high-precision and exempts .org/.edu
+    #    school domains, so legit school/camp senders are unaffected.
+    if is_marketing_sender(item.get('source_sender') or item.get('sender') or ''):
+        return 'drop'
+    # 2. HARD-KEEP fences
     if is_all_school_title(title):
         return 'keep'
     at = str(item.get('activity_type') or '').strip().lower()
@@ -74,9 +81,6 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
         return 'keep'
     if _AGE_TARGET_RE.search(title):
         return 'keep'
-    # 2. DETERMINISTIC DROP — only the high-precision marketing-sender signal.
-    if is_marketing_sender(item.get('source_sender') or item.get('sender') or ''):
-        return 'drop'
     # 3. Everything else is ambiguous → LLM.
     return 'unsure'
 
