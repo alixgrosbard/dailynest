@@ -304,3 +304,43 @@ class TestOnboardCampCapture:
             result = onboard_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
         assert 'name="camp"' in html
+
+
+class TestAdminSetChildCamp:
+    """Admin action to set a kid's camp (so the founder can set it without
+    the parent needing to)."""
+
+    def test_sets_camp_with_valid_key(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'k-test')
+        from web_server import admin_set_child_camp
+        uid = temp_db.create_user('sam@x.com', 'g-sam', 'Sam')
+        temp_db.add_child(uid, 'Addie')
+        with app.test_request_context(
+            '/admin/set-child-camp', method='POST',
+            query_string={'key': 'k-test', 'user_email': 'sam@x.com',
+                          'child_name': 'Addie', 'camp': 'Camp Vega'}):
+            resp = admin_set_child_camp()
+        assert temp_db.get_user_children(uid)[0]['camp'] == 'Camp Vega'
+
+    def test_wrong_key_is_404(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'k-test')
+        from web_server import admin_set_child_camp
+        with app.test_request_context(
+            '/admin/set-child-camp', method='POST',
+            query_string={'key': 'WRONG', 'user_email': 'x@x.com',
+                          'child_name': 'Y', 'camp': 'Z'}):
+            resp = admin_set_child_camp()
+        assert isinstance(resp, tuple) and resp[1] == 404
+
+    def test_unknown_child_lists_children(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'k-test')
+        from web_server import admin_set_child_camp
+        uid = temp_db.create_user('s2@x.com', 'g-s2', 'S2')
+        temp_db.add_child(uid, 'Bo')
+        with app.test_request_context(
+            '/admin/set-child-camp', method='POST',
+            query_string={'key': 'k-test', 'user_email': 's2@x.com',
+                          'child_name': 'Nope', 'camp': 'X'}):
+            resp = admin_set_child_camp()
+        assert isinstance(resp, tuple) and resp[1] == 404
+        assert 'Bo' in resp[0].get('children', [])

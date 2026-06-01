@@ -7399,6 +7399,42 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
+@app.route('/admin/set-child-camp', methods=['POST'])
+def admin_set_child_camp():
+    """Admin: set (or clear) a child's camp field, by user email + child name.
+
+    Usage: POST /admin/set-child-camp?key=<admin_key>&user_email=<email>
+           &child_name=<name>&camp=<camp name>   (omit camp to clear)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_email = (request.args.get('user_email') or '').strip().lower()
+    child_name = (request.args.get('child_name') or '').strip()
+    camp = (request.args.get('camp') or '').strip()
+    if not user_email or not child_name:
+        return {'error': 'user_email and child_name required'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    kids = db.get_user_children(user['id'])
+    matches = [c for c in kids
+               if (c.get('name') or '').strip().lower() == child_name.lower()]
+    if not matches:
+        return {'error': f'no child named {child_name!r} for {user_email}',
+                'children': [c.get('name') for c in kids]}, 404
+    if len(matches) > 1:
+        return {'error': f'multiple children named {child_name!r}; cannot disambiguate'}, 409
+
+    db.update_child(matches[0]['id'], camp=camp or None)
+    return {'ok': True, 'user': user_email, 'child': matches[0].get('name'),
+            'camp': camp or None}
+
+
 @app.route('/admin/household/unpair', methods=['POST'])
 def admin_household_unpair():
     """Admin: remove the partner from a household, revert billing to individual.
