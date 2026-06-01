@@ -1471,9 +1471,14 @@ Return ONLY the JSON, no other text."""
         # by the evening scan and is never fetched (Samantha R. / Dalton:
         # ~10 emails/hr, so the Sunday Blast fell off the single page hours
         # before the scan ran). Bounded by MAX_FETCH so the per-message
-        # metadata loop stays under the worker timeout; a 24h scan of even a
-        # firehose inbox sits well under the cap.
-        MAX_FETCH = 1000
+        # metadata loop (sequential per-message gets, run inside the web
+        # worker) stays bounded. A too-high cap let a deep re-scan saturate the
+        # single worker and briefly 502 the service (2026-06-01 incident); 400
+        # comfortably covers a 24h firehose day (~240 for the heaviest inbox we
+        # have) while keeping the loop short. (Follow-up: batch the metadata
+        # fetch via Gmail's batch API, and/or move scans off the web worker, so
+        # the cap can be raised safely.)
+        MAX_FETCH = 400
         query = f"after:{after_timestamp} -category:social"
         messages = []
         page_token = None
