@@ -5462,7 +5462,11 @@ class DigestSender:
             is_dup = False
             import re as _re_dd
             def _poss(t):
-                m = _re_dd.match(r"\s*([A-Za-z]+)'s\b", t or '')
+                # Find the honoree possessive ANYWHERE — titles often carry a
+                # "Kid -- " prefix (e.g. "Lucie -- Charlie's 4th Birthday"), so a
+                # leading-only match would miss "Charlie's" and wrongly merge it
+                # with "Celina's 4th Birthday".
+                m = _re_dd.search(r"\b([A-Za-z]+)'s\b", t or '')
                 return m.group(1).lower() if m else ''
             ev_poss = _poss(ev.get('title'))
             for kk, kw, kd, kt in kept:
@@ -6134,7 +6138,22 @@ class DigestSender:
                     break
             first_sentence = first_sentence.strip()
             SUMMARY_LEN_CAP = 110
-            if first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP:
+            # Guard against a false-"quiet" summary. The LLM summary reflects
+            # THIS run's parse (often "nothing new came through" on an evening
+            # with no fresh mail), but the digest below can be full of upcoming
+            # items pulled from the durable store. Don't let the intro claim
+            # quiet when the week clearly isn't — fall through to the
+            # radar-framing fallback ("Here's what's still on the radar this
+            # week") instead.
+            import re as _re_nar
+            _false_quiet = (
+                bool(_re_nar.search(
+                    r'(?i)(quiet|nothing (new|came|much|else)|no (new|updates)'
+                    r'|came through|slow day)', first_sentence))
+                and bool(this_week or coming_up)
+            )
+            if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
+                    and not _false_quiet):
                 text = first_sentence
             else:
                 today = self._v2_now_local()
@@ -7407,33 +7426,84 @@ class DigestSender:
         # this still honors "dismiss means dismiss". Runs AFTER the cap, so it
         # intentionally bypasses the cap for genuinely near-term items only.
         try:
-            from database import _normalize_event_title as _cf_norm
+            import re as _cf_re
             from datetime import datetime as _cf_dt, timedelta as _cf_td
             _cf_today = self._v2_now_local().strftime('%Y-%m-%d')
             _cf_horizon = (_cf_dt.strptime(_cf_today, '%Y-%m-%d') + _cf_td(days=14)).strftime('%Y-%m-%d')
-            _cf_rendered = set()
-            for _e in (today_events + today_actions + rest_this_week + rest_actions + coming_up_capped):
-                _cf_rendered.add(_cf_norm(_e.get('title') or _e.get('task') or ''))
-            _cf_readded = []
+            try:
+                _, _cf_eow_dt = self._v2_compute_week_boundary(
+                    self._v2_now_local(), bool(getattr(self, '_is_sunday_send', False)))
+                _cf_eow = _cf_eow_dt.strftime('%Y-%m-%d')
+            except Exception:
+                _cf_eow = _cf_today
+            # Words too generic to prove two items are the SAME thing.
+            _CF_GEN = {'school', 'party', 'birthday', 'class', 'event', 'night',
+                       'program', 'meeting', 'dinner', 'lunch', 'celebration',
+                       'practice', 'penultimate', 'final', 'family', 'spring',
+                       'summer', 'fall', 'winter', 'playground', 'share', 'after',
+                       'before', 'morning', 'day', 'club'}
+            _CF_STOP = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of',
+                        'in', 'is', 'on', 'at', 'be', 'this', 'that', 'family',
+                        'jack', 'lucie'}
+
+            def _cf_poss(t):
+                m = _cf_re.search(r"\b([A-Za-z]+)'s\b", t or '')
+                return m.group(1).lower() if m else ''
+
+            def _cf_key(e):
+                words = set(self._v2_normalize_text(e.get('title') or e.get('task') or '').split()) - _CF_STOP
+                return (self._v2_effective_kid(e), words,
+                        _cf_poss(e.get('title') or e.get('task') or ''))
+
+            _cf_rendered = [_cf_key(e) for e in
+                            (today_events + today_actions + rest_this_week
+                             + rest_actions + coming_up_capped)]
+
+            def _cf_already(k, w, p):
+                # An item is already covered if a rendered item shares its kid
+                # and either >=2 words OR one distinctive (>=5-char, non-generic)
+                # word — UNLESS they name different honorees (Charlie's vs
+                # Celina's). Catches the "Pajama Party" / "Oak Room pajama party"
+                # twin without merging two real different parties.
+                if not w:
+                    return True
+                for rk, rw, rp in _cf_rendered:
+                    if rk != k or not rw:
+                        continue
+                    if p and rp and p != rp:
+                        continue
+                    ov = w & rw
+                    if len(ov) >= 2 or any(len(x) >= 5 and x not in _CF_GEN for x in ov):
+                        return True
+                return False
+
+            _cf_tw, _cf_ca = [], []
             for _cu in (parsed_data.get('coming_up') or []):
                 _cf_d = (_cu.get('start_time') or _cu.get('date') or '')[:10]
                 if not _cf_d or _cf_d < _cf_today or _cf_d > _cf_horizon:
-                    continue
-                _cf_t = _cf_norm(_cu.get('title') or '')
-                if not _cf_t or _cf_t in _cf_rendered:
                     continue
                 _cf_ev = dict(_cu)
                 _cf_ev.setdefault('date', _cu.get('start_time') or '')
                 _cf_ev.setdefault('child', _cu.get('child_name') or 'Family')
                 _cf_ev.setdefault('gmail_id', _cu.get('source_email_id') or '')
-                coming_up_capped.append(_cf_ev)
-                _cf_rendered.add(_cf_t)
-                _cf_readded.append(_cf_t)
-            if _cf_readded:
-                coming_up_capped.sort(key=lambda e: (e.get('date') or e.get('start_time') or ''))
+                _k, _w, _p = _cf_key(_cf_ev)
+                if _cf_already(_k, _w, _p):
+                    continue
+                _cf_rendered.append((_k, _w, _p))     # block this item's own near-dups
+                (_cf_tw if _cf_d <= _cf_eow else _cf_ca).append(_cf_ev)
+            # Route re-added items into the CORRECT section by date, and rebuild
+            # only the section(s) that changed.
+            if _cf_tw:
+                rest_this_week = sorted(list(rest_this_week) + _cf_tw,
+                                        key=lambda e: (e.get('date') or ''))
+                rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
+            if _cf_ca:
+                coming_up_capped = sorted(list(coming_up_capped) + _cf_ca,
+                                          key=lambda e: (e.get('date') or e.get('start_time') or ''))
                 coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
-                print(f"[v2 completeness floor] re-added {len(_cf_readded)} near-term "
-                      f"store item(s) the filters dropped: {_cf_readded}")
+            if _cf_tw or _cf_ca:
+                print(f"[v2 completeness floor] re-added {len(_cf_tw)} to this-week, "
+                      f"{len(_cf_ca)} to looking-ahead")
         except Exception as e:
             print(f"[v2 completeness floor] skipped (non-fatal): {e}")
 
