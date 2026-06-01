@@ -1219,3 +1219,35 @@ class TestUpsertClassLifeCanonicalization:
             source_email_id='gm-c4',
         )
         assert self._class_life_child_names(temp_db, uid) == ['Margot']
+
+
+class TestChildCampField:
+    """A dedicated `camp` field per child — captured in Settings (Kid Info)
+    and onboarding so we can watch for that camp's emails. Parallel to
+    `school`: free text, optional, NULL on rows that predate it."""
+
+    def test_add_child_with_camp_persists(self, temp_db):
+        uid = temp_db.create_user("camp1@x.com", "g-c1", "C1")
+        temp_db.add_child(uid, "Maya", camp="Ramapo Day Camp")
+        assert temp_db.get_user_children(uid)[0]["camp"] == "Ramapo Day Camp"
+
+    def test_add_child_without_camp_is_none(self, temp_db):
+        uid = temp_db.create_user("camp2@x.com", "g-c2", "C2")
+        temp_db.add_child(uid, "Leo")
+        assert temp_db.get_user_children(uid)[0]["camp"] is None
+
+    def test_update_child_sets_camp(self, temp_db):
+        uid = temp_db.create_user("camp3@x.com", "g-c3", "C3")
+        cid = temp_db.add_child(uid, "Nina")
+        temp_db.update_child(cid, camp="Asphalt Green Sports Camp")
+        assert temp_db.get_user_children(uid)[0]["camp"] == "Asphalt Green Sports Camp"
+
+    def test_camp_independent_of_school(self, temp_db):
+        uid = temp_db.create_user("camp4@x.com", "g-c4", "C4")
+        cid = temp_db.add_child(uid, "Theo", school="ECFS")
+        school_after_add = temp_db.get_user_children(uid)[0]["school"]
+        temp_db.update_child(cid, camp="Camp Walden")
+        k = temp_db.get_user_children(uid)[0]
+        assert k["camp"] == "Camp Walden"
+        assert k["school"] == school_after_add  # camp update must not clobber school
+        assert k["school"]  # still set

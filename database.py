@@ -624,6 +624,15 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Add camp column to children (safe migration). Free text,
+            # parallel to `school` — the camp(s) a kid attends this summer,
+            # captured in Settings (Kid Info) + onboarding so the scanner
+            # can auto-include that camp's emails. NULL on rows predating it.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN camp TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             # Add nicknames column to children (safe migration). Stored as a
             # JSON array of strings — same shape as keywords/allergies/
             # activities. Captured by the onboarding "Other names your kid
@@ -2804,7 +2813,8 @@ class Database:
     def add_child(self, user_id: str, name: str, school: str = None,
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None,
-                  nicknames: List[str] = None, grade: int = None) -> str:
+                  nicknames: List[str] = None, grade: int = None,
+                  camp: str = None) -> str:
         """Add a child for a user.
 
         Write-time dedup: if an existing children row already represents
@@ -2866,11 +2876,12 @@ class Database:
             cursor.execute(
                 """INSERT INTO children
                        (id, user_id, name, school, class_identifier,
-                        keywords, allergies, activities, nicknames, grade)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        keywords, allergies, activities, nicknames, grade,
+                        camp)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
                  keywords_json, allergies_json, activities_json,
-                 nicknames_json, grade)
+                 nicknames_json, grade, camp)
             )
             # Sweep any pending suggestion for this name so it doesn't
             # re-surface in the digest's discovery card.
@@ -2906,7 +2917,8 @@ class Database:
     def update_child(self, child_id: str, **kwargs):
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
-                          'allergies', 'activities', 'nicknames', 'grade']
+                          'allergies', 'activities', 'nicknames', 'grade',
+                          'camp']
         list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
         # Normalize school at write time (same rationale as add_child).
         if 'school' in kwargs and kwargs['school']:
