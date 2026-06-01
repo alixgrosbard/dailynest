@@ -1823,6 +1823,8 @@ class DigestSender:
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
         lines.append("")
+        lines.append("See something wrong? Just reply to this email and let us know.")
+        lines.append("")
         lines.append("--")
         lines.append("DailyNest")
         return '\n'.join(lines)
@@ -2512,14 +2514,14 @@ class DigestSender:
         )
 
     def _v2_section_label(self, which: str) -> str:
-        """Section eyebrow label. The 'new' A/B variant renames the two
-        lower sections to the founder's taxonomy ('This Week' / 'Coming Up');
-        'prod' and 'old' keep the deployed labels so prod stays byte-identical.
+        """Section eyebrow label. The founder's taxonomy ('This Week' /
+        'Coming Up') is the default for everyone as of 2026-06-01; only the
+        'old' A/B baseline keeps the legacy labels for the side-by-side.
         """
-        new = getattr(self, '_render_variant', 'prod') == 'new'
+        old = getattr(self, '_render_variant', 'prod') == 'old'
         if which == 'this_week':
-            return 'This Week' if new else 'Coming up this week'
-        return 'Coming Up' if new else 'Looking ahead'
+            return 'Coming up this week' if old else 'This Week'
+        return 'Looking ahead' if old else 'Coming Up'
 
     def _v2_blue_link(self, href: str, label: str) -> str:
         return (
@@ -8299,6 +8301,13 @@ class DigestSender:
             '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
             '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
             '    We&rsquo;ll learn from it.</td></tr>\n'
+            # Reply-to-us feedback line (founder ask 2026-06-01) for anything
+            # Edit can't fix — a missing item, a wrong day, general feedback.
+            # Replies route to the Reply-To set in email_service (hi@dailynest.io).
+            # Muted Nunito so it sits with the utility footer, not competing with
+            # the Fraunces brand line above.
+            '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
+            '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
             # Unsubscribe sits on its own quieter line below the primary
             # footer links — smaller, mute color — so it never wraps
             # awkwardly off the end of "Open Dashboard · Settings ·" on
