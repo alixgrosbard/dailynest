@@ -23,6 +23,87 @@ def _guard(titles, grades):
     return apply_grade_mismatch_guard(items, grades, 'event')
 
 
+def _guard_kid(items, grades, kid_grades, kind='event'):
+    return apply_grade_mismatch_guard(items, grades, kind, kid_grades=kid_grades)
+
+
+# --- Per-kid (school-aware) grade matching ----------------------------------
+# Samantha R.: Benny is a 2nd grader at Dalton; Addie is a 1st grader at a
+# DIFFERENT school (ECFS). The old guard pooled BOTH kids' grades into one
+# union, so a Dalton "1st Grade" event tagged to Benny survived — rescued by
+# Addie being in 1st somewhere else. With kid_grades, an item tagged to a
+# specific kid is judged against THAT kid's grade only.
+_SAM_REG = ['2nd grade', '1st grade']
+_SAM_KIDS = {'benny': '2nd grade', 'addie': '1st grade'}
+
+
+def test_sibling_grade_does_not_rescue_wrong_kid():
+    items = [{'title': '1st Grade Half-day Dismissal (FP)', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in filt] == ['1st Grade Half-day Dismissal (FP)']
+    assert kept == []
+    assert filt[0]['_filter_reason'] == 'grade_mismatch'
+
+
+def test_union_behavior_without_kid_grades_unchanged():
+    # Regression guard: old signature (no kid_grades) keeps union behavior —
+    # '1st grade' in the union rescues the item. Must NOT change.
+    items = [{'title': '1st Grade Half-day Dismissal (FP)', 'child_name': 'Benny'}]
+    kept, filt = apply_grade_mismatch_guard(items, _SAM_REG, 'event')
+    assert [i['title'] for i in kept] == ['1st Grade Half-day Dismissal (FP)']
+    assert filt == []
+
+
+def test_correctly_tagged_sibling_kept():
+    items = [{'title': '1st Grade Picnic', 'child_name': 'Addie'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in kept] == ['1st Grade Picnic']
+    assert filt == []
+
+
+def test_family_tagged_uses_union():
+    items = [{'title': '1st Grade Half-day Dismissal', 'child_name': 'Family'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in kept] == ['1st Grade Half-day Dismissal']
+    assert filt == []
+
+
+def test_unattributed_uses_union():
+    items = [{'title': '1st Grade Half-day Dismissal'}]  # no child_name at all
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in kept] == ['1st Grade Half-day Dismissal']
+    assert filt == []
+
+
+def test_unknown_attributed_kid_falls_back_to_union():
+    # A kid name with no grade on record -> can't judge per-kid, fall back to
+    # the union rather than getting stricter than we can justify.
+    items = [{'title': '1st Grade Half-day Dismissal', 'child_name': 'Cousin Mo'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in kept] == ['1st Grade Half-day Dismissal']
+    assert filt == []
+
+
+def test_own_grade_kept_per_kid():
+    items = [{'title': 'FP Arch Day - 2nd Grade Dismissal', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in kept] == ['FP Arch Day - 2nd Grade Dismissal']
+    assert filt == []
+
+
+def test_hs_event_filtered_per_kid():
+    items = [{'title': 'Prom 2026', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in filt] == ['Prom 2026']
+
+
+def test_action_kid_field_respected():
+    # Actions carry child_name too; per-kid logic must apply with item_kind.
+    items = [{'task': 'Bring supplies for 1st Grade art day', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS, kind='action')
+    assert [i['task'] for i in filt] == ['Bring supplies for 1st Grade art day']
+
+
 def test_prom_filtered_for_lower_grade_family():
     kept, filt = _guard(['Prom 2026'], ['2nd grade'])
     assert [i['title'] for i in filt] == ['Prom 2026']

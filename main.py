@@ -2446,12 +2446,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _reg_kids = {(c.get('name') or '').strip().lower()
                              for c in _children if c.get('name')}
                 _reg_grades = []
+                _kid_grades = {}  # name -> grade, for school-aware per-kid matching
                 for _c in _children:
                     _g = (_c.get('current_grade') or '').strip()
                     if not _g and _c.get('grade') not in (None, ''):
                         _g = str(_c.get('grade')).strip()
                     if _g:
                         _reg_grades.append(_g)
+                        _nm = (_c.get('name') or '').strip()
+                        if _nm:
+                            _kid_grades[_nm] = _g
 
                 # Imminence override REMOVED 2026-05-31. It used to resurface a
                 # dismissed milestone/registered-activity that was coming up — but
@@ -2565,7 +2569,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
                                 _kept, _ = apply_grade_mismatch_guard(
-                                    _lst, _reg_grades, item_kind=_kind)
+                                    _lst, _reg_grades, item_kind=_kind,
+                                    kid_grades=_kid_grades)
                                 parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")

@@ -270,6 +270,7 @@ def apply_grade_mismatch_guard(
     items: List[Dict],
     registered_grades: Iterable[str],
     item_kind: str = 'event',
+    kid_grades: Optional[Dict[str, str]] = None,
 ):
     """When an item's title (events) or task (actions) names a grade
     that doesn't match ANY registered grade, FILTER THE ITEM OUT of
@@ -285,6 +286,17 @@ def apply_grade_mismatch_guard(
 
     When registered_grades is empty we can't judge mismatches, so the
     guard is a no-op: returns (items, []).
+
+    kid_grades makes the check SCHOOL-AWARE. It maps a kid's name (any case)
+    to that kid's grade. When provided and an item is attributed to a SPECIFIC
+    registered kid (via item['child_name'] or item['child']), the item is
+    judged against THAT kid's grade ALONE — not the union of all kids' grades.
+    This stops a sibling at a DIFFERENT school from rescuing an out-of-grade
+    event onto the wrong kid (Samantha R.: a Dalton "1st Grade" notice tagged
+    to 2nd-grader Benny was kept only because Addie, at ECFS, is in 1st).
+    Items tagged 'Family' / unattributed, or to a kid with no grade on record,
+    keep the union behavior. kid_grades=None reproduces the old behavior
+    exactly (backward-compatible).
 
     item_kind controls which field carries the title text:
       'event'         -> item['title']
@@ -311,6 +323,16 @@ def apply_grade_mismatch_guard(
         if lvl
     }
 
+    # Normalize the per-kid grade map (name -> canonical token). Only kids
+    # with a parseable grade are usable; others fall back to the union.
+    norm_kid_grades: Dict[str, str] = {}
+    if kid_grades:
+        for raw_name, raw_grade in kid_grades.items():
+            name = (raw_name or '').strip().lower()
+            tok = _normalize_grade_token(raw_grade)
+            if name and tok:
+                norm_kid_grades[name] = tok
+
     title_field = 'title' if item_kind == 'event' else 'task'
     kept: List[Dict] = []
     filtered: List[Dict] = []
@@ -320,36 +342,50 @@ def apply_grade_mismatch_guard(
         if not title:
             kept.append(it)
             continue
+
+        # Resolve the grades/levels this item is judged against. Default to the
+        # household union; narrow to the attributed kid alone when we know that
+        # kid's grade (so a sibling at another school can't rescue it).
+        eff_grades = normalized_registered
+        eff_levels = registered_levels
+        if norm_kid_grades:
+            attributed = (it.get('child_name') or it.get('child') or '').strip().lower()
+            if attributed and attributed != 'family' and attributed in norm_kid_grades:
+                tok = norm_kid_grades[attributed]
+                eff_grades = {tok}
+                _lvl = _grade_token_level(tok)
+                eff_levels = {_lvl} if _lvl else set()
+
         grades_named = _all_grades_in_title(title)
         if not grades_named:
             # No explicit grade named. Catch clearly-out-of-band events
             # (high-school-only: Prom, Commencement, Senior X, Varsity,
-            # college process) that no registered kid's level could include.
+            # college process) that the kid's level could not include.
             level = title_school_level(title)
-            if level and registered_levels and level not in registered_levels:
+            if level and eff_levels and level not in eff_levels:
                 it['_filter_reason'] = 'grade_mismatch'
                 filtered.append(it)
                 print(
                     f"[grade-mismatch filter] dropping {item_kind} "
                     f"(school_level={level}) title={title!r} "
-                    f"registered_levels={sorted(registered_levels)}"
+                    f"levels={sorted(eff_levels)}"
                 )
                 continue
             kept.append(it)
             continue
         # When the title lists multiple grades and AT LEAST ONE matches
-        # a registered grade, keep — Jack belongs in the
+        # the effective grade(s), keep — Jack belongs in the
         # "1st and 2nd graders" field day.
-        if any(g in normalized_registered for g in grades_named):
+        if any(g in eff_grades for g in grades_named):
             kept.append(it)
             continue
-        # All named grades miss every registered kid. Filter out.
+        # All named grades miss the effective grade(s). Filter out.
         it['_filter_reason'] = 'grade_mismatch'
         filtered.append(it)
         print(
             f"[grade-mismatch filter] dropping {item_kind} "
             f"title={title!r} grades_named={grades_named} "
-            f"registered={sorted(normalized_registered)}"
+            f"against={sorted(eff_grades)}"
         )
 
     return kept, filtered

@@ -655,21 +655,28 @@ class ClaudeParser:
             # reached a 1st-grade/nursery parent. _normalize_grade_token
             # canonicalizes "1st"/"nursery"/"1st grade" alike.
             registered_grades = []
+            kid_grades = {}  # name -> grade, for school-aware per-kid matching
             for c in (self.known_children or []):
                 g = (c.get('current_grade') or '').strip()
                 if not g and c.get('grade') not in (None, ''):
                     g = str(c.get('grade')).strip()
                 if g:
                     registered_grades.append(g)
+                    _nm = (c.get('name') or '').strip()
+                    if _nm:
+                        kid_grades[_nm] = g
             if registered_grades:
                 kept_events, hidden_events = apply_grade_mismatch_guard(
-                    all_results['events'], registered_grades, item_kind='event'
+                    all_results['events'], registered_grades,
+                    item_kind='event', kid_grades=kid_grades
                 )
                 kept_actions, hidden_actions = apply_grade_mismatch_guard(
-                    all_results['action_items'], registered_grades, item_kind='action'
+                    all_results['action_items'], registered_grades,
+                    item_kind='action', kid_grades=kid_grades
                 )
                 kept_brings, hidden_brings = apply_grade_mismatch_guard(
-                    all_results['items_to_bring'], registered_grades, item_kind='action'
+                    all_results['items_to_bring'], registered_grades,
+                    item_kind='action', kid_grades=kid_grades
                 )
                 all_results['events'] = kept_events
                 all_results['action_items'] = kept_actions
