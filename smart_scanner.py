@@ -1465,13 +1465,27 @@ Return ONLY the JSON, no other text."""
         # Skip Gmail Social tab (social media notifications).
         # NOTE: We intentionally include Promotions — Gmail often miscategorizes
         # school/camp/activity emails as Promotions because they're bulk sends.
-        results = self.service.users().messages().list(
-            userId='me',
-            q=f"after:{after_timestamp} -category:social",
-            maxResults=200
-        ).execute()
-
-        messages = results.get('messages', [])
+        # Paginate so a high-volume ("firehose") inbox doesn't bury older
+        # emails below a single 200-message page. Without paging, a Sunday-
+        # morning school newsletter has already drifted past the newest 200
+        # by the evening scan and is never fetched (Samantha R. / Dalton:
+        # ~10 emails/hr, so the Sunday Blast fell off the single page hours
+        # before the scan ran). Bounded by MAX_FETCH so the per-message
+        # metadata loop stays under the worker timeout; a 24h scan of even a
+        # firehose inbox sits well under the cap.
+        MAX_FETCH = 1000
+        query = f"after:{after_timestamp} -category:social"
+        messages = []
+        page_token = None
+        while len(messages) < MAX_FETCH:
+            resp = self.service.users().messages().list(
+                userId='me', q=query, maxResults=200, pageToken=page_token,
+            ).execute()
+            messages.extend(resp.get('messages', []) or [])
+            page_token = resp.get('nextPageToken')
+            if not page_token:
+                break
+        messages = messages[:MAX_FETCH]
         metadata = []
 
         for msg in messages:

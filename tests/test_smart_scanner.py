@@ -155,3 +155,32 @@ class TestScan:
         }
         result = scanner.scan(hours_back=24)
         assert result == []
+
+
+class TestFetchMetadataPagination:
+    def test_paginates_beyond_first_page(self, scanner):
+        """A firehose inbox spans multiple 200-message pages; _fetch_email_metadata
+        must follow nextPageToken, not stop at page 1 — else a Sunday newsletter
+        buried past the first page is never scanned (Samantha R. / Dalton)."""
+        msgs = scanner.service.users.return_value.messages.return_value
+        msgs.list.return_value.execute.side_effect = [
+            {"messages": [{"id": "a"}], "nextPageToken": "tok"},
+            {"messages": [{"id": "b"}]},  # no token -> last page
+        ]
+
+        def _meta(**kw):
+            m = MagicMock()
+            m.execute.return_value = {
+                "payload": {"headers": [
+                    {"name": "From", "value": "school@x.org"},
+                    {"name": "Subject", "value": "Blast"},
+                    {"name": "Date", "value": "Sun, 31 May 2026 06:01:00 -0400"},
+                ]},
+                "snippet": "snip",
+            }
+            return m
+
+        msgs.get.side_effect = _meta
+        out = scanner._fetch_email_metadata(24)
+        ids = {m["id"] for m in out}
+        assert ids == {"a", "b"}, f"expected both pages (pagination), got {ids}"
