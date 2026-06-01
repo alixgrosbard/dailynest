@@ -846,6 +846,22 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] per-kid grade refinement (6d) failed: {e}")
 
+        # 6e. Out-of-season guard — a fixed-season holiday/break stamped into
+        #     the wrong month. Anchor: the Dalton Sunday Blast publishes a
+        #     whole-year calendar; once it flowed in, the parser dumped ~36
+        #     entries onto one date, so "Presidents' Day" and "No DOE Bus
+        #     Service During Winter Break" landed in June. Route the clearly
+        #     mis-dated ones to the recoverable hidden footer.
+        try:
+            from date_sanity import apply_out_of_season_guard
+            _kept_ev, _oos = apply_out_of_season_guard(
+                all_results.get('events'), date_field='date', item_kind='event')
+            all_results['events'] = _kept_ev
+            if _oos:
+                all_results.setdefault('_hidden_events', []).extend(_oos)
+        except Exception as e:
+            print(f"[parser] out-of-season guard (6e) failed: {e}")
+
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
         all_results['events'] = self._dedupe_events(all_results['events'])

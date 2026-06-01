@@ -2575,6 +2575,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")
 
+                # (B2) Out-of-season guard on the unified set. Catches events
+                # ALREADY persisted with a wrong-month date (a fixed-season
+                # holiday/break stamped into the wrong month by a flattened
+                # newsletter calendar) so they drop from the render even
+                # without a fresh scan. HARD-DROP — a Presidents'-Day-in-June
+                # row is a date error, not a real event.
+                try:
+                    from date_sanity import apply_out_of_season_guard
+                    for _key in ('events', 'coming_up'):
+                        _lst = parsed_data.get(_key)
+                        if isinstance(_lst, list) and _lst:
+                            _kept, _ = apply_out_of_season_guard(
+                                _lst, date_field='date', item_kind='event')
+                            parsed_data[_key] = _kept
+                except Exception as _e:
+                    print(f"[canonical] out-of-season guard skipped (non-fatal): {_e}")
+
                 # (C) Collapse duplicates + ladder source emails onto survivors
                 # (so the "why" can draw on EVERY email about the thing). Dismiss
                 # already applied in (A), so if this throws, suppression still

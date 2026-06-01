@@ -154,9 +154,40 @@ def test_title_school_level():
     assert title_school_level('Varsity Soccer Finals') == 'high'
     assert title_school_level('College Application Workshop') == 'high'
     assert title_school_level('PA Volunteer Thank You Breakfast') is None
-    # deliberately NOT matched (5th-grade boundary varies; explicit grades handled elsewhere)
-    assert title_school_level('Middle School Production of As You Like It') is None
     assert title_school_level('FP Arch Day - 2nd Grade Dismissal') is None
+
+
+def test_division_abbreviations_and_middle_school():
+    # 'HS'/'MS' abbreviations are unambiguous Dalton division markers and
+    # were leaking onto a 1st grader. 'Middle School' spelled out now maps to
+    # 'middle' (previously deliberately unmatched) — level logic keeps it for
+    # a 5th-8th kid and filters it for lower/high families.
+    assert title_school_level('HS Report Writing Day') == 'high'
+    assert title_school_level('HS Arch Day - Open Lab') == 'high'
+    assert title_school_level('MS Students Arrive at School') == 'middle'
+    assert title_school_level('MS Arch Day Ceremony') == 'middle'
+    assert title_school_level('Middle School Production of As You Like It') == 'middle'
+    assert title_school_level('Graduation Rehearsal') == 'high'
+
+
+def test_abbreviation_false_positive_guard():
+    # Case-sensitive abbreviations: the 'Ms.'/'Mr.' honorific and lowercase
+    # prose must NOT trip the division filter.
+    assert title_school_level("Ms. Robinson's 1st Grade Newsletter") is None
+    assert title_school_level('Lost items in the gym') is None  # 'ms' inside 'items'
+    assert title_school_level('Hsing family potluck') is None   # 'hs' inside a word
+
+
+def test_hs_abbrev_event_filtered_for_lower_kid():
+    items = [{'title': 'HS Report Writing Day', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in filt] == ['HS Report Writing Day']
+
+
+def test_ms_abbrev_event_filtered_for_lower_kid():
+    items = [{'title': 'MS Arch Day Ceremony', 'child_name': 'Benny'}]
+    kept, filt = _guard_kid(items, _SAM_REG, _SAM_KIDS)
+    assert [i['title'] for i in filt] == ['MS Arch Day Ceremony']
 
 
 def test_grade_token_level():

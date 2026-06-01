@@ -228,20 +228,46 @@ _HIGH_SCHOOL_RE = re.compile(
     r'|\bseniors?\b'
     r'|\bfreshman\b|\bsophomore\b'
     r'|\bvarsity\b'
+    r'|\bgraduation\s+rehearsal\b'
     r'|\bcollege\s+(?:process|application|admissions?|counsel(?:ing|or)?|essay|fair|night|search)\b',
     re.IGNORECASE,
 )
 
+_MIDDLE_SCHOOL_RE = re.compile(r'\bmiddle\s+school\b', re.IGNORECASE)
+
+# Division ABBREVIATIONS — matched CASE-SENSITIVELY on purpose. Dalton-style
+# titles say "HS Arch Day" / "MS Students Arrive"; a case-insensitive match
+# would also fire on the "Ms."/"Mr." honorific and on "ms"/"hs" buried in
+# ordinary words ("items", "Hsieh"), so we require the uppercase token. 'HS'
+# -> high, 'MS' -> middle. ('US' for Upper School is intentionally excluded —
+# it collides with "US"/United States.)
+_DIV_ABBREV_RE = re.compile(r'\b(HS|MS)\b')
+
 
 def title_school_level(title: Optional[str]) -> Optional[str]:
-    """Return 'high' when the title carries an unambiguous high-school-only
-    signal (Prom / Commencement / Senior / Upper School / Varsity / college
-    process), else None. Used to filter clearly-out-of-band events that name
-    no explicit grade. Deliberately narrow to avoid false positives."""
+    """Return 'high' or 'middle' when the title carries an unambiguous
+    division signal, else None.
+
+      high   -> high/upper school, commencement, prom, senior, freshman,
+                sophomore, varsity, college process, graduation rehearsal,
+                or the 'HS' abbreviation.
+      middle -> 'middle school' or the 'MS' abbreviation.
+
+    Used to filter division-specific events off a family whose kids are all
+    in a DIFFERENT division (a 1st grader has no business seeing "MS Arch
+    Day" or "Prom"). The level is compared against the kid's grade level
+    (lower=pre-k..4th, middle=5th-8th, high=9th-12th), so a middle-school
+    event is kept for a 5th-8th kid and filtered for a lower/high one.
+    Abbreviations are case-sensitive to avoid the 'Ms.' false positive."""
     if not title or not isinstance(title, str):
         return None
+    m = _DIV_ABBREV_RE.search(title)
+    if m:
+        return 'high' if m.group(1) == 'HS' else 'middle'
     if _HIGH_SCHOOL_RE.search(title):
         return 'high'
+    if _MIDDLE_SCHOOL_RE.search(title):
+        return 'middle'
     return None
 
 
