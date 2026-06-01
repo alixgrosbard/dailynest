@@ -15466,6 +15466,63 @@ def admin_add_child(email):
     }
 
 
+@app.route('/admin/set-child-grade/<email>')
+def admin_set_child_grade(email):
+    """Set an existing child's current_grade on a customer's behalf.
+
+    The Settings 'inline grades' UI writes current_grade (text, e.g. '1st',
+    'nursery'); the grade-mismatch guard reads it first (falling back to the
+    legacy `grade` INTEGER). This endpoint lets us populate it for a customer
+    who can't reach Settings. Matches the child by name (case-insensitive).
+
+    Query params: name (required), grade (required, free text like '1st').
+
+    Example:
+      /admin/set-child-grade/sam@x.com?key=$ADMIN_KEY&name=Benny&grade=1st
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    name = (request.args.get('name') or '').strip()
+    grade = (request.args.get('grade') or '').strip()
+    if not name or not grade:
+        return {'error': 'missing required param: name and grade'}, 400
+
+    children = db.get_user_children(user['id'])
+    match = next(
+        (c for c in children
+         if (c.get('name') or '').strip().lower() == name.lower()),
+        None,
+    )
+    if not match:
+        return {
+            'error': f'No child named {name!r} for {email}',
+            'registered_children': [c.get('name') for c in children],
+        }, 404
+
+    before = {'current_grade': match.get('current_grade'),
+              'grade': match.get('grade')}
+    db.update_child(match['id'], current_grade=grade)
+    after = db.get_user_children(user['id'])
+    after_match = next((c for c in after if c.get('id') == match['id']), {})
+    return {
+        'status': 'ok',
+        'user_email': email,
+        'child_id': match['id'],
+        'name': match.get('name'),
+        'school': match.get('school'),
+        'before': before,
+        'after_current_grade': after_match.get('current_grade'),
+    }
+
+
 def _admin_client_ip():
     """Best-effort client IP for audit logging. Behind Render's edge
     proxy, the real IP is in X-Forwarded-For (first hop)."""

@@ -2918,7 +2918,7 @@ class Database:
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
                           'allergies', 'activities', 'nicknames', 'grade',
-                          'camp']
+                          'current_grade', 'camp']
         list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
         # Normalize school at write time (same rationale as add_child).
         if 'school' in kwargs and kwargs['school']:
