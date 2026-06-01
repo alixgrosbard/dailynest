@@ -7534,23 +7534,31 @@ class DigestSender:
                 return m.group(1).lower() if m else ''
 
             def _cf_key(e):
-                words = set(self._v2_normalize_text(e.get('title') or e.get('task') or '').split()) - _CF_STOP
-                return (self._v2_effective_kid(e), words,
-                        _cf_poss(e.get('title') or e.get('task') or ''))
+                t = e.get('title') or e.get('task') or ''
+                full = self._v2_normalize_text(t)
+                words = set(full.split()) - _CF_STOP
+                d = (e.get('start_time') or e.get('date') or e.get('deadline') or '')[:10]
+                return (self._v2_effective_kid(e), words, _cf_poss(t), full, d)
 
             _cf_rendered = [_cf_key(e) for e in
                             (today_events + today_actions + rest_this_week
                              + rest_actions + coming_up_capped)]
 
-            def _cf_already(k, w, p):
-                # An item is already covered if a rendered item shares its kid
-                # and either >=2 words OR one distinctive (>=5-char, non-generic)
-                # word — UNLESS they name different honorees (Charlie's vs
-                # Celina's). Catches the "Pajama Party" / "Oak Room pajama party"
-                # twin without merging two real different parties.
+            def _cf_already(k, w, p, full, d):
+                # Exact duplicate: same kid + identical normalized title + same
+                # date. Catches "Final Family" x2, which the fuzzy rule below
+                # misses because only the generic word "final" survives stopwords.
+                if full:
+                    for rk, rw, rp, rfull, rd in _cf_rendered:
+                        if rk == k and rfull == full and rd == d:
+                            return True
+                # Near-duplicate: shared kid + >=2 words OR one distinctive
+                # (>=5-char, non-generic) word — UNLESS different honorees
+                # (Charlie's vs Celina's). Catches the "Pajama Party" / "Oak Room
+                # pajama party" twin without merging two real different parties.
                 if not w:
                     return True
-                for rk, rw, rp in _cf_rendered:
+                for rk, rw, rp, rfull, rd in _cf_rendered:
                     if rk != k or not rw:
                         continue
                     if p and rp and p != rp:
@@ -7569,10 +7577,10 @@ class DigestSender:
                 _cf_ev.setdefault('date', _cu.get('start_time') or '')
                 _cf_ev.setdefault('child', _cu.get('child_name') or 'Family')
                 _cf_ev.setdefault('gmail_id', _cu.get('source_email_id') or '')
-                _k, _w, _p = _cf_key(_cf_ev)
-                if _cf_already(_k, _w, _p):
+                _key = _cf_key(_cf_ev)
+                if _cf_already(*_key):
                     continue
-                _cf_rendered.append((_k, _w, _p))     # block this item's own near-dups
+                _cf_rendered.append(_key)             # block this item's own near-dups
                 (_cf_tw if _cf_d <= _cf_eow else _cf_ca).append(_cf_ev)
             # Route re-added items into the CORRECT section by date, and rebuild
             # only the section(s) that changed.
