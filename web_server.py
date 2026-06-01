@@ -15496,6 +15496,7 @@ def admin_grouping_preview():
             ch = (e.get('child_name') or e.get('child') or '').strip().lower()
             d = (e.get('start_time') or e.get('date') or '')[:10]
             if (snd and d and d > tom and ch in ('', 'family', 'both', 'unknown')
+                    and not e.get('hidden_at')
                     and not is_all_school_title(e.get('title') or '')):
                 by_sender.setdefault(snd, []).append(e)
         return [(snd, lst) for snd, lst in by_sender.items() if len(lst) >= min_n]
@@ -15587,7 +15588,13 @@ def admin_family_noise_preview(email):
         'family_attributed': sum(1 for e in events if _fam(e)),
         'would_hide_count': len(hidden),
         'would_hide': [_t(h) for h in hidden],
-        'kept_family': [_t(k) for k in kept if _fam(k)][:50],
+        # kept_family = items that genuinely survive the filter. Items already
+        # hidden in a PRIOR run (hidden_at set) bypass the filter via the
+        # early-exit, so they are NOT "kept" — they're already suppressed and
+        # live in the recoverable footer. Surfacing them as kept misreads the
+        # filter as leaking (the trap that ate a whole debugging session).
+        'already_hidden_count': sum(1 for k in kept if _fam(k) and k.get('hidden_at')),
+        'kept_family': [_t(k) for k in kept if _fam(k) and not k.get('hidden_at')][:50],
     }
 
 
@@ -15630,6 +15637,7 @@ def admin_filter_debug(email):
             'child': e.get('child_name'),
             'type': e.get('activity_type'),
             'hidden_at': e.get('hidden_at'),
+            'hidden_reason': e.get('hidden_reason'),
             'is_marketing': ar.is_marketing_sender(snd),
             'verdict': verdict,
         })
