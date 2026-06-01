@@ -2541,6 +2541,12 @@ class DigestSender:
         # be claimed twice — brings get nested via the bring helper
         # first, only non-bring linked actions reach this pass.
         actions, events = self._v2_attach_linked_actions_to_events(actions, events)
+        # Fold an RSVP/sign/register action into its matching event so a party
+        # doesn't render as two near-identical rows (e.g. "RSVP for Charlie's
+        # 4th Birthday Party" action + the "Charlie's 4th Birthday" event —
+        # which Gmail then collapses to a "•••" trimmed-content row). Conservative
+        # match: same date + same effective kid + title-core word overlap.
+        actions, events = self._v2_attach_rsvp_actions_to_events(actions, events)
         # Event clustering (Bug 2). For users on
         # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
         # same-school events into a single virtual event with a "from
@@ -5064,6 +5070,56 @@ class DigestSender:
             )
         return remaining_actions, events
 
+    def _v2_attach_rsvp_actions_to_events(self, actions: list, events: list) -> tuple:
+        """Fold an RSVP/sign/register/return action into its matching event so
+        they don't render as two near-identical rows (the founder's "Charlie's
+        4th Birthday" event + "RSVP for Charlie's 4th Birthday Party" action,
+        which Gmail then trims to a "•••"). Match is conservative: same date,
+        same effective kid, and the action's core (minus a leading
+        rsvp/sign/register/return/confirm verb) shares >=2 words AND >=60% of
+        the shorter title with the event. Nested under the event via
+        _attached_actions (info preserved as a sub-line), not rendered as a
+        sibling. Returns (remaining_actions, events)."""
+        if not actions or not events:
+            return list(actions), events
+        import re as _re_rsvp
+        _VERB = _re_rsvp.compile(
+            r"^(?:please\s+)?(?:rsvp(?:\s+(?:for|to|by))?|sign[\s-]?up(?:\s+for)?"
+            r"|register\s+for|complete|submit|return|confirm|reply\s+to)\b", _re_rsvp.I)
+        _STOP = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of', 'in',
+                 'is', 'on', 'at', 'be', 'this', 'that', 'party', 'family',
+                 'jack', 'lucie'}
+
+        def _core_words(t):
+            core = _VERB.sub('', (t or '')).strip()
+            return set(self._v2_normalize_text(core).split()) - _STOP
+
+        remaining = []
+        for a in actions:
+            aw = _core_words(a.get('task') or '')
+            adate = (a.get('deadline') or '')[:10]
+            akid = self._v2_effective_kid({'child': a.get('child'),
+                                           'title': a.get('task')})
+            matched = None
+            if aw and adate:
+                for e in events:
+                    if (e.get('date') or '')[:10] != adate:
+                        continue
+                    if self._v2_effective_kid(e) != akid:
+                        continue
+                    ew = set(self._v2_normalize_text(e.get('title') or '').split()) - _STOP
+                    shorter = min(len(aw), len(ew))
+                    if shorter >= 2 and len(aw & ew) >= max(2, int(shorter * 0.6)):
+                        matched = e
+                        break
+            if matched is not None:
+                matched.setdefault('_attached_actions', []).append(a)
+                print(f"[v2] folded RSVP action {a.get('task')!r} into event "
+                      f"{matched.get('title')!r}")
+            else:
+                remaining.append(a)
+        return remaining, events
+
     def _v2_attach_linked_actions_to_events(self, actions: list, events: list) -> tuple:
         """B-7 render-side adoption. When the parser populated an
         action's related_event_title field, find the matching event in
@@ -5464,10 +5520,22 @@ class DigestSender:
         events_sorted = sorted(events, key=lambda e: (e.get('date') or ''))
         kept = []  # list of (effective_kid, word_set, date_iso, title)
         deduped = []
+        seen_exact = set()
         for ev in events_sorted:
             kid = self._v2_effective_kid(ev)
-            words = set(self._v2_normalize_text(ev.get('title')).split()) - STOP
+            norm_full = self._v2_normalize_text(ev.get('title') or '')
+            words = set(norm_full.split()) - STOP
             date_iso = (ev.get('date') or '')[:10]
+            # Literal-duplicate guard: identical (kid, full normalized title,
+            # date). Catches exact dups the word-overlap rule misses when the
+            # title reduces to one meaningful word after stopwords (e.g. two
+            # "Final Family" rows -> {final} only, below the 2-word floor).
+            if norm_full and date_iso:
+                _ek = (kid, norm_full, date_iso)
+                if _ek in seen_exact:
+                    print(f"[v2 dedup] dropping literal dup {ev.get('title')!r} on {date_iso}")
+                    continue
+                seen_exact.add(_ek)
             if not words or not date_iso:
                 deduped.append(ev)
                 continue
@@ -6185,7 +6253,9 @@ class DigestSender:
                     # duplication with the coral hero, which already
                     # states the count (e.g. "3 on the calendar today"
                     # or "Jack: Soccer practice").
-                    text = "Plus a quick look at the rest of your week."
+                    text = ("Here's everything coming up."
+                            if getattr(self, '_is_sunday_send', False)
+                            else "Plus a quick look at the rest of your week.")
                 elif this_week:
                     text = ("Here's what's still on the radar this week." if _eve
                             else "Quiet morning. Here's what's still on the radar this week.")
@@ -7311,8 +7381,9 @@ class DigestSender:
         # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
         # this send is the Sunday digest. Daily v2 layout otherwise
         # unchanged so Dismiss / Who's got it? / pills all still render.
-        if getattr(self, '_is_sunday_send', False):
-            date_label = f"{date_label} &middot; WEEK AHEAD"
+        # (Sunday no longer appends "&middot; WEEK AHEAD" to the eyebrow — the
+        # hero headline already says "The week ahead", so the eyebrow tag was
+        # redundant. Founder flagged "week ahead" landing 3x. 2026-05-31.)
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
