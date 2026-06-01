@@ -60,28 +60,42 @@ def _is_family_attributed(item: Dict) -> bool:
     return kid in _FAMILY_KIDS
 
 
+# Commercial/cultural broadcasters the founder has decided to ALWAYS drop (not
+# cluster): an adult tournament circuit, a retail brand's store-event blasts.
+# Substring-matched on the sender. The age-fence runs FIRST, so a genuinely kid
+# event from one of these (Continental's "Under Age 13 Championship") survives —
+# only the adult / non-kid items drop.
+_COMMERCIAL_BROADCASTER_SENDERS = ('continentalchess', 'americangirl')
+
+
 def deterministic_verdict(item: Dict, item_kind: str) -> str:
     """'keep' (fence), 'drop' (high-precision noise), or 'unsure' (needs LLM).
     Pure + side-effect-free so it's unit-testable without the model."""
     title = _title_of(item, item_kind)
     if not title:
         return 'keep'  # nothing to judge → don't drop
-    # 1. DETERMINISTIC DROP FIRST — a marketing-platform sender is marketing
-    #    regardless of how the parser tagged the activity. (A 'kid_party'-tagged
-    #    Chuck E Cheese PROMO — "$.99 Cotton Candy PERK" — must drop, not be
-    #    fence-kept.) is_marketing_sender is high-precision and exempts .org/.edu
-    #    school domains, so legit school/camp senders are unaffected.
-    if is_marketing_sender(item.get('source_sender') or item.get('sender') or ''):
+    sender = item.get('source_sender') or item.get('sender') or ''
+    # 1. Marketing-platform sender → drop, regardless of the activity tag. (A
+    #    'kid_party'-tagged Chuck E Cheese PROMO must drop, not be fence-kept.)
+    #    is_marketing_sender exempts .org/.edu, so school/camp senders are safe.
+    if is_marketing_sender(sender):
         return 'drop'
-    # 2. HARD-KEEP fences
+    # 2. Kid-age-targeted → KEEP first, so a youth/under-age event survives even
+    #    from a broadcaster we otherwise drop ("Under Age 13 Championship").
+    if _AGE_TARGET_RE.search(title):
+        return 'keep'
+    # 3. Founder-flagged commercial/cultural broadcaster → drop (adult tournament
+    #    circuit, retail-brand store events).
+    _snd_l = sender.lower()
+    if any(p in _snd_l for p in _COMMERCIAL_BROADCASTER_SENDERS):
+        return 'drop'
+    # 4. HARD-KEEP fences
     if is_all_school_title(title):
         return 'keep'
     at = str(item.get('activity_type') or '').strip().lower()
     if at in _KID_KEEP_ACTIVITY_TYPES:
         return 'keep'
-    if _AGE_TARGET_RE.search(title):
-        return 'keep'
-    # 3. Everything else is ambiguous → LLM.
+    # 5. Everything else is ambiguous → LLM.
     return 'unsure'
 
 
@@ -112,7 +126,10 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool
             "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
             "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
             "planning meetings); cultural-institution events for a general audience "
-            "(museum / gallery / concert / bookstore / library programs, festivals); promotions "
+            "(museum / gallery / concert / bookstore / library programs, festivals); adult or "
+            "'open' tournament CIRCUITS (a chess 'Open'/championship series for a general/adult "
+            "field — but KEEP a kids'/youth/under-age event); retail-brand store events & parties "
+            "(store craft/painting/tea 'parties' that are really marketing); promotions "
             "and membership/loyalty notices; and vague, uninformative fragments that are not a "
             "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
             "'Term 2 starts', 'Full season', 'Program A').\n"
