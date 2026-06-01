@@ -1520,7 +1520,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
 
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
-                         _preloaded_emails: list = None):
+                         _preloaded_emails: list = None, render_variant: str = 'prod'):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -2640,6 +2640,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        # A/B render variant ('prod' default = byte-identical to deployed).
+        # 'new' renames the lower sections (This Week / Coming Up); 'old' is
+        # the pre-overhaul baseline. Subject gets a matching label prefix.
+        sender._render_variant = render_variant
+        sender._subject_prefix = {
+            'new': 'NEW version · ',
+            'old': 'Previous version · ',
+        }.get(render_variant, '')
         if force_saturday_recap:
             sender._v2_force_saturday = True
         # Make the TODAY SAFETY NET canonical-aware: it must not re-inject a

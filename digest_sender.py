@@ -879,6 +879,16 @@ class DigestSender:
         # True explicitly; that's redundant now but harmless. Flip
         # back to False (or remove) when there's a new question to ask.
         self._v2_skip_survey_card = True
+        # A/B render variant. 'prod' (default) = exactly the deployed
+        # behavior (byte-identical — the scheduler and every normal caller
+        # leave this unset). 'new' = adds the This Week / Coming Up section
+        # rename. 'old' = the pre-overhaul baseline (no grounded context
+        # subtitle, no completeness floor, old section labels). Only the
+        # /admin/send-digest A/B path ever sets this to 'new' or 'old'.
+        self._render_variant = 'prod'
+        # Optional subject prefix for A/B sends ("NEW version · " etc).
+        # Empty by default so prod subjects stay unchanged.
+        self._subject_prefix = ''
 
     def _compute_fix_it_enabled(self) -> bool:
         """Edit affordance is now live for every user. The 3-account
@@ -992,6 +1002,12 @@ class DigestSender:
             # instead of piling into one ever-growing conversation. Covers
             # every subject path (v3 states, Saturday recap, Sunday, legacy).
             subject_to_send = self._thread_unique_subject(subject_to_send)
+            # A/B label prefix (empty for prod → unchanged). Sits at the front
+            # of the subject so the recipient can tell the two comparison
+            # emails apart, and Gmail keeps them in separate threads.
+            _ab_prefix = getattr(self, '_subject_prefix', '') or ''
+            if _ab_prefix:
+                subject_to_send = _ab_prefix + subject_to_send
 
             # Idempotency key: deterministic hash of user + day + recipient
             # + trigger_source + BODY HASH. The body hash is critical —
@@ -2495,6 +2511,16 @@ class DigestSender:
             f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
         )
 
+    def _v2_section_label(self, which: str) -> str:
+        """Section eyebrow label. The 'new' A/B variant renames the two
+        lower sections to the founder's taxonomy ('This Week' / 'Coming Up');
+        'prod' and 'old' keep the deployed labels so prod stays byte-identical.
+        """
+        new = getattr(self, '_render_variant', 'prod') == 'new'
+        if which == 'this_week':
+            return 'This Week' if new else 'Coming up this week'
+        return 'Coming Up' if new else 'Looking ahead'
+
     def _v2_blue_link(self, href: str, label: str) -> str:
         return (
             f'<a href="{href}" style="display:inline-block;'
@@ -3492,7 +3518,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
-            f'{self._v2_why_subtitle(action_dict)}'
+            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict)}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -3935,7 +3961,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
-            f'{self._v2_why_subtitle(event_dict)}'
+            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(event_dict)}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
             f'{cluster_badge_html}'
@@ -7522,6 +7548,11 @@ class DigestSender:
         # this still honors "dismiss means dismiss". Runs AFTER the cap, so it
         # intentionally bypasses the cap for genuinely near-term items only.
         try:
+            if getattr(self, '_render_variant', 'prod') == 'old':
+                # A/B 'old' baseline: omit the completeness floor so the
+                # pre-overhaul "near-term items could silently fall off"
+                # behavior is visible next to the fixed 'new' render.
+                raise RuntimeError('ab-old-variant: completeness floor disabled')
             import re as _cf_re
             from datetime import datetime as _cf_dt, timedelta as _cf_td
             _cf_today = self._v2_now_local().strftime('%Y-%m-%d')
@@ -7786,7 +7817,7 @@ class DigestSender:
             # header so no flag suppression needed; just date-sort.
             v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e)
             if v3_after_rows:
-                sections.append(self._v2_eyebrow('Coming up this week'))
+                sections.append(self._v2_eyebrow(self._v2_section_label('this_week')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{v3_after_rows}</table>'
@@ -7796,7 +7827,7 @@ class DigestSender:
             # this calendar week). Uses the existing coming_up_html
             # which is already date-sorted earlier in render.
             if coming_up_html:
-                sections.append(self._v2_eyebrow('Looking ahead'))
+                sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
@@ -7826,14 +7857,14 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
                 )
             if rest_html:
-                sections.append(self._v2_eyebrow('Coming up this week'))
+                sections.append(self._v2_eyebrow(self._v2_section_label('this_week')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
                 )
                 sections.append(_overflow_link(rest_overflow_count))
             if coming_up_html:
-                sections.append(self._v2_eyebrow('Looking ahead'))
+                sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'

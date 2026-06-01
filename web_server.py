@@ -15828,13 +15828,19 @@ def admin_send_digest(email):
     # ?self=1 sends ONLY to the user's own inbox (not their co-parent/recipients),
     # for first-on-self testing without emailing anyone else.
     to_recips = [email] if request.args.get('self') else None
+    # A/B render variant for side-by-side comparison sends. 'prod' (default)
+    # is the live behavior; 'new'/'old' are only used by the manual A/B run
+    # and never by the scheduler. Invalid values fall back to 'prod'.
+    variant = (request.args.get('variant') or 'prod').strip().lower()
+    if variant not in ('prod', 'new', 'old'):
+        variant = 'prod'
 
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id)
-            return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id}
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant)
+            return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -15845,7 +15851,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
@@ -15853,7 +15859,7 @@ def admin_send_digest(email):
     thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id), daemon=True)
     thread.start()
 
-    return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id}
+    return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
 
 
 @app.route('/admin/learned-senders/<email>')
