@@ -31,7 +31,9 @@ from attribution_rules import is_all_school_title, is_marketing_sender
 # other_social) fall through to the LLM residue, never to a deterministic drop —
 # a mis-tagged kid event must not be axed on a coarse type alone.
 _KID_KEEP_ACTIVITY_TYPES = {
-    'school', 'sports', 'arts', 'academic', 'medical',
+    # 'medical' removed (tightening, 2026-06-01): a Family-attributed medical
+    # item is usually the PARENT's own ("Psychopharm class") — let the LLM judge.
+    'school', 'sports', 'arts', 'academic',
     'kid_party', 'camp', 'religious',
 }
 
@@ -98,14 +100,20 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool
             snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
             lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
         prompt = (
-            "You are filtering a parent's school/kid digest. For EACH numbered item decide "
-            "if it belongs in a digest for a parent managing their CHILD's life "
-            "(school, classes, camps, playdates, kid activities, parenting, child medical) "
-            "= KEEP, or if it is the PARENT's own adult/work/social life, a cultural-institution "
-            "event (museum / gallery / concert / bookstore / adult class / library program), or a "
-            "general promotion = DROP.\n"
-            "Bias strongly to KEEP: if it could plausibly be for the child, KEEP. Only DROP when "
-            "it is clearly NOT about the child.\n\n"
+            "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
+            "For EACH numbered item decide KEEP or DROP.\n"
+            "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
+            "sports/arts/activities, playdates, kid parties, child medical/care, and school "
+            "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
+            "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
+            "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
+            "planning meetings); cultural-institution events for a general audience "
+            "(museum / gallery / concert / bookstore / library programs, festivals); promotions "
+            "and membership/loyalty notices; and vague, uninformative fragments that are not a "
+            "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
+            "'Term 2 starts', 'Full season', 'Program A').\n"
+            "When unsure: KEEP a concrete, specific child event; DROP an adult-sounding, generic, "
+            "or vague item.\n\n"
             + "\n".join(lines)
             + "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
         )
