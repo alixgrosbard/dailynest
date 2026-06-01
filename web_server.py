@@ -15591,6 +15591,59 @@ def admin_family_noise_preview(email):
     }
 
 
+@app.route('/admin/filter-debug/<email>')
+def admin_filter_debug(email):
+    """GROUND-TRUTH diagnostic: for a user's week-ahead events, report exactly
+    what the RUNNING code computes — per-event source_sender, hidden_at,
+    is_marketing_sender(), and deterministic_verdict() — plus which module files
+    are loaded and whether they carry the latest logic. Ends guesswork about
+    whether prod is serving stale code. Read-only. /admin/filter-debug/<email>?key=
+    Optional &only=chuck to filter titles/senders by a substring."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    import family_filters as ff
+    import attribution_rules as ar
+    try:
+        events = db.get_week_ahead_events(user['id']) or []
+    except Exception as e:
+        return {'error': f'load failed: {e}'}, 500
+    only = (request.args.get('only') or '').strip().lower()
+    rows = []
+    for e in events:
+        snd = str(e.get('source_sender') or e.get('sender') or '')
+        title = str(e.get('title') or '')
+        if only and only not in (title + ' ' + snd).lower():
+            continue
+        try:
+            verdict = ff.deterministic_verdict(e, 'event')
+        except Exception as ex:
+            verdict = f'ERR:{ex}'
+        rows.append({
+            'title': title[:70],
+            'sender': snd[:60],
+            'child': e.get('child_name'),
+            'type': e.get('activity_type'),
+            'hidden_at': e.get('hidden_at'),
+            'is_marketing': ar.is_marketing_sender(snd),
+            'verdict': verdict,
+        })
+    return {
+        'email': email,
+        'module_files': {'family_filters': ff.__file__, 'attribution_rules': ar.__file__},
+        'ff_has_promo_title_re': hasattr(ff, '_PROMO_TITLE_RE'),
+        'ar_subdomain_prefixes': list(getattr(ar, '_MARKETING_SUBDOMAIN_PREFIXES', [])),
+        'ar_test_mg_chuckecheese': ar.is_marketing_sender('"Chuck E. Cheese" <guestrelations@mg.chuckecheese.com>'),
+        'event_count': len(rows),
+        'events': rows,
+    }
+
+
 @app.route('/admin/set-child-grade/<email>')
 def admin_set_child_grade(email):
     """Set an existing child's current_grade on a customer's behalf.
