@@ -806,6 +806,46 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] attribution rules pass failed: {e}")
 
+        # 6d. Per-kid grade refinement — runs AFTER attribution so child_name
+        #     is final. The 6b guard above is union-only AND runs before
+        #     attribution, so a title naming a grade that IS some kid's grade
+        #     but NOT the grade of the kid it ENDS UP tagged to slips through.
+        #     Anchor: Samantha R. — a Dalton "1st Grade Half-day Dismissal"
+        #     got tagged to 2nd-grader Benny and survived 6b only because her
+        #     other kid Addie (1st grade, DIFFERENT school) is in the grade
+        #     union. Re-run the guard now that child_name is settled, passing
+        #     the per-kid map so the item is judged against Benny's grade and
+        #     routed to the hidden footer (recoverable) before persistence.
+        try:
+            _reg_grades = []
+            _kid_grades = {}
+            for c in (self.known_children or []):
+                g = (c.get('current_grade') or '').strip()
+                if not g and c.get('grade') not in (None, ''):
+                    g = str(c.get('grade')).strip()
+                if g:
+                    _reg_grades.append(g)
+                    _nm = (c.get('name') or '').strip()
+                    if _nm:
+                        _kid_grades[_nm] = g
+            if _reg_grades and _kid_grades:
+                from grade_utils import apply_grade_mismatch_guard
+                for _key, _kind, _dst in (
+                    ('events', 'event', '_hidden_events'),
+                    ('action_items', 'action', '_hidden_actions'),
+                    ('items_to_bring', 'action', '_hidden_brings'),
+                ):
+                    _lst = all_results.get(_key)
+                    if isinstance(_lst, list) and _lst:
+                        _kept, _hidden = apply_grade_mismatch_guard(
+                            _lst, _reg_grades, item_kind=_kind,
+                            kid_grades=_kid_grades)
+                        all_results[_key] = _kept
+                        if _hidden:
+                            all_results.setdefault(_dst, []).extend(_hidden)
+        except Exception as e:
+            print(f"[parser] per-kid grade refinement (6d) failed: {e}")
+
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
         all_results['events'] = self._dedupe_events(all_results['events'])
