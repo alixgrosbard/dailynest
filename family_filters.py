@@ -45,6 +45,26 @@ _AGE_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 
+# High-precision PROMO / loyalty-marketing language in a title. Catches retail
+# brands that send a real kid event AND a flood of promo blasts (Chuck E Cheese:
+# "$.99 Cotton Candy PERK", "Bonus Ticket Week", "Double Gameplay", "deal ends")
+# WITHOUT touching a real party CONFIRM ("Emma's Birthday Party, Sat 2pm" has
+# none of these tokens). Deliberately narrow — loyalty "PERK", BOGO/sitewide/
+# "% off"/"$X off", "deal ends", "(ticket) bonus", "double gameplay", the CEC
+# "VIP Member"/"Bring a Friend Day" promos. Does NOT match "ticket sales",
+# "VIP Reading Night", or a bare price, to keep false-positives near zero.
+_PROMO_TITLE_RE = re.compile(
+    r'\bperks?\b'
+    r'|\bbogo\b|\bsitewide\b'
+    r'|\b\d{1,3}\s*%\s*off\b'
+    r'|\$\s?\d+\s*off\b'
+    r'|\bdeal ends\b'
+    r'|\bbonus tickets?\b|\btickets? bonus\b'
+    r'|\bdouble gameplay\b'
+    r'|\bvip member\b|\bbring a friend day\b',
+    re.IGNORECASE,
+)
+
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
@@ -92,6 +112,13 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     # 4. HARD-KEEP fences
     if is_all_school_title(title):
         return 'keep'
+    # 4b. High-precision PROMO-LANGUAGE title → drop. Runs AFTER the age-fence +
+    #     all-school keep (so a kid age-targeted / school-wide item is never lost
+    #     here) and BEFORE the kid activity_type fence (so a promo MIS-tagged
+    #     'kid_party' still drops). A real party CONFIRM has no promo tokens →
+    #     it falls through and survives.
+    if _PROMO_TITLE_RE.search(title):
+        return 'drop'
     at = str(item.get('activity_type') or '').strip().lower()
     if at in _KID_KEEP_ACTIVITY_TYPES:
         return 'keep'

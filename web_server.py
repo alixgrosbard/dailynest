@@ -15575,7 +15575,8 @@ def admin_family_noise_preview(email):
         return str(it.get('child_name') or it.get('child') or '').strip().lower() in ('', 'family', 'both', 'unknown')
 
     def _t(it):
-        return (it.get('title') or it.get('task') or '')[:90]
+        s = str(it.get('source_sender') or it.get('sender') or '')[:55]
+        return ((it.get('title') or it.get('task') or '')[:80]) + '  ⟨' + s + '⟩'
 
     from family_filters import apply_family_noise_guard
     use_llm = (request.args.get('llm', '1').strip().lower() in ('1', 'true', 'yes', 'on'))
