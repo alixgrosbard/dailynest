@@ -2990,6 +2990,7 @@ def settings_children():
         allergies = _csv_to_list(request.form.get('allergies', ''))
         activities = _csv_to_list(request.form.get('activities', ''))
         grade = _parse_grade_field(request.form.get('grade'))
+        camp = (request.form.get('camp') or '').strip()
         suggestion_id = (request.form.get('accept_suggestion') or '').strip()
 
         if name:
@@ -3002,6 +3003,7 @@ def settings_children():
                 activities=activities or None,
                 nicknames=nicknames or None,
                 grade=grade,
+                camp=camp or None,
             )
             # If this submission came from accepting a discovery suggestion,
             # mark the suggestion 'added' now that the kid is fully registered.

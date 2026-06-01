@@ -279,6 +279,35 @@ class TestChildCampCapture:
         assert 'name="camp"' in html
         assert 'comma' in html.lower()  # multi-camp guidance is shown
 
+    def test_settings_children_add_form_has_camp_field(self, app, temp_db):
+        # The "Add a child" form (new kid, plain id="camp") must carry the
+        # camp field too — not only the edit-an-existing-kid form whose input
+        # is id="camp-<child_id>". With no children, only the add form renders.
+        from flask import session
+        from web_server import settings_children
+        uid = temp_db.create_user("addcamp@x.com", "g-ac1", "AddCamp")
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        with app.test_request_context("/settings/children", method="GET"):
+            session["user_id"] = uid
+            result = settings_children()
+        html = result if isinstance(result, str) else result.get_data(as_text=True)
+        assert 'id="camp"' in html  # the add-a-child camp input specifically
+
+    def test_settings_children_add_saves_camp(self, app, temp_db):
+        # Submitting the Add a child form with a camp value persists it.
+        from flask import session
+        from web_server import settings_children
+        uid = temp_db.create_user("addcamp2@x.com", "g-ac2", "AddCamp2")
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        with app.test_request_context(
+            "/settings/children", method="POST",
+            data={"name": "Maya", "camp": "Camp Vega"},
+        ):
+            session["user_id"] = uid
+            resp = settings_children()
+        assert resp.status_code in (302, 303)
+        assert temp_db.get_user_children(uid)[0]["camp"] == "Camp Vega"
+
 
 class TestOnboardCampCapture:
     """Onboarding kid step: the Camp field saves and renders.
