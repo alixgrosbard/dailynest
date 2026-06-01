@@ -2228,7 +2228,25 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # assembly pass below (over the unified this-run + resurfaced set),
             # not as separate per-symptom passes here.
             coming_up.sort(key=lambda e: e.get('start_time') or '')
-            parsed_data['coming_up'] = coming_up[:10]
+            # Cap, but NEVER cut a near-term (<=14d) item — the old flat [:10]
+            # dropped Jun 7-9 store rows (Gabe, Celina, Closing Assembly) before
+            # the renderer's completeness floor could see them. Keep every
+            # near-term row + fill to a 30 ceiling with the soonest of the rest.
+            try:
+                from time_utils import today_iso as _ti
+                from datetime import datetime as _cdt, timedelta as _ctd
+                _cu_today = _ti(user_tz) if 'user_tz' in dir() else _ti(None)
+                _cu_horizon = (_cdt.strptime(_cu_today, '%Y-%m-%d') + _ctd(days=14)).strftime('%Y-%m-%d')
+                _near = [e for e in coming_up if (e.get('start_time') or '')[:10] and (e.get('start_time') or '')[:10] <= _cu_horizon]
+                _far = [e for e in coming_up if e not in _near]
+                _kept = list(_near)
+                for e in _far:
+                    if len(_kept) >= 30:
+                        break
+                    _kept.append(e)
+                parsed_data['coming_up'] = sorted(_kept, key=lambda e: e.get('start_time') or '')
+            except Exception:
+                parsed_data['coming_up'] = coming_up[:30]
         except Exception as e:
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []
