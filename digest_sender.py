@@ -5460,8 +5460,22 @@ class DigestSender:
                 deduped.append(ev)
                 continue
             is_dup = False
+            import re as _re_dd
+            def _poss(t):
+                m = _re_dd.match(r"\s*([A-Za-z]+)'s\b", t or '')
+                return m.group(1).lower() if m else ''
+            ev_poss = _poss(ev.get('title'))
             for kk, kw, kd, kt in kept:
                 if kk != kid:
+                    continue
+                # Name-aware guard: two "X's ..." titles with DIFFERENT leading
+                # possessors are different real things, even with high word
+                # overlap on adjacent days. "Charlie's 4th Birthday" and
+                # "Celina's 4th Birthday Party" must NOT merge (the honoree name
+                # is the discriminator). Without this, the 60%-overlap rule
+                # collapsed two kids' parties into one and lost an item.
+                kt_poss = _poss(kt)
+                if ev_poss and kt_poss and ev_poss != kt_poss:
                     continue
                 shorter = min(len(words), len(kw))
                 if shorter < 2:
@@ -7307,8 +7321,13 @@ class DigestSender:
         # to the family timeline (/history) so power users don't lose
         # access to the full set.
         REST_ACTIONS_CAP = 8
-        REST_EVENTS_CAP = 12
-        COMING_UP_CAP = 8
+        # Raised 2026-05-31: the old 12/8 caps cut near-term items, forcing the
+        # completeness floor to rescue them into the wrong section (same-date
+        # Gabe/Celina split). With near-term items bounded upstream (main.py
+        # keeps <=14d + a 30 ceiling), these higher caps let everything render
+        # in its correct section. Far-future overflow still links to /history.
+        REST_EVENTS_CAP = 30
+        COMING_UP_CAP = 30
 
         rest_actions_overflow = max(0, len(rest_actions) - REST_ACTIONS_CAP)
         rest_events_overflow = max(0, len(rest_this_week) - REST_EVENTS_CAP)
