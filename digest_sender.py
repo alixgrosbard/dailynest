@@ -7364,6 +7364,46 @@ class DigestSender:
             print(f"[v2 flagged partition] failed: {e}")
             flagged_items = []
 
+        # COMPLETENESS FLOOR — a near-term (<=14d) item that came from the
+        # durable store must NEVER be silently dropped by the upstream caps,
+        # the LUP hide-pass, or dedup. Re-add any future <=14d coming_up row
+        # that isn't already rendered somewhere, so nothing in the next two
+        # weeks vanishes. Filter-agnostic safety net (founder mandate
+        # 2026-05-31: missing Jun 5-9 items). Dismissed items are already
+        # excluded upstream (get_week_ahead_events filters dismissed_at), so
+        # this still honors "dismiss means dismiss". Runs AFTER the cap, so it
+        # intentionally bypasses the cap for genuinely near-term items only.
+        try:
+            from database import _normalize_event_title as _cf_norm
+            from datetime import datetime as _cf_dt, timedelta as _cf_td
+            _cf_today = self._v2_now_local().strftime('%Y-%m-%d')
+            _cf_horizon = (_cf_dt.strptime(_cf_today, '%Y-%m-%d') + _cf_td(days=14)).strftime('%Y-%m-%d')
+            _cf_rendered = set()
+            for _e in (today_events + today_actions + rest_this_week + rest_actions + coming_up_capped):
+                _cf_rendered.add(_cf_norm(_e.get('title') or _e.get('task') or ''))
+            _cf_readded = []
+            for _cu in (parsed_data.get('coming_up') or []):
+                _cf_d = (_cu.get('start_time') or _cu.get('date') or '')[:10]
+                if not _cf_d or _cf_d < _cf_today or _cf_d > _cf_horizon:
+                    continue
+                _cf_t = _cf_norm(_cu.get('title') or '')
+                if not _cf_t or _cf_t in _cf_rendered:
+                    continue
+                _cf_ev = dict(_cu)
+                _cf_ev.setdefault('date', _cu.get('start_time') or '')
+                _cf_ev.setdefault('child', _cu.get('child_name') or 'Family')
+                _cf_ev.setdefault('gmail_id', _cu.get('source_email_id') or '')
+                coming_up_capped.append(_cf_ev)
+                _cf_rendered.add(_cf_t)
+                _cf_readded.append(_cf_t)
+            if _cf_readded:
+                coming_up_capped.sort(key=lambda e: (e.get('date') or e.get('start_time') or ''))
+                coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+                print(f"[v2 completeness floor] re-added {len(_cf_readded)} near-term "
+                      f"store item(s) the filters dropped: {_cf_readded}")
+        except Exception as e:
+            print(f"[v2 completeness floor] skipped (non-fatal): {e}")
+
         sections = []
 
         # Share the load callout used to be appended here (inside the
