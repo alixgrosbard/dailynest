@@ -5546,6 +5546,36 @@ class DigestSender:
             print(f"[v2 coming-up promote] failed, plain cap: {_e}")
             return list(coming_up)[:cap]
 
+    def _v2_byte_cap_coming_up(self, coming_up_capped, used_bytes, budget=72000):
+        """NEVER-CLIP: trim far-future Coming Up rows so the rendered email stays
+        under Gmail's ~102KB clip threshold.
+
+        The fixed per-section caps (REST_EVENTS_CAP/COMING_UP_CAP=30) can sum
+        past 102KB on high-volume households — Becky's 29-row digest hit ~120KB
+        because context-subtitle rows run ~3-4KB each, so a row COUNT cap can't
+        guarantee the byte ceiling. coming_up_capped is chronological (soonest
+        first), so trimming from the END drops the farthest-future, lowest-value
+        "nice to know" rows first. Always keeps at least one row. Returns
+        (kept_list, trimmed_count); trimmed_count feeds the "+N more on your
+        family timeline" overflow link, and near-term (<=14d) items are re-added
+        by the completeness floor regardless, so this never costs a real
+        near-term event. Fail-open: any error returns the input unchanged."""
+        try:
+            if not coming_up_capped:
+                return list(coming_up_capped), 0
+            used = used_bytes
+            kept = []
+            for e in coming_up_capped:
+                row_bytes = len(self._v2_render_event_row(e))
+                if kept and used + row_bytes > budget:
+                    break  # this row + all farther-future ones -> overflow link
+                used += row_bytes
+                kept.append(e)
+            return kept, max(0, len(coming_up_capped) - len(kept))
+        except Exception as _e:
+            print(f"[v2 never-clip byte cap] failed, no trim: {_e}")
+            return list(coming_up_capped), 0
+
     @staticmethod
     def _v2_effective_kid(event_dict: Dict) -> str:
         """Derive a stable kid identifier for dedup. The parser is
@@ -7558,6 +7588,20 @@ class DigestSender:
         # Section: rest of week (sorted, actions + events interleaved)
         rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
         rest_overflow_count = rest_actions_overflow + rest_events_overflow
+
+        # NEVER-CLIP byte cap. The per-section caps above can sum past Gmail's
+        # ~102KB clip on high-volume households, silently dropping the BOTTOM
+        # items of a long digest. Measure the already-rendered near-term content
+        # (today + rest-of-week, which we never trim) and trim only far-future
+        # Coming Up rows to stay under budget — those are the lowest-priority
+        # "nice to know" items and route to the "+N more" timeline link. Near-
+        # term (<=14d) items are re-added by the completeness floor below, so
+        # this never costs a real near-term event. Gated: the 'old' A/B baseline
+        # keeps the pre-cap (clip-prone) behavior visible next to 'new'.
+        if getattr(self, '_render_variant', 'prod') != 'old':
+            coming_up_capped, _cu_clip_trim = self._v2_byte_cap_coming_up(
+                coming_up_capped, len(today_rows_html) + len(rest_html))
+            coming_up_overflow += _cu_clip_trim
 
         # Section: looking ahead (events beyond this week).
         # Critically: route coming_up through _lup_filter_for_render
