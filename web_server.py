@@ -7399,7 +7399,7 @@ def admin_preview_drips():
     return {'target': email_target, 'results': results}
 
 
-@app.route('/admin/set-child-camp', methods=['POST'])
+@app.route('/admin/set-child-camp', methods=['GET', 'POST'])
 def admin_set_child_camp():
     """Admin: set (or clear) a child's camp field, by user email + child name.
 
