@@ -324,3 +324,25 @@ class TestOrchestrator:
         assert text == ''
         assert any(o['reason'] == 'portal_unsupported' for o in outcomes)
         assert n['c'] == 0
+
+
+# ===== Principle: check EVERY content link for dates (don't pre-judge) =
+
+class TestChecksEveryContentLink:
+    def test_all_distinct_doc_links_checked_not_just_top_3(self):
+        # Five distinct content links with un-guide-y labels + two off-topic.
+        html = '''
+        <a href="https://camp.org/a.pdf">Letter</a>
+        <a href="https://docs.google.com/document/d/B1/edit">Handbook</a>
+        <a href="https://docs.google.com/document/d/C2/edit">Electronics Policy</a>
+        <a href="https://camp.org/d.pdf">click here</a>
+        <a href="https://camp.org/e.docx">More info</a>
+        <a href="https://camp.org/unsubscribe">Unsubscribe</a>
+        <a href="https://facebook.com/camp">Facebook</a>
+        '''
+        links = select_candidate_links(html)  # default cap (8)
+        # all five content links are checked, regardless of label
+        for frag in ('a.pdf', 'document/d/B1', 'document/d/C2', 'd.pdf', 'e.docx'):
+            assert any(frag in u for u in links), f"{frag} was dropped"
+        # non-content still excluded
+        assert not any('unsubscribe' in u.lower() or 'facebook' in u.lower() for u in links)

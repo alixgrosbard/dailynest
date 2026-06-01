@@ -346,12 +346,18 @@ _ANCHOR_RE = re.compile(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.
 _ALT_RE = re.compile(r'alt=["\']([^"\']*)["\']', re.I)
 
 
-def select_candidate_links(html, sender='', subject='', max_links=3):
-    """Rank the guide-ish links in an email body. Reads anchor text AND
-    <img alt> (camp CTAs are often image buttons). Excludes clearly
-    off-topic links. Dedupes by the resolved fetch target (so the same
-    Google Doc linked N times counts once). Returns up to max_links URLs,
-    most-guide-like first."""
+def select_candidate_links(html, sender='', subject='', max_links=8):
+    """Rank the links worth checking for dates. PRINCIPLE: check every
+    content link for dates of any kind — do NOT drop a link because its
+    label isn't 'schedule-y' (a 'Parent Handbook' link held the camp's
+    Opening/Visiting/Closing dates while the body had none). So this
+    includes every fetchable link, ranking the most-guide-like first but
+    not excluding the rest; it only drops genuine non-content (unsubscribe,
+    social, shop, tracking pixels, mailto/tel). Reads anchor text AND
+    <img alt> (camp CTAs are often image buttons). Dedupes by the resolved
+    fetch target (the same Google Doc linked N times counts once). The cap
+    is a safety/cost bound, set high enough to cover real camp emails after
+    dedup."""
     scored = []
     seen = set()
     idx = 0
@@ -408,7 +414,7 @@ def _looks_like_camp(sender, subject, body_text):
 
 def fetch_linked_camp_content(html, sender='', subject='', *,
                               http_get, resolver=socket.gethostbyname,
-                              max_links=3):
+                              max_links=8):
     """Camp-gated link reader. If the email is camp-related, fetch its
     guide-ish links (PDF / Google Docs+Sheets / Drive / Dropbox / web page),
     extract text, and return (appended_text, outcomes). Fails open — any
