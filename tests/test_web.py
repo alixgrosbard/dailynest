@@ -277,6 +277,7 @@ class TestChildCampCapture:
             result = settings_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
         assert 'name="camp"' in html
+        assert 'comma' in html.lower()  # multi-camp guidance is shown
 
 
 class TestOnboardCampCapture:
@@ -304,6 +305,7 @@ class TestOnboardCampCapture:
             result = onboard_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
         assert 'name="camp"' in html
+        assert 'comma' in html.lower()  # multi-camp guidance is shown
 
 
 class TestAdminSetChildCamp:
