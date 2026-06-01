@@ -757,6 +757,22 @@ class ClaudeParser:
                     f"marketing flagged={ev_marketing + ac_marketing + br_marketing}"
                 )
 
+            # B-41: camp -> kid attribution. After all-school routing, claim
+            # camp events (currently Family/unattributed) for the kid whose
+            # Camp field matches the email, and give them friendly titles
+            # ("First Day of Camp Vega"). Fail-safe.
+            try:
+                from attribution_rules import apply_camp_routing
+                camp_routed = (
+                    apply_camp_routing(all_results.get('events') or [], self.known_children or [])
+                    + apply_camp_routing(all_results.get('action_items') or [], self.known_children or [])
+                    + apply_camp_routing(all_results.get('schedule_changes') or [], self.known_children or [])
+                )
+                if camp_routed:
+                    print(f"[parser] camp routing: {camp_routed} item(s) routed to a kid by Camp field")
+            except Exception as _camp_e:
+                print(f"[parser] camp routing skipped (non-fatal): {_camp_e}")
+
             # Marketing-flagged items move to the hidden sidecars so they
             # render in the 'We hid the following items...' footer with an
             # Add button (transparency mechanism + parent can recover).

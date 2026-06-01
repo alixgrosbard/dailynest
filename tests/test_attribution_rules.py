@@ -398,3 +398,61 @@ def test_camp_platforms_auto_include_at_tier_2_5():
     for d in ("campspot.com", "ultracamp.com", "campminder.com",
               "campbrain.com", "campdoc.com", "iclasspro.com"):
         assert d in ACTIVITY_PLATFORM_DOMAINS
+
+
+# B-41 — camp -> kid attribution + friendly camp-milestone titles
+def test_match_camp_kid_routes_to_the_one_kid():
+    from attribution_rules import match_camp_kid
+    kids = [{'name': 'Addie', 'camp': 'Camp Vega'}, {'name': 'Theo', 'camp': 'ECFS Day Camp'}]
+    assert match_camp_kid(kids, sender='noreply@campvega.com', subject='Packing', body='Dear Vega Families') == 'Addie'
+
+def test_match_camp_kid_comma_list():
+    from attribution_rules import match_camp_kid
+    kids = [{'name': 'Leo', 'camp': "Steve & Kate's, Asphalt Green"}]
+    assert match_camp_kid(kids, sender='info@asphaltgreen.org', subject='Week 4', body='') == 'Leo'
+
+def test_match_camp_kid_ambiguous_returns_none():
+    from attribution_rules import match_camp_kid
+    kids = [{'name': 'A', 'camp': 'Camp Vega'}, {'name': 'B', 'camp': 'Camp Vega'}]
+    assert match_camp_kid(kids, sender='x@campvega.com', subject='', body='Camp Vega') is None
+
+def test_match_camp_kid_no_camp_set():
+    from attribution_rules import match_camp_kid
+    assert match_camp_kid([{'name': 'A', 'camp': None}], sender='x@campvega.com') is None
+
+def test_camp_milestone_titles():
+    from attribution_rules import camp_milestone_title
+    assert camp_milestone_title('Opening Day', 'Camp Vega') == 'First Day of Camp Vega'
+    assert camp_milestone_title('Camp Ends', 'Camp Vega') == 'Last Day of Camp Vega'
+    assert camp_milestone_title('Visiting Day', 'Camp Vega') == 'Camp Vega Visiting Day'
+    assert camp_milestone_title('Phone Call Reservation System opens', 'Camp Vega') == 'Reserve Phone Calls, Camp Vega'
+    assert camp_milestone_title('Color War', 'Camp Vega') == 'Color War'   # unchanged
+    assert camp_milestone_title('Opening Day', '') == 'Opening Day'        # no camp -> unchanged
+
+
+def test_apply_camp_routing_routes_and_titles():
+    from attribution_rules import apply_camp_routing
+    kids = [{'name': 'Addie', 'camp': 'Camp Vega'}]
+    items = [
+        {'title': 'Opening Day', 'date': '2026-06-27', 'child_name': 'Family',
+         'source_sender': 'noreply@campvega.com', 'source_subject': 'Parent Guide'},
+        {'title': 'Visiting Day', 'date': '2026-07-24', 'child_name': '',
+         'source_sender': 'noreply@campvega.com', 'source_subject': 'Parent Guide'},
+    ]
+    assert apply_camp_routing(items, kids) == 2
+    assert items[0]['child_name'] == 'Addie' and items[0]['title'] == 'First Day of Camp Vega'
+    assert items[1]['child_name'] == 'Addie' and items[1]['title'] == 'Camp Vega Visiting Day'
+
+def test_apply_camp_routing_skips_unrelated():
+    from attribution_rules import apply_camp_routing
+    items = [{'title': 'Soccer practice', 'child_name': 'Family',
+              'source_sender': 'coach@soccerclub.com', 'source_subject': 'Practice'}]
+    assert apply_camp_routing(items, [{'name': 'Addie', 'camp': 'Camp Vega'}]) == 0
+    assert items[0]['child_name'] == 'Family'
+
+def test_apply_camp_routing_ambiguous_no_route():
+    from attribution_rules import apply_camp_routing
+    kids = [{'name': 'Addie', 'camp': 'Camp Vega'}, {'name': 'Theo', 'camp': 'Camp Vega'}]
+    items = [{'title': 'Opening Day', 'child_name': 'Family',
+              'source_sender': 'x@campvega.com', 'source_subject': ''}]
+    assert apply_camp_routing(items, kids) == 0

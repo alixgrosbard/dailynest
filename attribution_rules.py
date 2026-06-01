@@ -489,3 +489,89 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                 marketing += 1
 
     return rerouted, marketing
+
+
+# ===================== camp -> kid attribution + titles ===============
+
+def _camp_compress(s):
+    return re.sub(r'[^a-z0-9]', '', (s or '').lower())
+
+
+def _match_camp(children, sender='', subject='', body=''):
+    """Return (kid_name, matched_camp_name) when exactly ONE registered kid
+    has a camp (comma-split) whose compressed name appears in the email's
+    sender/subject/body; else (None, None)."""
+    blob = _camp_compress(f"{sender} {subject} {body}")
+    if not blob:
+        return (None, None)
+    hits = []  # (kid_name, camp_name)
+    for c in (children or []):
+        for camp in str(c.get('camp') or '').split(','):
+            comp = _camp_compress(camp)
+            if len(comp) >= 4 and comp in blob:
+                hits.append((c.get('name'), camp.strip()))
+    kids = {h[0] for h in hits}
+    if len(kids) == 1:
+        name = next(iter(kids))
+        camp = next(c for n, c in hits if n == name)
+        return (name, camp)
+    return (None, None)
+
+
+def match_camp_kid(children, sender='', subject='', body=''):
+    """If exactly ONE registered kid has a camp (comma-split) matching this
+    email's sender/subject/body, return that kid's name; else None
+    (ambiguous or no match -> Family)."""
+    return _match_camp(children, sender, subject, body)[0]
+
+
+def apply_camp_routing(items, children):
+    """Post-extraction pass: for each item whose source email matches exactly
+    one kid's camp, route it to that kid (when currently unattributed/Family)
+    and give it a friendly camp-milestone title ('First Day of Camp Vega').
+    Mutates items; returns count re-routed. Events use 'child_name',
+    schedule_changes use 'child'; titles use 'title' or 'task'."""
+    routed = 0
+    for it in (items or []):
+        kid, camp = _match_camp(
+            children,
+            sender=it.get('source_sender') or '',
+            subject=it.get('source_subject') or '',
+            body=f"{it.get('title', '')} {it.get('task', '')} {it.get('description', '')}",
+        )
+        if not kid:
+            continue
+        field = 'child' if ('child' in it and 'child_name' not in it) else 'child_name'
+        cur = (it.get(field) or '').strip().lower()
+        if cur in ('', 'family', 'both', 'unknown', 'none'):
+            it[field] = kid
+            it['_routing_source'] = 'camp_kid'
+            routed += 1
+        if it.get('title'):
+            it['title'] = camp_milestone_title(it['title'], camp)
+        elif it.get('task'):
+            it['task'] = camp_milestone_title(it['task'], camp)
+    return routed
+
+
+def camp_milestone_title(title, camp_name):
+    """Friendly, camp-qualified titles for the common camp session
+    milestones. Returns the rewritten title, or the original if nothing
+    matches (or no camp name). Patterns are qualified so 'last day to
+    register' is NOT renamed to a session last-day."""
+    if not camp_name:
+        return title
+    camp = str(camp_name).strip()
+    t = (title or '').lower()
+    if any(k in t for k in ('opening day', 'first day of camp', 'camp begins',
+                            'camp starts', 'arrival day')):
+        return f"First Day of {camp}"
+    if any(k in t for k in ('camp ends', 'last day of camp', 'closing day',
+                            'camp closes', 'departure day', 'pickup day', 'pick-up day')):
+        return f"Last Day of {camp}"
+    if 'visiting day' in t:
+        return f"{camp} Visiting Day"
+    if ('phone call' in t or 'phone reservation' in t or 'call reservation' in t
+            or ('reserve' in t and 'call' in t)):
+        return f"Reserve Phone Calls, {camp}"
+    return title
