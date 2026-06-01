@@ -15466,6 +15466,44 @@ def admin_add_child(email):
     }
 
 
+@app.route('/admin/family-noise-preview/<email>')
+def admin_family_noise_preview(email):
+    """DRY-RUN: show what the Family-noise guard (Cut 2) WOULD hide for a user's
+    current week-ahead events. No mutation, no send. Runs the real classifier
+    (deterministic fences + LLM residue) so we can verify keep/drop on real data
+    before trusting it live. Usage: /admin/family-noise-preview/<email>?key=..."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    try:
+        events = db.get_week_ahead_events(user['id']) or []
+    except Exception as e:
+        return {'error': f'load failed: {e}'}, 500
+
+    def _fam(it):
+        return str(it.get('child_name') or it.get('child') or '').strip().lower() in ('', 'family', 'both', 'unknown')
+
+    def _t(it):
+        return (it.get('title') or it.get('task') or '')[:90]
+
+    from family_filters import apply_family_noise_guard
+    use_llm = (request.args.get('llm', '1').strip().lower() in ('1', 'true', 'yes', 'on'))
+    kept, hidden = apply_family_noise_guard(list(events), item_kind='event', use_llm=use_llm)
+    return {
+        'email': email,
+        'events_total': len(events),
+        'family_attributed': sum(1 for e in events if _fam(e)),
+        'would_hide_count': len(hidden),
+        'would_hide': [_t(h) for h in hidden],
+        'kept_family': [_t(k) for k in kept if _fam(k)][:50],
+    }
+
+
 @app.route('/admin/set-child-grade/<email>')
 def admin_set_child_grade(email):
     """Set an existing child's current_grade on a customer's behalf.

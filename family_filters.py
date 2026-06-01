@@ -1,0 +1,179 @@
+"""family_filters.py — Family-noise guard.
+
+Cuts the parent's-own-life / cultural-institution / promo noise that lands in
+the digest as "Family"-attributed rows (no specific kid), which bloats busy
+inboxes past Gmail's clip. Mirrors the (kept, filtered) contract of
+date_sanity.apply_out_of_season_guard and grade_utils.apply_grade_mismatch_guard
+so the existing recoverable "We hid the following items" footer renders the
+drops (caller marks them hidden with reason 'family_noise' — NOT
+'marketing_sender', so they stay recoverable).
+
+HYBRID, bias-to-keep:
+  1. HARD-KEEP fences (no LLM): all-school titles + clearly-kid activity_types
+     + kid-age-targeted titles. Protects every legit kid row before the LLM.
+  2. DETERMINISTIC DROP (no LLM): is_marketing_sender(sender). High precision.
+  3. LLM keep/drop ONLY on the residue the fences can't resolve (museum/cultural
+     .org newsletters, the parent's own adult/social rows). Bias to KEEP.
+
+Only Family/Both/Unknown-attributed items are ever candidates — a kid-attributed
+row already passed kid-routing; that IS the keep signal, never re-judged here.
+Fail-open everywhere: any error keeps the item.
+"""
+
+import os
+import re
+from typing import List, Dict, Optional, Tuple, Callable
+
+from attribution_rules import is_all_school_title, is_marketing_sender
+
+# activity_type values that are unambiguously about a child → hard-keep, never
+# sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
+# other_social) fall through to the LLM residue, never to a deterministic drop —
+# a mis-tagged kid event must not be axed on a coarse type alone.
+_KID_KEEP_ACTIVITY_TYPES = {
+    'school', 'sports', 'arts', 'academic', 'medical',
+    'kid_party', 'camp', 'religious',
+}
+
+# "Ages 8+", "(Ages 11-14)", "grades K-2", "K–5" → a kid-age-targeted program.
+# Kept by the fence (a film/class explicitly for a kid age-band is kid-relevant);
+# the grade-mismatch guard already filters wrong-grade ones upstream.
+_AGE_TARGET_RE = re.compile(
+    r'\bages?\s*\d|\bgrades?\s*[k\d]|\b(?:pre-?k|kindergarten|toddler|infant)\b',
+    re.IGNORECASE,
+)
+
+_FAMILY_KIDS = ('', 'family', 'both', 'unknown')
+
+# Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
+_MODEL = 'claude-sonnet-4-20250514'
+
+
+def _title_of(item: Dict, item_kind: str) -> str:
+    return str(item.get('title') or item.get('task') or item.get('item') or '').strip()
+
+
+def _is_family_attributed(item: Dict) -> bool:
+    kid = str(item.get('child') or item.get('child_name') or '').strip().lower()
+    return kid in _FAMILY_KIDS
+
+
+def deterministic_verdict(item: Dict, item_kind: str) -> str:
+    """'keep' (fence), 'drop' (high-precision noise), or 'unsure' (needs LLM).
+    Pure + side-effect-free so it's unit-testable without the model."""
+    title = _title_of(item, item_kind)
+    if not title:
+        return 'keep'  # nothing to judge → don't drop
+    # 1. HARD-KEEP fences
+    if is_all_school_title(title):
+        return 'keep'
+    at = str(item.get('activity_type') or '').strip().lower()
+    if at in _KID_KEEP_ACTIVITY_TYPES:
+        return 'keep'
+    if _AGE_TARGET_RE.search(title):
+        return 'keep'
+    # 2. DETERMINISTIC DROP — only the high-precision marketing-sender signal.
+    if is_marketing_sender(item.get('source_sender') or item.get('sender') or ''):
+        return 'drop'
+    # 3. Everything else is ambiguous → LLM.
+    return 'unsure'
+
+
+def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool]:
+    """Return {index_in_residue: keep_bool}. Bias to KEEP. Fail-open: on ANY
+    error (no key, API failure, parse mismatch) returns keep=True for all."""
+    keep_all = {i: True for i in range(len(residue))}
+    if not residue:
+        return {}
+    api_key = os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        return keep_all
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=api_key)
+        lines = []
+        for i, it in enumerate(residue):
+            t = _title_of(it, item_kind)[:140]
+            at = str(it.get('activity_type') or '').strip().lower() or '?'
+            snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
+            lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
+        prompt = (
+            "You are filtering a parent's school/kid digest. For EACH numbered item decide "
+            "if it belongs in a digest for a parent managing their CHILD's life "
+            "(school, classes, camps, playdates, kid activities, parenting, child medical) "
+            "= KEEP, or if it is the PARENT's own adult/work/social life, a cultural-institution "
+            "event (museum / gallery / concert / bookstore / adult class / library program), or a "
+            "general promotion = DROP.\n"
+            "Bias strongly to KEEP: if it could plausibly be for the child, KEEP. Only DROP when "
+            "it is clearly NOT about the child.\n\n"
+            + "\n".join(lines)
+            + "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
+        )
+        resp = client.messages.create(
+            model=_MODEL, max_tokens=600, temperature=0,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        verdicts = dict(keep_all)
+        seen = 0
+        for m in re.finditer(r'(\d+)\s*:\s*(keep|drop)', text, re.IGNORECASE):
+            idx = int(m.group(1))
+            if 0 <= idx < len(residue):
+                verdicts[idx] = (m.group(2).lower() == 'keep')
+                seen += 1
+        # Defensive: if the model answered for almost nothing, distrust it → keep all.
+        if seen < max(1, len(residue) // 2):
+            print(f"[family-noise] LLM answered {seen}/{len(residue)} — distrusting, keeping all")
+            return keep_all
+        return verdicts
+    except Exception as e:
+        print(f"[family-noise] LLM classify failed (keeping all): {e}")
+        return keep_all
+
+
+def apply_family_noise_guard(
+    items: Optional[List[Dict]],
+    item_kind: str = 'event',
+    use_llm: bool = True,
+    _llm: Optional[Callable] = None,
+) -> Tuple[List[Dict], List[Dict]]:
+    """Split items into (kept, filtered). Filtered items get
+    it['_filter_reason']='family_noise'. Only Family-attributed items are
+    candidates; kid-attributed items are always kept. Items already marked
+    hidden (hidden_at set) are kept here (caller handles them) so the LLM never
+    re-classifies an already-decided row. Fail-open."""
+    items = items or []
+    kept: List[Dict] = []
+    candidates: List[Dict] = []  # Family items needing a verdict
+    deterministic_drops: List[Dict] = []
+    for it in items:
+        if not isinstance(it, dict):
+            kept.append(it)
+            continue
+        # kid-attributed OR already-hidden → not our business here
+        if not _is_family_attributed(it) or it.get('hidden_at'):
+            kept.append(it)
+            continue
+        v = deterministic_verdict(it, item_kind)
+        if v == 'keep':
+            kept.append(it)
+        elif v == 'drop':
+            it['_filter_reason'] = 'family_noise'
+            deterministic_drops.append(it)
+        else:
+            candidates.append(it)
+
+    filtered = list(deterministic_drops)
+    if candidates:
+        classify = _llm if _llm is not None else (_classify_residue_llm if use_llm else None)
+        if classify is None:
+            kept.extend(candidates)  # no LLM → keep the ambiguous residue (bias-keep)
+        else:
+            verdicts = classify(candidates, item_kind)
+            for i, it in enumerate(candidates):
+                if verdicts.get(i, True):
+                    kept.append(it)
+                else:
+                    it['_filter_reason'] = 'family_noise'
+                    filtered.append(it)
+    return kept, filtered

@@ -2592,6 +2592,56 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] out-of-season guard skipped (non-fatal): {_e}")
 
+                # (B3) Family-noise guard — cut the parent's-own-life /
+                # cultural-institution / promo rows that land as "Family" (no
+                # kid) and bloat busy inboxes past Gmail's clip. Hard-keep
+                # fences protect kid rows; is_marketing_sender is a deterministic
+                # drop; the ambiguous residue gets an LLM keep/drop call
+                # (bias-keep). Dropped rows are MARKED HIDDEN (reason
+                # 'family_noise', NOT 'marketing_sender') so they're recoverable
+                # in the "We hid the following items" footer, and removed from
+                # this render. Already-hidden rows are skipped so the LLM never
+                # re-classifies a decided row; a row with no persisted id is
+                # KEPT (can't be made recoverable, so never silently dropped).
+                # Two env kill-switches read at call time: FAMILY_NOISE_FILTER
+                # (whole step) and FAMILY_NOISE_LLM (the model call only).
+                try:
+                    _fn_on = os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+                    if _fn_on:
+                        _fn_llm = os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+                        from family_filters import apply_family_noise_guard
+                        for _key, _kind, _is_event in (
+                            ('events', 'event', True), ('coming_up', 'event', True),
+                            ('action_items', 'action', False),
+                            ('items_to_bring', 'action', False),
+                        ):
+                            _lst = parsed_data.get(_key)
+                            if isinstance(_lst, list) and _lst:
+                                _kept, _noise = apply_family_noise_guard(
+                                    _lst, item_kind=_kind, use_llm=_fn_llm)
+                                _hid = 0
+                                for _it in _noise:
+                                    _pid = (_it.get('event_id') or _it.get('_action_id')
+                                            or _it.get('item_id') or '')
+                                    if not _pid:
+                                        _kept.append(_it)  # can't make recoverable → keep, never silently drop
+                                        continue
+                                    try:
+                                        if _is_event:
+                                            db.mark_event_hidden(user_id, _pid, 'family_noise')
+                                        else:
+                                            db.mark_action_hidden(user_id, _pid, 'family_noise')
+                                        _hid += 1
+                                    except Exception as _mh:
+                                        _kept.append(_it)  # mark failed → keep so nothing is lost
+                                        print(f"[canonical] family-noise mark_hidden failed for {_pid}: {_mh}")
+                                parsed_data[_key] = _kept
+                                if _hid:
+                                    print(f"[canonical] family-noise hid {_hid} {_key} "
+                                          f"row(s) for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] family-noise guard skipped (non-fatal): {_e}")
+
                 # (C) Collapse duplicates + ladder source emails onto survivors
                 # (so the "why" can draw on EVERY email about the thing). Dismiss
                 # already applied in (A), so if this throws, suppression still
