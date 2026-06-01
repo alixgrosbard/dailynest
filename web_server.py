@@ -14405,11 +14405,15 @@ def admin_email_body(email):
 
     Query params:
       key (required): admin key
-      subject_contains (one of these is required): substring to match in Subject
-      sender_contains (one of these is required): substring to match in From header
+      q (optional): a Gmail search query (e.g. from:myschoolemails.com) ANDed
+        with the time window — reaches a specific sender even when the target
+        is buried below the 100 most-recent messages in a high-volume inbox
+      subject_contains: substring to match in Subject
+      sender_contains: substring to match in From header
       list_only (optional): if 'yes', return just sender+subject for ALL recent emails
         (no body, no filter) so we can scan the inbox for what's actually there
       hours (optional, default 48): how far back to scan
+      (need at least one of: q / subject_contains / sender_contains / list_only)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -14418,9 +14422,10 @@ def admin_email_body(email):
 
     needle = (request.args.get('subject_contains') or '').strip().lower()
     sender_needle = (request.args.get('sender_contains') or '').strip().lower()
+    gmail_q = (request.args.get('q') or '').strip()
     list_only = request.args.get('list_only') == 'yes'
-    if not needle and not sender_needle and not list_only:
-        return {'error': 'need one of subject_contains / sender_contains / list_only=yes'}, 400
+    if not needle and not sender_needle and not gmail_q and not list_only:
+        return {'error': 'need one of q / subject_contains / sender_contains / list_only=yes'}, 400
 
     try:
         hours = int(request.args.get('hours', '48'))
@@ -14450,8 +14455,16 @@ def admin_email_body(email):
 
         from datetime import datetime, timedelta
         after = int((datetime.now() - timedelta(hours=hours)).timestamp())
+        # Optional Gmail query (e.g. q=from:myschoolemails.com) ANDed with the
+        # time window, so we can reach a specific sender even when the target
+        # is buried below the 100 most-recent messages in a high-volume inbox.
+        # (Added 2026-05-31 to debug Dalton/Blackbaud newsletter extraction —
+        # the Sunday Blast sat ~100 messages deep in Samantha's inbox.)
+        list_q = f'after:{after}'
+        if gmail_q:
+            list_q = f'{list_q} ({gmail_q})'
         results = gmail_client.service.users().messages().list(
-            userId='me', q=f'after:{after}', maxResults=100,
+            userId='me', q=list_q, maxResults=100,
         ).execute()
         msgs = results.get('messages', []) or []
 
