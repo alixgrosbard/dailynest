@@ -3386,8 +3386,21 @@ class DigestSender:
             desc = _re.sub(r'\s+', ' ', (item.get('description') or '').strip())
             title_norm = _re.sub(r'[^a-z0-9 ]', '', (item.get('title') or item.get('task') or '').lower()).strip()
             if desc and _re.sub(r'[^a-z0-9 ]', '', desc.lower()).strip() != title_norm:
-                m = _re.search(r'(.+?[.!?])(\s|$)', desc)
-                why = (m.group(1) if (m and len(m.group(1)) >= 25) else desc)[:180].strip()
+                # Lead with the ACTIONABLE sentence — a $ amount, a deadline, an
+                # RSVP/register link, or "bring ..." — when the email has one.
+                # That's the detail a parent would otherwise open Gmail to find
+                # ("See email" is the #1 click). Still pulled verbatim from the
+                # email's own description, so it asserts nothing new and can't
+                # hallucinate. Falls back to the first sentence when no actionable
+                # marker exists, so non-actionable items render exactly as before.
+                _sents = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', desc) if len(s.strip()) >= 25]
+                _act = _re.compile(
+                    r'\$\s?\d|\bdue\b|\bdeadline\b|\brsvp\b|\bregister\b|\bsign[\s-]?up\b'
+                    r'|\bbring\b|\bpermission slip\b|\bdeposit\b|\bpay(?:ment)?\b'
+                    r'|\bby (?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d)'
+                    r'|https?://', _re.I)
+                _lead = next((s for s in _sents if _act.search(s)), None)
+                why = (_lead or (_sents[0] if _sents else desc))[:180].strip()
         if why:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
