@@ -15850,6 +15850,47 @@ def admin_filter_debug(email):
     }
 
 
+def _admin_grade_to_fields(raw):
+    """Map an admin-supplied grade name/number to (grade_int, current_grade_text).
+
+    Two fields must agree for a grade to both DISPLAY and FILTER correctly:
+      - grade_int -> children.grade (INTEGER), the column the Settings/Kids
+        Profile UI shows via GRADE_LABELS. Without it Settings stays blank.
+      - current_grade_text -> the token the grade-mismatch guard reads FIRST.
+        It must be a word the guard understands (kindergarten/pre-k/nursery/
+        "Nth grade"); a bare integer like "0" would normalize to "0th grade"
+        and make a real "Kindergarten" event mismatch-and-hide.
+    Either may be None. Mirrors GRADE_LABELS (-3 not-in-school .. 12).
+    """
+    s = (raw or '').strip().lower()
+    if not s:
+        return (None, None)
+    if 'kindergarten' in s or s == 'k':
+        return (0, 'kindergarten')
+    if 'pre-k' in s or 'prek' in s or 'pre k' in s or 'pre-kindergarten' in s:
+        return (-1, 'pre-k')
+    # "Nursery" has no dedicated GRADE_LABELS slot; bucket it with -2
+    # "Daycare or preschool" for display, but keep the 'nursery' token so the
+    # guard maps it to the lower division.
+    if 'nursery' in s:
+        return (-2, 'nursery')
+    if 'preschool' in s or 'pre-school' in s or 'daycare' in s:
+        return (-2, 'nursery')
+    if 'not in school' in s or 'baby' in s or s in ('none', 'n/a', 'na'):
+        return (-3, None)
+    m = re.match(r'^(\d{1,2})', s)
+    if m:
+        n = int(m.group(1))
+        if n == 0:
+            return (0, 'kindergarten')
+        if 1 <= n <= 12:
+            suf = 'th' if 10 <= (n % 100) <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+            return (n, f'{n}{suf} grade')
+    # Unknown label: store as current_grade text so the guard at least sees
+    # something; leave the integer (display) untouched.
+    return (None, s)
+
+
 @app.route('/admin/set-child-grade/<email>')
 def admin_set_child_grade(email):
     """Set an existing child's current_grade on a customer's behalf.
@@ -15893,14 +15934,17 @@ def admin_set_child_grade(email):
 
     before = {'current_grade': match.get('current_grade'),
               'grade': match.get('grade')}
-    # current_grade (TEXT) is what the guard reads first; also sync the
-    # legacy `grade` INTEGER (LUP grade-distance reads it) when the text is
-    # a plain ordinal like "1st"/"2nd" — leave it untouched for non-numeric
-    # grades ("nursery", "pre-k") which have no integer form.
-    update_kwargs = {'current_grade': grade}
-    _m = re.match(r'^\s*(\d{1,2})\b', grade)
-    if _m:
-        update_kwargs['grade'] = int(_m.group(1))
+    # Set BOTH fields so the grade DISPLAYS (children.grade INTEGER, read by
+    # the Settings UI via GRADE_LABELS) AND FILTERS (current_grade TEXT, read
+    # first by the grade-mismatch guard). See _admin_grade_to_fields.
+    gint, gtext = _admin_grade_to_fields(grade)
+    update_kwargs = {}
+    if gtext is not None:
+        update_kwargs['current_grade'] = gtext
+    if gint is not None:
+        update_kwargs['grade'] = gint
+    if not update_kwargs:
+        return {'error': f'could not parse grade {grade!r}'}, 400
     db.update_child(match['id'], **update_kwargs)
     after = db.get_user_children(user['id'])
     after_match = next((c for c in after if c.get('id') == match['id']), {})
@@ -15910,8 +15954,12 @@ def admin_set_child_grade(email):
         'child_id': match['id'],
         'name': match.get('name'),
         'school': match.get('school'),
+        'input_grade': grade,
+        'mapped_to': {'grade_int': gint, 'current_grade': gtext},
+        'grade_label': GRADE_LABEL_BY_INT.get(gint) if gint is not None else None,
         'before': before,
-        'after_current_grade': after_match.get('current_grade'),
+        'after': {'grade': after_match.get('grade'),
+                  'current_grade': after_match.get('current_grade')},
     }
 
 
