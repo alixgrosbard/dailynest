@@ -195,3 +195,18 @@ class TestProgramFormRender:
         html = res if isinstance(res, str) else res.get_data(as_text=True)
         assert 'name="program_name_0"' in html
         assert 'Sleepaway' in html
+
+    def test_collapsed_summary_lists_programs(self, app, temp_db):
+        # The at-a-glance child summary (not the edit form) shows the camps the
+        # parent added, formatted "Name (Type)".
+        from flask import session
+        from web_server import settings_children
+        uid = temp_db.create_user("sum@x.com", "g-sum", "S")
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        temp_db.add_child(uid, "Addie",
+                          programs=[{"name": "Camp Vega", "type": "sleepaway"}])
+        with app.test_request_context("/settings/children", method="GET"):
+            session["user_id"] = uid
+            res = settings_children()
+        html = res if isinstance(res, str) else res.get_data(as_text=True)
+        assert "Camp Vega (Sleepaway)" in html  # summary-specific format

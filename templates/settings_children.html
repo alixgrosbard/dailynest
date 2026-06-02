@@ -106,6 +106,10 @@
             {% if child.grade is not none and grade_label_by_int %}<span class="text-muted"> · {{ grade_label_by_int[child.grade] }}</span>{% endif %}
             {% if clean_school %}<span class="text-muted"> · {{ clean_school }}</span>{% endif %}
             {% if child.class_identifier %}<span class="text-muted"> ({{ child.class_identifier }})</span>{% endif %}
+            {% if child.programs %}
+              {% set _ptl = {'sleepaway':'Sleepaway','day_camp':'Day camp','class':'Class','sports_league_team':'Sports League/Team','other':'Other'} %}
+              <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Camps &amp; programs: {% for p in child.programs %}{{ p.name }} ({{ _ptl.get(p.type, p.type) }}){% if not loop.last %}, {% endif %}{% endfor %}</div>
+            {% endif %}
             {% if child.activities %}
               <div class="text-muted" style="font-size: 13px; margin-top: 4px;">Activities: {{ child.activities|join(', ') }}</div>
             {% endif %}
