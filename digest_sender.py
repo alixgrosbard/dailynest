@@ -5712,26 +5712,55 @@ class DigestSender:
         Conservative: requires identical normalized core title + identical date,
         so two genuinely different same-day items never collapse.
         """
-        def core(ev):
+        # Match on a fuzzy word-set, not an exact normalized string: the same
+        # event is often phrased slightly differently across its kid copy and
+        # its Family copy ("End of Year Class Picnic - Class (2B)" vs
+        # "...- Addie's Class (2B)"), which an exact-core match missed. Drop the
+        # Family copy only when a NAMED-kid copy shares the SAME date AND >=70%
+        # of the shorter title's words — conservative enough that two genuinely
+        # different same-day items never collapse, and it only ever removes a
+        # Family DUPLICATE (never a named-kid row).
+        _STOP = {'a', 'an', 'the', 'of', 'for', 'and', 'or', 'to', 'in', 'on',
+                 'at', 'with', 'this', 'that', 'by', 'is'}
+
+        def wordset(ev):
             t = ev.get('title') or ''
             if '--' in t:                       # strip a leading "Name -- " prefix
                 t = t.split('--', 1)[1]
-            return self._v2_normalize_text(t)
-        named_keys = set()
+            return set(self._v2_normalize_text(t).split()) - _STOP
+
+        named = []  # (wordset, date) for every named-kid event
         for ev in events:
             if self._v2_effective_kid(ev) not in ('family', 'unknown', 'both'):
-                c = core(ev); d = (ev.get('date') or '')[:10]
-                if c and d:
-                    named_keys.add((c, d))
-        if not named_keys:
+                ws = wordset(ev); d = (ev.get('date') or '')[:10]
+                if ws and d:
+                    named.append((ws, d))
+        if not named:
             return events
         out = []
         for ev in events:
             if self._v2_effective_kid(ev) in ('family', 'unknown', 'both'):
-                c = core(ev); d = (ev.get('date') or '')[:10]
-                if c and d and (c, d) in named_keys:
-                    print(f"[v2 dedup] dropping Family copy of kid event {ev.get('title')!r} on {d}")
-                    continue
+                ws = wordset(ev); d = (ev.get('date') or '')[:10]
+                if ws and d:
+                    import math as _math
+                    is_dup = False
+                    for nws, nd in named:
+                        if nd != d:
+                            continue
+                        inter = len(ws & nws)
+                        shorter = min(len(ws), len(nws))
+                        # identical word-sets (same title), OR a high-overlap
+                        # variation: >=75% of the shorter title AND at least 3
+                        # shared words. The 3-word floor stops two different
+                        # same-day items that merely share a couple of words
+                        # (e.g. "Class 2B Pizza Party" vs "Class 2B Science Fair")
+                        # from ever collapsing.
+                        if ws == nws or (shorter >= 3 and inter >= max(3, _math.ceil(0.75 * shorter))):
+                            is_dup = True
+                            break
+                    if is_dup:
+                        print(f"[v2 dedup] dropping Family copy of kid event {ev.get('title')!r} on {d}")
+                        continue
             out.append(ev)
         return out
 
