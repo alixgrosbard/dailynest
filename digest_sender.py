@@ -5089,6 +5089,15 @@ class DigestSender:
         if not by_date_kid:
             return actions, events
 
+        def _distinct_words(text):
+            """Distinctive (>=4-char, non-stopword) words, singular-normalized so
+            'pajamas' and 'pajama' match. Used by the description-aware fallback."""
+            out = set()
+            for w in self._v2_normalize_text(text or '').split():
+                if len(w) >= 4 and w not in STOP:
+                    out.add(w[:-1] if w.endswith('s') and not w.endswith('ss') else w)
+            return out
+
         remaining_actions: list = []
         for a in actions:
             task = (a.get('task') or '').strip()
@@ -5121,6 +5130,32 @@ class DigestSender:
                         break
                 if attached_idx is not None:
                     break
+            # Description-aware fallback (2026-06-02 "Coziest pajamas" fix).
+            # The title-only match above misses a bring whose words live in the
+            # event DESCRIPTION, not its title, and is defeated by singular/
+            # plural drift ("Coziest pajamas" vs "Pajama Party"). When the title
+            # path misses, fold the bring iff it shares >=2 distinctive (>=4-char,
+            # singular-normalized) words with the event's title + description.
+            # Same day + same kid still gate it; the 2-distinctive-word floor
+            # keeps a generic bring or a single incidental overlap from
+            # wrong-merging two unrelated items (the #1 fear).
+            if attached_idx is None:
+                bring_dw = _distinct_words(task)
+                if len(bring_dw) >= 2:
+                    for key in candidate_keys:
+                        for ev_idx, _ev_words in by_date_kid.get(key, []):
+                            ev = events[ev_idx]
+                            ev_dw = _distinct_words(
+                                f"{ev.get('title') or ''} {ev.get('description') or ''}")
+                            if len(bring_dw & ev_dw) >= 2:
+                                attached_idx = ev_idx
+                                print(
+                                    f"[v2 cross-attach desc] folding bring "
+                                    f"{task!r} into event idx={ev_idx} via "
+                                    f"description on {date} kid={kid!r}")
+                                break
+                        if attached_idx is not None:
+                            break
             if attached_idx is None:
                 # No covering event — keep bring as its own row.
                 remaining_actions.append(a)
