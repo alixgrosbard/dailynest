@@ -5684,6 +5684,11 @@ class DigestSender:
                     toks = toks[1:]
                 return set(toks)
 
+            def _sing(s):
+                # Singular-normalize a token set so 'pajamas' matches 'pajama'.
+                return {(w[:-1] if len(w) > 3 and w.endswith('s')
+                         and not w.endswith('ss') else w) for w in s}
+
             ev_index = {}
             for e in events:
                 d = (e.get('date') or '')[:10]
@@ -5694,7 +5699,13 @@ class DigestSender:
                     continue
                 c = core(e.get('title'))
                 if c:
-                    ev_index.setdefault(gid, []).append((c, d, self._v2_effective_kid(e)))
+                    # full = title + description core, singular-normalized, for the
+                    # SUBSET match below (the event's description often carries the
+                    # words a restated action duplicates).
+                    full = _sing(core(f"{e.get('title') or ''} "
+                                      f"{e.get('description') or ''}"))
+                    ev_index.setdefault(gid, []).append(
+                        (c, full, d, self._v2_effective_kid(e)))
 
             kept = []
             for a in actions:
@@ -5704,19 +5715,29 @@ class DigestSender:
                     continue
                 gid = (a.get('gmail_id') or a.get('source_email_id') or '').strip()
                 a_core = core(task, strip_lead_verb=True)
+                a_norm = _sing(a_core)
                 a_date = (a.get('deadline') or '')[:10]
                 a_kid = self._v2_effective_kid(a)
                 is_dup = False
                 if gid and a_core and gid in ev_index:
-                    for e_core, e_date, e_kid in ev_index[gid]:
-                        if a_core != e_core:        # EQUALITY -> true restatement only
-                            continue
+                    for e_core, e_full, e_date, e_kid in ev_index[gid]:
                         if a_kid != e_kid:          # never merge across kids
                             continue
                         if a_date and e_date and a_date != e_date:
                             continue                # different date -> keep both
-                        is_dup = True
-                        break
+                        # (1) exact title-core restatement (original behavior), OR
+                        # (2) the action's words are a SUBSET of the event's
+                        #     title+description core (singular-normalized) -- a pure
+                        #     restatement of something the event already conveys
+                        #     ("Coziest pajamas" under a pajama-party event whose
+                        #     description says "send children in their coziest
+                        #     pajamas"). >=2 words so a single word can't be
+                        #     swallowed. The same-gmail_id gate (above) makes this
+                        #     safe: a real task from a DIFFERENT email is never
+                        #     dropped, and SUBSET means the action adds nothing new.
+                        if a_core == e_core or (len(a_norm) >= 2 and a_norm <= e_full):
+                            is_dup = True
+                            break
                 if not is_dup:
                     kept.append(a)
             return kept
