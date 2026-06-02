@@ -15507,6 +15507,57 @@ def admin_render_digest(email):
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1 (add &size=1 or &text=1)'}
 
 
+@app.route('/admin/todo-reasoning/<email>')
+def admin_todo_reasoning(email):
+    """EXPERIMENT: one AI pass over a user's OPEN to-do list — semantic dedupe +
+    kid-vs-noise triage + deadline sort, DEMOTE-NOT-DELETE. Shows RAW vs CLEANED
+    so we can judge the model's reasoning before it touches a real digest.
+    Read-only (no send, no DB write). Backgrounded (one AI call; keeps the lone
+    worker free). Run it only on accounts we're testing (e.g. the founder).
+      GET ?key=...          -> start
+      GET ?key=...&poll=1   -> {raw_count, cleaned:{kept,set_aside,...}, raw:[...]}
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    store = getattr(app, '_todo_reasoning_result', None)
+    if store is None:
+        store = {}
+        app._todo_reasoning_result = store
+    if request.args.get('poll'):
+        return store.get(email) or {'status': 'computing or not started'}
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    uid = user['id']
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                from todo_reasoner import reason_about_todos, build_cleaned_view
+                _db = Database()
+                acts = _db.get_open_action_items(uid) or []
+                assignments = reason_about_todos(acts)
+                cleaned = build_cleaned_view(acts, assignments) if assignments is not None else None
+                store[email] = {
+                    'status': 'done', 'email': email, 'raw_count': len(acts),
+                    'ai_ran': assignments is not None,
+                    'cleaned': cleaned,
+                    'raw': [{'task': (a.get('task') or '')[:80],
+                             'deadline': (a.get('deadline') or '')[:10]} for a in acts],
+                }
+            except Exception as e:
+                import traceback
+                store[email] = {'status': 'done', 'error': str(e),
+                                'traceback': traceback.format_exc()}
+
+    store.pop(email, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
+
+
 @app.route('/admin/cleanup-pending-events/<email>')
 def admin_cleanup_pending_events(email):
     """Delete pending_events for a user.
