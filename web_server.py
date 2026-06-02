@@ -7309,6 +7309,10 @@ def favicon_root():
 def health():
     """Health check endpoint with database and env var checks."""
     checks = {'status': 'ok'}
+    # Live deploy marker — Render injects RENDER_GIT_COMMIT with the SHA of the
+    # commit the running instance was built from. Surfacing it lets us verify
+    # "pushed vs actually live" in one curl (the ambiguity that ate 2026-06-01).
+    checks['commit'] = (os.environ.get('RENDER_GIT_COMMIT') or 'unknown')[:12]
     # Database connectivity
     try:
         db = Database()
