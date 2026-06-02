@@ -810,6 +810,14 @@ NEEDS_YOU_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# Compact "Schoolwide" block (founder test, 2026-06-02). A high-volume school
+# newsletter's GENERAL events (no explicit grade, not an alert) render as a small
+# header + "Title · date · time" lines instead of full rows or a hidden link.
+# Gated to one account for a morning review; everyone else is byte-identical.
+COMPACT_SCHOOLWIDE_ALLOWLIST = frozenset({
+    'samanthasrappaport@gmail.com',
+})
+
 # Time-aware MARQUEE selection (founder-gated). The hero headline + subject must
 # not LEAD with a today item whose time has already passed — including a
 # date-only / all-day event late in the day, which the time-of-day filter can't
@@ -7630,6 +7638,85 @@ class DigestSender:
 
         return "DailyNest: Quiet day."
 
+    def _v2_school_short(self, sender_display: str) -> str:
+        """Short school label from a sender's display name:
+        'Dalton Communications Office' -> 'Dalton'; 'Joe McCauley at ECFS' -> 'ECFS'."""
+        s = (sender_display or '').split('<')[0].strip().strip('"').strip()
+        if not s:
+            return ''
+        import re as _re
+        m = _re.search(r'\bat\s+([A-Za-z][A-Za-z&.\- ]{1,24})$', s)
+        if m:
+            return m.group(1).strip()
+        _STOP = {'communications', 'office', 'school', 'newsletter', 'pa',
+                 'association', 'parents', 'admin', 'administration', 'team',
+                 'department', 'dept', 'announcements', 'community'}
+        cut = []
+        for w in s.split():
+            if w.lower().strip('.,') in _STOP:
+                break
+            cut.append(w)
+        return ' '.join(cut[:2]) if cut else s.split()[0]
+
+    def _v2_partition_schoolwide(self, events, bulk_senders):
+        """Split events into (schoolwide, regular). Schoolwide = a GENERAL
+        newsletter event: from a high-volume sender (in bulk_senders), with NO
+        explicit grade in the title (grade-specific stays a full row), and NOT a
+        safety/logistics alert (closure/cancel/dismissal/etc. stay full rows)."""
+        from grade_utils import title_explicit_grade
+        import re as _re
+        _ALERT = _re.compile(
+            r'\b(closure|closed|cancel|postpon|emergenc|strike|urgent|snow\s*day'
+            r'|lockdown|dismissal|early\s+release|evacuat|shelter)\b', _re.I)
+        sw, reg = [], []
+        for e in (events or []):
+            snd = (e.get('source_sender') or '').strip().lower()
+            title = e.get('title') or ''
+            if snd and snd in bulk_senders and not title_explicit_grade(title) and not _ALERT.search(title):
+                sw.append(e)
+            else:
+                reg.append(e)
+        return sw, reg
+
+    def _v2_render_schoolwide_block(self, events) -> str:
+        """Compact block: a per-school header + small 'Title · date · time' lines.
+        Time is included whenever the event has one, so a parent never misses a
+        timed event. Collapses a newsletter's general schoolwide pile."""
+        if not events:
+            return ''
+        import re as _re
+        from collections import OrderedDict
+        groups = OrderedDict()
+        for e in sorted(events, key=lambda x: (x.get('date') or x.get('start_time') or '')):
+            school = self._v2_school_short((e.get('source_sender') or ''))
+            groups.setdefault(school, []).append(e)
+        out = []
+        for school, evs in groups.items():
+            lines = []
+            for e in evs:
+                t = self._v2_sanitize_title((e.get('title') or '').strip())[:90]
+                d = (e.get('date') or e.get('start_time') or '')
+                when = self._v2_format_date(d) if d else ''
+                tm = ''
+                mt = _re.search(r'\b(\d{1,2}):(\d{2})', d or '')
+                if mt:
+                    h = int(mt.group(1)); mm = mt.group(2)
+                    ap = 'pm' if h >= 12 else 'am'
+                    h = h - 12 if h > 12 else (12 if h == 0 else h)
+                    tm = (f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}")
+                parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
+                lines.append(
+                    f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                    f'line-height:1.65;color:#4a4a52;margin:0;">{" &middot; ".join(parts)}</div>')
+            header = (f"Schoolwide at {school}" if school else "Schoolwide")
+            out.append(
+                f'<div style="margin:20px 0;border:1px solid #E4DCD0;border-radius:10px;'
+                f'padding:14px 16px;background:#FBF9F6;">'
+                f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+                f'color:#6a6a73;letter-spacing:1.2px;text-transform:uppercase;margin:0 0 10px 0;">'
+                f'{_esc(header)}</div>{"".join(lines)}</div>')
+        return ''.join(out)
+
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # User-local time. datetime.now() returns server UTC on Render,
         # which mis-labels the eyebrow date for evening sends in earlier
@@ -7649,6 +7736,34 @@ class DigestSender:
         # Stash the bucket on self so _generate_subject_v2 can reuse it
         # without re-running the bucketing pipeline.
         self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+
+        # Compact SCHOOLWIDE block (founder test, gated). Pull a school
+        # newsletter's GENERAL events (same-sender pile >=6, no explicit grade,
+        # not an alert) out of the week lists so they render as a small
+        # "Schoolwide at X" block instead of full rows. FAIL-OPEN: events are
+        # removed from the full sections ONLY if the block actually renders them,
+        # so nothing can vanish. schoolwide_html is appended near the bottom.
+        schoolwide_html = ''
+        if (self._cached_user_email or '') in COMPACT_SCHOOLWIDE_ALLOWLIST:
+            try:
+                from collections import Counter as _SWCtr
+                _combined = list(this_week or []) + list(coming_up or [])
+                _sc = _SWCtr((e.get('source_sender') or '').strip().lower()
+                             for e in _combined if (e.get('source_sender') or '').strip())
+                _bulk = {s for s, c in _sc.items() if c >= 6}
+                if _bulk:
+                    _sw_tw, _reg_tw = self._v2_partition_schoolwide(this_week, _bulk)
+                    _sw_cu, _reg_cu = self._v2_partition_schoolwide(coming_up, _bulk)
+                    _sw = _sw_tw + _sw_cu
+                    if len(_sw) >= 4:
+                        _block = self._v2_render_schoolwide_block(_sw)
+                        if _block:                       # only remove if it rendered
+                            schoolwide_html = _block
+                            this_week, coming_up = _reg_tw, _reg_cu
+                            self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+            except Exception as _e:
+                print(f"[v2 schoolwide] failed (no compaction): {_e}")
+                schoolwide_html = ''
 
         # Saturday weekly recap detection. When True, the body strips
         # operational sections (Today / Coming up / Looking ahead) and
@@ -8134,6 +8249,11 @@ class DigestSender:
                     sections.append(hidden_html)
         except Exception as e:
             print(f"[v2 hidden render] failed: {e}")
+
+        # Compact schoolwide block sits at the bottom (low-priority background),
+        # after the dated sections. Only present for the gated test user.
+        if schoolwide_html:
+            sections.append(schoolwide_html)
 
         sections_html = ''.join(sections) or (
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
