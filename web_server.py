@@ -15395,6 +15395,73 @@ def admin_last_digest(email):
     return html
 
 
+@app.route('/admin/render-digest/<email>')
+def admin_render_digest(email):
+    """DRY-RUN render: a user's CURRENT digest from STORED data — NO scan, NO
+    send, NO DB mutation. Lets us inspect what a digest looks like right now
+    (with every live render filter applied) WITHOUT emailing the customer.
+
+      ?key=...            -> the rendered HTML
+      &text=1             -> stripped text (easy to grep)
+      &size=1             -> JSON {bytes, clips_gmail, subject, counts}
+      &variant=old|new    -> A/B render variant (default prod)
+
+    Faithful to steady state: get_week_ahead_events now excludes hidden_at items
+    (the un-hiding fix), so prior family-noise/grade drops are already reflected.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    uid = user['id']
+    try:
+        coming_up = db.get_week_ahead_events(uid) or []
+    except Exception as e:
+        return {'error': f'load events failed: {e}'}, 500
+    try:
+        actions = db.get_open_action_items(uid) or []
+    except Exception:
+        actions = []
+    parsed_data = {
+        'events': [],
+        'coming_up': coming_up,
+        'action_items': actions,
+        'items_to_bring': [],
+        'schedule_changes': [],
+    }
+    from digest_sender import DigestSender
+    base_url = os.environ.get('BASE_URL', 'https://dailynest.io')
+    sender = DigestSender(None, base_url, db, user_id=uid)  # gmail_client only stored, never called in render
+    variant = (request.args.get('variant') or 'prod').strip().lower()
+    if variant in ('prod', 'new', 'old'):
+        sender._render_variant = variant
+    try:
+        result = sender.generate_and_send([email], parsed_data, len(coming_up), dry_run=True)
+    except Exception as e:
+        import traceback
+        return {'error': f'render failed: {e}', 'traceback': traceback.format_exc()}, 500
+    html = (result or {}).get('html', '') if isinstance(result, dict) else ''
+    if request.args.get('size'):
+        return {
+            'email': email,
+            'bytes': len(html),
+            'clips_gmail': len(html) > 102000,
+            'subject': (result or {}).get('subject', ''),
+            'coming_up_loaded': len(coming_up),
+            'actions_loaded': len(actions),
+        }
+    if request.args.get('text') == '1':
+        import re as _re
+        txt = _re.sub(r'<[^>]+>', ' ', html)
+        txt = _re.sub(r'\s+', ' ', txt).strip()
+        return txt, 200, {'Content-Type': 'text/plain; charset=utf-8'}
+    return html
+
+
 @app.route('/admin/cleanup-pending-events/<email>')
 def admin_cleanup_pending_events(email):
     """Delete pending_events for a user.

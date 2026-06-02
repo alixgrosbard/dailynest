@@ -907,7 +907,7 @@ class DigestSender:
             return True
 
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
-                          email_count: int) -> bool:
+                          email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
@@ -959,6 +959,15 @@ class DigestSender:
                     recipient_name_by_email[em] = nm.split()[0]
         except Exception as e:
             print(f"[digest] Could not load recipient name map: {e}")
+
+        # DRY-RUN: render-only inspection (admin /render-digest). Returns the
+        # assembled HTML with NO send, NO digest_history write, NO other
+        # side-effect — so we can see a user's CURRENT digest without emailing
+        # them. Comes after base_html is fully built (incl. the coherence
+        # comment) but before the send loop.
+        if dry_run:
+            return {'html': base_html, 'text': base_text,
+                    'subject': base_subject, 'bytes': len(base_html or '')}
 
         from email_service import send_email as sendgrid_send
 
