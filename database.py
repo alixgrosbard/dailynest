@@ -4899,7 +4899,7 @@ class Database:
         return out
 
     def get_open_action_items(self, user_id: str, horizon_days: int = 61,
-                              overdue_grace_days: int = 3,
+                              overdue_grace_days: int = 0,  # no grace: a past-deadline to-do never surfaces (founder, 2026-06-02)
                               undated_recent_days: int = 30) -> List[Dict]:
         """Durable OPEN action items for the holistic briefing, analogous to
         get_week_ahead_events (events). The per-email pipeline's action_items
