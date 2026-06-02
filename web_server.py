@@ -15414,6 +15414,35 @@ def admin_render_digest(email):
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    # Quick read-only dump of the durable OPEN to-do list (the "89 actions"
+    # question). No render — just the query — so it's worker-safe inline.
+    if request.args.get('list_actions'):
+        _db = Database()
+        _u = _db.get_user_by_email(email)
+        if not _u:
+            return {'error': f'User {email} not found'}, 404
+        acts = _db.get_open_action_items(_u['id']) or []
+        from datetime import datetime as _dt2
+
+        def _age(a):
+            c = (a.get('created_at') or '')[:10]
+            try:
+                return (_dt2.now() - _dt2.strptime(c, '%Y-%m-%d')).days
+            except Exception:
+                return None
+        return {
+            'email': email,
+            'open_action_count': len(acts),
+            'actions': [{
+                'task': (a.get('task') or '')[:90],
+                'deadline': (a.get('deadline') or '')[:10],
+                'sender': (a.get('source_sender') or '')[:45],
+                'subject': (a.get('source_subject') or '')[:55],
+                'created': (a.get('created_at') or '')[:10],
+                'age_days': _age(a),
+            } for a in acts],
+        }
+
     # Render in a BACKGROUND thread — a heavy household (Samantha: 100+ rows)
     # renders slowly and would tie up the lone gunicorn worker and 502 the live
     # site (the holistic-endpoint caveat). Worker stays free; poll for the result.
