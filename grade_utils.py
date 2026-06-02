@@ -292,6 +292,61 @@ def _grade_token_level(token: Optional[str]) -> Optional[str]:
     return None
 
 
+# ---- Rising / incoming next-grade relevance (end-of-year) ----
+# At year's end a family is invited to events for the grade their child is
+# RISING INTO (e.g. a "Pre-K" welcome for a child currently in nursery/preschool
+# who starts pre-k next fall). Strict grade matching wrongly drops those. The
+# exception below converts a would-be grade-mismatch DROP into a KEEP — only
+# when ALL of: explicit rising/incoming language is present, the named grade is
+# the IMMEDIATE NEXT grade of the child's current grade (not the same/lower — so
+# a held-back child never pulls in next-grade events), and we're in the
+# May-August end-of-year window. Purely additive; it never drops anything.
+_RISING_RE = re.compile(
+    r'\b(?:rising|incoming)\b'
+    r'|\bnext\s+(?:school\s+)?year\b'
+    r'|\b(?:families|students|kids|children)\s+(?:entering|joining|starting)\b'
+    r'|\bentering\b',
+    re.IGNORECASE,
+)
+
+
+def _grade_token_rank(token: Optional[str]) -> Optional[int]:
+    """Fine ordinal rank for the grade-progression check.
+      nursery=-2, pre-k=-1, kindergarten=0, '1st grade'=1 ... '12th grade'=12."""
+    if not token:
+        return None
+    if token == 'nursery':
+        return -2
+    if token == 'pre-k':
+        return -1
+    if token == 'kindergarten':
+        return 0
+    m = re.match(r'(\d{1,2})(?:st|nd|rd|th)\s+grade$', token)
+    return int(m.group(1)) if m else None
+
+
+def _rising_grade_exception(title: str, description: Optional[str],
+                            eff_grades: Iterable[str],
+                            grades_named: Iterable[str],
+                            now_month: Optional[int] = None) -> bool:
+    """True when a named grade is exactly ONE step above a current grade AND the
+    text shows rising/incoming language AND today is in the May-Aug window.
+    now_month is injectable for deterministic tests."""
+    try:
+        from datetime import datetime as _dt
+        month = now_month if now_month is not None else _dt.now().month
+        if month not in (5, 6, 7, 8):
+            return False
+        text = f"{title or ''} {description or ''}"
+        if not _RISING_RE.search(text):
+            return False
+        cur = {r for g in eff_grades for r in [_grade_token_rank(g)] if r is not None}
+        nxt = {r for g in grades_named for r in [_grade_token_rank(g)] if r is not None}
+        return any((c + 1) in nxt for c in cur)   # strictly the NEXT grade
+    except Exception:
+        return False
+
+
 def apply_grade_mismatch_guard(
     items: List[Dict],
     registered_grades: Iterable[str],
@@ -403,6 +458,17 @@ def apply_grade_mismatch_guard(
         # the effective grade(s), keep — Jack belongs in the
         # "1st and 2nd graders" field day.
         if any(g in eff_grades for g in grades_named):
+            kept.append(it)
+            continue
+        # Rising/incoming exception (end-of-year): keep an event for the grade
+        # the child is ABOUT TO ENTER (immediate next grade) when the text says
+        # so. Converts this would-be drop into a keep; never the reverse.
+        if _rising_grade_exception(title, it.get('description'), eff_grades, grades_named):
+            print(
+                f"[grade rising-exception] keeping {item_kind} "
+                f"title={title!r} (rising into {sorted(grades_named)} "
+                f"from {sorted(eff_grades)})"
+            )
             kept.append(it)
             continue
         # All named grades miss the effective grade(s). Filter out.
