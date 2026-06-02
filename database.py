@@ -155,6 +155,28 @@ def _pending_events_title_sql(col: str) -> str:
     return f"lower(replace(replace(replace({col}, '''', ''), '\"', ''), '  ', ' '))"
 
 
+# Program types that count as a "camp" for attribution / the link-reader.
+# Only these feed the derived children.camp string; class/sports/other do not.
+_CAMP_PROGRAM_TYPES = {'sleepaway', 'day_camp'}
+
+
+def _derive_camp_from_programs(programs) -> Optional[str]:
+    """Comma-joined names of the camp-type rows in a programs list, or None.
+
+    Keeps children.camp in sync with the typed programs list so the existing
+    camp link-reader and camp->kid attribution (which read children.camp)
+    keep working without change."""
+    if not programs:
+        return None
+    names = [
+        (p.get('name') or '').strip()
+        for p in programs
+        if isinstance(p, dict) and p.get('type') in _CAMP_PROGRAM_TYPES
+    ]
+    names = [n for n in names if n]
+    return ', '.join(names) if names else None
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
@@ -645,6 +667,18 @@ class Database:
             # can auto-include that camp's emails. NULL on rows predating it.
             try:
                 cursor.execute("ALTER TABLE children ADD COLUMN camp TEXT")
+            except sqlite3.OperationalError:
+                pass
+
+            # Typed programs list — JSON array of {name, type} where type is one
+            # of sleepaway / day_camp / class / sports_league_team / other.
+            # Superset of `camp`: the `camp` column above is DERIVED from the
+            # sleepaway+day_camp rows on write (so the camp link-reader +
+            # camp->kid attribution keep reading `camp` unchanged), while
+            # `programs` carries the richer per-activity type signal for the
+            # summer cohort-aware digest work. NULL on rows predating it.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN programs TEXT")
             except sqlite3.OperationalError:
                 pass
 
@@ -2225,6 +2259,11 @@ class Database:
         # household row the scheduler reads). Idempotent; no-op once synced.
         self.backfill_household_schedules()
 
+        # One-shot: convert legacy children.camp (set before typed programs
+        # existed) into program rows so the new Settings/Onboarding UI shows
+        # them and an edit-save can't silently wipe the camp. Idempotent.
+        self.backfill_child_programs_from_camp()
+
     # ============ USER MANAGEMENT ============
 
     def create_user(self, email: str, google_id: str, display_name: str = None,
@@ -2844,7 +2883,7 @@ class Database:
                   class_identifier: str = None, keywords: List[str] = None,
                   allergies: List[str] = None, activities: List[str] = None,
                   nicknames: List[str] = None, grade: int = None,
-                  camp: str = None) -> str:
+                  camp: str = None, programs: List[Dict] = None) -> str:
         """Add a child for a user.
 
         Write-time dedup: if an existing children row already represents
@@ -2901,17 +2940,22 @@ class Database:
         allergies_json = json.dumps(allergies) if allergies else None
         activities_json = json.dumps(activities) if activities else None
         nicknames_json = json.dumps(nicknames) if nicknames else None
+        # Typed programs are the source of truth when supplied; derive `camp`
+        # from their camp-type rows so attribution/link-reader stay in sync.
+        programs_json = json.dumps(programs) if programs else None
+        if programs:
+            camp = _derive_camp_from_programs(programs)
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO children
                        (id, user_id, name, school, class_identifier,
                         keywords, allergies, activities, nicknames, grade,
-                        camp)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        camp, programs)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
                  keywords_json, allergies_json, activities_json,
-                 nicknames_json, grade, camp)
+                 nicknames_json, grade, camp, programs_json)
             )
             # Sweep any pending suggestion for this name so it doesn't
             # re-surface in the digest's discovery card.
@@ -2935,7 +2979,7 @@ class Database:
                 child = dict(row)
                 # Decode JSON-encoded list fields. Each is optional and may be
                 # missing on rows that pre-date the migration.
-                for json_field in ('keywords', 'allergies', 'activities', 'nicknames'):
+                for json_field in ('keywords', 'allergies', 'activities', 'nicknames', 'programs'):
                     if child.get(json_field):
                         try:
                             child[json_field] = json.loads(child[json_field])
@@ -2944,12 +2988,47 @@ class Database:
                 children.append(child)
             return children
 
+    def backfill_child_programs_from_camp(self) -> int:
+        """One-time migration: kids registered before typed programs existed
+        have camp set but programs NULL. Convert each comma-split camp name
+        into a program row, defaulting to type 'day_camp' — a camp type, so
+        the derived children.camp string is unchanged and attribution keeps
+        working. Idempotent: only touches rows where programs IS NULL and camp
+        is non-empty. Founders/parents can re-tag (e.g. Sleepaway) afterward."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, camp FROM children "
+                "WHERE programs IS NULL AND camp IS NOT NULL AND camp != ''"
+            )
+            rows = cursor.fetchall()
+            n = 0
+            for r in rows:
+                names = [c.strip() for c in (r['camp'] or '').split(',') if c.strip()]
+                if not names:
+                    continue
+                progs = [{'name': nm, 'type': 'day_camp'} for nm in names]
+                cursor.execute(
+                    "UPDATE children SET programs = ? WHERE id = ?",
+                    (json.dumps(progs), r['id'])
+                )
+                n += 1
+            if n:
+                conn.commit()
+                print(f"[DB Migration] Backfilled programs from camp for {n} child row(s)")
+            return n
+
     def update_child(self, child_id: str, **kwargs):
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
                           'allergies', 'activities', 'nicknames', 'grade',
-                          'current_grade', 'camp']
-        list_fields = {'keywords', 'allergies', 'activities', 'nicknames'}
+                          'current_grade', 'camp', 'programs']
+        list_fields = {'keywords', 'allergies', 'activities', 'nicknames', 'programs'}
+        # When the typed programs list is updated, keep the derived `camp`
+        # string in sync (camp-type rows only) so attribution stays correct.
+        if 'programs' in kwargs and isinstance(kwargs['programs'], list):
+            kwargs['camp'] = _derive_camp_from_programs(kwargs['programs'])
         # Normalize school at write time (same rationale as add_child).
         if 'school' in kwargs and kwargs['school']:
             try:

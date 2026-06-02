@@ -332,6 +332,44 @@ def _csv_to_list(raw: str) -> list:
     return parts
 
 
+# Typed kid-program categories captured in Settings + Onboarding. Only
+# sleepaway/day_camp feed the derived children.camp (see database._derive_camp
+# _from_programs); class/sports/other are carried for the cohort-aware digest.
+PROGRAM_TYPES = ('sleepaway', 'day_camp', 'class', 'sports_league_team', 'other')
+PROGRAM_TYPE_LABELS = [
+    ('sleepaway', 'Sleepaway'),
+    ('day_camp', 'Day camp'),
+    ('class', 'Class'),
+    ('sports_league_team', 'Sports League/Team'),
+    ('other', 'Other'),
+]
+
+
+def _parse_program_rows(form) -> list:
+    """Parse the typed program rows from a submitted kid form.
+
+    Rows are posted as parallel indexed fields program_name_<i> /
+    program_type_<i> (the per-row radio group needs a unique name, so we index
+    rather than use a [] array). Returns an ordered [{name, type}] list, drops
+    rows with a blank name, and coerces any unknown type to 'other'.
+    """
+    import re as _re
+    rows = {}
+    for key in list(form.keys()):
+        m = _re.match(r'program_name_(\d+)$', key)
+        if not m:
+            continue
+        i = int(m.group(1))
+        name = (form.get(f'program_name_{i}') or '').strip()
+        if not name:
+            continue
+        ptype = (form.get(f'program_type_{i}') or 'other').strip()
+        if ptype not in PROGRAM_TYPES:
+            ptype = 'other'
+        rows[i] = {'name': name, 'type': ptype}
+    return [rows[k] for k in sorted(rows)]
+
+
 def run_watchdog_sweep() -> dict:
     """Stale-digest watchdog. Module-level so it can be invoked by both
     the in-process APScheduler job AND the external cron-driven HTTP
@@ -1776,7 +1814,8 @@ def onboard_children():
         name = request.form.get('name', '').strip()
         nicknames = _csv_to_list(request.form.get('nicknames', ''))
         school = request.form.get('school', '').strip()
-        camp = request.form.get('camp', '').strip()
+        programs = _parse_program_rows(request.form)
+        camp = request.form.get('camp', '').strip()  # legacy fallback
         class_identifier = request.form.get('class_identifier', '').strip()
         keywords = _csv_to_list(request.form.get('keywords', ''))
         allergies = _csv_to_list(request.form.get('allergies', ''))
@@ -1787,7 +1826,8 @@ def onboard_children():
             db.add_child(
                 user_id, name,
                 school=school or None,
-                camp=camp or None,
+                programs=programs or None,
+                camp=(camp or None) if not programs else None,
                 class_identifier=class_identifier or None,
                 keywords=keywords or None,
                 allergies=allergies or None,
@@ -3003,7 +3043,8 @@ def settings_children():
         allergies = _csv_to_list(request.form.get('allergies', ''))
         activities = _csv_to_list(request.form.get('activities', ''))
         grade = _parse_grade_field(request.form.get('grade'))
-        camp = (request.form.get('camp') or '').strip()
+        programs = _parse_program_rows(request.form)
+        camp = (request.form.get('camp') or '').strip()  # legacy fallback
         suggestion_id = (request.form.get('accept_suggestion') or '').strip()
 
         if name:
@@ -3016,7 +3057,8 @@ def settings_children():
                 activities=activities or None,
                 nicknames=nicknames or None,
                 grade=grade,
-                camp=camp or None,
+                programs=programs or None,
+                camp=(camp or None) if not programs else None,
             )
             # If this submission came from accepting a discovery suggestion,
             # mark the suggestion 'added' now that the kid is fully registered.
@@ -3136,7 +3178,11 @@ def update_child(child_id):
     name = (request.form.get('name') or '').strip()
     nicknames = _csv_to_list(request.form.get('nicknames', ''))
     school = (request.form.get('school') or '').strip()
-    camp = (request.form.get('camp') or '').strip()
+    programs = _parse_program_rows(request.form)
+    # New form always renders program rows, so an empty parse means the parent
+    # cleared them (vs a legacy/other POST that never had program fields).
+    has_program_form = any(str(k).startswith('program_name_') for k in request.form.keys())
+    camp = (request.form.get('camp') or '').strip()  # legacy fallback
     class_identifier = (request.form.get('class_identifier') or '').strip()
     keywords = _csv_to_list(request.form.get('keywords', ''))
     allergies = _csv_to_list(request.form.get('allergies', ''))
@@ -3147,11 +3193,9 @@ def update_child(child_id):
         flash("Name can't be blank.", 'error')
         return redirect(url_for('settings_children'))
 
-    db.update_child(
-        child_id,
+    update_kwargs = dict(
         name=name,
         school=school or None,
-        camp=camp or None,
         class_identifier=class_identifier or None,
         keywords=keywords,
         allergies=allergies,
@@ -3159,6 +3203,11 @@ def update_child(child_id):
         nicknames=nicknames,
         grade=grade,
     )
+    if has_program_form:
+        update_kwargs['programs'] = programs  # update_child re-derives camp
+    else:
+        update_kwargs['camp'] = camp or None
+    db.update_child(child_id, **update_kwargs)
     flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))
 

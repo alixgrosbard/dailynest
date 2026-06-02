@@ -1,0 +1,45 @@
+{#
+  Typed kid-program rows: a name input + single-select type pills, one line per
+  thing the kid does. Replaces the old comma-separated Camp(s) field.
+
+  Params (pass via {% with %}):
+    - programs : list of {name, type} to prefill (empty for add/onboarding)
+    - scope    : unique token per widget instance on the page (child.id, 'add',
+                 'onboard') so each form's container + add-row JS are isolated.
+
+  Field encoding: parallel indexed fields program_name_<i> / program_type_<i>.
+  Indexed (not []) because each row's radios need a unique group name. Parsed
+  server-side by web_server._parse_program_rows. Radio groups are form-scoped,
+  so identical names across separate <form>s on one page don't collide.
+
+  Pair with a single {% include '_program_rows_assets.html' %} per page.
+#}
+{% set _types = [
+  ('sleepaway', 'Sleepaway'), ('day_camp', 'Day camp'), ('class', 'Class'),
+  ('sports_league_team', 'Sports League/Team'), ('other', 'Other')] %}
+{% set _progs = programs or [] %}
+<div class="form-group">
+  <label>Camps &amp; programs</label>
+  <small class="text-muted">Add each camp, class, or program your kid's in, and pick what kind. We use this to catch the right emails and shape your summer.</small>
+  <div class="program-rows" id="programs-{{ scope }}" data-scope="{{ scope }}">
+    {% for p in _progs %}{% set row_i = loop.index0 %}
+    <div class="program-row">
+      <input type="text" class="program-name" name="program_name_{{ row_i }}" value="{{ p.name }}" placeholder="e.g., Camp Vega">
+      <div class="program-pills">
+        {% for val, label in _types %}
+        <label class="pill"><input type="radio" name="program_type_{{ row_i }}" value="{{ val }}"{% if p.type == val %} checked{% endif %}><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+    <div class="program-row">
+      <input type="text" class="program-name" name="program_name_{{ _progs|length }}" value="" placeholder="e.g., Camp Vega">
+      <div class="program-pills">
+        {% for val, label in _types %}
+        <label class="pill"><input type="radio" name="program_type_{{ _progs|length }}" value="{{ val }}"><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  <button type="button" class="program-add" onclick="addProgramRow('{{ scope }}')">+ Add another</button>
+</div>

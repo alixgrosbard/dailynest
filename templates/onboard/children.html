@@ -44,11 +44,7 @@
             <input type="text" id="school" name="school" placeholder="e.g., PS 234">
         </div>
 
-        <div class="form-group">
-            <label for="camp">Camp(s) <span class="text-muted" style="font-weight: 400;">(optional)</span></label>
-            <input type="text" id="camp" name="camp" placeholder="e.g., Camp Vega, Asphalt Green">
-            <small class="text-muted">Summer camp(s) your kid attends. Separate multiple with commas. We'll watch for their emails and pull the dates into your briefing. You can add more anytime.</small>
-        </div>
+        {% with programs = [], scope = 'onboard' %}{% include '_program_rows.html' %}{% endwith %}
 
         <div class="form-group">
             <label for="grade">Grade</label>
@@ -274,4 +270,5 @@ details[open] summary span:first-child { transform: rotate(90deg); }
     sync();
 })();
 </script>
+{% include '_program_rows_assets.html' %}
 {% endblock %}

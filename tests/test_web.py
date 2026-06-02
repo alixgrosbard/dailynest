@@ -266,7 +266,9 @@ class TestChildCampCapture:
         assert resp.status_code in (302, 303)
         assert temp_db.get_user_children(uid)[0]["camp"] == "Ramapo Day Camp"
 
-    def test_settings_children_page_has_camp_field(self, app, temp_db):
+    def test_settings_children_page_has_program_capture(self, app, temp_db):
+        # The camp text field was replaced by the typed program rows (name +
+        # category pills). Confirm the new capture renders on the edit form.
         from flask import session
         from web_server import settings_children
         uid = temp_db.create_user("campui@x.com", "g-cs2", "CampUI")
@@ -276,13 +278,12 @@ class TestChildCampCapture:
             session["user_id"] = uid
             result = settings_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
-        assert 'name="camp"' in html
-        assert 'comma' in html.lower()  # multi-camp guidance is shown
+        assert 'name="program_name_0"' in html
+        assert 'Sports League/Team' in html  # typed category pills shown
 
-    def test_settings_children_add_form_has_camp_field(self, app, temp_db):
-        # The "Add a child" form (new kid, plain id="camp") must carry the
-        # camp field too — not only the edit-an-existing-kid form whose input
-        # is id="camp-<child_id>". With no children, only the add form renders.
+    def test_settings_children_add_form_has_program_capture(self, app, temp_db):
+        # The "Add a child" form must carry the typed program rows too, not only
+        # the edit-an-existing-kid form. With no children, only the add form renders.
         from flask import session
         from web_server import settings_children
         uid = temp_db.create_user("addcamp@x.com", "g-ac1", "AddCamp")
@@ -291,7 +292,7 @@ class TestChildCampCapture:
             session["user_id"] = uid
             result = settings_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
-        assert 'id="camp"' in html  # the add-a-child camp input specifically
+        assert 'name="program_name_0"' in html  # the add-a-child program rows
 
     def test_settings_children_add_saves_camp(self, app, temp_db):
         # Submitting the Add a child form with a camp value persists it.
@@ -325,7 +326,7 @@ class TestOnboardCampCapture:
             onboard_children()
         assert temp_db.get_user_children(uid)[0]["camp"] == "Ramapo Day Camp"
 
-    def test_onboard_children_page_has_camp_field(self, app, temp_db):
+    def test_onboard_children_page_has_program_capture(self, app, temp_db):
         from flask import session
         from web_server import onboard_children
         uid = temp_db.create_user("obcampui@x.com", "g-ob2", "ObCampUI")
@@ -333,8 +334,8 @@ class TestOnboardCampCapture:
             session["user_id"] = uid
             result = onboard_children()
         html = result if isinstance(result, str) else result.get_data(as_text=True)
-        assert 'name="camp"' in html
-        assert 'comma' in html.lower()  # multi-camp guidance is shown
+        assert 'name="program_name_0"' in html
+        assert 'Sleepaway' in html  # typed category pills shown
 
 
 class TestAdminSetChildCamp:
