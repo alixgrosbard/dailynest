@@ -15413,53 +15413,69 @@ def admin_render_digest(email):
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    # Render in a BACKGROUND thread — a heavy household (Samantha: 100+ rows)
+    # renders slowly and would tie up the lone gunicorn worker and 502 the live
+    # site (the holistic-endpoint caveat). Worker stays free; poll for the result.
+    #   GET ?key=...            -> start
+    #   GET ?key=...&poll=1     -> result (or {'status':'computing'}); + &size=1 / &text=1
+    store = getattr(app, '_render_digest_result', None)
+    if store is None:
+        store = {}
+        app._render_digest_result = store
+
+    if request.args.get('poll'):
+        res = store.get(email)
+        if not res:
+            return {'status': 'computing or not started'}
+        if 'error' in res:
+            return res
+        if request.args.get('size'):
+            return {'status': 'done', 'email': email, 'bytes': res['bytes'],
+                    'clips_gmail': res['clips_gmail'], 'subject': res['subject'],
+                    'coming_up_loaded': res['coming_up_loaded'],
+                    'actions_loaded': res['actions_loaded']}
+        if request.args.get('text') == '1':
+            import re as _re
+            txt = _re.sub(r'<[^>]+>', ' ', res['html'])
+            txt = _re.sub(r'\s+', ' ', txt).strip()
+            return txt, 200, {'Content-Type': 'text/plain; charset=utf-8'}
+        return res['html']
+
     db = Database()
     user = db.get_user_by_email(email)
     if not user:
         return {'error': f'User {email} not found'}, 404
     uid = user['id']
-    try:
-        coming_up = db.get_week_ahead_events(uid) or []
-    except Exception as e:
-        return {'error': f'load events failed: {e}'}, 500
-    try:
-        actions = db.get_open_action_items(uid) or []
-    except Exception:
-        actions = []
-    parsed_data = {
-        'events': [],
-        'coming_up': coming_up,
-        'action_items': actions,
-        'items_to_bring': [],
-        'schedule_changes': [],
-    }
-    from digest_sender import DigestSender
-    base_url = os.environ.get('BASE_URL', 'https://dailynest.io')
-    sender = DigestSender(None, base_url, db, user_id=uid)  # gmail_client only stored, never called in render
     variant = (request.args.get('variant') or 'prod').strip().lower()
-    if variant in ('prod', 'new', 'old'):
-        sender._render_variant = variant
-    try:
-        result = sender.generate_and_send([email], parsed_data, len(coming_up), dry_run=True)
-    except Exception as e:
-        import traceback
-        return {'error': f'render failed: {e}', 'traceback': traceback.format_exc()}, 500
-    html = (result or {}).get('html', '') if isinstance(result, dict) else ''
-    if request.args.get('size'):
-        return {
-            'email': email,
-            'bytes': len(html),
-            'clips_gmail': len(html) > 102000,
-            'subject': (result or {}).get('subject', ''),
-            'coming_up_loaded': len(coming_up),
-            'actions_loaded': len(actions),
-        }
-    if request.args.get('text') == '1':
-        import re as _re
-        txt = _re.sub(r'<[^>]+>', ' ', html)
-        txt = _re.sub(r'\s+', ' ', txt).strip()
-        return txt, 200, {'Content-Type': 'text/plain; charset=utf-8'}
-    return html
+    if variant not in ('prod', 'new', 'old'):
+        variant = 'prod'
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                from digest_sender import DigestSender
+                _db = Database()
+                coming_up = _db.get_week_ahead_events(uid) or []
+                actions = _db.get_open_action_items(uid) or []
+                parsed_data = {'events': [], 'coming_up': coming_up,
+                               'action_items': actions, 'items_to_bring': [],
+                               'schedule_changes': []}
+                base_url = os.environ.get('BASE_URL', 'https://dailynest.io')
+                sender = DigestSender(None, base_url, _db, user_id=uid)  # gmail only stored, never called in render
+                sender._render_variant = variant
+                result = sender.generate_and_send([email], parsed_data, len(coming_up), dry_run=True) or {}
+                html = result.get('html', '') if isinstance(result, dict) else ''
+                store[email] = {'html': html, 'subject': result.get('subject', ''),
+                                'bytes': len(html), 'clips_gmail': len(html) > 102000,
+                                'coming_up_loaded': len(coming_up), 'actions_loaded': len(actions)}
+            except Exception as e:
+                import traceback
+                store[email] = {'error': str(e), 'traceback': traceback.format_exc()}
+
+    store.pop(email, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1 (add &size=1 or &text=1)'}
 
 
 @app.route('/admin/cleanup-pending-events/<email>')
