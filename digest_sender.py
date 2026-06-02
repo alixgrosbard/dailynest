@@ -4622,6 +4622,13 @@ class DigestSender:
         # unchanged, only its position in the pipeline.
         events_for_render = self._v2_dedup_events(events_for_render)
 
+        # GAP B — drop an action that merely RESTATES a same-email event (the
+        # parser split one email into both). Strict set-equality match; can only
+        # remove a true restatement, never merge two distinct items. Gated so the
+        # 'old' A/B control render stays byte-identical.
+        if getattr(self, '_render_variant', 'prod') != 'old':
+            actions = self._v2_dedup_action_event_same_email(actions, events_for_render, today_str)
+
         # STEP 2.5 — stale-today filter (Option B, May 9 2026). Catches
         # mis-extracted today events that survived STEP 2's dedup
         # because the past anchor row was filtered out at the DB load
@@ -5588,6 +5595,82 @@ class DigestSender:
         except Exception as _e:
             print(f"[v2 never-clip byte cap] failed, no trim: {_e}")
             return list(coming_up_capped), 0
+
+    def _v2_dedup_action_event_same_email(self, actions, events, today_str):
+        """GAP B: the parser sometimes splits ONE email into BOTH an event AND a
+        redundant action that just RESTATES it (e.g. event 'Selby bus contract'
+        + action 'Complete Selby bus contract by Jun 1'). Drop the redundant
+        action — the event is the dated canonical row and (with the actionable
+        context line) already conveys it.
+
+        STRICT BY DESIGN so it can NEVER merge two genuinely distinct items that
+        merely share a source email (a newsletter email carries one gmail_id
+        across many items; 'sign up to bring snacks for Spring Concert' shares
+        words with a 'Spring Concert' event but is a different task). Requires
+        ALL of: same source email (gmail_id), same kid, a compatible date (the
+        action's deadline equals the event's date, or the action has none), and
+        the action's noun-core EQUALS the event's core after stripping stop
+        words, pure date tokens, and a small set of admin verbs (complete/submit/
+        finish/return/fill/file). Set EQUALITY (not overlap) means a distinct
+        sub-task — which always carries extra core words — never matches; the
+        worst case is MISSING a dup, never creating a wrong merge. Render-only,
+        no DB mutation, fail-open."""
+        try:
+            import re as _re
+            STOP = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of', 'in',
+                    'is', 'on', 'at', 'be', 'this', 'that', 'your', 'you', 'please',
+                    'by', 'due', 'before', 'school', 'class'}
+            LEAD_VERB = {'complete', 'submit', 'finish', 'return', 'fill', 'file'}
+            _DATE_TOK = _re.compile(
+                r'^(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)',
+                _re.I)
+
+            def core(text, strip_lead_verb=False):
+                toks = [t for t in self._v2_normalize_text(text or '').split()
+                        if t and t not in STOP and not t.isdigit() and not _DATE_TOK.match(t)]
+                if strip_lead_verb and toks and toks[0] in LEAD_VERB:
+                    toks = toks[1:]
+                return set(toks)
+
+            ev_index = {}
+            for e in events:
+                d = (e.get('date') or '')[:10]
+                if d and d < today_str:
+                    continue  # only dedup against events that actually render
+                gid = (e.get('gmail_id') or e.get('source_email_id') or '').strip()
+                if not gid:
+                    continue
+                c = core(e.get('title'))
+                if c:
+                    ev_index.setdefault(gid, []).append((c, d, self._v2_effective_kid(e)))
+
+            kept = []
+            for a in actions:
+                task = a.get('task') or ''
+                if task.startswith('Bring:'):
+                    kept.append(a)  # items_to_bring have their own attach path
+                    continue
+                gid = (a.get('gmail_id') or a.get('source_email_id') or '').strip()
+                a_core = core(task, strip_lead_verb=True)
+                a_date = (a.get('deadline') or '')[:10]
+                a_kid = self._v2_effective_kid(a)
+                is_dup = False
+                if gid and a_core and gid in ev_index:
+                    for e_core, e_date, e_kid in ev_index[gid]:
+                        if a_core != e_core:        # EQUALITY -> true restatement only
+                            continue
+                        if a_kid != e_kid:          # never merge across kids
+                            continue
+                        if a_date and e_date and a_date != e_date:
+                            continue                # different date -> keep both
+                        is_dup = True
+                        break
+                if not is_dup:
+                    kept.append(a)
+            return kept
+        except Exception as _e:
+            print(f"[v2 action/event same-email dedup] failed, no drop: {_e}")
+            return actions
 
     @staticmethod
     def _v2_effective_kid(event_dict: Dict) -> str:
