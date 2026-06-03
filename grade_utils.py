@@ -318,6 +318,27 @@ _RISING_RE = re.compile(
     re.IGNORECASE,
 )
 
+# School-wide closures / no-classes / all-division logistics apply to EVERY kid
+# regardless of grade, so the grade-mismatch guard must NEVER hide them. (Hazel,
+# 2026-06-02: "No classes — Clerical Day (3-K, Pre-K, ... K-12, District 75)" was
+# hidden because "Pre-K" didn't match her grade.) High-precision: calendar
+# closures + explicit all-division markers. Grade-specific items (a "5th Grade
+# Band Concert") match none of these and stay grade-gated.
+_ALL_SCHOOL_KEEP = re.compile(
+    r'\bno\s+(?:classes|school)\b'
+    r'|\bschools?\s+closed\b'
+    r'|\bclosed\s+for\b'
+    r'|\bclerical\s+day\b'
+    r'|\b(?:winter|spring|summer|thanksgiving|fall|holiday)\s+(?:break|recess)\b'
+    r'|\bsnow\s+day\b'
+    r'|\bdelayed\s+opening\b'
+    r'|\ball[\s-]school\b'
+    r'|\ball\s+divisions?\b'
+    r'|\bdistrict[\s-]?wide\b'
+    r'|\bk\s*[-–—]\s*12\b',
+    re.IGNORECASE,
+)
+
 
 def _grade_token_rank(token: Optional[str]) -> Optional[int]:
     """Fine ordinal rank for the grade-progression check.
@@ -444,6 +465,12 @@ def apply_grade_mismatch_guard(
     for it in items:
         title = (it.get(title_field) or '').strip()
         if not title:
+            kept.append(it)
+            continue
+
+        # School-wide closure / no-classes / all-division logistics apply to
+        # EVERY kid regardless of grade — never hide them on a grade mismatch.
+        if _ALL_SCHOOL_KEEP.search(title):
             kept.append(it)
             continue
 
