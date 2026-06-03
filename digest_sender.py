@@ -7884,6 +7884,51 @@ class DigestSender:
             return 'this_week'
         return 'later'
 
+    def _should_run_quality_check(self) -> bool:
+        """AI quality check gate: global env flag AND the user is on QC_ALLOWLIST.
+        OFF by default — flip QC_QUALITY_CHECK_ENABLED in Render to activate."""
+        try:
+            from qc_quality_review import qc_enabled, qc_user_allowed
+            return qc_enabled() and qc_user_allowed(self._cached_user_email)
+        except Exception:
+            return False
+
+    def _qc_family_context(self) -> Dict:
+        """Kids + grade + school + activities for the QC prompt's attribution."""
+        kids = []
+        try:
+            for c in (self.db.get_user_children(self.user_id) or []):
+                acts = c.get('activities')
+                kids.append({
+                    'name': c.get('name'),
+                    'grade': c.get('current_grade') or c.get('grade') or '',
+                    'school': c.get('school') or '',
+                    'activities': acts if isinstance(acts, list) else [],
+                })
+        except Exception as e:
+            print(f"[QC] family context failed: {e}")
+        return {'kids': kids}
+
+    def _qc_source_emails(self, parsed_data: Dict) -> list:
+        """Distinct (sender, subject, body) of the source emails, for grounding."""
+        seen, out = set(), []
+        for it in (parsed_data.get('events') or []) + (parsed_data.get('action_items') or []):
+            snd = (it.get('source_sender') or '').strip()
+            subj = (it.get('source_subject') or '').strip()
+            if subj and (snd, subj) not in seen:
+                seen.add((snd, subj))
+                out.append({'from': snd, 'subject': subj,
+                            'body': (it.get('source_body') or it.get('description') or '')})
+            if len(out) >= 10:
+                break
+        return out
+
+    def _qc_dismissed_titles(self) -> list:
+        try:
+            return self.db.get_dismissed_titles(self.user_id) or []
+        except Exception:
+            return []
+
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # User-local time. datetime.now() returns server UTC on Render,
         # which mis-labels the eyebrow date for evening sends in earlier
@@ -7903,6 +7948,35 @@ class DigestSender:
         # Stash the bucket on self so _generate_subject_v2 can reuse it
         # without re-running the bucketing pipeline.
         self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+
+        # AI QUALITY CHECK (gated + env-flagged OFF). One holistic Opus pass
+        # reviews the assembled buckets and returns REVERSIBLE decisions (keep /
+        # drop_vague / merge / re_attribute / demote); apply_qc_decisions never
+        # deletes a real item (drop/demote -> recoverable hidden footer) and
+        # circuit-breaks a runaway response. No-op unless QC_QUALITY_CHECK_ENABLED
+        # is set AND the user is on QC_ALLOWLIST. Fail-open. See qc_quality_review.
+        self._qc_hidden = []
+        if self._should_run_quality_check():
+            try:
+                from qc_quality_review import ai_quality_review, apply_qc_decisions
+                _qc_secs = {'actions': actions, 'this_week': this_week, 'coming_up': coming_up}
+                _qc_dec = ai_quality_review(
+                    now=today,
+                    timezone=getattr(self, '_user_tz', None) or 'America/New_York',
+                    family=self._qc_family_context(),
+                    sections=_qc_secs,
+                    source_emails=self._qc_source_emails(parsed_data),
+                    dismissed_titles=self._qc_dismissed_titles(),
+                )
+                _qc_new, self._qc_hidden, _qc_audit = apply_qc_decisions(_qc_secs, _qc_dec)
+                actions = _qc_new.get('actions', actions)
+                this_week = _qc_new.get('this_week', this_week)
+                coming_up = _qc_new.get('coming_up', coming_up)
+                self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
+                for _a in (_qc_audit or []):
+                    print(f"[QC] {_a}")
+            except Exception as _qce:
+                print(f"[QC] pass skipped (no-op): {_qce}")
 
         # Compact SCHOOLWIDE block (founder test, gated). Pull a school
         # newsletter's GENERAL events (same-sender pile >=6, no explicit grade,
@@ -8459,6 +8533,10 @@ class DigestSender:
                 hidden = self.db.get_hidden_items_for_user_since(
                     self.user_id, since_iso
                 )
+                # Fold any QC-dropped items into the recoverable footer so a
+                # quality-check drop is never a silent delete.
+                for _qh in getattr(self, '_qc_hidden', None) or []:
+                    hidden.setdefault('actions' if 'task' in _qh else 'events', []).append(_qh)
                 hidden_html = self._v2_render_hidden_items_block(hidden)
                 if hidden_html:
                     sections.append(hidden_html)
