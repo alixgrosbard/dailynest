@@ -18237,6 +18237,34 @@ def admin_resolve_classification():
     }
 
 
+@app.route('/admin/qc-status')
+def admin_qc_status():
+    """AI quality-check status: is the env flag truthy, which model, the
+    allowlist, and (with ?user=email) whether QC would actually run for that
+    user. Read-only. Usage: /admin/qc-status?key=...&user=meg.murphy07@gmail.com
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        from qc_quality_review import qc_enabled, qc_user_allowed, QC_ALLOWLIST, QC_MODEL
+        out = {
+            'qc_enabled': qc_enabled(),
+            'model': QC_MODEL,
+            'allowlist': sorted(QC_ALLOWLIST),
+            'has_api_key': bool(os.environ.get('ANTHROPIC_API_KEY')),
+        }
+        email = (request.args.get('user') or '').strip().lower()
+        if email:
+            out['user'] = email
+            out['user_allowed'] = qc_user_allowed(email)
+            out['would_run_for_user'] = qc_enabled() and qc_user_allowed(email)
+        return out
+    except Exception as e:
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/health')
 def admin_health():
     """One-page health check: scheduler, tokens, API keys, and per-user status.
