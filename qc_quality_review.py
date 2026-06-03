@@ -238,7 +238,7 @@ DIGEST ITEMS (each has a stable id=):
 {_fmt_sections(sections)}
 
 RULES:
-1. DEDUP (merge_into): two items are the SAME real thing when same kid (or both Family) + within ~1 day + share >=2 distinctive content words. Mark the redundant one merge_into the clearer one.
+1. DEDUP (merge_into): two items are the SAME real thing when same kid (or both Family) + within ~1 day + share >=2 distinctive content words. Mark the redundant one merge_into the clearer one. ALSO merge a STALE pre-reschedule copy: if one item explicitly says it was rescheduled / moved to a new time and another item is the SAME activity at the OLD time, merge the stale old-time one into the rescheduled one -- even if their attribution differs (a reschedule often re-tags the kid). But do NOT merge two different children's same activity (Lucie's vs Jack's haircut), events that merely share a word, or separate events a single announcement just lists together.
 2. VAGUE (drop_vague): a fragment with no concrete date, no specific actionable content, or a generic placeholder ("First week", "Term 2 starts", "Full season", "Cupcake pickup"). EXCEPTION: if a source email gives the concrete detail, KEEP it.
 3. ATTRIBUTION (re_attribute): an ALL-SCHOOL / community event (principals coffee, all-school dinner, community talk) tagged to specific kids should be re_attribute to "Family". A division event (Middle/Upper School) belongs to the kid in that division. A grade event belongs to the kid in that grade.
 4. WRONGLY HIDDEN: a school closure / no-classes / all-division logistics item is ALWAYS important — never vague, never drop.
