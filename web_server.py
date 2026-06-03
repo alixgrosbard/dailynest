@@ -6155,13 +6155,15 @@ def track_click_route():
 @app.route('/digest/nudge/<nudge>/dismiss', methods=['GET'])
 def dismiss_digest_nudge(nudge):
     """One-click dismiss for an in-digest nudge callout (clicked from the
-    email, no login). Token-verified. Today only the 'kids' nudge (the
-    zero-kids 'add your kids' callout) is supported; dismissing snoozes it
-    for 14 days via users.kids_nudge_dismissed_at.
+    email, no login). Token-verified. Supported nudges: 'kids' (zero-kids
+    'add your kids' callout) and 'camp' ('add your camps'). Dismissing snoozes
+    that nudge for 14 days via the matching users.*_nudge_dismissed_at column.
     """
     user_id = (request.args.get('u') or '').strip()
     token = (request.args.get('t') or '').strip()
-    if nudge != 'kids' or not user_id or not token:
+    # Map each supported nudge to the users column that snoozes it for 14 days.
+    NUDGE_COLUMN = {'kids': 'kids_nudge_dismissed_at', 'camp': 'camp_nudge_dismissed_at'}
+    if nudge not in NUDGE_COLUMN or not user_id or not token:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     from digest_sender import verify_nudge_dismiss_token
@@ -6170,7 +6172,7 @@ def dismiss_digest_nudge(nudge):
 
     from datetime import datetime as _dt
     db = Database()
-    db.update_user(user_id, kids_nudge_dismissed_at=_dt.utcnow().strftime('%Y-%m-%d %H:%M:%S'))
+    db.update_user(user_id, **{NUDGE_COLUMN[nudge]: _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')})
 
     settings_url = f"{request.host_url.rstrip('/')}/settings/children"
     return (

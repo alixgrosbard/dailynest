@@ -682,6 +682,13 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # When the typed programs list was last written (add/edit). Lets us
+            # measure response to the camp nudge ("who added a camp, and when").
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN programs_updated_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+
             # Add nicknames column to children (safe migration). Stored as a
             # JSON array of strings — same shape as keywords/allergies/
             # activities. Captured by the onboarding "Other names your kid
@@ -1464,6 +1471,13 @@ class Database:
                     print("[DB Migration] Added first_digest_started_at + kids_nudge_dismissed_at columns to users")
                 except Exception as e:
                     print(f"[DB Migration] first-digest/kids-nudge columns warning: {e}")
+
+            # Dismiss tracker for the top-of-digest "add your camps" nudge.
+            # Parallel to kids_nudge_dismissed_at; snoozes the banner 14 days.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN camp_nudge_dismissed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
 
             # Multi-account household membership columns (Phase 1).
             # household_id is backfilled by Task 1.5; for now, new users start
@@ -2362,7 +2376,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -2943,6 +2957,7 @@ class Database:
         # Typed programs are the source of truth when supplied; derive `camp`
         # from their camp-type rows so attribution/link-reader stay in sync.
         programs_json = json.dumps(programs) if programs else None
+        programs_updated_at = datetime.now().isoformat() if programs else None
         if programs:
             camp = _derive_camp_from_programs(programs)
         with self._connection() as conn:
@@ -2951,11 +2966,11 @@ class Database:
                 """INSERT INTO children
                        (id, user_id, name, school, class_identifier,
                         keywords, allergies, activities, nicknames, grade,
-                        camp, programs)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        camp, programs, programs_updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (child_id, user_id, name, school, class_identifier,
                  keywords_json, allergies_json, activities_json,
-                 nicknames_json, grade, camp, programs_json)
+                 nicknames_json, grade, camp, programs_json, programs_updated_at)
             )
             # Sweep any pending suggestion for this name so it doesn't
             # re-surface in the digest's discovery card.
@@ -3023,12 +3038,13 @@ class Database:
         """Update a child's information."""
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
                           'allergies', 'activities', 'nicknames', 'grade',
-                          'current_grade', 'camp', 'programs']
+                          'current_grade', 'camp', 'programs', 'programs_updated_at']
         list_fields = {'keywords', 'allergies', 'activities', 'nicknames', 'programs'}
         # When the typed programs list is updated, keep the derived `camp`
-        # string in sync (camp-type rows only) so attribution stays correct.
+        # string in sync (camp-type rows only) and stamp the edit time.
         if 'programs' in kwargs and isinstance(kwargs['programs'], list):
             kwargs['camp'] = _derive_camp_from_programs(kwargs['programs'])
+            kwargs['programs_updated_at'] = datetime.now().isoformat()
         # Normalize school at write time (same rationale as add_child).
         if 'school' in kwargs and kwargs['school']:
             try:

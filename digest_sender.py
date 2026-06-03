@@ -3211,6 +3211,69 @@ class DigestSender:
             f'</div>'
         )
 
+    def _v2_render_camp_top_callout(self) -> str:
+        """Compact 'add your camps' callout for households that HAVE kids but
+        no camp/program logged yet. Sits in the TIPS block at the top of the
+        digest, just below the zero-kids callout (mutually exclusive with it).
+
+        Self-gating, so it never nags someone who's done:
+          - No registered kids -> the 'add your kids' callout owns that case.
+          - Any kid already has a camp/program -> vanishes (covers self-serve
+            AND a reply the founder enters; both write a program row).
+          - camp_nudge_dismissed_at within the last 14 days -> snoozed.
+        """
+        if not self.user_id or not self.db:
+            return ''
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+            if not children:
+                return ''  # zero-kids case is the other callout's job
+            if any((c.get('programs') or c.get('camp')) for c in children):
+                return ''  # already has a camp/program — nothing to nudge
+            u = self.db.get_user(self.user_id) or {}
+            dismissed = u.get('camp_nudge_dismissed_at')
+            if dismissed:
+                from datetime import datetime as _dt
+                try:
+                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
+                    if (_dt.now() - dt).days < 14:
+                        return ''
+                except Exception:
+                    pass
+        except Exception:
+            return ''
+        add_camps_url = f'{self.base_url.rstrip("/")}/settings/children'
+        reply_url = ("mailto:hi@dailynest.io?subject=My%20kids%27%20camps"
+                     "&body=Here%20are%20my%20kids%27%20camps%20%28and%20which%20kid%29%3A%0A%0A")
+        dismiss_url = signed_nudge_dismiss_url(self.base_url, self.user_id, 'camp')
+        dismiss_link = (
+            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
+            f'font-size:12px;color:#9A958C;text-decoration:underline;'
+            f'margin-left:14px;">Dismiss</a>' if dismiss_url else ''
+        )
+        return (
+            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
+            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
+            f'letter-spacing:2.4px;text-transform:uppercase;color:#E8726A;margin:0 0 7px 0;">'
+            f'Summer prep</div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
+            f'line-height:1.3;color:#1A1A1F;margin:0 0 6px 0;">'
+            f'Camp season’s here. <em style="font-style:italic;color:#4A7AE5;">'
+            f'Tell us what your kids are doing.</em></div>'
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
+            f'color:#2A2A33;margin:0 0 12px 0;">Add each kid’s camps and programs, and we’ll '
+            f'flag the important dates &amp; reminders.</p>'
+            f'<a href="{add_camps_url}" style="display:inline-block;background:#4A7AE5;'
+            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
+            f'Add your camps &rarr;</a>'
+            f'<a href="{reply_url}" style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'color:#4A7AE5;text-decoration:none;margin-left:13px;">or just reply to this email</a>'
+            f'{dismiss_link}'
+            f'</div>'
+        )
+
     def _v2_render_top_strip(self, actions: List[Dict], today_events: List[Dict]) -> str:
         """Top-of-digest "Who's got what" strip. Renders ONLY when at
         least one of today's items has an assignment. Empty/no-data state
@@ -8563,19 +8626,28 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 tips block] add-kids callout failed: {e}")
 
+        # 'Add your camps' callout — for households WITH kids but no camp logged.
+        # Self-gating: empty once any kid has a camp/program, or while snoozed.
+        camp_html = ''
+        try:
+            camp_html = self._v2_render_camp_top_callout()
+        except Exception as e:
+            print(f"[v2 tips block] camp callout failed: {e}")
+
         # Assemble the TIPS block. Renders ONLY when at least one banner
         # has content. Order: Make DailyNest smarter (tip), Add your kids,
         # then Share the load. TIPS section label is blue Nunito 12px 800
         # uppercase letter-spacing 2.4px — differentiates from the coral
         # accent inside each banner.
         tips_block_html = ''
-        if onboarding_tip_html or add_kids_html or share_load_html:
+        if onboarding_tip_html or add_kids_html or camp_html or share_load_html:
             tips_block_html = (
                 f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
                 f'font-size:12px;font-weight:800;color:#4A7AE5;'
                 f'letter-spacing:2.4px;text-transform:uppercase;">Tips</div>\n'
                 f'{onboarding_tip_html}\n'
                 f'{add_kids_html}\n'
+                f'{camp_html}\n'
                 f'{share_load_html}\n'
             )
 
