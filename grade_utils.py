@@ -175,38 +175,71 @@ def _normalize_grade_token(raw: Optional[str]) -> Optional[str]:
     return None
 
 
+def _endpoint_rank(tok: str) -> Optional[int]:
+    """Rank of a grade-range endpoint: K=0, pre-k=-1, digit N=N. None otherwise."""
+    t = (tok or '').strip().lower()
+    if t in ('k', 'kindergarten'):
+        return 0
+    if t in ('pre-k', 'prek', 'pre k'):
+        return -1
+    return int(t) if re.match(r'\d{1,2}$', t) else None
+
+
+def _rank_to_token(rank: int) -> Optional[str]:
+    """Inverse of _grade_token_rank for 1..12 + K + pre-k (normalized form)."""
+    if rank == 0:
+        return 'kindergarten'
+    if rank == -1:
+        return 'pre-k'
+    if 1 <= rank <= 12:
+        return f'{_digit_to_ordinal(rank)} grade'
+    return None
+
+
 def _all_grades_in_title(title: Optional[str]) -> List[str]:
-    """When a title lists MULTIPLE grades ('rising 4th and 5th graders',
-    'field day for 1st and 2nd graders'), return all of them so we can
-    check whether ANY matches the family. Used by the multi-grade guard.
-    Falls back to the single canonical grade when only one is named.
+    """Return EVERY grade a title names or spans, so the guard can check whether
+    ANY matches the family.
+
+    Handles three forms:
+      - a single grade ('5th Grade Concert'),
+      - a list ('field day for 1st and 2nd graders'), and
+      - a RANGE ('K-12', 'Grades K-5', '1st-3rd', '6 to 8') — expanded to every
+        grade it covers, so a kid WHOSE GRADE FALLS WITHIN the range matches
+        (Hazel's "No classes (... K-12 ...)" lists every grade).
     """
     if not title or not isinstance(title, str):
         return []
-    primary = title_explicit_grade(title)
-    if primary is None:
-        return []
-    # The digit-ordinal regex consumes the FIRST grade plus an
-    # "and Nth" suffix as part of the match. Pull out all digit
-    # ordinals that appear immediately before "grad..." or in a list
-    # form, and add to the result set.
-    grades = {primary}
-    if 'pre-k' in primary or primary in ('kindergarten', 'nursery'):
-        return [primary]
-    # Look for additional digit ordinals adjacent to "grad" or in
-    # the "Nth and Mth graders" list form
-    for m in re.finditer(
-        r'\b(\d{1,2})(?:st|nd|rd|th)\b',
-        title,
-        re.IGNORECASE,
+    grades = set()
+    # (A) Grade RANGES — expand to every grade spanned, independent of a single
+    # primary grade. The END endpoint must be a DIGIT so "3-K" (a single pre-K
+    # token) is never mis-read as a 3->K range; "K-12"/"K-5"/"1st-3rd"/"6 to 8"
+    # all qualify.
+    for rm in re.finditer(
+        r'\b(pre-?k|k|\d{1,2})(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru)\s*'
+        r'(\d{1,2})(?:st|nd|rd|th)?\b',
+        title, re.IGNORECASE,
     ):
-        n = int(m.group(1))
-        # Only treat as a grade if "grad" appears within ~30 chars of
-        # the match to filter out "5th Avenue" / "5th birthday"
-        ctx_end = min(m.end() + 30, len(title))
-        ctx = title[m.start():ctx_end]
-        if re.search(r'grad', ctx, re.IGNORECASE):
-            grades.add(f'{_digit_to_ordinal(n)} grade')
+        lo_r, hi_r = _endpoint_rank(rm.group(1)), _endpoint_rank(rm.group(2))
+        if lo_r is None or hi_r is None:
+            continue
+        lo, hi = sorted((lo_r, hi_r))
+        if 0 <= hi - lo <= 14:
+            for r in range(lo, hi + 1):
+                tok = _rank_to_token(r)
+                if tok:
+                    grades.add(tok)
+    # (B) Single primary grade + any additional digit ordinals listed.
+    primary = title_explicit_grade(title)
+    if primary is not None:
+        grades.add(primary)
+        if not ('pre-k' in primary or primary in ('kindergarten', 'nursery')):
+            # Additional digit ordinals adjacent to "grad" (the "Nth and Mth
+            # graders" list form). 30-char "grad" proximity filters "5th Avenue".
+            for m in re.finditer(r'\b(\d{1,2})(?:st|nd|rd|th)\b', title, re.IGNORECASE):
+                n = int(m.group(1))
+                ctx = title[m.start():min(m.end() + 30, len(title))]
+                if re.search(r'grad', ctx, re.IGNORECASE):
+                    grades.add(f'{_digit_to_ordinal(n)} grade')
     return list(grades)
 
 
