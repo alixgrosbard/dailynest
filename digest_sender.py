@@ -7850,6 +7850,28 @@ class DigestSender:
         """
         return (age_days is not None and 0 <= age_days < 3 and not has_edited)
 
+    @staticmethod
+    def _v2_action_bucket(deadline, today_str, tomorrow_str, eow_str):
+        """Which section a to-do belongs in, by deadline:
+        'today' | 'tomorrow' | 'this_week' | 'later' | 'undated'.
+
+        Far-future to-dos return 'later' so they route into Coming Up (sorted
+        with the events) instead of piling into "This Week" above nearer items.
+        Fixes the 2026-06-02 inversion where a Jun-30 "Complete Magnus Health
+        forms" to-do rendered above the Jun-8 Coming Up events. end-of-week
+        (eow_str) is INCLUSIVE. Undated to-dos return 'undated' (callers keep
+        whatever they did before for those)."""
+        d = (deadline or '')[:10]
+        if not d:
+            return 'undated'
+        if d == today_str:
+            return 'today'
+        if d == tomorrow_str:
+            return 'tomorrow'
+        if d <= eow_str:
+            return 'this_week'
+        return 'later'
+
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # User-local time. datetime.now() returns server UTC on Render,
         # which mis-labels the eyebrow date for evening sends in earlier
@@ -7915,10 +7937,30 @@ class DigestSender:
         # Cap today's items at 15 (5-10 ideal). Coming-up has no hard cap
         # because school newsletters legitimately list 10+ upcoming dates.
         today_str = today.strftime('%Y-%m-%d')
+        # End-of-week boundary (INCLUSIVE) for routing far-future to-dos out of
+        # "This Week" into Coming Up — fixes the Jun-30-above-Jun-8 inversion.
+        try:
+            _, _eow_dt = self._v2_compute_week_boundary(
+                today, bool(getattr(self, '_is_sunday_send', False)))
+            eow_str = _eow_dt.strftime('%Y-%m-%d')
+        except Exception:
+            from datetime import timedelta as _td_eow
+            eow_str = (today + _td_eow(days=6)).strftime('%Y-%m-%d')
         today_actions = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
         today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
         rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_str]
         rest_this_week = [e for e in this_week if (e.get('date') or '')[:10] != today_str]
+        # Far-future to-dos (deadline BEYOND end-of-week) are pulled OUT of the
+        # week buckets here and rendered in Coming Up, sorted with the events,
+        # so a Jun-30 form never sits above a Jun-8 item (the 2026-06-02
+        # inversion across Samantha + Charlie/Eddie). Both the v3 and legacy
+        # section paths consume `late_actions`. Undated to-dos stay in the week
+        # buckets (unchanged behavior). eow_str is inclusive.
+        late_actions = [a for a in rest_actions
+                        if (a.get('deadline') or '')[:10] and (a.get('deadline') or '')[:10] > eow_str]
+        if late_actions:
+            _late_ids = {id(a) for a in late_actions}
+            rest_actions = [a for a in rest_actions if id(a) not in _late_ids]
         today_combined = today_actions + today_events
         if len(today_combined) > 15:
             today_combined = today_combined[:15]
@@ -8218,7 +8260,10 @@ class DigestSender:
             v3_tomorrow_e = [e for e in rest_this_week
                               if (e.get('date') or '')[:10] == tomorrow_v3]
             v3_after_a = [a for a in rest_actions
-                           if (a.get('deadline') or '')[:10] > tomorrow_v3]
+                           if self._v2_action_bucket(a.get('deadline'), today_str, tomorrow_v3, eow_str) == 'this_week']
+            # Far-future to-dos were already pulled into `late_actions` above;
+            # they render in Coming Up (Looking ahead) sorted with the events.
+            v3_late_a = late_actions
             v3_after_e = [e for e in rest_this_week
                            if (e.get('date') or '')[:10] > tomorrow_v3]
             # Later tonight = today's events whose start time is still
@@ -8326,14 +8371,15 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{v3_after_rows}</table>'
                 )
 
-            # Looking ahead — same semantics as legacy (events beyond
-            # this calendar week). Uses the existing coming_up_html
-            # which is already date-sorted earlier in render.
-            if coming_up_html:
+            # Looking ahead — events beyond this calendar week, INTERLEAVED with
+            # far-future to-dos (v3_late_a) and sorted by date, so chronology
+            # holds across the whole digest (no Jun-30 to-do above a Jun-8 item).
+            v3_la_rows = self._v2_render_sorted_rows(v3_late_a, coming_up_capped)
+            if v3_la_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                    f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
+                    f'style="width:100%;border-collapse:collapse;">{v3_la_rows}</table>'
                 )
                 sections.append(_overflow_link(coming_up_overflow))
           except Exception as _v3_err:
@@ -8366,11 +8412,14 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
                 )
                 sections.append(_overflow_link(rest_overflow_count))
-            if coming_up_html:
+            # Looking ahead — events beyond this week, interleaved with far-future
+            # to-dos (late_actions) and date-sorted, matching the v3 path.
+            _legacy_la_rows = self._v2_render_sorted_rows(late_actions, coming_up_capped)
+            if _legacy_la_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                    f'style="width:100%;border-collapse:collapse;">{coming_up_html}</table>'
+                    f'style="width:100%;border-collapse:collapse;">{_legacy_la_rows}</table>'
                 )
                 sections.append(_overflow_link(coming_up_overflow))
 
