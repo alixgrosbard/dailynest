@@ -14416,8 +14416,16 @@ def admin_customer(email):
     except Exception as e:
         token_status = f'broken: {e}'
 
-    # Children
-    children = [{'name': c['name'], 'school': c.get('school')} for c in db.get_user_children(user_id)]
+    # Children — include grade + camp so set-child-grade/-school/-camp writes
+    # are verifiable at a glance from this admin lookup (was name+school only).
+    children = [{
+        'name': c['name'],
+        'school': c.get('school'),
+        'grade': c.get('grade'),
+        'grade_label': GRADE_LABEL_BY_INT.get(c.get('grade')) if c.get('grade') is not None else None,
+        'current_grade': c.get('current_grade'),
+        'camp': c.get('camp'),
+    } for c in db.get_user_children(user_id)]
 
     # Discovered kids (pending suggestions surfaced by auto-discovery)
     try:
