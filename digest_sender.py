@@ -4616,6 +4616,13 @@ class DigestSender:
             STOP = {
                 'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
                 'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
+                # Generic CALENDAR words — too weak to prove two same-day items
+                # are the SAME thing. Without these, "Last Day of School Picnic"
+                # collapsed into "Early dismissal ... last day of school" on the
+                # shared {last, day, school} and the picnic was hidden (audit
+                # #10). Distinctive words (picnic vs dismissal) must carry it.
+                'last', 'day', 'days', 'school', 'week', 'year', 'end',
+                'all', 'grade', 'grades',
             }
             def _word_set(text):
                 return set(self._v2_normalize_text(text or '').split()) - STOP
@@ -5614,22 +5621,52 @@ class DigestSender:
     def _v2_dedup_actions(self, actions: list) -> list:
         """Drop later actions whose word-set overlaps ≥60% with an earlier
         action for the same kid. Order-preserving: action_items come first,
-        items_to_bring second, so action_items always 'win'."""
+        items_to_bring second, so action_items always 'win'.
+
+        GUARD (2026-06-03): generic event words ('rsvp', 'birthday', 'party',
+        'form', 'sign'...) alone are enough to clear 60% overlap, which
+        collapsed DIFFERENT parties — "RSVP to Mia's party" and "RSVP to Jack's
+        party" share {rsvp, birthday, party} and only the NAME differs. So when
+        both actions carry DISTINCTIVE (non-generic) tokens that do NOT overlap,
+        they're different subjects and are never collapsed. Caught by the noise
+        harness hiding 6 of 7 distinct RSVPs."""
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
         }
-        seen = []  # (kid_lower, word_set)
+        GENERIC = {
+            'rsvp', 'birthday', 'party', 'invitation', 'invite', 'invited',
+            'open', 'reply', 'respond', 'sign', 'signup', 'register', 'form',
+            'celebration', 'bring', 'send', 'return', 'complete', 'submit',
+            'pay', 'confirm', 'fill', 'out', 'your', 'please',
+        }
+        seen = []  # (kid_lower, word_set, distinctive_set)
         deduped = []
         for a in actions:
             kid = ((a.get('child') or '') or 'family').lower()
-            words = set(self._v2_normalize_text(a.get('task')).split()) - STOP
+            # Drop single-char LETTER tokens: a possessive ("Mia's") normalizes
+            # to "mia s", and the orphan "s" is a shared distinctive token that
+            # defeats the different-subject guard below. KEEP single DIGITS —
+            # they discriminate a series ("Slot 1" vs "Slot 2", "Week 3" vs
+            # "Week 4", "Grade 5"); dropping them would collapse the series.
+            words = {t for t in self._v2_normalize_text(a.get('task')).split()
+                     if len(t) > 1 or t.isdigit()} - STOP
             if not words:
                 deduped.append(a)
                 continue
+            distinctive = words - GENERIC
             is_dup = False
-            for prev_kid, prev_words in seen:
+            for prev_kid, prev_words, prev_distinct in seen:
                 if prev_kid != kid:
+                    continue
+                # Different distinctive subjects (Mia's party vs Jack's party)
+                # are never the same to-do, however much generic overlap.
+                if distinctive and prev_distinct and not (distinctive & prev_distinct):
+                    continue
+                # A DIFFERING NUMBER is a series discriminator ("Slot 1" vs
+                # "Slot 2", "Camp Week 3" vs "Week 4") — never collapse across
+                # it even when the rest of the words match.
+                if any(t.isdigit() for t in (words ^ prev_words)):
                     continue
                 shorter = min(len(words), len(prev_words))
                 if shorter < 2:
@@ -5640,7 +5677,7 @@ class DigestSender:
                     break
             if not is_dup:
                 deduped.append(a)
-                seen.append((kid, words))
+                seen.append((kid, words, distinctive))
         return deduped
 
     def _v2_promote_near_term_kids(self, coming_up, cap, kid_names=None, today_str=None):
@@ -5736,6 +5773,11 @@ class DigestSender:
                     'is', 'on', 'at', 'be', 'this', 'that', 'your', 'you', 'please',
                     'by', 'due', 'before', 'school', 'class'}
             LEAD_VERB = {'complete', 'submit', 'finish', 'return', 'fill', 'file'}
+            # Actionable instruction verbs — a "bring/send/pack/wear X" to-do is
+            # something the parent must DO, not a restatement of the event, so it
+            # must NOT be dropped just because its words sit in the event's
+            # DESCRIPTION (audit #24: "bring water bottles" under a field day).
+            BRING_VERB = {'bring', 'send', 'pack', 'wear', 'buy', 'label', 'dress'}
             _DATE_TOK = _re.compile(
                 r'^(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)',
                 _re.I)
@@ -5779,6 +5821,7 @@ class DigestSender:
                 gid = (a.get('gmail_id') or a.get('source_email_id') or '').strip()
                 a_core = core(task, strip_lead_verb=True)
                 a_norm = _sing(a_core)
+                a_is_instruction = bool(core(task) & BRING_VERB)
                 a_date = (a.get('deadline') or '')[:10]
                 a_kid = self._v2_effective_kid(a)
                 is_dup = False
@@ -5798,7 +5841,8 @@ class DigestSender:
                         #     swallowed. The same-gmail_id gate (above) makes this
                         #     safe: a real task from a DIFFERENT email is never
                         #     dropped, and SUBSET means the action adds nothing new.
-                        if a_core == e_core or (len(a_norm) >= 2 and a_norm <= e_full):
+                        if a_core == e_core or (
+                                not a_is_instruction and len(a_norm) >= 2 and a_norm <= e_full):
                             is_dup = True
                             break
                 if not is_dup:
@@ -8047,6 +8091,26 @@ class DigestSender:
         if late_actions:
             _late_ids = {id(a) for a in late_actions}
             rest_actions = [a for a in rest_actions if id(a) not in _late_ids]
+        # Undated standing to-dos (party RSVPs, forms/sign-ups with no due date)
+        # — pull OUT before the dated cap so they never lose a slot to dated
+        # items, and render in their own 'Ongoing' section below. Without this
+        # they match no dated v3 sub-bucket and render NOWHERE (the core
+        # "important things filed as undated to-dos are hidden" bug).
+        undated_actions = [a for a in rest_actions if not (a.get('deadline') or '').strip()]
+        if undated_actions:
+            _und_ids = {id(a) for a in undated_actions}
+            rest_actions = [a for a in rest_actions if id(a) not in _und_ids]
+        # HELD (founder paused 2026-06-03): the "Ongoing" undated-to-do section
+        # is the new to-do surface she wants to review before it goes live
+        # ("understand the examples before we add a new section and more noise").
+        # Gated OFF by default behind TODO_LIST_ENABLED so it ships dark and
+        # matches prod (undated to-dos render nowhere until the section is
+        # approved). Undated items are pulled out of rest_actions above so they
+        # don't render inline either; here they're discarded when the flag is
+        # off. The durable across-days merge in main.py shares this same flag.
+        if os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
+                '1', 'true', 'yes', 'on'):
+            undated_actions = []
         today_combined = today_actions + today_events
         if len(today_combined) > 15:
             today_combined = today_combined[:15]
@@ -8069,6 +8133,8 @@ class DigestSender:
         rest_actions_overflow = max(0, len(rest_actions) - REST_ACTIONS_CAP)
         rest_events_overflow = max(0, len(rest_this_week) - REST_EVENTS_CAP)
         coming_up_overflow = max(0, len(coming_up) - COMING_UP_CAP)
+        undated_overflow = max(0, len(undated_actions) - REST_ACTIONS_CAP)
+        undated_actions = undated_actions[:REST_ACTIONS_CAP]
         rest_actions = rest_actions[:REST_ACTIONS_CAP]
         rest_this_week = rest_this_week[:REST_EVENTS_CAP]
         # Win 2 (completeness): the plain chronological [:cap] silently dropped
@@ -8196,7 +8262,7 @@ class DigestSender:
 
             _cf_rendered = [_cf_key(e) for e in
                             (today_events + today_actions + rest_this_week
-                             + rest_actions + coming_up_capped)]
+                             + rest_actions + undated_actions + coming_up_capped)]
 
             def _cf_already(k, w, p, full, d):
                 # Exact duplicate: same kid + identical normalized title + same
@@ -8456,6 +8522,24 @@ class DigestSender:
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{v3_after_rows}</table>'
                 )
+                # "+N more" signpost — the v3 path capped rest_actions/events at
+                # 8/30 but (unlike legacy) rendered no overflow link, so a busy
+                # household silently lost the 9th+ item (audit #11). Link to the
+                # full timeline instead of dropping it unseen.
+                sections.append(_overflow_link(rest_actions_overflow + rest_events_overflow))
+
+            # Ongoing — standing to-dos with no due date (party RSVPs, forms,
+            # sign-ups). Previously rendered nowhere in v3; each row shows an
+            # 'Ongoing' date label. Surfaced inside the email (no separate
+            # to-do list), so an undated RSVP/form is never silently hidden.
+            v3_undated_rows = self._v2_render_sorted_rows(undated_actions, [])
+            if v3_undated_rows:
+                sections.append(self._v2_eyebrow('Ongoing'))
+                sections.append(
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                    f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
+                )
+                sections.append(_overflow_link(undated_overflow))
 
             # Looking ahead — events beyond this calendar week, INTERLEAVED with
             # far-future to-dos (v3_late_a) and sorted by date, so chronology
@@ -8498,6 +8582,17 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
                 )
                 sections.append(_overflow_link(rest_overflow_count))
+            # Ongoing — undated standing to-dos (mirror of the v3 'Ongoing'
+            # section) so the legacy fallback also surfaces them.
+            if undated_actions:
+                _legacy_und_rows = self._v2_render_sorted_rows(undated_actions, [])
+                if _legacy_und_rows:
+                    sections.append(self._v2_eyebrow('Ongoing'))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'
+                    )
+                    sections.append(_overflow_link(undated_overflow))
             # Looking ahead — events beyond this week, interleaved with far-future
             # to-dos (late_actions) and date-sorted, matching the v3 path.
             _legacy_la_rows = self._v2_render_sorted_rows(late_actions, coming_up_capped)

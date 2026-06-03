@@ -24,7 +24,7 @@ import os
 import re
 from typing import List, Dict, Optional, Tuple, Callable
 
-from attribution_rules import is_all_school_title, is_marketing_sender
+from attribution_rules import is_all_school_title, is_marketing_domain_strict
 
 # activity_type values that are unambiguously about a child → hard-keep, never
 # sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
@@ -97,8 +97,11 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     sender = item.get('source_sender') or item.get('sender') or ''
     # 1. Marketing-platform sender → drop, regardless of the activity tag. (A
     #    'kid_party'-tagged Chuck E Cheese PROMO must drop, not be fence-kept.)
-    #    is_marketing_sender exempts .org/.edu, so school/camp senders are safe.
-    if is_marketing_sender(sender):
+    #    STRICT check (explicit known-marketing only): the broad subdomain-prefix
+    #    heuristic was re-dropping real camp/school/studio blasts on .com bulk-
+    #    mail subdomains (email.steveandkate.com) that the scanner now lets
+    #    through — a second silent loss (audit Finding P0 #1).
+    if is_marketing_domain_strict(sender):
         return 'drop'
     # 2. Kid-age-targeted → KEEP first, so a youth/under-age event survives even
     #    from a broadcaster we otherwise drop ("Under Age 13 Championship").

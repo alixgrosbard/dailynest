@@ -70,7 +70,12 @@ def qc_item_id(item: Dict[str, Any]) -> str:
     title = re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9 ]', ' ', title)).strip()
     date = (item.get('date') or item.get('start_time') or item.get('deadline') or '')[:10]
     kid = (item.get('child') or item.get('child_name') or 'family').strip().lower()
-    return hashlib.sha1(f"{title}|{date}|{kid}".encode('utf-8')).hexdigest()[:16]
+    # Include the source email so two genuinely-different same-day items that
+    # share a title for one kid (a cafeteria "Pizza Lunch" + a PTA "Pizza Lunch"
+    # fundraiser) get DISTINCT ids — otherwise a single QC decision dropped BOTH
+    # (audit #29).
+    src = (item.get('source_email_id') or item.get('gmail_id') or '').strip()
+    return hashlib.sha1(f"{title}|{date}|{kid}|{src}".encode('utf-8')).hexdigest()[:16]
 
 
 def parse_decisions(text: str) -> List[Dict[str, Any]]:
@@ -163,8 +168,10 @@ def apply_qc_decisions(
             elif dec in _REMOVE_DECISIONS:
                 rec = dict(it)
                 rec['_filter_reason'] = f'qc_{dec}'
-                if dec != 'merge_into':       # merge drops a pure duplicate; don't footer it
-                    hidden.append(rec)
+                # ALWAYS route to the recoverable footer — even a merge. A wrong
+                # merge of two distinct items must never vanish with no way back
+                # (audit #28).
+                hidden.append(rec)
                 audit.append(f"{dec}: {qc_item_id(it)} ({d.get('reason','')[:60]})")
             else:
                 kept.append(it)

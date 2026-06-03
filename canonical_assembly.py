@@ -99,6 +99,55 @@ def matches_dismissed_topic(title, dismissed_titles):
             return True
     return False
 
+
+def matches_dismissed_scoped(title, kid, item_kind, dismissed_items, registered):
+    """Kid-scoped, type-aware durable-dismiss match (fixes the over-reach where
+    dismissing one kid's 'Soccer Practice' buried a DIFFERENT kid's, and where
+    an action dismiss buried a different trip's event).
+
+    Suppress only when topic cores are EQUAL AND:
+      - kids are compatible — a shared/Family dismiss applies broadly, but a
+        kid-specific dismiss only suppresses that SAME kid (never a sibling);
+      - if the dismiss and the candidate are different TYPES (action vs event),
+        require FULL-title equality (so 'Submit Permission Slip' doesn't bury a
+        different trip's 'Permission Slip' event).
+
+    `dismissed_items` are dicts {title, kid, kind}; a bare string is treated as
+    shared/unknown-kind (backward-compatible with the old recurring-dismiss
+    behavior — no recency window, so a dismissed weekly re-send stays dismissed,
+    preserving the 'dismiss the recurring thing' feature)."""
+    core = _topic_core(title)
+    if len(core) < 2:
+        return False
+    # Normalize `registered` to a lowercased name-set (accept the DB's
+    # list-of-dicts or a plain set/list of names) — _kid_slug needs that form.
+    reg = set()
+    for c in (registered or []):
+        nm = (c.get('name') if isinstance(c, dict) else c) or ''
+        nm = str(nm).strip().lower()
+        if nm:
+            reg.add(nm)
+    cand_slug = _kid_slug(kid, reg)
+    norm_title = _normalize_event_title(title or '')
+    for di in (dismissed_items or []):
+        if isinstance(di, str):
+            d_title, d_kid, d_kind = di, None, None
+        else:
+            d_title, d_kid, d_kind = di.get('title'), di.get('kid'), di.get('kind')
+        if _topic_core(d_title) != core:
+            continue
+        d_slug = _kid_slug(d_kid, reg)
+        # Kid compatibility: shared dismiss applies to all; a kid-specific
+        # dismiss only to that same kid — never bury a sibling's same-named item.
+        if d_slug != 'shared' and d_slug != cand_slug:
+            continue
+        # Cross-type guard: only a full-title match crosses action<->event.
+        if d_kind and item_kind and d_kind != item_kind:
+            if _normalize_event_title(d_title or '') != norm_title:
+                continue
+        return True
+    return False
+
 _GENERIC_KIDS = {'', 'family', 'both', 'unknown'}
 
 

@@ -410,6 +410,38 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     return deduped, members, primary_user_id
 
 
+def _merge_durable_open_actions(parsed_actions, durable_rows):
+    """Merge durable OPEN to-dos (from db.get_open_action_items — not done, not
+    dismissed, not past) into this run's parsed action_items, deduped by
+    normalized task text. So an open RSVP/form scanned days ago keeps showing
+    until handled, instead of vanishing after the single day it was scanned
+    (Findings #3/#16). Mirrors how coming_up events are durably re-loaded.
+    DB rows are mapped to the render shape ('child' is the field the renderer
+    reads; the column is child_name)."""
+    out = list(parsed_actions or [])
+    seen = {' '.join((a.get('task') or '').lower().split())
+            for a in out if (a.get('task') or '').strip()}
+    for r in (durable_rows or []):
+        key = ' '.join((r.get('task') or '').lower().split())
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        kid = r.get('child_name') or r.get('child') or ''
+        out.append({
+            'task': r.get('task'),
+            'deadline': r.get('deadline') or None,
+            'child': kid,
+            'child_name': kid,
+            'urgency': r.get('urgency') or 'medium',
+            'source_email_id': r.get('source_email_id') or '',
+            'source_subject': r.get('source_subject') or '',
+            'item_id': r.get('item_id'),
+            'related_event_title': r.get('related_event_title'),
+            '_durable_open': True,
+        })
+    return out
+
+
 def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
     """Persist parsed action_items + items_to_bring to the action_items
     table, drop the ones the parent already marked done/dismissed, and stamp
@@ -1860,6 +1892,30 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
         _persist_and_filter_action_items(db, parsed_data, user_id, base_url)
 
+        # Durable open to-dos (Findings #3/#16): re-load every still-open to-do
+        # (not done, not dismissed, not past) and merge into this run's actions,
+        # deduped by task text. Mirrors how coming_up events are loaded from the
+        # DB — without this, an open RSVP/form scanned days ago vanishes after
+        # its single scan day. The merged items still flow through the dismiss
+        # pass + render filters below. Fail-soft.
+        #
+        # HELD (founder paused 2026-06-03): on real data this resurfaces stale
+        # undated party RSVPs repeatedly ("understand the examples before adding
+        # noise"). The agreed-but-unshipped refinement is dated-only resurfacing
+        # + per-row Dismiss controls. Gated OFF by default behind the shared
+        # TODO_LIST_ENABLED flag (same flag gates the "Ongoing" undated render
+        # section in digest_sender) so the whole to-do-list surface ships dark
+        # and flips on together. Turn on only after the dated-only filter lands.
+        if os.environ.get('TODO_LIST_ENABLED', '').strip().lower() in (
+                '1', 'true', 'yes', 'on'):
+            try:
+                parsed_data['action_items'] = _merge_durable_open_actions(
+                    parsed_data.get('action_items', []),
+                    db.get_open_action_items(user_id) or [],
+                )
+            except Exception as _dur_e:
+                print(f"[Digest] durable open-actions merge failed (non-fatal): {_dur_e}")
+
         # Persist freshly-parsed events to pending_events so On Deck has
         # a stable event_id the picker URL can resolve. add_pending_event
         # already does fuzzy dedup against the same user+date+title and
@@ -2478,14 +2534,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # per-step wrapping below means a failure in any one step can no
                 # longer silently skip suppression. (Engineering review
                 # 2026-05-30 — fragility fix, not a patch.)
-                from canonical_assembly import matches_dismissed_topic
-                _dismissed_titles = []
+                from canonical_assembly import matches_dismissed_scoped
+                _dismissed_items = []
+                _dismiss_registered = []
                 try:
-                    _dismissed_titles = db.get_dismissed_titles(user_id)
+                    _dismissed_items = db.get_dismissed_items(user_id)
+                    _dismiss_registered = db.get_user_children(user_id) or []
                 except Exception as _e:
-                    print(f"[canonical] dismissed-titles load skipped: {_e}")
-                print(f"[canonical] dismissed_titles_loaded="
-                      f"{len(_dismissed_titles)} for {user.get('email')}")
+                    print(f"[canonical] dismissed-items load skipped: {_e}")
+                print(f"[canonical] dismissed_items_loaded="
+                      f"{len(_dismissed_items)} for {user.get('email')}")
 
                 def _canon_dismissed(item):
                     # An intentionally-resurfaced imminent milestone/activity is
@@ -2513,7 +2571,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     try:
                         _t = (item.get('title') or item.get('task')
                               or item.get('item') or item.get('change') or '')
-                        if matches_dismissed_topic(_t, _dismissed_titles):
+                        _kind = 'action' if (item.get('task') or item.get('item')) else 'event'
+                        if matches_dismissed_scoped(_t, item.get('child'), _kind,
+                                                    _dismissed_items, _dismiss_registered):
                             return True
                     except Exception:
                         pass
@@ -2682,7 +2742,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                                 continue
                             _t = (_it.get('title') or _it.get('task')
                                   or _it.get('item') or _it.get('change') or '')
-                            if _t and matches_dismissed_topic(_t, _dismissed_titles):
+                            _lk = 'action' if (_it.get('task') or _it.get('item')) else 'event'
+                            if _t and matches_dismissed_scoped(_t, _it.get('child'), _lk,
+                                                               _dismissed_items, _dismiss_registered):
                                 print(f"[canonical] LEAK-WARN dismissed-topic "
                                       f"survived in {_key}: {_t!r} for "
                                       f"{user.get('email')}")

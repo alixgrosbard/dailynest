@@ -87,11 +87,14 @@ def test_demote_moves_to_hidden():
     assert out['coming_up'] == [] and len(hidden) == 1
 
 
-def test_merge_drops_dup_without_footer():
+def test_merge_drop_is_footer_recoverable():
+    # CHANGED (audit #28): a merged item is now routed to the recoverable
+    # footer, not silently dropped — a WRONG merge of two distinct items must
+    # never vanish with no way back.
     a, b = _ev('Shabbat Dinner', 'Family'), _ev('All-School Shabbat Dinner', 'Charlie')
     out, hidden, _ = apply_qc_decisions({'coming_up': [a, b]}, [_dec(a, 'merge_into', merge_into_index=1)])
-    assert out['coming_up'] == [b]      # the dup is gone, survivor stays
-    assert hidden == []                 # a merged dup is not footer-listed
+    assert out['coming_up'] == [b]      # the survivor stays
+    assert len(hidden) == 1 and hidden[0]['_filter_reason'] == 'qc_merge_into'
 
 
 def test_unknown_id_leaves_item_untouched():

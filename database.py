@@ -4484,6 +4484,30 @@ class Database:
             out.extend((r['task'] or '') for r in cur.fetchall())
         return [t for t in out if t]
 
+    def get_dismissed_items(self, user_id: str, limit: int = 400) -> list:
+        """Like get_dismissed_titles but carries kid + kind so the durable-
+        dismiss match can be KID-SCOPED and TYPE-AWARE (a dismiss for one kid
+        must not bury a different kid's same-named item; an action dismiss must
+        not bury a different trip's event). See
+        canonical_assembly.matches_dismissed_scoped."""
+        out = []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT title, child_name FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                   ORDER BY dismissed_at DESC LIMIT ?""", (user_id, limit))
+            out.extend({'title': r['title'] or '', 'kid': r['child_name'], 'kind': 'event'}
+                       for r in cur.fetchall())
+            cur.execute(
+                """SELECT task, child_name FROM action_items
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                   ORDER BY dismissed_at DESC LIMIT ?""", (user_id, limit))
+            out.extend({'title': r['task'] or '', 'kid': r['child_name'], 'kind': 'action'}
+                       for r in cur.fetchall())
+        return [d for d in out if d['title']]
+
     def get_imminent_dismissed_events(self, user_id: str,
                                       start_date: str, end_date: str) -> list:
         """Imminence override: DISMISSED pending_events whose date falls in
@@ -4551,7 +4575,16 @@ class Database:
                 # Keep if no child specified, "family", or matches a known child
                 if not child or child in ('family', 'both', 'unknown'):
                     return True
-                return child in known_names
+                if child in known_names:
+                    return True
+                # The stored name may carry a last name ("Charlie B.", "Charlie
+                # Anfang") that the parser wrote before the kid was registered
+                # with a first name only — match on the FIRST token so the
+                # child's OWN event isn't dropped forever (audit #12). Still
+                # precise: a different kid ("Maya Jones", Maya not registered)
+                # drops as before.
+                first = (child.split() or [''])[0]
+                return bool(first) and first in known_names
 
             deduped = [e for e in deduped if keep_event(e)]
 
@@ -4975,7 +5008,12 @@ class Database:
         if known:
             def keep(it):
                 c = (it.get('child_name') or '').strip().lower()
-                return (not c) or c in ('family', 'both', 'unknown') or c in known
+                if (not c) or c in ('family', 'both', 'unknown') or c in known:
+                    return True
+                # First-token match, parity with get_week_ahead_events: a stored
+                # "Charlie B." for registered "Charlie" must not be dropped
+                # (audit #12, applied to to-dos too).
+                return (c.split() or [''])[0] in known
             deduped = [r for r in deduped if keep(r)]
         return deduped
 

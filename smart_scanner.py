@@ -1122,11 +1122,19 @@ Return ONLY the JSON, no other text."""
             # news@ecfs.org etc. still pass through. Anchor: Neha
             # Ruch's 2026-05-29 audit had 10+ Chuck E. Cheese
             # promotional events tagged as legit kid items.
+            # NARROWED 2026-06-03 (audit Finding P0 #1): use the STRICT check
+            # (explicit known-marketing domains only), not the broad
+            # subdomain-prefix heuristic. The prefix heuristic was deleting
+            # real camp/school/studio senders on .com bulk-mail subdomains
+            # (mail./email./news.) before any positive tier ran. Those now
+            # fall through to the school-token / kid-name / keyword tiers and
+            # the AI; genuine marketing is still caught at Tier 6
+            # (CATEGORY_PROMOTIONS) and by the AI classifier.
             try:
-                from attribution_rules import is_marketing_sender as _is_mkt
+                from attribution_rules import is_marketing_domain_strict as _is_mkt
                 if _is_mkt(sender):
                     print(
-                        f"[Scanner] tier=marketing_sender user={(self.user_id or '')[:8]} "
+                        f"[Scanner] tier=marketing_strict user={(self.user_id or '')[:8]} "
                         f"sender={sender[:60]!r} "
                         f"subject={(email.get('subject') or '')[:60]!r}"
                     )
@@ -1457,6 +1465,22 @@ Return ONLY the JSON, no other text."""
             kept.append(email)
         return kept
 
+    # Invite platforms Gmail tends to file under the Social tab. Carved OUT of
+    # the -category:social exclusion so a kids'-party invite is still fetched
+    # (audit Finding #5: Evite/Paperless Post/etc. were dropped at the query).
+    _INVITE_FETCH_DOMAINS = (
+        'paperlesspost.com', 'evite.com', 'partiful.com', 'punchbowl.com',
+        'greenvelope.com', 'rsvpify.com',
+    )
+
+    @classmethod
+    def _build_scan_query(cls, after_timestamp) -> str:
+        """Gmail query: in-window AND (not Social OR from a known invite
+        platform). Keeps Social-tab social-media noise out while still
+        fetching party invites Gmail filed under Social."""
+        invite_from = ' OR '.join(f'from:{d}' for d in cls._INVITE_FETCH_DOMAINS)
+        return f"after:{after_timestamp} (-category:social OR {invite_from})"
+
     def _fetch_email_metadata(self, hours_back: int) -> List[Dict]:
         """Fetch just metadata (sender, subject, snippet) for classification."""
         after_time = datetime.now() - timedelta(hours=hours_back)
@@ -1479,7 +1503,7 @@ Return ONLY the JSON, no other text."""
         # fetch via Gmail's batch API, and/or move scans off the web worker, so
         # the cap can be raised safely.)
         MAX_FETCH = 400
-        query = f"after:{after_timestamp} -category:social"
+        query = self._build_scan_query(after_timestamp)
         messages = []
         page_token = None
         while len(messages) < MAX_FETCH:

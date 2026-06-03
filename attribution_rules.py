@@ -294,6 +294,33 @@ def is_marketing_sender(sender: Optional[str]) -> bool:
     return False
 
 
+def is_marketing_domain_strict(sender: Optional[str]) -> bool:
+    """HIGH-CONFIDENCE marketing check for PRE-AI hard drops only.
+
+    Unlike is_marketing_sender (the broad subdomain-prefix heuristic), this
+    fires ONLY on explicitly-listed known-marketing domains. The prefix
+    heuristic over-matches real camp/school/studio senders that merely send
+    from a .com bulk-mail subdomain (mail./email./news.) and silently drops
+    them before any kid check (audit Finding P0 #1: a camp on
+    hi@email.steveandkate.com was deleted on sight). The scanner uses THIS
+    function for its pre-AI Tier 2.1 drop so those legitimate senders fall
+    through to the positive tiers + the AI classifier; genuine marketing is
+    still caught downstream by Gmail's CATEGORY_PROMOTIONS suppression and
+    the AI. The broad heuristic remains available for other callers.
+    """
+    if not sender:
+        return False
+    s = str(sender).lower()
+    m = re.search(r'@([a-z0-9\.\-]+)', s)
+    if not m:
+        return False
+    domain = m.group(1).rstrip('.>')
+    root = '.'.join(domain.split('.')[-2:])
+    if root in _CAMP_PLATFORM_ROOTS:
+        return False
+    return domain in _MARKETING_DOMAINS
+
+
 # =================================================================
 # REGISTERED-SCHOOLS HELPER (used by the parser to detect when
 # multiple kids share a school — defaults routing to Family rather

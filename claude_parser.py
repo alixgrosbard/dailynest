@@ -13,6 +13,250 @@ from typing import List, Dict, Any
 
 import anthropic
 
+import date_reader
+
+
+# --- Party-invite event recovery (deterministic backstop) -------------------
+# Party-platform invites historically became only a dateless "RSVP" to-do; the
+# party itself (date/time/place) never reached the digest because the model
+# only reliably read month-name dates. This backstop reads a date from the
+# body in ANY format (via date_reader) and synthesizes the dated event.
+_PARTY_SENDER_DOMAINS = (
+    'paperlesspost.com', 'evite.com', 'greenvelope.com', 'partiful.com',
+    'punchbowl.com', 'rsvpify.com',
+)
+_TITLE_PREFIX_RE = re.compile(
+    r"^(reminder(?:\s+to\s+rsvp(?:\s+to)?)?|update|clarification|invitation)\s*[:\-]?\s*",
+    re.I,
+)
+_TITLE_SUFFIX_RE = re.compile(r"\s*[:\-]?\s*reminder\s*$", re.I)
+_DEADLINE_CTX_RE = re.compile(
+    r'\b(rsvp|reply|respond|due|deadline|let us know|please let|attend|confirm|'
+    r'count|no later than|by the end|by (?:fri|mon|tues?|wed|thurs?|sat|sun))', re.I)
+# NOTE: no TRAILING \b — these are stems. 'celebrat' must match
+# "celebrate"/"celebration", 'invit' must match "invitation"/"invite", 'honor'
+# must match "honoree". A trailing \b silently defeated all of them.
+_EVENT_CUE_RE = re.compile(r'\b(party|celebrat|join\s+us|birthday|invit|honor)', re.I)
+
+
+def _is_party_invite(email: Dict) -> bool:
+    # Only known invite PLATFORMS. Synthesizing from an arbitrary sender on a
+    # subject keyword fabricates events from marketing / newsletters / webinars.
+    sender = (email.get('sender') or email.get('from') or '').lower()
+    return any(d in sender for d in _PARTY_SENDER_DOMAINS)
+
+
+def _party_anchor(email: Dict):
+    """The email's received date — the anchor for resolving year-less and
+    relative dates in the body. Falls back to today if unparseable."""
+    raw = email.get('date') or email.get('internal_date') or ''
+    try:
+        from dateutil import parser as _du
+        return _du.parse(raw).date()
+    except Exception:
+        from datetime import date as _d
+        return _d.today()
+
+
+def _clean_party_title(subject: str) -> str:
+    t = (subject or '').strip()
+    t = _TITLE_PREFIX_RE.sub('', t).strip()
+    t = _TITLE_SUFFIX_RE.sub('', t).strip()
+    return t or (subject or '').strip()
+
+
+_LOW_SIGNAL_SUBJECT_RE = re.compile(
+    r"invit|a card from|^reminder\b|^update\b|^re:|\brsvp\b|new time|see you", re.I)
+_PARTY_NAME_RE = re.compile(
+    r"([A-Z][\w']+(?:\s*(?:and|&)\s*[A-Z][\w']+)?)'s\s+"
+    r"(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?:birthday|party|celebration|bash)", re.I)
+
+
+def _party_title(subject: str, body: str) -> str:
+    """Prefer a real party name. Platform subjects are often low-signal
+    ("You're invited!", "A card from Evite", "Reminder") — when so, derive
+    "<Name>'s [Nth] Birthday/Party" from the body so the digest row isn't a
+    generic invitation-platform string."""
+    cleaned = _clean_party_title(subject)
+    words = re.findall(r"[A-Za-z']+", cleaned)
+    if cleaned and len(words) >= 3 and not _LOW_SIGNAL_SUBJECT_RE.search(cleaned):
+        return cleaned
+    m = _PARTY_NAME_RE.search(body or '')
+    if m:
+        return m.group(0).strip().rstrip('.,!')[:80]
+    return cleaned or 'Birthday party'
+
+
+def _party_honoree(title: str) -> str:
+    """The birthday kid / host whose name owns the party — for cross-email
+    dedup. Returns '' when the title has no clear possessor (low-signal
+    subjects like 'You're invited'), so dedup treats it as no-match instead
+    of collapsing two different parties that share a junk first word."""
+    m = _PARTY_NAME_RE.search(title or '')
+    return m.group(1).lower() if m else ''
+
+
+def _within_days(d1: str, d2: str, n: int) -> bool:
+    from datetime import date as _d
+    try:
+        return abs((_d.fromisoformat(d1[:10]) - _d.fromisoformat(d2[:10])).days) <= n
+    except Exception:
+        return d1[:10] == d2[:10]
+
+
+def _attribute_party_kid(subject: str, body: str, known_children) -> str:
+    """Attribute to the registered kid who is the INVITEE — and ONLY via an
+    explicit 'For:/To:/Guest:' addressee line. Never attribute on a free-text
+    mention (a guest-list name) or on the HONOREE whose party it is. Default
+    'Family': a wrong-kid attribution is worse than Family for a party row."""
+    names = [(c.get('name') or '').strip() for c in (known_children or [])
+             if (c.get('name') or '').strip()]
+    if not names:
+        return 'Family'
+    honoree = _party_honoree(_party_title(subject, body))
+    for line in (body or '').splitlines():
+        m = re.match(r'\s*(?:for|to|invited guest|guest)\s*[:\-]\s*(.+)', line, re.I)
+        if not m:
+            continue
+        # Bound the addressee to the name itself — Paperless Post/Evite bodies
+        # are often ONE line, so a greedy capture would scan a later free-text
+        # mention and mis-attribute (audit #3). Cut at a platform UI token, a
+        # sentence end, or ~40 chars.
+        seg = re.split(r'\bVIEW (?:THE )?CARD\b|\bRSVP\b|[.!?\n]', m.group(1), 1, re.I)[0][:40]
+        present = [n for n in names
+                   if re.search(r'\b' + re.escape(n) + r'\b', seg, re.I)
+                   and n.lower() != honoree]
+        if len(present) == 1:
+            return present[0]
+        if len(present) > 1:
+            return 'Family'
+    return 'Family'
+
+
+def _select_party_date(text: str, anchor):
+    """Pick the PARTY date from an invite body, not an 'RSVP by' deadline.
+    Demote dates in a deadline context; prefer a date with a co-located time
+    near event cue words and a real date format over a bare numeric. Returns a
+    date hit {date,time,...} or None (None when only a deadline date exists —
+    never fabricate a party day)."""
+    hits = date_reader.find_dates(text, anchor=anchor)
+    if not hits:
+        return None
+
+    def _clause_before(h, n):
+        return re.split(r'[.!?;\n]', text[max(0, h['start'] - n):h['start']])[-1]
+
+    def is_deadline(h):
+        # Deadline cue within the date's OWN clause.
+        return bool(_DEADLINE_CTX_RE.search(_clause_before(h, 60)))
+
+    def is_contact(h):
+        # A phone/contact number ("Call us at 12/5", "text 6/13") — NOT a date.
+        return bool(re.search(r'\b(call|text|phone|tel|fax|dial|ext)\b',
+                              _clause_before(h, 25), re.I))
+
+    def cue_near(h):
+        ctx = text[max(0, h['start'] - 30):h['start'] + len(h['raw']) + 30]
+        return bool(_EVENT_CUE_RE.search(ctx))
+
+    # Candidates = dates with a party/birthday/celebrate cue nearby and NOT a
+    # phone/contact number. (Party platforms also send MARKETING — a date with
+    # no event cue must never become an event.)
+    cands = [h for h in hits if cue_near(h) and not is_contact(h)]
+    if not cands:
+        return None
+    # Demote deadline-context dates ONLY when a non-deadline candidate also
+    # exists (an RSVP-by vs the real party date). A LONE candidate that merely
+    # sits near 'confirm'/'attend' is still the party — keep it (fixes a recall
+    # regression that dropped "come celebrate ... June 13").
+    non_deadline = [h for h in cands if not is_deadline(h)]
+    pool = non_deadline or cands
+    conf = {'iso': 3, 'month': 3, 'daymonth': 3, 'numeric': 1}
+
+    def score(h):
+        # Prefer a real date format + a co-located time; on a tie prefer the
+        # EARLIEST date in the document (-start), NOT the latest — a spurious
+        # far-future parse must never edge out the real near-term party date.
+        return (conf.get(h['kind'], 1) + (2 if h['time'] else 0), -h['start'])
+
+    return max(pool, key=score)
+
+
+def recover_party_invite_events(all_results: Dict, emails: List[Dict],
+                                known_children=None) -> List[Dict]:
+    """Deterministic backstop: for each party-platform invite that did NOT
+    yield an event, read a date from the body (any format, via date_reader)
+    and synthesize the dated event. Returns the events added. Idempotent —
+    skips any source email that already produced an event."""
+    events = all_results.setdefault('events', [])
+    actions = all_results.get('action_items', []) or []
+    have_event, existing_sig = set(), []
+    for e in events:
+        gid = e.get('gmail_id') or e.get('source_email_id')
+        if gid:
+            have_event.add(gid)
+        d = (e.get('date') or '')[:10]
+        if d:
+            existing_sig.append((_party_honoree(e.get('title') or ''), d))
+    added = []
+    for email in (emails or []):
+        if not _is_party_invite(email):
+            continue
+        gid = email.get('id')
+        if gid and gid in have_event:
+            continue
+        subject = email.get('subject') or ''
+        body = email.get('body') or email.get('snippet') or ''
+        pick = _select_party_date(f"{subject}\n{body}", _party_anchor(email))
+        if not pick:
+            continue
+        title = _party_title(subject, body)
+        cand_h, cand_d = _party_honoree(title), pick['date'][:10]
+        # Cross-email dedup: a party already extracted from the original invite
+        # must not be re-synthesized from a later reminder (different gmail_id).
+        # Only when we have a real honoree — a junk fallback ('' for low-signal
+        # subjects) must NOT collapse two different parties on adjacent days.
+        if cand_h and any(h == cand_h and _within_days(d, cand_d, 1) for h, d in existing_sig):
+            continue
+        date_val = f"{pick['date']} {pick['time']}" if pick.get('time') else pick['date']
+        kid = _attribute_party_kid(subject, body, known_children)
+        ev = {
+            'title': title,
+            'date': date_val,
+            # Downstream routers/persist read 'child'; set both for safety.
+            'child': kid,
+            'child_name': kid,
+            'source_email_id': gid,
+            'gmail_id': gid,
+            'source_subject': subject,
+            'source_sender': email.get('sender') or email.get('from') or '',
+            'memory_type': 'transactional',
+            '_recovered_from': 'party_invite',
+        }
+        events.append(ev)
+        have_event.add(gid)
+        existing_sig.append((cand_h, cand_d))
+        added.append(ev)
+        # Fold the orphan dateless RSVP to-do from the same email into this
+        # event so the party isn't shown twice. Stamp the date so the
+        # render-side action->event folder picks it up. (Vocabulary matches
+        # the render-side fold so a differently-worded to-do still folds.)
+        for a in actions:
+            if (a.get('gmail_id') or a.get('source_email_id')) != gid:
+                continue
+            task = (a.get('task') or '').lower()
+            if re.search(r'\b(rsvp|reply|respond|invitation|register|sign[\s-]?up|confirm)\b', task):
+                if not (a.get('deadline') or ''):
+                    a['deadline'] = pick['date']
+                a['related_event_title'] = title
+                # Align the to-do's kid with the event so the render-side
+                # action->event fold (kid-equality gate) can collapse them into
+                # one row even on a DB-rebuild path where related_event_title
+                # is lost.
+                a['child'] = kid
+                a['child_name'] = kid
+    return added
+
 
 def _sender_match_key(sender_raw: str) -> Dict[str, str]:
     """Break a sender header into matchable parts.
@@ -76,7 +320,21 @@ def dedup_raw_emails(raw_emails):
     items from one underlying event.
 
     The first occurrence wins (so we keep the message_id we already have).
+
+    The date component reads the real 'date' field that gmail_client populates
+    ('sent_date' was a dead field that nothing set, so the key used to collapse
+    to (subject, sender) and silently merged two DIFFERENT same-subject emails —
+    e.g. a portal's "Your child's weekly update" for two siblings). A normalized
+    body fingerprint is folded in so two genuinely-different same-subject emails
+    both survive, while byte-identical cross-inbox copies still collapse.
     """
+    import hashlib
+
+    def _body_fingerprint(email):
+        raw = (email.get('body') or email.get('snippet') or '')
+        norm = re.sub(r'[^a-z0-9 ]', '', re.sub(r'\s+', ' ', raw.lower())).strip()
+        return hashlib.sha1(norm[:500].encode('utf-8')).hexdigest() if norm else ''
+
     seen_keys = set()
     deduped = []
     for email in raw_emails:
@@ -84,8 +342,8 @@ def dedup_raw_emails(raw_emails):
         # Collapse internal whitespace
         subject = ' '.join(subject.split())
         sender = (email.get('sender') or '').strip().lower()
-        sent_date = (email.get('sent_date') or '').strip()
-        key = (subject, sender, sent_date)
+        sent_date = (email.get('date') or email.get('sent_date') or '').strip()
+        key = (subject, sender, sent_date, _body_fingerprint(email))
         if key in seen_keys:
             continue
         seen_keys.add(key)
@@ -165,6 +423,36 @@ ACTIVITY_SYNONYMS = {
     'cheer': {'cheerleading'},
 }
 # ============================================================================
+
+
+def _sender_domain(sender: str) -> str:
+    """Extract the bare email domain from a possibly-decorated sender string.
+
+    'Camp <info@events.thecompass.com>' -> 'events.thecompass.com'. Returns ''
+    if no domain is present.
+    """
+    s = (sender or '').lower().strip()
+    if '@' in s:
+        s = s.rsplit('@', 1)[1]
+    s = s.lstrip('<').strip()
+    m = re.match(r'[a-z0-9.\-]+', s)
+    return m.group(0).rstrip('.') if m else ''
+
+
+def _domain_in_denylist(sender: str, denylist) -> bool:
+    """True iff the sender's domain IS a denylisted domain or a proper
+    subdomain of one. A boundary match — NOT a raw substring — so a venue at
+    'events.thecompass.com' is never killed by the 'compass.com' entry, and
+    'treehomes.com'/'notamazon.com' survive 'homes.com'/'amazon.com'.
+    """
+    dom = _sender_domain(sender)
+    if not dom:
+        return False
+    for d in (denylist or ()):
+        d = (d or '').lower().strip().lstrip('@').strip('.')
+        if d and (dom == d or dom.endswith('.' + d)):
+            return True
+    return False
 
 
 class ClaudeParser:
@@ -528,6 +816,20 @@ class ClaudeParser:
         # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
         # See _enforce_user_name_guard's docstring for the full order
         # rationale. Each step is fail-soft.
+
+        # 0. Party-invite event recovery (deterministic backstop). Turn a
+        #    party-platform invite into a DATED event when extraction only
+        #    produced a dateless RSVP to-do. Runs first so the synthesized
+        #    event flows through routing + the past-date filter like any
+        #    other event.
+        try:
+            recovered = recover_party_invite_events(
+                all_results, emails,
+                known_children=getattr(self, 'known_children', None))
+            if recovered:
+                print(f"[parser] recovered {len(recovered)} party event(s) from invites")
+        except Exception as e:
+            print(f"[parser] party-invite recovery failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
@@ -2730,6 +3032,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         Keeps the longest/most descriptive title.
         """
         import re
+        from canonical_assembly import _same_event_title
 
         def normalize(title: str) -> str:
             t = (title or '').strip().lower()
@@ -2786,9 +3089,14 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                     and is_similar(norm, existing_norm)
                 )
 
-                # Strategy 2/3: same date + similar title (existing behavior).
+                # Strategy 2/3: same date + SAME real thing. Uses the precision-
+                # biased title test (word-sets equal or a >=2-word subset, with a
+                # matching leading possessor) instead of the loose 60%-overlap,
+                # so two DISTINCT same-day items don't collapse and hide one:
+                # "Library Day Orange Group" vs "...Blue Group", "Mia's party" vs
+                # "Jack's party", "Grade 3 Trip" vs "Grade 5 Trip" (audit #8/#9).
                 same_date_match = (
-                    date == existing_date and is_similar(norm, existing_norm)
+                    date == existing_date and _same_event_title(event, existing)
                 )
 
                 if same_email_match or same_date_match:
@@ -3406,6 +3714,12 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 continue
             if it.get('_routing_source') == 'school':
                 continue
+            if it.get('_recovered_from') == 'party_invite':
+                # Recovery's attribution is authoritative. The honoree name is
+                # in the synthesized title by construction, so title-name
+                # routing would wrongly promote a classmate's party to a
+                # same-named registered kid, defeating recovery's 'Family'.
+                continue
             haystack = ' '.join([
                 str(it.get('title') or ''),
                 str(it.get('task') or ''),
@@ -3857,7 +4171,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         kept = []
         for it in items:
             sender = (it.get('source_sender') or '').lower()
-            if any(d in sender for d in denylist):
+            if _domain_in_denylist(sender, denylist):
                 # silent drop; leave a debug breadcrumb
                 print(f"[parser] promo backstop dropped item from {sender!r}: {it.get('title') or it.get('task') or it.get('item') or it.get('change')!r}")
                 continue
@@ -3885,14 +4199,17 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         """Drop items whose deadline_field is < today (using YYYY-MM-DD prefix)."""
         if not items:
             return items
-        today_iso = datetime.now().strftime('%Y-%m-%d')
+        # Parent-local "today", not server UTC — a west-of-UTC parent's 7 PM
+        # digest runs after midnight UTC, so server time would judge a slip due
+        # TODAY (their date) as "yesterday" and drop it (audit Finding #7).
+        today_str = today_iso(getattr(self, 'timezone', None))
         kept = []
         for it in items:
             d = (it.get(deadline_field) or '').strip()
             if not d:
                 kept.append(it)
                 continue
-            if d[:10] < today_iso:
+            if d[:10] < today_str:
                 continue
             kept.append(it)
         return kept
@@ -3909,8 +4226,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         """
         if not items:
             return items
-        today = datetime.now()
-        today_iso = today.strftime('%Y-%m-%d')
+        today_str = today_iso(getattr(self, 'timezone', None))  # parent-local
         for it in items:
             d = (it.get(deadline_field) or '').strip()
             if not d:
@@ -3922,7 +4238,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 continue
             try:
                 dt = datetime.strptime(d[:10], '%Y-%m-%d')
-                delta_days = (dt - datetime.strptime(today_iso, '%Y-%m-%d')).days
+                delta_days = (dt - datetime.strptime(today_str, '%Y-%m-%d')).days
             except Exception:
                 continue
             if delta_days <= 1:
@@ -3984,8 +4300,30 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         def filter_list(items: list, date_field: str, label_field: str) -> list:
             kept = []
             for item in items or []:
+                # Deterministically-recovered events (party-invite backstop)
+                # were already grounded by date_reader against the same body.
+                # Skip the LLM date check — it sees only a bare/relative date
+                # ("6/4") and can wrongly answer "no", re-dropping the exact
+                # event the backstop exists to rescue.
+                if item.get('_recovered_from'):
+                    kept.append(item)
+                    continue
                 gmail_id = item.get('gmail_id', '')
                 source = email_by_id.get(gmail_id)
+                # Newsletter-pass events were extracted from the FULL body in
+                # chunks — including content past the 6000-char window the LLM
+                # date-check sees. Re-running that truncated check here only
+                # re-drops true positives buried deep in a long newsletter (the
+                # char-9000 "Last Day of School - June 10" class). Keep the
+                # cheap, full-body proper-noun guard against hallucinated kid
+                # names, but skip the truncated LLM date check.
+                if item.get('_extracted_via') == 'newsletter_pass':
+                    nl_title = (item.get(label_field) or item.get('title') or '').strip()
+                    if source and nl_title and not self._check_proper_noun_grounding(nl_title, source):
+                        print(f"[verifier] dropping newsletter-pass {label_field} — leading possessor not in source: {nl_title!r}")
+                        continue
+                    kept.append(item)
+                    continue
                 if not source:
                     kept.append(item)
                     continue

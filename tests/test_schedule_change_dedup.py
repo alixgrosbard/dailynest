@@ -155,3 +155,26 @@ def test_event_with_fuzzy_match_to_schedule_change_dropped(sender):
     assert not any('early dismissal' in (e.get('title') or '').lower() for e in all_events), (
         'fuzzy-matched event should drop'
     )
+
+
+# ----- Audit #10: distinct same-day item must NOT collapse on generic words ---
+
+def test_distinct_picnic_not_dropped_by_generic_calendar_overlap(sender):
+    """'Last Day of School Picnic' shares only generic calendar words
+    (last/day/school) with 'Early dismissal ... last day of school'. The
+    distinctive words (picnic vs dismissal) differ, so the picnic must survive
+    — it was being hidden as a false duplicate."""
+    parsed = {
+        'events': [
+            {'title': 'Last Day of School Picnic at 2pm', 'date': '2026-06-09',
+             'child': 'Family', 'all_day': False},
+        ],
+        'schedule_changes': [
+            {'change': 'Early dismissal at 12:00pm on the last day of school',
+             'date': '2026-06-09', 'child': 'Family'},
+        ],
+        'action_items': [], 'items_to_bring': [], 'coming_up': [],
+    }
+    sc, actions, this_week, coming_up = sender._v2_bucket_items(parsed)
+    titles = [(e.get('title') or '').lower() for e in this_week + coming_up]
+    assert any('picnic' in t for t in titles), f'picnic wrongly dropped: {titles!r}'
