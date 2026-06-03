@@ -308,7 +308,13 @@ _RISING_RE = re.compile(
     r'|\bentering\b'
     r'|\bnew\s+(?:families|students|parents|kids|children)\b'
     r'|\b(?:welcome|orientation)\b'
-    r'|\bclass\s+of\s+20\d{2}\b',
+    r'|\bclass\s+of\s+20\d{2}\b'
+    # Academic-YEAR range ("2026-2027", "2026-27", "2026/2027", en/em dash) —
+    # the "for next school year" signal in placement/registration items. Only
+    # corroborating: the exception still requires the named grade to be EXACTLY
+    # cur+1 and today in the May-Aug window, so a year range alone never fires.
+    # (Meg Vlasto: "Eddie's 7th grade placements for 2026-2027".)
+    r'|\b20\d{2}\s*[-–—/]\s*(?:20)?\d{2}\b',
     re.IGNORECASE,
 )
 

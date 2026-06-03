@@ -43,3 +43,19 @@ def test_different_date_kept():
         _ev("Shabbat Dinner", 'Addie', '2026-06-05'),
         _ev("Shabbat Dinner", 'Family', '2026-06-12')])
     assert len(r) == 2
+
+
+def test_multi_kid_comma_drops_family():
+    # Meg Vlasto: an all-school event over-attributed to BOTH ECFS kids
+    # (child='Charlie, Louie') plus a Family copy. The Family copy must drop.
+    r = _ds()._v2_drop_dup_family([
+        _ev("Coffee with the Principals", 'Charlie, Louie', '2026-06-04'),
+        _ev("Coffee with the Principals", 'Family', '2026-06-04')])
+    assert len(r) == 1 and r[0]['child'] == 'Charlie, Louie'
+
+
+def test_multi_kid_shabbat_drops_family():
+    r = _ds()._v2_drop_dup_family([
+        _ev("All School Shabbat Dinner", 'Charlie, Louie', '2026-06-05'),
+        _ev("All School Shabbat Dinner", 'Family', '2026-06-05')])
+    assert len(r) == 1 and r[0]['child'] != 'Family'

@@ -2448,6 +2448,43 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         u = (url or '').lower()
         return any(pat in u for pat in cls.PHOTO_HOST_PATTERNS)
 
+    @staticmethod
+    def _strip_quoted_reply(body: str) -> str:
+        """Cut quoted REPLY history so only a message's NEW content is parsed.
+
+        A reply that quotes a school newsletter must not have the newsletter's
+        events re-extracted and mis-attributed to the replier. (2026-06-02 bug:
+        Alix replied to a Dalton newsletter Samantha had forwarded; in Samantha's
+        mailbox the reply -- From: Alix -- quoted the whole newsletter, and we
+        mined ~16 phantom events out of it into a mislabeled "Schoolwide at Alix
+        Anfang" block.) We truncate at the first REPLY-attribution marker and
+        drop a trailing run of '>'-quoted lines. We deliberately do NOT cut on
+        "Forwarded message" / "Begin forwarded message:" so a parent who FORWARDS
+        a school email to capture it still gets parsed. Fail-open: returns the
+        input unchanged on any error or when no reply marker is present."""
+        import re
+        try:
+            if not body:
+                return body
+            markers = (
+                re.compile(r'(?im)^[ \t]*On\b.{1,200}?\bwrote:[ \t]*$'),
+                re.compile(r'(?im)^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}'),
+            )
+            cut = len(body)
+            for rx in markers:
+                m = rx.search(body)
+                if m and m.start() < cut:
+                    cut = m.start()
+            s = body[:cut]
+            lines = s.split('\n')
+            while lines and not lines[-1].strip():          # trailing blanks
+                lines.pop()
+            while lines and lines[-1].lstrip().startswith('>'):  # trailing quote block
+                lines.pop()
+            return '\n'.join(lines)
+        except Exception:
+            return body
+
     @classmethod
     def _compact_body(cls, body: str) -> str:
         """
@@ -2463,7 +2500,10 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         import re
         if not body:
             return ''
-        s = body
+        # Cut quoted reply history FIRST so events that live only in a quoted
+        # newsletter (a reply/forward thread) are never extracted or mis-
+        # attributed to the replier. See _strip_quoted_reply.
+        s = cls._strip_quoted_reply(body)
         # Drop very long URL strings — html2text inlines them with markdown
         # like "[click here](https://list-manage.com/click?u=...&id=...)".
         # We keep the link text but drop the URL itself when it's >80 chars.

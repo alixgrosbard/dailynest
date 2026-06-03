@@ -8124,6 +8124,27 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 completeness floor] skipped (non-fatal): {e}")
 
+        # FINAL kid/Family collapse. The completeness floor (or a render-time
+        # re-attribution that promotes an all-school event onto a school's kids)
+        # can leave a Family twin of an event ALREADY shown under a kid — Meg
+        # Vlasto's "Coffee with the Principals" rendered as BOTH "Charlie, Louie"
+        # AND "Family". The earlier dedup pass ran before that re-add, so re-run
+        # the proven, idempotent _v2_drop_dup_family on each FINAL section list
+        # and rebuild the HTML the legacy path uses. Only ever drops a Family
+        # duplicate of a same-date kid event — never a kid row, never a distinct
+        # item. Fail-open.
+        try:
+            today_events = self._v2_drop_dup_family(today_events)
+            rest_this_week = self._v2_drop_dup_family(rest_this_week)
+            coming_up_capped = self._v2_drop_dup_family(coming_up_capped)
+            self._v2_active_section_label = 'today'
+            today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+            self._v2_active_section_label = None
+            rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
+            coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+        except Exception as _fc_e:
+            print(f"[v2 final family-collapse] skipped (non-fatal): {_fc_e}")
+
         sections = []
 
         # Share the load callout used to be appended here (inside the
