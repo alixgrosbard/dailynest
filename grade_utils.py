@@ -305,7 +305,10 @@ _RISING_RE = re.compile(
     r'\b(?:rising|incoming)\b'
     r'|\bnext\s+(?:school\s+)?year\b'
     r'|\b(?:families|students|kids|children)\s+(?:entering|joining|starting)\b'
-    r'|\bentering\b',
+    r'|\bentering\b'
+    r'|\bnew\s+(?:families|students|parents|kids|children)\b'
+    r'|\b(?:welcome|orientation)\b'
+    r'|\bclass\s+of\s+20\d{2}\b',
     re.IGNORECASE,
 )
 
@@ -328,21 +331,35 @@ def _grade_token_rank(token: Optional[str]) -> Optional[int]:
 def _rising_grade_exception(title: str, description: Optional[str],
                             eff_grades: Iterable[str],
                             grades_named: Iterable[str],
-                            now_month: Optional[int] = None) -> bool:
-    """True when a named grade is exactly ONE step above a current grade AND the
-    text shows rising/incoming language AND today is in the May-Aug window.
-    now_month is injectable for deterministic tests."""
+                            now_month: Optional[int] = None,
+                            now_day: Optional[int] = None) -> bool:
+    """True when a named grade is exactly ONE step above a current grade and we
+    should KEEP an otherwise grade-mismatched event because the child is rising
+    into it. Bounded to the May-Aug end-of-year window. Two tiers:
+      - Explicit rising/incoming/welcome/orientation/new-families/"class of 20XX"
+        LANGUAGE present -> keep anywhere in the window.
+      - NO such language, but SCHOOL IS OUT (on/after ~June 10) -> keep anyway:
+        once school ends, a next-grade notice ("Pre-K ...") can no longer be
+        about the current cohort, so it's the rising child's next year.
+    now_month/now_day injectable for deterministic tests. Additive: only ever
+    turns a would-be DROP into a keep."""
     try:
         from datetime import datetime as _dt
-        month = now_month if now_month is not None else _dt.now().month
+        _now = _dt.now()
+        month = now_month if now_month is not None else _now.month
+        day = now_day if now_day is not None else _now.day
         if month not in (5, 6, 7, 8):
-            return False
-        text = f"{title or ''} {description or ''}"
-        if not _RISING_RE.search(text):
             return False
         cur = {r for g in eff_grades for r in [_grade_token_rank(g)] if r is not None}
         nxt = {r for g in grades_named for r in [_grade_token_rank(g)] if r is not None}
-        return any((c + 1) in nxt for c in cur)   # strictly the NEXT grade
+        if not any((c + 1) in nxt for c in cur):   # strictly the NEXT grade
+            return False
+        text = f"{title or ''} {description or ''}"
+        if _RISING_RE.search(text):
+            return True
+        # No explicit rising language: keep only once school is OUT (~Jun 10+),
+        # when a next-grade event can no longer be about the current cohort.
+        return month in (7, 8) or (month == 6 and day >= 10)
     except Exception:
         return False
 
