@@ -7773,6 +7773,20 @@ class DigestSender:
                 f'{_esc(header)}</div>{"".join(lines)}</div>')
         return ''.join(out)
 
+    @staticmethod
+    def _onboarding_tip_active(age_days, has_edited):
+        """The 'Make DailyNest smarter' onboarding tip shows ONLY during a
+        user's first 3 days, then is gone for good — and is suppressed early
+        once the user has ever used Edit (habit formed).
+
+        New rule 2026-06-02 (per founder): replaces the old ladder that hid the
+        tip days 4-7 and then resurfaced it on EVERY digest forever until Edit
+        was tapped. Because this is purely age-based, it applies uniformly to
+        new AND existing users: any user already past day 3 stops seeing it on
+        their next digest, with no backfill.
+        """
+        return (age_days is not None and 0 <= age_days < 3 and not has_edited)
+
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # User-local time. datetime.now() returns server UTC on Render,
         # which mis-labels the eyebrow date for evening sends in earlier
@@ -8492,20 +8506,11 @@ class DigestSender:
 
                 _clicks = self.db.get_affordance_click_counts(self.user_id) or {}
                 _has_edited = (_clicks.get('edit') or 0) > 0
-                _has_dismissed = (_clicks.get('dismiss') or 0) > 0
 
-                _variant = None  # 'default' | 'edit_only' | None
-                if _age_days is not None and _age_days >= 0 and not _has_edited:
-                    if _age_days < 3:
-                        _variant = 'default'
-                    elif _age_days < 4:
-                        _variant = 'edit_only' if _has_dismissed else 'default'
-                    elif _age_days < 7:
-                        _variant = None
-                    else:
-                        _variant = 'edit_only' if _has_dismissed else 'default'
-
-                if _variant == 'default':
+                # First-3-days-only rule (see _onboarding_tip_active). After
+                # day 3 (or once the user has used Edit) the tip is gone.
+                _body_html = ''
+                if self._onboarding_tip_active(_age_days, _has_edited):
                     _body_html = (
                         f'Wrong kid or wrong date/time? Tap '
                         f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong>. '
@@ -8513,14 +8518,6 @@ class DigestSender:
                         f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>. '
                         f'DailyNest will learn and improve.'
                     )
-                elif _variant == 'edit_only':
-                    _body_html = (
-                        f'Wrong kid or wrong date? Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong> '
-                        f'and DailyNest will learn for next time.'
-                    )
-                else:
-                    _body_html = ''
 
                 if _body_html:
                     # New design (May 13): coral 16px Fraunces headline
