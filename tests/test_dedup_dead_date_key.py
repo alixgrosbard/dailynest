@@ -36,6 +36,16 @@ def test_true_cross_inbox_copy_still_collapses():
     assert len(out) == 1, "identical cross-inbox copies must still dedup"
 
 
+def test_punctuation_only_bodies_do_not_collide():
+    # senior-review #2: two emails whose bodies normalize to '' (only
+    # punctuation/whitespace) must NOT collide on an empty fingerprint and
+    # drop the second. Raw-length salt distinguishes them.
+    a = _email("Emma's Birthday", "noreply@evite.com", "a", "---\n---")
+    b = _email("Emma's Birthday", "noreply@evite.com", "b", "\n\n   \n")
+    out = dedup_raw_emails([a, b])
+    assert len(out) == 2
+
+
 def test_real_date_field_distinguishes_two_weeks():
     # Same subject/sender/body recurring on different send dates → both kept
     # (the real 'date' field is now read instead of the dead 'sent_date').

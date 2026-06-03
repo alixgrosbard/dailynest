@@ -156,7 +156,13 @@ def _select_party_date(text: str, anchor):
                               _clause_before(h, 25), re.I))
 
     def cue_near(h):
-        ctx = text[max(0, h['start'] - 30):h['start'] + len(h['raw']) + 30]
+        # ±60 (not ±30): recovery only runs for known party-invite PLATFORMS,
+        # and a real invite's date often sits a sentence away from the cue
+        # word ("Come celebrate at a party! ... June 20 at 3pm" — 'party' is
+        # ~46 chars before the date). The phone/contact + deadline guards below
+        # still block marketing/RSVP-by dates, so widening recovers the lone
+        # far-from-cue party date without fabricating from generic promo copy.
+        ctx = text[max(0, h['start'] - 60):h['start'] + len(h['raw']) + 60]
         return bool(_EVENT_CUE_RE.search(ctx))
 
     # Candidates = dates with a party/birthday/celebrate cue nearby and NOT a
@@ -333,7 +339,11 @@ def dedup_raw_emails(raw_emails):
     def _body_fingerprint(email):
         raw = (email.get('body') or email.get('snippet') or '')
         norm = re.sub(r'[^a-z0-9 ]', '', re.sub(r'\s+', ' ', raw.lower())).strip()
-        return hashlib.sha1(norm[:500].encode('utf-8')).hexdigest() if norm else ''
+        # Salt with the raw length so two DIFFERENT punctuation/whitespace-only
+        # bodies (which both normalize to '') don't collide on an empty
+        # fingerprint and silently drop the second email. Byte-identical
+        # cross-inbox copies share raw length + norm, so they still collapse.
+        return hashlib.sha1(f'{len(raw)}:{norm[:500]}'.encode('utf-8')).hexdigest()
 
     seen_keys = set()
     deduped = []

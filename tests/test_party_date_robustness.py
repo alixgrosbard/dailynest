@@ -33,6 +33,15 @@ def test_phone_number_not_fabricated_as_date():                # #2
     assert evs == []                                           # 12/5 is a phone, not a party date
 
 
+def test_lone_party_date_far_from_cue_recovers():              # senior-review #1
+    # 'party' sits ~46 chars before the date (different sentence). With a ±30
+    # cue window this was silently dropped; ±60 recovers it. The platform gate
+    # + phone/deadline guards still prevent marketing fabrication.
+    evs = _recover("Come celebrate at a party! Looking forward to this amazing event. June 20 at 3:00 PM.")
+    assert len(evs) == 1
+    assert evs[0]['date'].startswith('2026-06-20')
+
+
 def test_rsvp_by_then_party_still_picks_party():               # regression of the original case
     evs = _recover("Reminder to RSVP by Friday, June 5. The party is Saturday, June 13 at 2:00pm.")
     assert len(evs) == 1
