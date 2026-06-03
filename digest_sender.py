@@ -6492,8 +6492,20 @@ class DigestSender:
             if tomorrow_total == 1:
                 item = (tomorrow_events + tomorrow_actions)[0]
                 kid = (item.get('child') or '').strip()
-                if kid and kid.lower() not in ('family', 'unknown', 'both'):
-                    coral = f"Tomorrow: {kid}"
+                # Lead with the EVENT, not the bare kid name. The old code did
+                # f"Tomorrow: {kid}" -> "Tomorrow: Sam." which says nothing about
+                # WHAT (Anne Bruder, 2026-06-02). Mirror the single-item TODAY
+                # path: surface the title; fall back to "{kid}'s day" / "1 item".
+                title = (item.get('title') or item.get('task') or '').strip()
+                title = self._v2_strip_kid_prefix(title, kid)
+                title = self._v2_strip_trailing_date(title)
+                title = self._v2_sanitize_title(title).rstrip('.!?,').strip()
+                if title:
+                    if len(title) > 50:
+                        title = title[:47].rstrip() + '...'
+                    coral = f"Tomorrow: {title}"
+                elif kid and kid.lower() not in ('family', 'unknown', 'both'):
+                    coral = f"Tomorrow: {kid}'s day"
                 else:
                     coral = "Tomorrow: 1 item"
             else:
