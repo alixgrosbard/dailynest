@@ -16576,6 +16576,86 @@ def admin_camp_augment_test(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/camp-guide-debug/<email>')
+def admin_camp_guide_debug(email):
+    """Read-only PROOF for the camp guide-specials reader on a user's REAL
+    guide. Fetches the guide email, re-augments (fetches the linked guide),
+    runs the focused extractor, and reports each extracted special with whether
+    its date is corroborated verbatim in the FULL guide content
+    (claude_parser._date_in_guide) — i.e. whether it earns the grounding
+    bypass. corroborated == total proves the deterministic date guard matches
+    the camp's real date format (so no correct special can be silently dropped
+    by the truncated grounding verifier). One Gmail fetch + one model call; no
+    DB writes, no send.
+      ?key=...&sender=ramapo      -> auto-pick the newest 'guide' email
+      ?key=...&gmail_id=<id>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        from claude_parser import (ClaudeParser, _camp_guide_content,
+                                   _focused_guide_extract, _date_in_guide)
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'no OAuth credentials for user'}, 404
+        gc = _build_gmail_client_from_creds(creds)
+        gmail_id = (request.args.get('gmail_id') or '').strip()
+        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
+        if not gmail_id:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT email_id, subject FROM processed_emails
+                       WHERE user_id = ? AND lower(sender) LIKE ?
+                       ORDER BY processed_at DESC LIMIT 25""",
+                    (user['id'], f'%{sender_filter}%'))
+                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
+            pick = next((r for r in rows if 'guide' in r['subject'].lower()), None)
+            if not pick:
+                return {'error': f'no guide email matching sender~{sender_filter!r}',
+                        'candidates': [r['subject'] for r in rows][:10]}, 404
+            gmail_id = pick['email_id']
+        detail = gc._get_email_details(gmail_id) or {}
+        body = detail.get('body') or ''
+        content = _camp_guide_content(body)
+        if not content:
+            return {'gmail_id': gmail_id, 'subject': detail.get('subject'),
+                    'error': 'guide content not augmented (link not fetched)',
+                    'body_len': len(body)}
+        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
+        parser = ClaudeParser(known_children=kids)
+        import re as _re
+        out = []
+        for sp in _focused_guide_extract(content, parser.client, parser.model):
+            d = (sp.get('date') or '')[:10]
+            t = (sp.get('title') or '').strip()
+            shape_ok = bool(_re.match(r'^\d{4}-\d{2}-\d{2}$', d))
+            out.append({'date': d, 'title': t,
+                        'corroborated': bool(shape_ok and _date_in_guide(d, content))})
+        corr = sum(1 for x in out if x['corroborated'])
+        return {
+            'gmail_id': gmail_id,
+            'subject': detail.get('subject'),
+            'content_len': len(content),
+            'specials_total': len(out),
+            'corroborated': corr,
+            'uncorroborated': [x for x in out if not x['corroborated']],
+            'specials': out,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-cohort')
 def admin_camp_cohort():
     """Read-only: which users received a CAMP email (link_fetcher._looks_like_camp
