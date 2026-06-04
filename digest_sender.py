@@ -4389,6 +4389,21 @@ class DigestSender:
             if name and school:
                 kid_schools[name] = school
 
+        # Per-kid grade map (ORIGINAL-CASE key — `chosen` below is original-case).
+        # current_grade (Settings UI) first, then legacy `grade` INTEGER — same
+        # precedence as claude_parser. Powers the render-time grade gate (Area 3)
+        # so a grade-named event only pills kids actually in that grade.
+        kid_grades_oc = {}
+        for c in children:
+            _nm = (c.get('name') or '').strip()
+            if not _nm:
+                continue
+            _g = (c.get('current_grade') or '').strip()
+            if not _g and c.get('grade') not in (None, ''):
+                _g = str(c.get('grade')).strip()
+            if _g:
+                kid_grades_oc[_nm] = _g
+
         def school_tokens(school_name: str) -> set:
             tokens = set()
             words = [w.strip().lower() for w in school_name.replace('-', ' ').split()]
@@ -4416,6 +4431,35 @@ class DigestSender:
         kid_word_patterns = {n: re.compile(r'\b' + re.escape(n.lower()) + r'\b')
                               for n in kid_names}
 
+        from grade_utils import (
+            _all_grades_in_title, _normalize_grade_token, _grade_token_level,
+            title_school_level, _rising_grade_exception, _ALL_SCHOOL_KEEP,
+        )
+
+        def _kid_passes_grade_gate(kid_name, gate_title, description, allow_division=True):
+            """True if this kid may keep a grade-named / division event. Fails
+            OPEN when the kid's grade is unknown/unparseable (never drops a kid
+            we can't judge). allow_division=False for free-text schedule_changes
+            so an incidental 'MS lobby' / 'HS gym' token can't demote a kid."""
+            raw = kid_grades_oc.get(kid_name)
+            tok = _normalize_grade_token(raw) if raw else None
+            if not tok:
+                return True  # unknown/unparseable grade -> fail OPEN
+            if gate_title and _ALL_SCHOOL_KEEP.search(gate_title):
+                return True  # closures / all-division apply to every grade
+            grades_named = _all_grades_in_title(gate_title)
+            if grades_named:
+                if tok in grades_named:
+                    return True
+                if _rising_grade_exception(gate_title, description, {tok}, grades_named):
+                    return True
+                return False
+            if not allow_division:
+                return True  # don't division-gate free-text schedule changes
+            lvl = title_school_level(gate_title)
+            kid_lvl = _grade_token_level(tok)
+            return not (lvl and kid_lvl and lvl != kid_lvl)
+
         for it in items:
             # Items from parsed_data use 'child', items from pending_events
             # rows use 'child_name'. Read whichever is present.
@@ -4439,11 +4483,13 @@ class DigestSender:
             ]).lower()
 
             chosen = None
+            chosen_from_explicit_name = False
             # 1. Title-name routing (highest confidence)
             name_matches = [n for n, pat in kid_word_patterns.items()
                             if pat.search(haystack_title)]
             if len(name_matches) == 1:
                 chosen = name_matches[0]
+                chosen_from_explicit_name = True
             # 2. School promotion. Single match → that kid. Multiple
             # matches AND no specific kid named anywhere → tag ALL
             # the matching kids as comma-separated. This fixes the
@@ -4474,8 +4520,30 @@ class DigestSender:
                     ]
                     if len(full_name_matches) == 1:
                         chosen = full_name_matches[0]
+                        chosen_from_explicit_name = True
                     else:
                         chosen = ','.join(sorted(school_matches))
+
+            # Grade gate (Area 3, 2026-06-04): a grade-named / division event may
+            # only pill kids actually in that grade. Skipped when a kid is
+            # explicitly NAMED (a named kid outranks a generic grade label) and
+            # for the division arm on free-text schedule_changes. Fails open per
+            # kid on unparseable grade; collapses to 'Family' (never dropped)
+            # when no resolved kid is in-grade.
+            if chosen and not chosen_from_explicit_name:
+                try:
+                    _gate_title = str(it.get('title') or it.get('task')
+                                      or it.get('item') or it.get('change') or '')
+                    _gate_desc = str(it.get('description') or '')
+                    _is_sched = bool(it.get('change')) and not (
+                        it.get('title') or it.get('task') or it.get('item'))
+                    _allow_div = not _is_sched
+                    _parts = [p for p in chosen.split(',') if p]
+                    _passing = [p for p in _parts
+                                if _kid_passes_grade_gate(p, _gate_title, _gate_desc, _allow_div)]
+                    chosen = ','.join(sorted(_passing)) if _passing else 'Family'
+                except Exception as _e:
+                    print(f"[v2 render-time grade-gate] no-op: {_e}")
 
             if chosen:
                 # Write to whichever field this item uses (and to both

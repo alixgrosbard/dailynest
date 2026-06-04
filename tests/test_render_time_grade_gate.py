@@ -1,0 +1,119 @@
+"""Area 3 (2026-06-04): render-time grade gate in _v2_render_time_route.
+
+A school-shared event whose title names a grade may only pill kids actually in
+that grade. Fails OPEN on unknown grade; an explicitly-named kid outranks a
+grade label; free-text schedule_changes are not division-gated; the event is
+never dropped (worst case -> 'Family').
+"""
+
+from digest_sender import DigestSender
+
+
+class FakeDB:
+    def __init__(self, children):
+        self._children = children
+
+    def get_user_children(self, user_id):
+        return self._children
+
+
+def _sender(children):
+    return DigestSender(None, 'https://dailynest.io', FakeDB(children), user_id='u1')
+
+
+def _route(children, item):
+    s = _sender(children)
+    out = s._v2_render_time_route([item])
+    assert len(out) == 1, 'event must never be dropped'
+    return out[0].get('child') or out[0].get('child_name')
+
+
+ECFS = 'ecfs.org'
+
+
+def test_single_school_match_wrong_grade_demotes_to_family():
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'title': '5th Grade Celebration', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Family'
+
+
+def test_comma_join_drops_out_of_grade_sibling():
+    kids = [{'name': 'Bodie', 'school': 'ECFS', 'current_grade': '5th grade'},
+            {'name': 'Lyla', 'school': 'ECFS', 'current_grade': '2nd grade'}]
+    item = {'title': '2nd Grade Concert', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Lyla'
+
+
+def test_comma_join_keeps_both_when_grade_in_range():
+    kids = [{'name': 'Bodie', 'school': 'ECFS', 'current_grade': '5th grade'},
+            {'name': 'Lyla', 'school': 'ECFS', 'current_grade': '2nd grade'}]
+    item = {'title': 'Grades K-5 Field Day', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Bodie,Lyla'
+
+
+def test_explicit_name_in_body_outranks_grade_label():
+    # Critic correction #1: a body-named kid (branch 2 full_name_match) must be
+    # exempt from the gate, not demoted.
+    kids = [{'name': 'Bodie', 'school': 'ECFS', 'current_grade': '5th grade'},
+            {'name': 'Lyla', 'school': 'ECFS', 'current_grade': '2nd grade'}]
+    item = {'title': '5th Grade Concert', 'child': 'Family', 'source_sender': ECFS,
+            'description': "Lyla's class will join the concert"}
+    assert _route(kids, item) == 'Lyla'
+
+
+def test_unknown_grade_fails_open():
+    kids = [{'name': 'Sam', 'school': 'ECFS'}]  # no grade on record
+    item = {'title': '5th Grade Concert', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Sam'
+
+
+def test_legacy_grade_integer_read():
+    kids = [{'name': 'Kid', 'school': 'ECFS', 'current_grade': '', 'grade': 1}]
+    item = {'title': '5th Grade Celebration', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Family'
+
+
+def test_legacy_kindergarten_zero_not_failclosed():
+    # Area 1 made '0' normalize to kindergarten; the gate must keep a K kid on a
+    # kindergarten event (was fail-closed when '0' -> '0th grade').
+    kids = [{'name': 'Kit', 'school': 'ECFS', 'current_grade': '', 'grade': 0}]
+    keep = {'title': 'Kindergarten Celebration', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, keep) == 'Kit'
+    drop = {'title': '5th Grade Concert', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, drop) == 'Family'
+
+
+def test_all_school_closure_never_demoted():
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'title': 'No classes - Clerical Day (K-12)', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Jack'
+
+
+def test_rising_grade_kept_in_summer_window():
+    # Real "today" is in the May-Aug window for this build.
+    kids = [{'name': 'Mae', 'school': 'ECFS', 'current_grade': '2nd grade'}]
+    item = {'title': 'Rising 3rd Grade Welcome', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Mae'
+
+
+def test_schedule_change_not_division_gated():
+    # Critic correction #2: an incidental 'MS lobby' in a free-text schedule
+    # change must NOT demote a lower-school kid.
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'change': 'Drop-off moved to 8:15 AM in the MS lobby',
+            'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Jack'
+
+
+# ---- guardrails: correctly-attributed items must not change ----
+
+def test_correctly_graded_single_kid_unchanged():
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'title': '1st Grade Picnic', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Jack'
+
+
+def test_no_grade_in_title_unchanged():
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'title': 'School Picnic', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Jack'
