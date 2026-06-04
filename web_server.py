@@ -16656,6 +16656,84 @@ def admin_camp_guide_debug(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/camp-transport-debug/<email>')
+def admin_camp_transport_debug(email):
+    """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
+    on a user's real transport email, to pinpoint why it did/didn't synthesize.
+    One Gmail fetch + DB reads; no writes, no send.
+      ?key=...&sender=ramapo   (auto-pick newest 'transportation' email)
+      ?key=...&gmail_id=<id>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        from claude_parser import (_TRANSPORT_SUBJECT_RE, _PICKUP_TIME_RE, _BUS_NUM_RE,
+                                   _camp_sender_domain, _build_camp_anchors,
+                                   recover_camp_transportation_events, CAMP_TRANSPORT_ALLOWLIST)
+        from attribution_rules import _match_camp
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'no OAuth credentials for user'}, 404
+        gc = _build_gmail_client_from_creds(creds)
+        gmail_id = (request.args.get('gmail_id') or '').strip()
+        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
+        if not gmail_id:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT email_id, subject FROM processed_emails
+                       WHERE user_id = ? AND lower(sender) LIKE ?
+                       ORDER BY processed_at DESC LIMIT 25""",
+                    (user['id'], f'%{sender_filter}%'))
+                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
+            pick = next((r for r in rows if 'transport' in r['subject'].lower()), None)
+            if not pick:
+                return {'error': 'no transportation email found',
+                        'candidates': [r['subject'] for r in rows][:10]}, 404
+            gmail_id = pick['email_id']
+        detail = gc._get_email_details(gmail_id) or {}
+        body = detail.get('body') or ''
+        subject = detail.get('subject') or ''
+        sender = detail.get('sender') or ''
+        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
+        tm = _PICKUP_TIME_RE.search(body)
+        bm = _BUS_NUM_RE.search(body)
+        kid, camp = _match_camp(kids, sender, subject, body)
+        dom = _camp_sender_domain(sender)
+        cands = list(db.get_week_ahead_events(user['id']) or [])
+        anchors = _build_camp_anchors(kids, cands)
+        # Actually run the reader against this one email + committed anchors.
+        res = {'events': []}
+        email_obj = {'id': gmail_id, 'sender': sender, 'subject': subject, 'body': body}
+        added = recover_camp_transportation_events(
+            res, [email_obj], known_children=kids, camp_anchors=anchors)
+        return {
+            'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
+            'body_len': len(body),
+            'gate_allowlist': (email or '').lower().strip() in CAMP_TRANSPORT_ALLOWLIST,
+            'gate_subject_is_transport': bool(_TRANSPORT_SUBJECT_RE.search(subject)),
+            'gate_pickup_time_match': (tm.group(1) if tm else None),
+            'bus_num_match': (bm.group(1) if bm else None),
+            'match_camp': {'kid': kid, 'camp': camp},
+            'sender_domain': dom,
+            'anchor_for_domain': anchors.get(dom),
+            'all_anchors': anchors,
+            'synthesized': added,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e), 'traceback': traceback.format_exc()[-1500:]}, 500
+
+
 @app.route('/admin/camp-cohort')
 def admin_camp_cohort():
     """Read-only: which users received a CAMP email (link_fetcher._looks_like_camp
