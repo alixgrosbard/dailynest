@@ -8,7 +8,36 @@ ramp-gated to CAMP_TRANSPORT_ALLOWLIST by user email at the call site.
 See memory/camp_transportation_extract_gap.md."""
 import pytest
 from claude_parser import (_build_camp_anchors, recover_camp_transportation_events,
-                           _camp_sender_domain)
+                           _camp_sender_domain, _camp_match_kids)
+
+
+def test_match_kids_legacy_substring():
+    kids = [{'name': 'Lucie', 'camp': 'Ramapo Camp'}]
+    k, m = _camp_match_kids(kids, 'office@ramapocamp.com', 'Transportation', 'bus info')
+    assert m and 'Lucie' in k
+
+
+def test_match_kids_token_handles_word_order():
+    # children.camp 'Camp Ramapo' must match 'Ramapo Country Day Camp' via the
+    # distinctive token 'ramapo' (the real Grosbard registration case).
+    kids = [{'name': 'Jack', 'camp': 'Camp Ramapo'}, {'name': 'Lucie', 'camp': 'Camp Ramapo'}]
+    k, m = _camp_match_kids(kids, 'Ramapo Country Day Camp <office@ramapocamp.com>',
+                            'Transportation Information for Jack and Lucie', 'Your Bus # is 13.')
+    assert m and 'Jack' in k and 'Lucie' in k
+
+
+def test_match_kids_name_fallback_when_no_camp_registered():
+    # No camp set -> match by kid names in the email (transport emails name campers).
+    kids = [{'name': 'Emmie', 'camp': None}, {'name': 'Myla', 'camp': None}]
+    k, m = _camp_match_kids(kids, 'Ramapo Country Day Camp <office@ramapocamp.com>',
+                            'Transportation Information for Myla and Emmie Senio', 'Your Bus # is 10.')
+    assert m and 'Emmie' in k and 'Myla' in k
+
+
+def test_match_kids_no_signal_returns_none():
+    kids = [{'name': 'Zed', 'camp': 'Vega'}]
+    k, m = _camp_match_kids(kids, 'office@ramapocamp.com', 'Transportation', 'bus info')
+    assert not m and k is None
 
 
 @pytest.fixture(autouse=True)

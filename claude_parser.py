@@ -467,6 +467,58 @@ def _camp_sender_domain(sender):
     return (m.group(1).lower().strip() if m else '')
 
 
+# Generic words to drop when token-matching a camp name, so the match keys off
+# the DISTINCTIVE token ('ramapo') not the boilerplate.
+_CAMP_GENERIC_TOKENS = frozenset({
+    'camp', 'camps', 'day', 'country', 'summer', 'the', 'kids', 'club', 'school',
+    'center', 'centre', 'academy', 'sports', 'program', 'programs', 'care',
+    'daycare', 'overnight', 'sleepaway', 'and', 'for',
+})
+
+
+def _camp_distinctive_tokens(name):
+    return {t for t in re.split(r'[^a-z0-9]+', (name or '').lower())
+            if len(t) >= 4 and t not in _CAMP_GENERIC_TOKENS}
+
+
+def _camp_match_kids(children, sender='', subject='', body=''):
+    """Robust camp -> kid(s) resolver for the camp readers. Returns
+    (comma_kids_or_None, matched_bool). STRICTLY ADDITIVE over the legacy
+    substring _match_camp — tries it FIRST so existing attributions never
+    change, then falls back to looser signals that fix real registration gaps:
+      1. legacy _match_camp (children.camp compressed substring of the email);
+      2. distinctive camp-name TOKEN in the email — handles word-order
+         mismatches like children.camp 'Camp Ramapo' vs 'Ramapo Country Day
+         Camp' / ramapocamp.com (the Grosbard case);
+      3. registered kid NAMES appearing in the email — handles a kid with NO
+         camp registered when the email names the campers (transport emails do).
+    Only the readers (already scoped to a fetched camp guide / a detected
+    transport email) use this; the global _match_camp is untouched."""
+    from attribution_rules import _match_camp
+    k, c = _match_camp(children, sender, subject, body)
+    if k:
+        return (k, True)
+    blob = f"{sender} {subject} {body}".lower()
+    tok_hits = []
+    for ch in (children or []):
+        toks = _camp_distinctive_tokens(str(ch.get('camp') or ''))
+        if toks and any(t in blob for t in toks):
+            nm = (ch.get('name') or '').strip()
+            if nm:
+                tok_hits.append(nm)
+    if tok_hits:
+        return (','.join(dict.fromkeys(tok_hits)), True)
+    ss = f"{subject} {body}".lower()
+    name_hits = []
+    for ch in (children or []):
+        nm = (ch.get('name') or '').strip()
+        if nm and re.search(r'\b' + re.escape(nm.lower()) + r'\b', ss):
+            name_hits.append(nm)
+    if name_hits:
+        return (','.join(dict.fromkeys(name_hits)), True)
+    return (None, False)
+
+
 def _build_camp_anchors(known_children, candidate_events):
     """Map a camp's SENDER DOMAIN -> its first-day date, from season-opener /
     first-day events (committed pending_events the caller fetched + the current
@@ -528,7 +580,6 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
             or _os.environ.get('CAMP_TRANSPORT_EXTRACT', '1').strip().lower()
             not in ('1', 'true', 'yes', 'on')):
         return []
-    from attribution_rules import _match_camp
     events = all_results.setdefault('events', [])
     have = {(e.get('gmail_id') or e.get('source_email_id'))
             for e in events if e.get('_recovered_from') == 'camp_transportation'}
@@ -546,8 +597,11 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
         if gid in have:
             continue
         sender = email.get('sender') or email.get('from') or ''
-        kid, camp = _match_camp(known_children or [], sender, subject, body)
-        if not kid or not camp:
+        # Robust kid resolution (handles 'Camp Ramapo' word-order + kids named in
+        # the email). The anchor-domain match below is the camp confirmation, so
+        # we no longer require _match_camp to also return a camp name.
+        kid, _matched = _camp_match_kids(known_children or [], sender, subject, body)
+        if not kid:
             continue
         anchor = camp_anchors.get(_camp_sender_domain(sender))
         if not anchor or not anchor.get('date'):
