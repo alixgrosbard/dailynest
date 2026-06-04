@@ -229,7 +229,20 @@ class GmailClient:
             # and fail-open — returns the body unchanged on any error.
             try:
                 import link_fetcher
-                body = link_fetcher.augment_body_with_camp_links(body, sender, subject)
+                if link_fetcher._camp_link_fetch_enabled():
+                    # Select links from the RAW HTML. `body` above came through
+                    # html2text, which flattens <a href> anchors to markdown
+                    # [text](url) that the reader's anchor regex can't see — so
+                    # camp guides found 0 links and extracted 0 theme days. Use
+                    # the raw HTML for link selection; append the fetched guide
+                    # content to the text body. Fail-open.
+                    raw_html = self._extract_raw_html(payload)
+                    if raw_html:
+                        _appended, _oc = link_fetcher.fetch_linked_camp_content(
+                            raw_html, sender, subject,
+                            http_get=link_fetcher._urllib_http_get)
+                        if _appended:
+                            body = (body or '') + _appended
             except Exception as _camp_e:
                 print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
 
@@ -652,6 +665,30 @@ class GmailClient:
             body = plain_text or html_text
 
         return body.strip()
+
+    def _extract_raw_html(self, payload: Dict) -> str:
+        """Return the RAW text/html part (un-converted), recursing into
+        multipart. The camp link-reader needs real <a href> anchors, which
+        _extract_body's html2text pass flattens to markdown. Returns '' if the
+        message has no html part."""
+        try:
+            if payload.get('mimeType') == 'text/html':
+                data = payload.get('body', {}).get('data')
+                if data:
+                    return base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
+            for part in payload.get('parts', []) or []:
+                mt = part.get('mimeType', '')
+                if mt == 'text/html':
+                    data = part.get('body', {}).get('data')
+                    if data:
+                        return base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
+                if 'parts' in part:
+                    nested = self._extract_raw_html(part)
+                    if nested:
+                        return nested
+        except Exception:
+            pass
+        return ''
 
     def _should_capture_email(self, email: Dict,
                                watched_senders: List[str],
