@@ -519,11 +519,25 @@ def _camp_match_kids(children, sender='', subject='', body=''):
     return (None, False)
 
 
+# Verified first-day anchors for camps confirmed OUT OF BAND (the camp's own
+# public dates page + its schedule email). NOT an LLM guess — known-correct,
+# camp-wide first days, so they are AUTHORITATIVE: they override any extracted
+# opener event (the focused guide extractor can mispair a title with the wrong
+# date, e.g. stamp "Week 1 Start" on the last day). This also gives a reliable
+# anchor to families with NO camp registered / no committed opener. Extend as we
+# confirm more camps' first days.
+_KNOWN_CAMP_FIRST_DAY = {
+    'ramapocamp.com': '2026-06-29',  # Ramapo Country Day Camp — Week 1 (verified)
+}
+
+
 def _build_camp_anchors(known_children, candidate_events):
     """Map a camp's SENDER DOMAIN -> its first-day date, from season-opener /
     first-day events (committed pending_events the caller fetched + the current
-    in-batch events, so a same-run opener is found too). Keyed by sender domain
-    (e.g. 'ramapocamp.com') because that is consistent across a camp's emails,
+    in-batch events, so a same-run opener is found too), plus authoritative
+    verified anchors for known camps (_KNOWN_CAMP_FIRST_DAY). Keyed by sender
+    domain (e.g. 'ramapocamp.com') because that is consistent across a camp's
+    emails,
     whereas the camp NAME is titled inconsistently per source and may not match
     the kid's registered children.camp string. Takes the EARLIEST opener date
     per domain (Week 1, not a later session). known_children accepted for
@@ -551,6 +565,11 @@ def _build_camp_anchors(known_children, candidate_events):
         cur = anchors.get(dom)
         if not cur or date < cur['date']:  # earliest opener per camp domain
             anchors[dom] = {'date': date, 'source_subject': ev.get('source_subject') or ''}
+    # Verified known-camp first days are AUTHORITATIVE — applied last so they win
+    # over any (possibly mispaired) extracted opener, and so a family with no
+    # opener event still gets a correct anchor.
+    for _dom, _d in _KNOWN_CAMP_FIRST_DAY.items():
+        anchors[_dom] = {'date': _d, 'source_subject': 'verified known-camp first day'}
     return anchors
 
 

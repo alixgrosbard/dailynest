@@ -78,29 +78,47 @@ def test_build_anchor_keyed_by_domain():
 
 
 def test_build_anchor_takes_earliest_opener_per_domain():
+    # Non-known domain so we test the opener-parse logic itself (known camps are
+    # overridden by the verified map — tested separately).
     evs = [
-        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@ramapocamp.com'},
-        {'title': 'Camp Season Opens', 'start_time': '2026-07-06', 'source_sender': 'office@ramapocamp.com'},
+        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@vega.com'},
+        {'title': 'Camp Season Opens', 'start_time': '2026-07-06', 'source_sender': 'office@vega.com'},
     ]
     a = _build_camp_anchors(KIDS, evs)
-    assert a['ramapocamp.com']['date'] == '2026-06-29'  # earliest wins
+    assert a['vega.com']['date'] == '2026-06-29'  # earliest wins
 
 
 def test_anchor_ignores_non_opener_titles():
-    # A theme day / generic camp event must NOT become an anchor.
-    evs = [{'title': 'Water Day', 'start_time': '2026-07-15', 'source_sender': 'office@ramapocamp.com'}]
-    assert _build_camp_anchors(KIDS, evs) == {}
+    # A theme day / generic camp event must NOT become an anchor (non-known domain).
+    evs = [{'title': 'Water Day', 'start_time': '2026-07-15', 'source_sender': 'office@vega.com'}]
+    assert 'vega.com' not in _build_camp_anchors(KIDS, evs)
 
 
 def test_anchor_drops_stale_last_year_opener():
     # Wrong-date guard: a last-year opener must NOT win 'earliest per domain'
-    # and silently anchor a bus reminder to the wrong day.
+    # and silently anchor a bus reminder to the wrong day (non-known domain).
     evs = [
-        {'title': 'Camp Season Opens', 'start_time': '2025-06-29', 'source_sender': 'office@ramapocamp.com'},
-        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@ramapocamp.com'},
+        {'title': 'Camp Season Opens', 'start_time': '2025-07-01', 'source_sender': 'office@vega.com'},
+        {'title': 'Week 1 Start', 'start_time': '2026-07-01', 'source_sender': 'office@vega.com'},
     ]
     a = _build_camp_anchors(KIDS, evs)
-    assert a['ramapocamp.com']['date'] == '2026-06-29'  # 2025 row dropped by the floor
+    assert a['vega.com']['date'] == '2026-07-01'  # 2025 row dropped by the floor
+
+
+def test_known_camp_anchor_present_without_any_opener():
+    # Verified known-camp first day anchors even with NO opener event (the
+    # no-camp-registered / no-committed-opener case — e.g. Rachel).
+    a = _build_camp_anchors([], [])
+    assert a['ramapocamp.com']['date'] == '2026-06-29'
+
+
+def test_known_camp_anchor_overrides_mispaired_opener():
+    # A mislabeled opener (e.g. 'Week 1 Start' stamped on the LAST day) must NOT
+    # beat the verified first day for a known camp.
+    evs = [{'title': 'Camp Season Opens / Week 1 Start', 'start_time': '2026-08-21',
+            'source_sender': 'office@ramapocamp.com'}]
+    a = _build_camp_anchors([], evs)
+    assert a['ramapocamp.com']['date'] == '2026-06-29'  # verified constant wins
 
 
 def test_synthesizes_reminder_anchored_to_camp_start():
