@@ -16718,6 +16718,8 @@ def admin_camp_transport_debug(email):
         return {
             'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
             'body_len': len(body),
+            'kids': [{'name': c.get('name'), 'camp': c.get('camp')} for c in kids],
+            'body_has_ramapo': 'ramapo' in body.lower(),
             'gate_allowlist': (email or '').lower().strip() in CAMP_TRANSPORT_ALLOWLIST,
             'gate_subject_is_transport': bool(_TRANSPORT_SUBJECT_RE.search(subject)),
             'gate_pickup_time_match': (tm.group(1) if tm else None),
