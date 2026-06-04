@@ -1,8 +1,22 @@
 """Camp transportation reminder (2026-06-04): a bus/pickup email has no calendar
 date, so synthesize ONE reminder dated to the camp's first-day anchor (shows in
-the run-up + on day 1, then ages out — not daily). Deterministic backstop."""
+the run-up + on day 1, then ages out — not daily). Deterministic backstop.
+
+PARKED: the synthesizer is gated OFF by default (CAMP_TRANSPORT_EXTRACT) after
+real data showed the anchor is unreliable + the existing parser already extracts
+these emails (see memory/camp_transportation_extract_gap.md). These tests still
+exercise the LOGIC by forcing the flag ON via the autouse fixture, plus one test
+that asserts the default-off behavior."""
+import os
+import pytest
 from claude_parser import _build_camp_anchors, recover_camp_transportation_events
 from attribution_rules import _camp_compress
+
+
+@pytest.fixture(autouse=True)
+def _flag_on(monkeypatch):
+    # The reader is parked OFF by default; force it on so the logic stays tested.
+    monkeypatch.setenv('CAMP_TRANSPORT_EXTRACT', '1')
 
 KIDS = [{'name': 'Lucie', 'camp': 'Ramapo Camp'}]
 ANCHOR_EVENTS = [{'title': 'Ramapo Camp starts', 'start_time': '2026-06-29',
@@ -88,3 +102,13 @@ def test_idempotent_on_rerun():
     recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)
     again = recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)
     assert again == []  # already synthesized for this email
+
+
+def test_off_by_default(monkeypatch):
+    # PARKED: with the flag absent the synthesizer is dormant, so nothing is
+    # added even when a valid transport email + anchor are present.
+    monkeypatch.delenv('CAMP_TRANSPORT_EXTRACT', raising=False)
+    a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
+    res = {'events': list(ANCHOR_EVENTS)}
+    added = recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)
+    assert added == []

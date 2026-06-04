@@ -435,11 +435,26 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
     Synthesize ONE reminder dated to the camp's FIRST-DAY anchor (so it shows in
     the run-up to + on day 1, then ages out — not daily). _recovered_from bypass
     is required: the date is NOT in the body, so the grounding verifier would
-    otherwise kill it. Gated by CAMP_TRANSPORT_EXTRACT (default on). Returns
-    added events."""
+    otherwise kill it. Returns added events.
+
+    GATED OFF BY DEFAULT (CAMP_TRANSPORT_EXTRACT). PARKED 2026-06-04 after real
+    data (Alix + Rachel, same Ramapo camp) revealed two problems the clean-room
+    unit tests didn't surface — see memory/camp_transportation_extract_gap.md:
+      1. ANCHOR is unreliable. The camp first-day must be reverse-engineered from
+         already-committed events, but those are titled inconsistently per user
+         (Alix: 'Lucie -- Ramapo Camp starts'; Rachel: 'Ramapo Country Day Camp')
+         and the kid's children.camp string may not substring-match either, so we
+         can't reliably pick the right date. Anchoring a bus reminder to the wrong
+         day is exactly the silent error we must never make.
+      2. The existing parser ALREADY extracts these transport emails — as
+         low-quality, mis-dated camp-milestone events (Alix -> Jun 22, no bus#;
+         Rachel -> two rows, Jun 4 + Jun 15). This reader ADDS a parallel clean
+         event instead of replacing those, so a naive enable would show dupes.
+    Re-enabling needs a reliable anchor source + replace-not-duplicate +
+    cleanup of the pre-committed junk. Until then this stays dormant."""
     import os as _os
     if (not emails or not camp_anchors
-            or _os.environ.get('CAMP_TRANSPORT_EXTRACT', '1').strip().lower()
+            or _os.environ.get('CAMP_TRANSPORT_EXTRACT', '0').strip().lower()
             not in ('1', 'true', 'yes', 'on')):
         return []
     from attribution_rules import _match_camp, _camp_compress
