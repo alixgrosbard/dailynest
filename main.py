@@ -2323,7 +2323,21 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     if _sid:
                         _by_src.setdefault(_sid, []).append(_e)
 
+                try:
+                    from link_fetcher import _looks_like_camp as _cu_looks_camp
+                except Exception:
+                    _cu_looks_camp = lambda *a, **k: False
+
                 def _cu_is_cultural(_e):
+                    # NEVER collapse CAMP events. A camp guide legitimately yields
+                    # many Family-attributed dated specials (theme days, sessions,
+                    # closures) from ONE email — structurally identical to a
+                    # cultural brochure, but it's the core value, not noise. The
+                    # collapse was built for Lincoln-Center-style series only.
+                    if (_e.get('activity_type') or '').lower() == 'camp':
+                        return False
+                    if _cu_looks_camp(_e.get('source_sender') or '', _e.get('title') or '', ''):
+                        return False
                     _ch = (_e.get('child_name') or '').strip().lower()
                     return (_ch in ('', 'family', 'both', 'unknown')
                             and not _is_all_school(_e.get('title') or ''))
