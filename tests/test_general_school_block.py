@@ -73,6 +73,17 @@ def test_does_not_grab_non_school_activity():
     assert not s._v2_is_general_school(_ev('All School Shabbat', child='Family', at='religious'))
 
 
+def test_does_not_grab_family_friday_class_event():
+    # "Family Friday" is a kid-participation class event (you attend with your
+    # child) — must NOT land in General School even when mis-tagged Family.
+    s = _ds({'jack'}, [{'name': 'Jack', 'school': 'ECFS'}])
+    assert not s._v2_is_general_school(_ev(
+        'Family Friday - Publishing Party and Inclusive Playground Share', child='Family'))
+    assert not s._v2_is_general_school(_ev('Family Night Celebration', child='Family'))
+    # but a genuine whole-school item with 'family' NOT as the series prefix is fine
+    assert s._v2_is_general_school(_ev('Annual Fund Gift Deadline', child='Family'))
+
+
 # ---- partition (fail-open) ----
 
 def test_partition_pulls_only_general():

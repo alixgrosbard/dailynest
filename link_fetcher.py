@@ -465,9 +465,16 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
 # ===================== production transport + wiring ==================
 
 def _camp_link_fetch_enabled() -> bool:
-    """Kill switch, read at call time (Render flip takes effect next scan)."""
-    return os.environ.get('CAMP_LINK_FETCH_ENABLED', '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    """ON by default (2026-06-04). The camp link-reader fetches a linked Parent
+    Guide / schedule (e.g. Ramapo's "View Guide Here") so the parser sees the
+    theme days — the feature was built + wired but left gated off, which is why
+    camp guides extracted no theme days. Kill switch: set
+    CAMP_LINK_FETCH_ENABLED=0/false/no/off to disable. Read at call time so a
+    Render flip takes effect on the next scan (no redeploy)."""
+    v = os.environ.get('CAMP_LINK_FETCH_ENABLED', '')
+    if not v.strip():
+        return True
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def _urllib_http_get(url):

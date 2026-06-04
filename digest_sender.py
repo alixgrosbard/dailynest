@@ -8218,6 +8218,12 @@ class DigestSender:
         title = (item.get('title') or item.get('task') or '').strip()
         if not title or title_explicit_grade(title) or self._GS_ALERT_RE.search(title):
             return False
+        # "Family Friday / Night / Day" etc. are kid-participation CLASS events
+        # (you attend WITH your child) — tied to a kid, not whole-school — even
+        # when the parser mis-tags them 'Family'. Keep them out of General School.
+        if _re.match(r'\s*family\s+(friday|night|day|event|breakfast|lunch|dinner|share)\b',
+                     title, _re.I):
+            return False
         for nm in self._general_school_kid_names():
             if nm and _re.search(r'\b' + _re.escape(nm) + r'\b', title, _re.I):
                 return False
