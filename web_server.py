@@ -16492,6 +16492,90 @@ def admin_list_pending_events(email):
     return {'count': len(rows), 'events': rows}
 
 
+@app.route('/admin/camp-augment-test/<email>')
+def admin_camp_augment_test(email):
+    """Diagnostic: run the camp link-reader on ONE real email and report whether
+    the linked guide content was actually fetched + appended. Pinpoints
+    fetch-vs-parse for the "no camp theme days" issue. Read-only (one Gmail
+    fetch + the outbound guide fetch); no DB writes.
+
+      ?key=...&gmail_id=<id>           -> test that specific message
+      ?key=...&sender=ramapo           -> auto-pick the newest matching email
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    gmail_id = (request.args.get('gmail_id') or '').strip()
+    sender_filter = (request.args.get('sender') or '').strip().lower()
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        import link_fetcher
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'no OAuth credentials for user'}, 404
+        gc = _build_gmail_client_from_creds(creds)
+
+        # If no gmail_id, find a matching message id from processed_emails.
+        if not gmail_id and sender_filter:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT email_id, subject, sender FROM processed_emails
+                       WHERE user_id = ? AND lower(sender) LIKE ?
+                       ORDER BY processed_at DESC LIMIT 10""",
+                    (user['id'], f'%{sender_filter}%'))
+                cands = [{'email_id': r[0], 'subject': r[1], 'sender': r[2]}
+                         for r in cur.fetchall()]
+            guide = next((c for c in cands if 'guide' in (c['subject'] or '').lower()), None)
+            pick = guide or (cands[0] if cands else None)
+            if not pick:
+                return {'error': f'no processed email matching sender~{sender_filter!r}',
+                        'candidates': []}, 404
+            gmail_id = pick['email_id']
+        if not gmail_id:
+            return {'error': 'provide gmail_id= or sender='}, 400
+
+        # _get_email_details runs the camp augment inline.
+        detail = gc._get_email_details(gmail_id) or {}
+        body = detail.get('body') or ''
+        marker = '--- LINKED CAMP CONTENT'
+        has = marker in body
+        snippet = ''
+        if has:
+            i = body.find(marker)
+            snippet = body[i:i + 2500]
+        # Also report the un-augmented candidate links the reader would pick.
+        try:
+            from link_fetcher import select_candidate_links, _looks_like_camp
+            pre = body.split(marker)[0] if has else body
+            picks = select_candidate_links(pre, detail.get('sender', ''),
+                                           detail.get('subject', ''))
+            looks_camp = _looks_like_camp(detail.get('sender', ''),
+                                          detail.get('subject', ''), '')
+        except Exception:
+            picks, looks_camp = [], None
+        return {
+            'gmail_id': gmail_id,
+            'subject': detail.get('subject'),
+            'sender': detail.get('sender'),
+            'looks_like_camp': looks_camp,
+            'augmented_camp_content_present': has,
+            'body_len': len(body),
+            'candidate_links': picks[:8],
+            'camp_content_snippet': snippet,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/clean-pending-event/<event_id>', methods=['POST', 'GET'])
 def admin_clean_pending_event(event_id):
     """Delete a single pending_events row by event_id. Used to clean up
