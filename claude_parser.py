@@ -267,15 +267,19 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
 _CAMP_GUIDE_MARKER = '--- LINKED CAMP CONTENT'
 
 _GUIDE_EXTRACT_PROMPT = (
-    "You are reading a camp's parent guide. Extract EVERY entry that has a "
-    "SPECIFIC CALENDAR DATE and is a notable event or date a parent should know "
-    "— special/theme days, color war, visiting day, carnival, performances or "
-    "shows, session or week start AND end dates, camp closures / no-camp days, "
-    "and dated deadlines. Be LABEL-AGNOSTIC: capture them whatever the camp "
-    "calls them, not only ones labeled 'theme day'. EXCLUDE general policy text, "
-    "packing lists, phone numbers, and anything without a specific date. If a "
-    "date has no year, assume 2026. Respond with ONLY a JSON array, no prose: "
-    '[{"date":"YYYY-MM-DD","title":"<short clear event name>"}]'
+    "You are reading a camp's parent guide for a family whose child is ALREADY "
+    "enrolled. Extract EVERY entry that has a SPECIFIC CALENDAR DATE and is a "
+    "notable IN-SEASON event a parent should know — special/theme days, color "
+    "war, visiting day, carnival, performances or shows, session or week start "
+    "AND end dates, camp closures / no-camp days, and camp-PREP deadlines "
+    "(medical forms, packing, photos due). Be LABEL-AGNOSTIC: capture them "
+    "whatever the camp calls them, not only ones labeled 'theme day'. "
+    "STRICTLY EXCLUDE marketing and money dates — registration/enrollment "
+    "deadlines, early-bird or tuition/deposit/payment due dates, sales, "
+    "discounts, 'X spots left', and any promotional call-to-action. Also exclude "
+    "general policy text, packing lists, phone numbers, and anything without a "
+    "specific date. If a date has no year, assume 2026. Respond with ONLY a JSON "
+    'array, no prose: [{"date":"YYYY-MM-DD","title":"<short clear event name>"}]'
 )
 
 
@@ -345,31 +349,54 @@ def _title_distinctive_tokens(title):
             if len(t) >= 3 and not t.isdigit() and t not in _CAMP_TITLE_GENERIC]
 
 
-def _date_paired_with_title(iso, title, content):
-    """PAIRING GUARD: is the date written NEAR a distinctive word of its title in
-    the guide? Plain date-existence corroboration (_date_in_guide) is fooled by
-    title<->date MISPAIRING — the focused extractor sometimes stamps e.g.
-    'Camp Season Opens / Week 1 Start' on the LAST day (whose date exists in the
-    guide as 'Week 8 End'). This requires a distinctive title token to occur
-    within a window of an actual rendering of the date. Returns True only when
-    the pairing is corroborated; False (drop) when the title has no distinctive
-    token or none sits near the date."""
+# Enrollment / payment / promotional language. A 'dated special' whose title is
+# really a marketing or registration deadline (camps' own promo domains get
+# their landing pages fetched + appended like a guide) must NOT render as a camp
+# activity. Camp-PREP deadlines (medical form, packing) are deliberately NOT
+# here — those are real logistics.
+_PROMO_TITLE_RE = re.compile(
+    r'(?i)(\bregist|\benroll|early\s*bird|\bpricing\b|\btuition\b|\bdeposit\b|'
+    r'%\s*off|\$\d|\bsale\b|\bsave\b|spots?\s*(?:left|remaining)|sign[\s-]*up|'
+    r'book\s*now|act\s*now|limited\s*(?:time|spots|space)|don.?t\s*miss|'
+    r'last\s*chance|promo|coupon|discount)')
+
+
+def _pairing_verdict(iso, title, content):
+    """Three-way title<->date pairing check against the guide:
+      'paired'    — a distinctive title word sits within 180 chars of an actual
+                    rendering of the date (trust it; safe to bypass grounding);
+      'mispaired' — the date IS in the guide but no distinctive title word is
+                    near it (the model stamped a title on the wrong date, e.g.
+                    'Camp Season Opens' on the last day) -> drop;
+      'unknown'   — can't judge: the title has no distinctive word (e.g.
+                    'First Day of Camp', 'Week 1 Start'), or the date isn't in
+                    the fetched guide at all (it may come from the email body).
+                    Caller decides: KEEP a pre-existing general-parser event
+                    (don't lose real first/last days), but do NOT add a new
+                    focused special on 'unknown'."""
     try:
         d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
     except ValueError:
-        return False
+        return 'unknown'
     toks = _title_distinctive_tokens(title)
     if not toks:
-        return False  # nothing to pair on (e.g. 'Week 1 Start') -> can't trust
+        return 'unknown'
     t = _norm_guide_text(content)
+    spans = [m for pat in _date_render_patterns(d) for m in re.finditer(pat, t)]
+    if not spans:
+        return 'unknown'  # date not in the fetched guide -> can't judge pairing
     WINDOW = 180
-    for pat in _date_render_patterns(d):
-        for m in re.finditer(pat, t):
-            lo = max(0, m.start() - WINDOW)
-            window = t[lo:m.end() + WINDOW]
-            if any(tok in window for tok in toks):
-                return True
-    return False
+    for m in spans:
+        window = t[max(0, m.start() - WINDOW):m.end() + WINDOW]
+        if any(tok in window for tok in toks):
+            return 'paired'
+    return 'mispaired'
+
+
+def _date_paired_with_title(iso, title, content):
+    """Boolean: is the title<->date pairing positively corroborated? (Thin
+    wrapper over _pairing_verdict for the focused-add path + the debug surface.)"""
+    return _pairing_verdict(iso, title, content) == 'paired'
 
 
 def _focused_guide_extract(content, client, model):
@@ -414,21 +441,37 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
     special whose date sits deep in a long guide); an un-corroborated one is kept
     but flows through normal grounding (never dropped on a corroboration miss).
     A deterministic strptime + year-range guard drops egregiously bad dates.
-    Idempotent: dedups against events already extracted (same date + normalized
-    title) so it never doubles the general parser's output. Gated by
+    Fires for ANY user who received a camp guide (founder mandate 2026-06-04:
+    render camp dates for all, registered or not) — the fetched guide content is
+    the "this is a camp email" signal; attribution is a resolved kid or Family.
+    SAFETY: every special (from this focused pass AND from the general parser's
+    own extraction of the same guide email) must pass the title<->date PAIRING
+    guard (_date_paired_with_title) — a distinctive title word next to the date
+    in the guide. This drops title<->date mispairs (e.g. 'Week 1 Start' stamped
+    on the last day) that plain date-existence corroboration misses, and drops
+    generic boundaries ('Week N Start') that have nothing to pair on. Surviving
+    pairs are marked _recovered_from='camp_guide' to bypass the truncated
+    grounding verifier (the pairing check is the stronger, deterministic guard).
+    A strptime + year-range guard drops egregious dates. Gated by
     CAMP_GUIDE_EXTRACT (default on). Returns the events added."""
     import os as _os
     if (not client or not emails
             or _os.environ.get('CAMP_GUIDE_EXTRACT', '1').strip().lower()
             not in ('1', 'true', 'yes', 'on')):
         return []
-    from attribution_rules import _match_camp
     events = all_results.setdefault('events', [])
 
     def _norm(t):
         return re.sub(r'[^a-z0-9 ]', '', (t or '').lower()).strip()
 
-    seen = {((e.get('date') or '')[:10], _norm(e.get('title'))) for e in events}
+    def _date_ok(d):
+        if not re.match(r'^\d{4}-\d{2}-\d{2}$', d or ''):
+            return False
+        try:
+            return 2020 <= datetime.strptime(d, '%Y-%m-%d').year <= datetime.now().year + 1
+        except ValueError:
+            return False
+
     added = []
     for email in emails:
         body = email.get('body') or ''
@@ -437,28 +480,47 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             continue
         sender = email.get('sender') or email.get('from') or ''
         subject = email.get('subject') or ''
-        # Only for a registered camp -> we know whose kid it is; else skip
-        # (keeps the focused call + any synthesized event scoped to camp families).
-        kid, _camp = _match_camp(known_children or [], sender, subject, body)
-        if not kid:
-            continue
         gid = email.get('id')
-        _year_cap = datetime.now().year + 1
+        kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
+        child = kid or 'Family'
+
+        # 1. Re-validate the general parser's OWN events from this guide email.
+        #    DROP only a PROVABLE mispair (distinctive title word sits next to a
+        #    DIFFERENT date in the guide) or a promo/registration deadline. KEEP
+        #    everything else — crucially the generic-titled real dates ('First
+        #    Day of Camp', 'Last Day of Camp') whose pairing we simply can't
+        #    judge — so we never silently drop a real camp date. A positively
+        #    paired survivor gets the grounding bypass.
+        kept = []
+        for e in events:
+            if (e.get('source_email_id') or e.get('gmail_id')) != gid:
+                kept.append(e)
+                continue
+            et = e.get('title') or ''
+            ed = (e.get('date') or e.get('start_time') or '')[:10]
+            if _PROMO_TITLE_RE.search(et):
+                continue  # promo/registration deadline -> not a camp activity
+            verdict = _pairing_verdict(ed, et, content) if _date_ok(ed) else 'unknown'
+            if verdict == 'mispaired':
+                continue  # title stamped on the wrong date -> drop
+            if verdict == 'paired':
+                e['_recovered_from'] = 'camp_guide'  # validated -> bypass grounding
+            kept.append(e)  # 'paired' or 'unknown' -> keep
+        events[:] = kept
+        seen = {((e.get('date') or e.get('start_time') or '')[:10], _norm(e.get('title')))
+                for e in events}
+
+        # 2. Add the focused extractor's specials — ONLY positively-paired ones
+        #    (drops the focused pass's own mispairs + generic 'Week N' boundaries
+        #    + any promo deadline it surfaces from a fetched marketing page).
         for sp in _focused_guide_extract(content, client, model):
             d = (sp.get('date') or '')[:10]
             title = (sp.get('title') or '').strip()
-            if not (re.match(r'^\d{4}-\d{2}-\d{2}$', d) and title):
+            if not (_date_ok(d) and title):
                 continue
-            # Deterministic, format-independent date sanity: a real calendar
-            # date (strptime catches 2026-02-30) within a sane horizon (catches
-            # a stamped 2099). Past dates are dropped later by the
-            # current-or-future filter. Cheap guard against egregious slips.
-            try:
-                _pd = datetime.strptime(d, '%Y-%m-%d')
-            except ValueError:
+            if _PROMO_TITLE_RE.search(title):
                 continue
-            if not (2020 <= _pd.year <= _year_cap):
-                print(f"[parser] camp-guide: dropping out-of-range date {d} for {title!r}")
+            if _pairing_verdict(d, title, content) != 'paired':
                 continue
             key = (d, _norm(title))
             if key in seen:
@@ -466,24 +528,12 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             seen.add(key)
             ev = {
                 'title': title, 'date': d,
-                'child': kid, 'child_name': kid,
+                'child': child, 'child_name': child,
                 'source_email_id': gid, 'gmail_id': gid,
-                'source_subject': subject,
-                'source_sender': sender,
+                'source_subject': subject, 'source_sender': sender,
                 'activity_type': 'camp', 'memory_type': 'durable',
+                '_recovered_from': 'camp_guide',
             }
-            # Corroborate against the FULL guide content (not the 6000-char
-            # window the grounding verifier sees). If the date is provably in
-            # the guide, mark it recovered so verify_extractions skips the
-            # truncated date check that would otherwise silently drop a correct
-            # special whose date sits deep in a long guide. If we CAN'T
-            # corroborate (e.g. an unusual date format), we keep it but let it
-            # flow through normal grounding — never drop a real special on a
-            # corroboration miss.
-            if _date_in_guide(d, content):
-                ev['_recovered_from'] = 'camp_guide'
-            else:
-                print(f"[parser] camp-guide: date {d} for {title!r} not found verbatim in guide; flowing through grounding")
             events.append(ev)
             added.append(ev)
     return added

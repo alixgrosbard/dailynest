@@ -73,7 +73,11 @@ def _email(body):
             'subject': '2026 Ramapo Parent Guide', 'body': body}
 
 
-_AUG_BODY = 'Ramapo guide teaser --- LINKED CAMP CONTENT (web_page) ---\nTHEME DAYS + schedule text'
+# Guide content where each special's date sits next to its label, so the
+# pairing guard validates them.
+_AUG_BODY = ('Ramapo guide teaser --- LINKED CAMP CONTENT (web_page) ---\n'
+             'Water Day is July 15. World Famous Ramapo Carnival on August 5. '
+             'Visiting Day is July 20.')
 
 
 def test_guide_content_extract():
@@ -102,12 +106,72 @@ def test_dedups_against_general_parser():
     assert sum(1 for e in res['events'] if e['title'] == 'Water Day') == 1
 
 
-def test_skips_when_no_registered_camp_match():
+def test_attributes_family_when_no_kid_resolved():
+    # Founder mandate: render camp guides for ALL users, registered or not. With
+    # no resolvable kid the specials are attributed Family (not skipped). Pairing
+    # guard still applies (the dates are in _AUG_BODY).
     res = {'events': []}
     added = recover_camp_guide_events(res, [_email(_AUG_BODY)],
                                       known_children=[{'name': 'X', 'camp': 'Vega'}],
                                       client=_FakeClient(GUIDE_JSON), model='m')
-    assert added == [] and res['events'] == []
+    assert added and all(e['child'] == 'Family' for e in res['events'])
+
+
+def test_keeps_generic_titled_general_parser_dates():
+    # BLOCKER-1 guard: 'First Day of Camp' / 'Last Day of Camp' have no
+    # distinctive token, so the pairing guard CAN'T judge them — they must be
+    # KEPT (never silently drop a real camp date), even when the focused pass
+    # returns nothing.
+    res = {'events': [
+        {'date': '2026-06-29', 'title': 'First Day of Camp', 'child': 'Family',
+         'source_email_id': 'g1', 'gmail_id': 'g1'},
+        {'date': '2026-08-21', 'title': 'Last Day of Camp', 'child': 'Family',
+         'source_email_id': 'g1', 'gmail_id': 'g1'},
+    ]}
+    recover_camp_guide_events(res, [_email(_AUG_BODY)], known_children=KIDS,
+                              client=_FakeClient('[]'), model='m')  # focused empty
+    titles = [e['title'] for e in res['events']]
+    assert 'First Day of Camp' in titles and 'Last Day of Camp' in titles
+
+
+def test_drops_promo_general_parser_event():
+    # BLOCKER-2 guard: an enrollment/promo deadline from the same guide email is
+    # not a camp activity -> dropped; the real theme day stays.
+    res = {'events': [
+        {'date': '2026-06-15', 'title': 'Early Bird Pricing Ends', 'child': 'Family',
+         'source_email_id': 'g1', 'gmail_id': 'g1'},
+        {'date': '2026-07-15', 'title': 'Water Day', 'child': 'Family',
+         'source_email_id': 'g1', 'gmail_id': 'g1'},
+    ]}
+    recover_camp_guide_events(res, [_email(_AUG_BODY)], known_children=KIDS,
+                              client=_FakeClient('[]'), model='m')
+    titles = [e['title'] for e in res['events']]
+    assert 'Early Bird Pricing Ends' not in titles
+    assert 'Water Day' in titles
+
+
+def test_drops_promo_focused_special():
+    # BLOCKER-2 guard: a registration deadline surfaced by the focused pass
+    # (from a fetched marketing page) must not render as a camp event.
+    j = '[{"date":"2026-07-15","title":"Water Day"},{"date":"2026-07-01","title":"Registration Deadline"}]'
+    res = {'events': []}
+    recover_camp_guide_events(res, [_email(_AUG_BODY)], known_children=KIDS,
+                              client=_FakeClient(j), model='m')
+    titles = [e['title'] for e in res['events']]
+    assert 'Water Day' in titles
+    assert 'Registration Deadline' not in titles
+
+
+def test_drops_mispaired_general_parser_guide_event():
+    # A general-parser event from the SAME guide email with a title<->date
+    # mispair (camp doesn't open Aug 5) must be removed by the pairing guard.
+    res = {'events': [{'date': '2026-08-05', 'title': 'Camp Season Opens / Week 1 Start',
+                       'child': 'Family', 'source_email_id': 'g1', 'gmail_id': 'g1'}]}
+    recover_camp_guide_events(res, [_email(_AUG_BODY)], known_children=KIDS,
+                              client=_FakeClient(GUIDE_JSON), model='m')
+    titles = [e['title'] for e in res['events']]
+    assert 'Camp Season Opens / Week 1 Start' not in titles  # dropped (opens not near Aug 5)
+    assert 'Ramapo Carnival' in titles  # the real Aug 5 special survives
 
 
 def test_skips_when_body_not_augmented():
@@ -185,19 +249,19 @@ def test_corroborated_specials_bypass_grounding():
                                  for e in res['events'])
 
 
-def test_uncorroborated_special_kept_without_bypass():
-    # The model returns a date NOT present in the guide text -> kept (not
-    # dropped) but left to flow through grounding (no bypass flag).
+def test_unpaired_special_is_dropped():
+    # A date NOT in the guide (or not near its title) is DROPPED by the pairing
+    # guard — we never render an uncorroborated camp date. The paired one stays.
     res = {'events': []}
     body = ('--- LINKED CAMP CONTENT (web_page) ---\n'
             'Water Day - July 15.')
     j = '[{"date":"2026-07-15","title":"Water Day"},{"date":"2026-09-09","title":"Mystery Day"}]'
     recover_camp_guide_events(res, [_email(body)], known_children=KIDS,
                               client=_FakeClient(j), model='m')
-    by_title = {e['title']: e for e in res['events']}
-    assert by_title['Water Day'].get('_recovered_from') == 'camp_guide'
-    assert 'Mystery Day' in by_title  # kept
-    assert by_title['Mystery Day'].get('_recovered_from') is None  # no bypass
+    titles = [e['title'] for e in res['events']]
+    assert 'Water Day' in titles
+    assert [e for e in res['events'] if e['title'] == 'Water Day'][0].get('_recovered_from') == 'camp_guide'
+    assert 'Mystery Day' not in titles  # date absent from guide -> dropped
 
 
 def test_out_of_range_year_dropped():
