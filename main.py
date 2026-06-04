@@ -2623,14 +2623,37 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 try:
                     if _reg_grades:
                         from grade_utils import apply_grade_mismatch_guard
-                        for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
-                                            ('action_items', 'action'),
-                                            ('items_to_bring', 'action')):
+                        for _key, _kind, _is_event in (
+                                ('events', 'event', True),
+                                ('coming_up', 'event', True),
+                                ('action_items', 'action', False),
+                                ('items_to_bring', 'action', False)):
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
-                                _kept, _ = apply_grade_mismatch_guard(
+                                _kept, _gm = apply_grade_mismatch_guard(
                                     _lst, _reg_grades, item_kind=_kind,
                                     kid_grades=_kid_grades)
+                                # FIX 1c (2026-06-04): do NOT silently discard a
+                                # grade-mismatch drop. Persist it hidden (reason
+                                # 'grade_mismatch') so it surfaces in the
+                                # recoverable "We hid the following items" footer
+                                # — even a legitimate drop is never invisible. A
+                                # row with no persisted id can't be made
+                                # recoverable, so it is KEPT (never lost).
+                                for _it in _gm:
+                                    _pid = (_it.get('event_id') or _it.get('_action_id')
+                                            or _it.get('item_id') or '')
+                                    if not _pid:
+                                        _kept.append(_it)
+                                        continue
+                                    try:
+                                        if _is_event:
+                                            db.mark_event_hidden(user_id, _pid, 'grade_mismatch')
+                                        else:
+                                            db.mark_action_hidden(user_id, _pid, 'grade_mismatch')
+                                    except Exception as _mh:
+                                        _kept.append(_it)
+                                        print(f"[canonical] grade mark_hidden failed for {_pid}: {_mh}")
                                 parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")
@@ -2651,6 +2674,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] out-of-season guard skipped (non-fatal): {_e}")
+
+                # (B2.5) Re-normalize activity_type on the unified set (Area 1,
+                # 2026-06-04). Resurfaced coming_up rows persisted with a stale
+                # ambiguous tag ('other'/'admin') would hit the B3 vague-fragment
+                # LLM and be dropped; upgrade terse camp/religious milestones to
+                # their kid category here too (fresh parses are handled in the
+                # parser at 6c.5). Never overrides a confident tag; skips promos.
+                try:
+                    from activity_normalize import normalize_activity_type
+                    for _key, _tf in (('events', 'title'), ('coming_up', 'title'),
+                                      ('action_items', 'task'), ('items_to_bring', 'item')):
+                        _lst = parsed_data.get(_key)
+                        if isinstance(_lst, list):
+                            for _it in _lst:
+                                if isinstance(_it, dict):
+                                    _txt = (_it.get(_tf) or _it.get('title')
+                                            or _it.get('task') or _it.get('item') or '')
+                                    _it['activity_type'] = normalize_activity_type(
+                                        _txt, _it.get('activity_type'))
+                except Exception as _e:
+                    print(f"[canonical] activity_type re-normalize skipped (non-fatal): {_e}")
 
                 # (B3) Family-noise guard — cut the parent's-own-life /
                 # cultural-institution / promo rows that land as "Family" (no

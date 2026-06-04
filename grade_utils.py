@@ -26,6 +26,7 @@ named — these titles all explicitly say grade != Jack's.
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import List, Dict, Optional, Iterable
 
@@ -158,6 +159,21 @@ def _normalize_grade_token(raw: Optional[str]) -> Optional[str]:
         return 'kindergarten'
     if 'nursery' in s or re.match(r'^n[34]?$', s):
         return 'nursery'
+    # Bare integer tokens come from the legacy children.grade INTEGER column
+    # (web_server._parse_grade_field writes -3..12). The plain-int path below
+    # mis-maps '0' to '0th grade', so a real kindergarten title never matched —
+    # silently hiding kindergartners' events. Map 0 -> kindergarten here.
+    # Negative ints (pre-k/-1, nursery/-2, not-yet-enrolled/-3) intentionally
+    # stay None: returning a token for them would ACTIVATE the grade guard for
+    # pre-school-only families (a brand-new silent-hide surface). The named-kid
+    # fail-open in apply_grade_mismatch_guard covers their named items instead.
+    if re.fullmatch(r'-?\d{1,2}', s):
+        n = int(s)
+        if n == 0:
+            return 'kindergarten'
+        if 1 <= n <= 12:
+            return f'{_digit_to_ordinal(n)} grade'
+        return None
     m = re.match(
         r'^(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\b',
         s,
@@ -276,6 +292,18 @@ _MIDDLE_SCHOOL_RE = re.compile(r'\bmiddle\s+school\b', re.IGNORECASE)
 # it collides with "US"/United States.)
 _DIV_ABBREV_RE = re.compile(r'\b(HS|MS)\b')
 
+# Destination / administrative phrases where a division word names a PLACE you
+# go (an office, desk, reception), not a division EVENT. "Middle School Office"
+# is a building, not a middle-school happening — it must NOT be level-filtered
+# off a lower-school family. Deliberately EXCLUDES gym/library/auditorium/
+# cafeteria: those host real division events ("Middle School Band Concert in the
+# Auditorium" is a true middle-school event and must still filter).
+_SCHOOL_DEST_RE = re.compile(
+    r'\b(?:lower|middle|high|upper)\s+school\s+'
+    r"(?:office|front\s+desk|main\s+office|reception|nurse(?:'s)?(?:\s+office)?|lobby|entrance|desk)\b",
+    re.IGNORECASE,
+)
+
 
 def title_school_level(title: Optional[str]) -> Optional[str]:
     """Return 'high' or 'middle' when the title carries an unambiguous
@@ -297,6 +325,16 @@ def title_school_level(title: Optional[str]) -> Optional[str]:
     m = _DIV_ABBREV_RE.search(title)
     if m:
         return 'high' if m.group(1) == 'HS' else 'middle'
+    # A division word used as a DESTINATION ("Middle School Office") names a
+    # place, not a division event. Suppress the level — but only when stripping
+    # that phrase leaves NO independent division-event signal, so "High School
+    # Office Prom Tickets" still reads 'high' (via 'prom') and "Middle School
+    # Band Concert in the Auditorium" still reads 'middle'.
+    if _SCHOOL_DEST_RE.search(title):
+        stripped = _SCHOOL_DEST_RE.sub(' ', title)
+        if not (_HIGH_SCHOOL_RE.search(stripped) or _MIDDLE_SCHOOL_RE.search(stripped)
+                or _DIV_ABBREV_RE.search(stripped)):
+            return None
     if _HIGH_SCHOOL_RE.search(title):
         return 'high'
     if _MIDDLE_SCHOOL_RE.search(title):
@@ -424,6 +462,16 @@ def _rising_grade_exception(title: str, description: Optional[str],
         return False
 
 
+def _named_failopen_enabled() -> bool:
+    """Named-kid grade fail-open (Area 1, 2026-06-04). ON by default; flip off
+    without a redeploy with GRADE_GUARD_NAMED_FAILOPEN=0/false/no/off. Read at
+    call time so a Render env flip takes effect on the next digest. Gates all
+    three guard call sites uniformly (parser 6b pre-attribution, parser 6d
+    per-kid, main.py canonical)."""
+    v = os.environ.get('GRADE_GUARD_NAMED_FAILOPEN', '')
+    return v.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def apply_grade_mismatch_guard(
     items: List[Dict],
     registered_grades: Iterable[str],
@@ -483,13 +531,19 @@ def apply_grade_mismatch_guard(
 
     # Normalize the per-kid grade map (name -> canonical token). Only kids
     # with a parseable grade are usable; others fall back to the union.
+    # known_kid_names holds EVERY registered name (even those whose grade we
+    # couldn't parse) so the named-kid fail-open can recognize them.
     norm_kid_grades: Dict[str, str] = {}
+    known_kid_names: set = set()
     if kid_grades:
         for raw_name, raw_grade in kid_grades.items():
             name = (raw_name or '').strip().lower()
+            if name:
+                known_kid_names.add(name)
             tok = _normalize_grade_token(raw_grade)
             if name and tok:
                 norm_kid_grades[name] = tok
+    named_failopen = _named_failopen_enabled()
 
     title_field = 'title' if item_kind == 'event' else 'task'
     kept: List[Dict] = []
@@ -512,13 +566,20 @@ def apply_grade_mismatch_guard(
         # kid's grade (so a sibling at another school can't rescue it).
         eff_grades = normalized_registered
         eff_levels = registered_levels
-        if norm_kid_grades:
+        if known_kid_names:
             attributed = (it.get('child_name') or it.get('child') or '').strip().lower()
-            if attributed and attributed != 'family' and attributed in norm_kid_grades:
+            is_named = bool(attributed) and attributed not in ('family', 'both', 'unknown')
+            if is_named and attributed in norm_kid_grades:
                 tok = norm_kid_grades[attributed]
                 eff_grades = {tok}
                 _lvl = _grade_token_level(tok)
                 eff_levels = {_lvl} if _lvl else set()
+            elif is_named and named_failopen and attributed in known_kid_names:
+                # Named, REGISTERED kid whose own grade we can't parse. Judging
+                # this row against a SIBLING's grade is a guess — and a wrong
+                # guess silently hides a row that NAMES this child. Fail open.
+                kept.append(it)
+                continue
 
         grades_named = _all_grades_in_title(title)
         if not grades_named:
