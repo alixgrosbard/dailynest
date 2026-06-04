@@ -8077,6 +8077,106 @@ class DigestSender:
             cut.append(w)
         return ' '.join(cut[:2]) if cut else s.split()[0]
 
+    def _v2_today_safety_net(self, today_str, today_events, today_actions,
+                             rendered_lists):
+        """Guarantee any ACTIVE, today-dated stored event/action appears in
+        Today (the day-of value prop). Pulls today's items straight from the
+        durable store (get_week_ahead_events + get_open_action_items, both of
+        which already exclude hidden/dismissed/done), re-applies the grade guard
+        (its render-only drops aren't persisted), and force-adds any item not
+        already present in rendered_lists. Returns
+        (today_events, today_actions, added_count). Fail-open: returns the inputs
+        unchanged on any error."""
+        if not (self.db and self.user_id):
+            return today_events, today_actions, 0
+        try:
+            def _key(it):
+                t = it.get('title') or it.get('task') or it.get('item') or ''
+                d = (it.get('date') or it.get('start_time')
+                     or it.get('deadline') or '')[:10]
+                return (self._v2_effective_kid(it), self._v2_normalize_text(t), d)
+
+            seen = set()
+            for lst in rendered_lists:
+                for it in (lst or []):
+                    try:
+                        seen.add(_key(it))
+                    except Exception:
+                        pass
+
+            ev = [e for e in (self.db.get_week_ahead_events(self.user_id) or [])
+                  if (e.get('start_time') or '')[:10] == today_str]
+            ac = [a for a in (self.db.get_open_action_items(self.user_id) or [])
+                  if (a.get('deadline') or '')[:10] == today_str]
+
+            # Respect EXPLICIT sender blocks (a user choice that is filtered at
+            # render, not persisted as hidden_at — so the durable queries above
+            # still return those rows). Don't re-surface a blocked sender.
+            try:
+                blk_e = {(b.get('sender_email') or '').lower()
+                         for b in (self.db.get_blocked_senders(self.user_id) or [])}
+                blk_d = {(b.get('domain') or '').lower()
+                         for b in (self.db.get_blocked_domains(self.user_id) or [])}
+                if blk_e or blk_d:
+                    def _blocked(it):
+                        snd = (it.get('source_sender') or '').lower()
+                        if not snd:
+                            return False
+                        if any(e and e in snd for e in blk_e):
+                            return True
+                        dom = snd.split('@')[-1].strip(' >') if '@' in snd else ''
+                        return any(d and d in dom for d in blk_d)
+                    ev = [e for e in ev if not _blocked(e)]
+                    ac = [a for a in ac if not _blocked(a)]
+            except Exception:
+                pass
+
+            try:
+                from grade_utils import apply_grade_mismatch_guard
+                rg, kg = [], {}
+                for c in (self.db.get_user_children(self.user_id) or []):
+                    g = (c.get('current_grade') or '').strip()
+                    if not g and c.get('grade') not in (None, ''):
+                        g = str(c.get('grade')).strip()
+                    nm = (c.get('name') or '').strip()
+                    if g:
+                        rg.append(g)
+                        if nm:
+                            kg[nm] = g
+                if rg:
+                    ev, _ = apply_grade_mismatch_guard(ev, rg, item_kind='event', kid_grades=kg)
+                    ac, _ = apply_grade_mismatch_guard(ac, rg, item_kind='action', kid_grades=kg)
+            except Exception as _ge:
+                print(f"[today safety-net] grade guard skipped: {_ge}")
+
+            added = 0
+            for e in ev:
+                x = dict(e)
+                x.setdefault('date', e.get('start_time') or '')
+                x.setdefault('child', e.get('child_name') or 'Family')
+                x.setdefault('gmail_id', e.get('source_email_id') or '')
+                if _key(x) in seen:
+                    continue
+                seen.add(_key(x))
+                today_events.append(x)
+                added += 1
+            for a in ac:
+                x = dict(a)
+                x.setdefault('deadline', a.get('deadline') or '')
+                x.setdefault('child', a.get('child_name') or 'Family')
+                x.setdefault('task', a.get('task') or a.get('item') or '')
+                x.setdefault('_action_id', a.get('item_id') or '')
+                x.setdefault('gmail_id', a.get('source_email_id') or '')
+                if _key(x) in seen:
+                    continue
+                seen.add(_key(x))
+                today_actions.append(x)
+                added += 1
+            return today_events, today_actions, added
+        except Exception as e:
+            print(f"[today safety-net] helper skipped (non-fatal): {e}")
+            return today_events, today_actions, 0
+
     def _general_school_children(self):
         if hasattr(self, '_gs_children_cache'):
             return self._gs_children_cache
@@ -8658,6 +8758,38 @@ class DigestSender:
                       f"{len(_cf_ca)} to looking-ahead")
         except Exception as e:
             print(f"[v2 completeness floor] skipped (non-fatal): {e}")
+
+        # TODAY SAFETY-NET (2026-06-04). The single most important guarantee:
+        # a stored, ACTIVE, today-dated reminder must NEVER be missing from the
+        # Today section. The completeness floor above re-adds near-term items
+        # from the already-filtered coming_up list — but a day-of event can be
+        # dropped UPSTREAM of that (the P.E. Water Activities regression), and
+        # durable action items were never wired to resurface at all (task #43).
+        # So pull TODAY's items straight from the durable store and force-add any
+        # that aren't already rendered anywhere. Respects hidden/dismissed (the
+        # queries exclude them) and the grade guard (re-applied so a genuinely
+        # wrong-grade item isn't re-introduced). Dedups against every section.
+        # Kill switch: TODAY_SAFETY_NET=0.
+        try:
+            import os as _tsn_os
+            _tsn_on = (_tsn_os.environ.get('TODAY_SAFETY_NET', '1').strip().lower()
+                       in ('1', 'true', 'yes', 'on'))
+            if _tsn_on:
+                _tsn_today = self._v2_now_local().strftime('%Y-%m-%d')
+                today_events, today_actions, _tsn_added = self._v2_today_safety_net(
+                    _tsn_today, today_events, today_actions,
+                    (today_events, today_actions, rest_this_week, rest_actions,
+                     coming_up_capped, undated_actions, flagged_items))
+                if _tsn_added:
+                    print(f"[today safety-net] force-added {_tsn_added} today item(s) "
+                          f"for {self._cached_user_email}")
+                    # Rebuild now so additions show even if the final-collapse
+                    # below is skipped (it re-renders again; idempotent).
+                    self._v2_active_section_label = 'today'
+                    today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+                    self._v2_active_section_label = None
+        except Exception as _tsn_e:
+            print(f"[today safety-net] skipped (non-fatal): {_tsn_e}")
 
         # FINAL kid/Family collapse. The completeness floor (or a render-time
         # re-attribution that promotes an all-school event onto a school's kids)
