@@ -264,6 +264,117 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
     return added
 
 
+_CAMP_GUIDE_MARKER = '--- LINKED CAMP CONTENT'
+
+_GUIDE_EXTRACT_PROMPT = (
+    "You are reading a camp's parent guide. Extract EVERY entry that has a "
+    "SPECIFIC CALENDAR DATE and is a notable event or date a parent should know "
+    "— special/theme days, color war, visiting day, carnival, performances or "
+    "shows, session or week start AND end dates, camp closures / no-camp days, "
+    "and dated deadlines. Be LABEL-AGNOSTIC: capture them whatever the camp "
+    "calls them, not only ones labeled 'theme day'. EXCLUDE general policy text, "
+    "packing lists, phone numbers, and anything without a specific date. If a "
+    "date has no year, assume 2026. Respond with ONLY a JSON array, no prose: "
+    '[{"date":"YYYY-MM-DD","title":"<short clear event name>"}]'
+)
+
+
+def _camp_guide_content(body):
+    """The fetched guide text (everything after the LINKED CAMP CONTENT marker
+    gmail_client appends), capped. '' when the body wasn't augmented."""
+    if not body or _CAMP_GUIDE_MARKER not in body:
+        return ''
+    return body.split(_CAMP_GUIDE_MARKER, 1)[1].strip()[:24000]
+
+
+def _focused_guide_extract(content, client, model):
+    """ONE focused model call over JUST the guide text. Returns [{date,title}].
+    Isolated + single-purpose, so it's reliable where the general batch parser
+    is non-deterministic on a long embedded guide. Fail-soft -> []."""
+    try:
+        resp = client.messages.create(
+            model=model, max_tokens=1500,
+            messages=[{'role': 'user',
+                       'content': _GUIDE_EXTRACT_PROMPT + '\n\nGUIDE:\n' + content}])
+        try:
+            _log_claude(resp, caller='parser_camp_guide', model=model)
+        except Exception:
+            pass
+        text = ''
+        for b in getattr(resp, 'content', []) or []:
+            if getattr(b, 'type', '') == 'text':
+                text += b.text
+        import json as _json
+        m = re.search(r'\[.*\]', text, re.S)
+        if not m:
+            return []
+        data = _json.loads(m.group(0))
+        return [x for x in data if isinstance(x, dict)]
+    except Exception as e:
+        print(f"[parser] focused guide extract failed: {e}")
+        return []
+
+
+def recover_camp_guide_events(all_results, emails, known_children=None,
+                              client=None, model=None):
+    """Reliability backstop for camp GUIDES (2026-06-04). The general batch
+    parser is non-deterministic on a long fetched guide — it pulled all 15
+    dated specials for one family and ZERO for another from the IDENTICAL guide.
+    This runs a FOCUSED, label-agnostic extraction on just the guide content so
+    every camp family reliably gets the same complete set (theme days, visiting
+    day, color war, carnival, sessions, closures, deadlines). Dates come from
+    the guide text (in the body), so synthesized events flow through the normal
+    grounding check. Idempotent: dedups against events already extracted (same
+    date + normalized title) so it never doubles the general parser's output.
+    Gated by CAMP_GUIDE_EXTRACT (default on). Returns the events added."""
+    import os as _os
+    if (not client or not emails
+            or _os.environ.get('CAMP_GUIDE_EXTRACT', '1').strip().lower()
+            not in ('1', 'true', 'yes', 'on')):
+        return []
+    from attribution_rules import _match_camp
+    events = all_results.setdefault('events', [])
+
+    def _norm(t):
+        return re.sub(r'[^a-z0-9 ]', '', (t or '').lower()).strip()
+
+    seen = {((e.get('date') or '')[:10], _norm(e.get('title'))) for e in events}
+    added = []
+    for email in emails:
+        body = email.get('body') or ''
+        content = _camp_guide_content(body)
+        if not content:
+            continue
+        sender = email.get('sender') or email.get('from') or ''
+        subject = email.get('subject') or ''
+        # Only for a registered camp -> we know whose kid it is; else skip
+        # (keeps the focused call + any synthesized event scoped to camp families).
+        kid, _camp = _match_camp(known_children or [], sender, subject, body)
+        if not kid:
+            continue
+        gid = email.get('id')
+        for sp in _focused_guide_extract(content, client, model):
+            d = (sp.get('date') or '')[:10]
+            title = (sp.get('title') or '').strip()
+            if not (re.match(r'^\d{4}-\d{2}-\d{2}$', d) and title):
+                continue
+            key = (d, _norm(title))
+            if key in seen:
+                continue
+            seen.add(key)
+            ev = {
+                'title': title, 'date': d,
+                'child': kid, 'child_name': kid,
+                'source_email_id': gid, 'gmail_id': gid,
+                'source_subject': subject,
+                'source_sender': sender,
+                'activity_type': 'camp', 'memory_type': 'durable',
+            }
+            events.append(ev)
+            added.append(ev)
+    return added
+
+
 def _sender_match_key(sender_raw: str) -> Dict[str, str]:
     """Break a sender header into matchable parts.
 
@@ -846,6 +957,22 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(recovered)} party event(s) from invites")
         except Exception as e:
             print(f"[parser] party-invite recovery failed: {e}")
+
+        # 0b. Camp-GUIDE specials recovery (focused, reliable backstop). The
+        #     general parser is non-deterministic on a long fetched guide; a
+        #     focused single-purpose pass reliably pulls EVERY dated special
+        #     (theme days, visiting day, color war, sessions, closures...) for
+        #     every camp family. Dedups vs the general parser's output.
+        try:
+            cg = recover_camp_guide_events(
+                all_results, emails,
+                known_children=getattr(self, 'known_children', None),
+                client=getattr(self, 'client', None),
+                model=getattr(self, 'model', None))
+            if cg:
+                print(f"[parser] recovered {len(cg)} camp-guide special(s)")
+        except Exception as e:
+            print(f"[parser] camp-guide recovery failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
