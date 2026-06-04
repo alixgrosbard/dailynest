@@ -5950,8 +5950,20 @@ class DigestSender:
                     return False
                 return self._v2_effective_kid(e) in kid_names
 
-            must = [e for e in coming_up if _near_term_kid(e)]
-            rest = [e for e in coming_up if not _near_term_kid(e)]
+            def _is_camp(e):
+                # Camp events are the value prop — never let a flood of near-term
+                # Family/school items (end-of-year newsletters, registration
+                # blasts) crowd the camp first day / bus / theme days out of the
+                # cap. Protect them like near-term kid events. (Already in the
+                # 30-day horizon here; day-camp floods are pre-deferred upstream
+                # by _v2_defer_day_camp_flood for registered camps.)
+                return (e.get('activity_type') or '').strip().lower() == 'camp'
+
+            def _protected(e):
+                return _near_term_kid(e) or _is_camp(e)
+
+            must = [e for e in coming_up if _protected(e)]
+            rest = [e for e in coming_up if not _protected(e)]
             kept = must[:cap]
             for e in rest:
                 if len(kept) >= cap:
