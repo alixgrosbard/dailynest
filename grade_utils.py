@@ -462,6 +462,32 @@ def _rising_grade_exception(title: str, description: Optional[str],
         return False
 
 
+def resolve_grade_to_single_kid(grade_token, kid_grades):
+    """Map a canonical grade token to the ONE registered kid in that grade.
+    Used by the Area 4 grade-proximity re-route.
+
+      name -> exactly one registered kid is in that grade
+      ''   -> a real grade that matches ZERO registered kids
+      None -> 2+ kids match (ambiguous) OR inputs unusable
+
+    The caller decides what to do: re-route only to a real `name`; never treat
+    '' as a Family-demote signal here (that belongs to the hide guards)."""
+    tok = _normalize_grade_token(grade_token) if grade_token else None
+    if not tok or not kid_grades:
+        return None
+    matches = []
+    for name, raw in kid_grades.items():
+        if _normalize_grade_token(raw) == tok:
+            nm = (name or '').strip()
+            if nm:
+                matches.append(nm)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        return ''
+    return None  # ambiguous
+
+
 def _named_failopen_enabled() -> bool:
     """Named-kid grade fail-open (Area 1, 2026-06-04). ON by default; flip off
     without a redeploy with GRADE_GUARD_NAMED_FAILOPEN=0/false/no/off. Read at

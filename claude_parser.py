@@ -1187,6 +1187,16 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] per-kid grade refinement (6d) failed: {e}")
 
+        # 6f. Structural-clue routing (Area 4, 2026-06-04) — teacher-signature
+        #     promote + grade-proximity re-route. Gated OFF by default
+        #     (ATTRIBUTION_CLUE_ROUTING); founder-first ramp. Read at call time
+        #     so a Render env flip needs no redeploy.
+        try:
+            if os.environ.get('ATTRIBUTION_CLUE_ROUTING', '').strip().lower() in ('1', 'true', 'yes', 'on'):
+                self._enforce_structural_clue_routing(all_results)
+        except Exception as e:
+            print(f"[parser] structural-clue routing (6f) failed: {e}")
+
         # 6e. Out-of-season guard — a fixed-season holiday/break stamped into
         #     the wrong month. Anchor: the Dalton Sunday Blast publishes a
         #     whole-year calendar; once it flowed in, the parser dumped ~36
@@ -3727,6 +3737,124 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             print(f"[parser] weekday-sanity override: '{(it.get('title') or it.get('task') or '')[:60]}' "
                    f"{d[:10]} ({parsed_dt.strftime('%a')}) -> {it[date_field][:10]} ({target_name})")
         return items
+
+    # Surnames that are also common nouns / place words — a teacher named these
+    # would false-match ordinary copy ("trip to the park", "field day", "snow
+    # day"), so they're excluded from teacher-signature matching.
+    _TEACHER_COMMON_NOUNS = {
+        'park', 'field', 'berry', 'snow', 'day', 'hill', 'brook', 'lake',
+        'green', 'rose', 'bell', 'reed', 'wood', 'woods', 'rivers', 'sky',
+        'class', 'room', 'gold', 'stone', 'flowers', 'winter', 'summer',
+    }
+
+    def _enforce_structural_clue_routing(self, all_results: Dict) -> None:
+        """Area 4 (2026-06-04) — follow a structural clue WITHOUT confidently
+        mis-picking. Mutates all_results in place. Two safe passes:
+
+          (a) TEACHER-SIGNATURE, PROMOTE-ONLY: a Family/Unknown item whose text
+              names a teacher (honorific + surname) mapping to EXACTLY ONE
+              registered kid is routed to that kid. Never overrides a specific
+              kid. Common-noun surnames excluded; honorific required so 'Ms.
+              Park' matches a signature but 'trip to the park' does not.
+          (b) GRADE-PROXIMITY, RE-ROUTE ONLY: an EXPLICIT grade in the title
+              (the literal-'grade'-word detector — NO compact '3Y' codes, which
+              false-match 5K/Room 3B/3D) that matches exactly one registered kid
+              re-routes the item FROM a different wrongly-picked real kid TO that
+              kid. Never demotes to Family, never touches Family/Unknown.
+
+        Gated by ATTRIBUTION_CLUE_ROUTING (default OFF) at the call site.
+        """
+        import re as _re
+        from grade_utils import title_explicit_grade, resolve_grade_to_single_kid
+        kids = self.known_children or []
+        reg_lower = {(c.get('name') or '').strip().lower()
+                     for c in kids if c.get('name')}
+        if not reg_lower:
+            return
+        # Per-kid grade map (current_grade then legacy INTEGER grade).
+        kid_grades = {}
+        for c in kids:
+            g = (c.get('current_grade') or '').strip()
+            if not g and c.get('grade') not in (None, ''):
+                g = str(c.get('grade')).strip()
+            nm = (c.get('name') or '').strip()
+            if g and nm:
+                kid_grades[nm] = g
+
+        # teacher surname -> {kid names}, from the user-entered Teacher field
+        # (children.class_identifier) + the learned kid_profiles.current_teacher.
+        t2k: Dict[str, set] = {}
+
+        def _add_teacher(teacher, name):
+            t = (teacher or '').strip().lower()
+            if not t or not name:
+                return
+            sur = _re.sub(r'^(mr|mrs|ms|mr\.|mrs\.|ms\.|dr|dr\.)\s+', '', t).strip()
+            sur = sur.split()[-1] if sur else ''
+            # >=3 is safe because the match pattern REQUIRES an honorific before
+            # the surname ('Mrs. Lee'), so a short surname can't match bare copy.
+            if len(sur) < 3 or sur in self._TEACHER_COMMON_NOUNS:
+                return
+            t2k.setdefault(sur, set()).add(name)
+
+        for c in kids:
+            nm = (c.get('name') or '').strip()
+            _add_teacher(c.get('class_identifier'), nm)
+            if self.user_id and self.db:
+                try:
+                    prof = self.db.get_kid_profile(self.user_id, nm) or {}
+                    _add_teacher(prof.get('current_teacher'), nm)
+                except Exception:
+                    pass
+        teacher_pats = {
+            sur: _re.compile(r'\b(?:mr|mrs|ms|dr)\.?\s+' + _re.escape(sur) + r'\b', _re.I)
+            for sur in t2k
+        }
+
+        for _key, _tf in (('events', 'title'), ('action_items', 'task'),
+                          ('items_to_bring', 'item'), ('schedule_changes', 'change')):
+            for it in (all_results.get(_key) or []):
+                if not isinstance(it, dict):
+                    continue
+                if it.get('_recovered_from') == 'party_invite':
+                    continue
+                cur = (it.get('child') or '').strip()
+                cur_l = cur.lower()
+                is_generic = (not cur_l) or cur_l in ('family', 'unknown', 'both')
+
+                # (a) teacher-signature PROMOTE-ONLY
+                if is_generic and teacher_pats:
+                    hay = ' '.join([
+                        str(it.get('source_subject') or ''),
+                        str(it.get('source_subject_full') or ''),
+                        str(it.get(_tf) or ''),
+                        str(it.get('description') or ''),
+                    ]).lower()
+                    hit = set()
+                    for sur, pat in teacher_pats.items():
+                        if pat.search(hay):
+                            hit |= t2k[sur]
+                    if len(hit) == 1:
+                        it['child'] = next(iter(hit))
+                        it['_routing_source'] = 'teacher_signature'
+                        continue
+
+                # (b) grade-proximity RE-ROUTE among real kids only. Skip when
+                # the current kid is literally named in the title (a literal
+                # name outranks a generic grade label) or already locked by a
+                # higher-confidence pass.
+                if (not is_generic) and cur_l in reg_lower and kid_grades \
+                        and it.get('_routing_source') not in ('title_name', 'school', 'teacher_signature'):
+                    _title_txt = str(it.get(_tf) or '')
+                    name_in_title = bool(_re.search(
+                        r'\b' + _re.escape(cur_l) + r'\b', _title_txt.lower()))
+                    if not name_in_title:
+                        g = title_explicit_grade(_title_txt)
+                        if g:
+                            tgt = resolve_grade_to_single_kid(g, kid_grades)
+                            if tgt and tgt.lower() != cur_l:
+                                it['child'] = tgt
+                                it['_routing_source'] = 'grade_proximity'
 
     def _enforce_title_name_routing(self, items: List[Dict]) -> List[Dict]:
         """Highest-confidence routing signal: if the title/task literally
