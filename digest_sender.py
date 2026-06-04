@@ -818,6 +818,18 @@ COMPACT_SCHOOLWIDE_ALLOWLIST = frozenset({
     'samanthasrappaport@gmail.com',
 })
 
+# Visible "General School" section (founder test, gated). School-wide items that
+# name no specific kid — either tagged 'Family', or tagged to the SOLE enrollee
+# at their school by single_kid_school_keep (claude_parser _KID_KEEP_ALL_USERS)
+# — are pulled out of This Week / Coming Up (and actions) and rendered in an
+# OPEN, un-boxed "General School" section under a forced Family pill, just above
+# the Hidden box. Render-layer only; stored attribution untouched. Partition
+# runs AFTER the completeness floor (no double-render). Reconciled with
+# COMPACT_SCHOOLWIDE_ALLOWLIST so a user never double-partitions.
+GENERAL_SCHOOL_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
 # Time-aware MARQUEE selection (founder-gated). The hero headline + subject must
 # not LEAD with a today item whose time has already passed — including a
 # date-only / all-day event late in the day, which the time-of-day filter can't
@@ -8042,6 +8054,99 @@ class DigestSender:
             cut.append(w)
         return ' '.join(cut[:2]) if cut else s.split()[0]
 
+    def _general_school_children(self):
+        if hasattr(self, '_gs_children_cache'):
+            return self._gs_children_cache
+        try:
+            self._gs_children_cache = self.db.get_user_children(self.user_id) or []
+        except Exception:
+            self._gs_children_cache = []
+        return self._gs_children_cache
+
+    def _general_school_kid_names(self):
+        """Lowercased registered first names for the kid-name guard. Cached."""
+        if hasattr(self, '_gs_kid_names_cache'):
+            return self._gs_kid_names_cache
+        names = set()
+        for c in self._general_school_children():
+            n = (c.get('name') or '').strip().lower()
+            if n:
+                names.add(n.split()[0])
+        self._gs_kid_names_cache = names
+        return names
+
+    _GS_ALERT_RE = re.compile(
+        r'\b(closure|closed|cancel|postpon|emergenc|strike|snow\s*day|lockdown'
+        r'|dismissal|early\s+release|evacuat|shelter|delay)\b', re.IGNORECASE)
+
+    def _v2_is_general_school(self, item) -> bool:
+        """True when an item is a school-wide notice naming no specific kid.
+        Requires activity_type=='school'; NOT grade-specific; NOT a closure/
+        safety alert; NOT word-boundary-matching a registered kid's first name;
+        AND EITHER the effective kid normalizes to Family/'' OR (it is an
+        all-school title AND the tagged kid is the SOLE enrollee at their school
+        — the single_kid_school_keep case). The sole-enrollee guard keeps a
+        per-kid item on the kid in a 2-kids-same-school household."""
+        from grade_utils import title_explicit_grade
+        from attribution_rules import is_all_school_title, _is_only_kid_at_their_school
+        import re as _re
+        if (item.get('activity_type') or '').strip().lower() != 'school':
+            return False
+        title = (item.get('title') or item.get('task') or '').strip()
+        if not title or title_explicit_grade(title) or self._GS_ALERT_RE.search(title):
+            return False
+        for nm in self._general_school_kid_names():
+            if nm and _re.search(r'\b' + _re.escape(nm) + r'\b', title, _re.I):
+                return False
+        eff = (self._v2_effective_kid(item) or '').strip().lower()
+        if eff in ('family', 'unknown', 'both', ''):
+            return True
+        raw_child = (item.get('child') or item.get('child_name') or '').strip()
+        return bool(is_all_school_title(title) and raw_child
+                    and _is_only_kid_at_their_school(raw_child,
+                                                     self._general_school_children()))
+
+    def _v2_partition_general_school(self, *lists):
+        """Pull general-school items out of each list. Returns
+        (cleaned_lists..., general_items). FAIL-OPEN at the call site: the
+        caller commits the cleaned lists only if the block actually renders."""
+        general, cleaned = [], []
+        for lst in lists:
+            keep = []
+            for it in (lst or []):
+                if isinstance(it, dict) and self._v2_is_general_school(it):
+                    general.append(it)
+                else:
+                    keep.append(it)
+            cleaned.append(keep)
+        return (*cleaned, general)
+
+    def _v2_render_general_school_block(self, items) -> str:
+        """OPEN (un-boxed) coral-eyebrow section: full event rows for school-
+        wide items, forced to the Family pill (on a COPY — never mutates the
+        source dict). Empty -> ''. Sorted by date."""
+        if not items:
+            return ''
+        forced = []
+        for it in items:
+            c = dict(it)
+            c['child'] = 'Family'
+            c['child_name'] = 'Family'
+            forced.append(c)
+        forced.sort(key=lambda x: (x.get('date') or x.get('start_time') or ''))
+        rows = ''.join(self._v2_render_event_row(e) for e in forced)
+        if not rows:
+            return ''
+        intro = (
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
+            'line-height:1.55;color:#4A4A52;margin:0 0 10px 0;">'
+            'Happening at the school, but not tied to one of your kids. '
+            'Worth a glance if you want to be in the loop.</p>')
+        return (
+            self._v2_eyebrow('General School') + intro
+            + f'<table role="presentation" cellpadding="0" cellspacing="0" '
+              f'border="0" style="width:100%;border-collapse:collapse;">{rows}</table>')
+
     def _v2_partition_schoolwide(self, events, bulk_senders):
         """Split events into (schoolwide, regular). Schoolwide = a GENERAL
         newsletter event: from a high-volume sender (in bulk_senders), with NO
@@ -8552,6 +8657,31 @@ class DigestSender:
         except Exception as _fc_e:
             print(f"[v2 final family-collapse] skipped (non-fatal): {_fc_e}")
 
+        # VISIBLE "General School" section (founder-gated). Pull school-wide
+        # items naming no specific kid out of the FINAL post-floor lists (so the
+        # completeness floor can't re-add them -> no double-render), covering
+        # This Week, Coming Up AND actions, and render them in an OPEN section
+        # above the Hidden box. Removing from the lists here means both the
+        # legacy and v3 section paths exclude them. Skip COMPACT_SCHOOLWIDE
+        # users. FAIL-OPEN: only strip if the block actually renders.
+        general_school_html = ''
+        _gs_email = (self._cached_user_email or '')
+        if (_gs_email in GENERAL_SCHOOL_ALLOWLIST
+                and _gs_email not in COMPACT_SCHOOLWIDE_ALLOWLIST):
+            try:
+                _gs_ra, _gs_tw, _gs_cu, _gs_items = self._v2_partition_general_school(
+                    rest_actions, rest_this_week, coming_up_capped)
+                _gs_block = self._v2_render_general_school_block(_gs_items)
+                if _gs_block:
+                    general_school_html = _gs_block
+                    rest_actions, rest_this_week, coming_up_capped = _gs_ra, _gs_tw, _gs_cu
+                    rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
+                    coming_up_html = ''.join(
+                        self._v2_render_event_row(e) for e in coming_up_capped)
+            except Exception as _gs_e:
+                print(f"[v2 general-school] failed (no partition): {_gs_e}")
+                general_school_html = ''
+
         sections = []
 
         # Share the load callout used to be appended here (inside the
@@ -8827,6 +8957,12 @@ class DigestSender:
                 sections.append(flagged_html)
         except Exception as e:
             print(f"[v2 flagged render] failed: {e}")
+
+        # VISIBLE "General School" section (founder-gated) — sits just ABOVE the
+        # Hidden box. Items were already removed from the week lists upstream
+        # (after the completeness floor), so nothing double-renders.
+        if general_school_html:
+            sections.append(general_school_html)
 
         # B-10 Hidden-items footer: items the grade-mismatch (and future)
         # filters dropped from the normal sections. Lives at the very
