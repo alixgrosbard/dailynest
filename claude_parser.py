@@ -287,13 +287,43 @@ def _camp_guide_content(body):
     return body.split(_CAMP_GUIDE_MARKER, 1)[1].strip()[:24000]
 
 
+def _date_in_guide(iso, content):
+    """Deterministic date corroboration: does the ISO date appear, in any common
+    human rendering, in the FULL guide content? Used to (a) bypass the truncated
+    grounding verifier safely for specials we can prove are in the guide, and
+    (b) flag a model-stamped date that ISN'T in the guide. Digit-boundary guards
+    stop 'July 1' from false-matching 'July 15'. Returns True/False."""
+    try:
+        d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+    except ValueError:
+        return False
+    # Normalise: drop periods/zero-width, collapse whitespace, lowercase.
+    t = re.sub(r'[.​‌]', '', (content or '').lower())
+    t = re.sub(r'\s+', ' ', t)
+    mon_full = d.strftime('%B').lower()      # july
+    mon_abbr = d.strftime('%b').lower()      # jul
+    day, mth, yr = d.day, d.month, d.year
+    ordl = r'(?:st|nd|rd|th)?'
+    pats = [
+        rf'\b{mon_full}\s+0?{day}{ordl}(?!\d)',
+        rf'\b{mon_abbr}\s+0?{day}{ordl}(?!\d)',
+        rf'(?<!\d){day}{ordl}\s+{mon_full}\b',
+        rf'(?<!\d){day}{ordl}\s+{mon_abbr}\b',
+        rf'(?<!\d){mth}/{day}(?!\d)',
+        rf'(?<!\d)0?{mth}/0?{day}(?:/\d{{2,4}})?(?!\d)',
+        rf'(?<!\d){mth}-{day}(?!\d)',
+        re.escape(f'{yr:04d}-{mth:02d}-{day:02d}'),
+    ]
+    return any(re.search(p, t) for p in pats)
+
+
 def _focused_guide_extract(content, client, model):
     """ONE focused model call over JUST the guide text. Returns [{date,title}].
     Isolated + single-purpose, so it's reliable where the general batch parser
     is non-deterministic on a long embedded guide. Fail-soft -> []."""
     try:
         resp = client.messages.create(
-            model=model, max_tokens=1500,
+            model=model, max_tokens=3000,
             messages=[{'role': 'user',
                        'content': _GUIDE_EXTRACT_PROMPT + '\n\nGUIDE:\n' + content}])
         try:
@@ -322,11 +352,16 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
     dated specials for one family and ZERO for another from the IDENTICAL guide.
     This runs a FOCUSED, label-agnostic extraction on just the guide content so
     every camp family reliably gets the same complete set (theme days, visiting
-    day, color war, carnival, sessions, closures, deadlines). Dates come from
-    the guide text (in the body), so synthesized events flow through the normal
-    grounding check. Idempotent: dedups against events already extracted (same
-    date + normalized title) so it never doubles the general parser's output.
-    Gated by CAMP_GUIDE_EXTRACT (default on). Returns the events added."""
+    day, color war, carnival, sessions, closures, deadlines). Each date is
+    corroborated against the FULL guide content (_date_in_guide): a corroborated
+    special is marked _recovered_from='camp_guide' so it bypasses the grounding
+    verifier (which only sees body[:6000] and would silently drop a correct
+    special whose date sits deep in a long guide); an un-corroborated one is kept
+    but flows through normal grounding (never dropped on a corroboration miss).
+    A deterministic strptime + year-range guard drops egregiously bad dates.
+    Idempotent: dedups against events already extracted (same date + normalized
+    title) so it never doubles the general parser's output. Gated by
+    CAMP_GUIDE_EXTRACT (default on). Returns the events added."""
     import os as _os
     if (not client or not emails
             or _os.environ.get('CAMP_GUIDE_EXTRACT', '1').strip().lower()
@@ -353,10 +388,22 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
         if not kid:
             continue
         gid = email.get('id')
+        _year_cap = datetime.now().year + 1
         for sp in _focused_guide_extract(content, client, model):
             d = (sp.get('date') or '')[:10]
             title = (sp.get('title') or '').strip()
             if not (re.match(r'^\d{4}-\d{2}-\d{2}$', d) and title):
+                continue
+            # Deterministic, format-independent date sanity: a real calendar
+            # date (strptime catches 2026-02-30) within a sane horizon (catches
+            # a stamped 2099). Past dates are dropped later by the
+            # current-or-future filter. Cheap guard against egregious slips.
+            try:
+                _pd = datetime.strptime(d, '%Y-%m-%d')
+            except ValueError:
+                continue
+            if not (2020 <= _pd.year <= _year_cap):
+                print(f"[parser] camp-guide: dropping out-of-range date {d} for {title!r}")
                 continue
             key = (d, _norm(title))
             if key in seen:
@@ -370,6 +417,18 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                 'source_sender': sender,
                 'activity_type': 'camp', 'memory_type': 'durable',
             }
+            # Corroborate against the FULL guide content (not the 6000-char
+            # window the grounding verifier sees). If the date is provably in
+            # the guide, mark it recovered so verify_extractions skips the
+            # truncated date check that would otherwise silently drop a correct
+            # special whose date sits deep in a long guide. If we CAN'T
+            # corroborate (e.g. an unusual date format), we keep it but let it
+            # flow through normal grounding — never drop a real special on a
+            # corroboration miss.
+            if _date_in_guide(d, content):
+                ev['_recovered_from'] = 'camp_guide'
+            else:
+                print(f"[parser] camp-guide: date {d} for {title!r} not found verbatim in guide; flowing through grounding")
             events.append(ev)
             added.append(ev)
     return added
