@@ -1,26 +1,29 @@
-"""Camp transportation reminder (2026-06-04): a bus/pickup email has no calendar
-date, so synthesize ONE reminder dated to the camp's first-day anchor (shows in
-the run-up + on day 1, then ages out — not daily). Deterministic backstop.
-
-PARKED: the synthesizer is gated OFF by default (CAMP_TRANSPORT_EXTRACT) after
-real data showed the anchor is unreliable + the existing parser already extracts
-these emails (see memory/camp_transportation_extract_gap.md). These tests still
-exercise the LOGIC by forcing the flag ON via the autouse fixture, plus one test
-that asserts the default-off behavior."""
-import os
+"""Camp transportation reminder (v2, 2026-06-04): a bus/pickup email has NO
+calendar date (only "Mini-Day #1"), so synthesize ONE reminder dated to the
+camp's first-day anchor — read from a season-opener event keyed by SENDER DOMAIN
+(the hardened guide reader now produces a reliable "Camp Season Opens / Week 1
+Start"). It REPLACES the general parser's hallucinated same-email event rather
+than duplicating it. Env-gated globally (CAMP_TRANSPORT_EXTRACT, default on);
+ramp-gated to CAMP_TRANSPORT_ALLOWLIST by user email at the call site.
+See memory/camp_transportation_extract_gap.md."""
 import pytest
-from claude_parser import _build_camp_anchors, recover_camp_transportation_events
-from attribution_rules import _camp_compress
+from claude_parser import (_build_camp_anchors, recover_camp_transportation_events,
+                           _camp_sender_domain)
 
 
 @pytest.fixture(autouse=True)
 def _flag_on(monkeypatch):
-    # The reader is parked OFF by default; force it on so the logic stays tested.
+    # Global env switch defaults on; set explicitly so the logic is tested
+    # regardless of the ambient environment.
     monkeypatch.setenv('CAMP_TRANSPORT_EXTRACT', '1')
 
+
 KIDS = [{'name': 'Lucie', 'camp': 'Ramapo Camp'}]
-ANCHOR_EVENTS = [{'title': 'Ramapo Camp starts', 'start_time': '2026-06-29',
-                  'activity_type': 'camp'}]
+# A season-opener event as the guide reader now emits it: title matches the
+# start regex, carries the camp's sender domain (the anchor key). Title does NOT
+# contain the camp name on purpose — domain keying must not depend on that.
+ANCHOR_EVENTS = [{'title': 'Camp Season Opens / Week 1 Start', 'start_time': '2026-06-29',
+                  'source_sender': 'office@ramapocamp.com', 'activity_type': 'camp'}]
 REAL_BODY = (
     "Here is your family's pick-up and drop-off information for the summer. "
     "Your Bus # is 13. Your Pick-Up Location is 79th St. & Columbus - NW Corner. "
@@ -28,15 +31,47 @@ REAL_BODY = (
     "Lucie will go home on Mini-Day #1; drop-off 2:50 pm.")
 
 
-def _email(subject="Transportation Information for Jack and Lucie Grosbard", body=REAL_BODY):
-    return {'id': 't1', 'sender': 'Ramapo Camp <office@ramapocamp.com>',
+def _email(subject="Transportation Information for Jack and Lucie Grosbard",
+           body=REAL_BODY, eid='t1'):
+    return {'id': eid, 'sender': 'Ramapo Country Day Camp <office@ramapocamp.com>',
             'subject': subject, 'body': body}
 
 
-def test_build_anchor_from_camp_start():
+def test_sender_domain():
+    assert _camp_sender_domain('Ramapo <office@ramapocamp.com>') == 'ramapocamp.com'
+    assert _camp_sender_domain('laurie@ramapocamp.com') == 'ramapocamp.com'
+    assert _camp_sender_domain('no-at-sign') == ''
+
+
+def test_build_anchor_keyed_by_domain():
     a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
-    assert a[_camp_compress('Ramapo Camp')]['date'] == '2026-06-29'
-    assert a[_camp_compress('Ramapo Camp')]['kids'] == 'Lucie'
+    assert a['ramapocamp.com']['date'] == '2026-06-29'
+
+
+def test_build_anchor_takes_earliest_opener_per_domain():
+    evs = [
+        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@ramapocamp.com'},
+        {'title': 'Camp Season Opens', 'start_time': '2026-07-06', 'source_sender': 'office@ramapocamp.com'},
+    ]
+    a = _build_camp_anchors(KIDS, evs)
+    assert a['ramapocamp.com']['date'] == '2026-06-29'  # earliest wins
+
+
+def test_anchor_ignores_non_opener_titles():
+    # A theme day / generic camp event must NOT become an anchor.
+    evs = [{'title': 'Water Day', 'start_time': '2026-07-15', 'source_sender': 'office@ramapocamp.com'}]
+    assert _build_camp_anchors(KIDS, evs) == {}
+
+
+def test_anchor_drops_stale_last_year_opener():
+    # Wrong-date guard: a last-year opener must NOT win 'earliest per domain'
+    # and silently anchor a bus reminder to the wrong day.
+    evs = [
+        {'title': 'Camp Season Opens', 'start_time': '2025-06-29', 'source_sender': 'office@ramapocamp.com'},
+        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@ramapocamp.com'},
+    ]
+    a = _build_camp_anchors(KIDS, evs)
+    assert a['ramapocamp.com']['date'] == '2026-06-29'  # 2025 row dropped by the floor
 
 
 def test_synthesizes_reminder_anchored_to_camp_start():
@@ -54,13 +89,34 @@ def test_synthesizes_reminder_anchored_to_camp_start():
     assert '8:00' in ev['description']
 
 
-def test_title_safe_against_milestone_dedup():
-    # "Camp bus 13" shares <=1 word with "First Day of Ramapo Camp" so the
-    # render-side 50%-overlap dedup keeps them separate.
+def test_miniday_note_preserved_in_description():
     a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
     res = {'events': list(ANCHOR_EVENTS)}
     ev = recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)[0]
-    bus_words = {w for w in ev['title'].lower().split()}
+    assert 'mini-day' in ev['description'].lower()
+
+
+def test_replaces_same_source_inbatch_junk():
+    # The general parser's hallucinated event from the SAME transport email
+    # (same id 't1') must be removed, leaving exactly one clean bus reminder.
+    a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
+    junk = {'title': 'Ramapo Country Day Camp', 'date': '2026-06-22',
+            'child_name': 'Lucie', 'source_email_id': 't1', 'gmail_id': 't1'}
+    res = {'events': list(ANCHOR_EVENTS) + [junk]}
+    recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)
+    from_t1 = [e for e in res['events']
+               if (e.get('source_email_id') or e.get('gmail_id')) == 't1']
+    assert len(from_t1) == 1
+    assert from_t1[0]['_recovered_from'] == 'camp_transportation'
+    # The unrelated season-opener event is untouched.
+    assert any(e.get('title', '').startswith('Camp Season Opens') for e in res['events'])
+
+
+def test_title_safe_against_milestone_dedup():
+    a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
+    res = {'events': list(ANCHOR_EVENTS)}
+    ev = recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)[0]
+    bus_words = set(ev['title'].lower().split())
     milestone_words = {'first', 'day', 'ramapo', 'camp'}
     assert len(bus_words & milestone_words) <= 1
 
@@ -88,9 +144,10 @@ def test_no_anchor_skipped():
 
 
 def test_wrong_camp_skipped():
+    # Kid registered to a DIFFERENT camp -> _match_camp returns nothing for a
+    # Ramapo transport email -> no synthesis.
     kids = [{'name': 'X', 'camp': 'Vega'}]
-    a = _build_camp_anchors(kids, [{'title': 'Vega Camp starts', 'start_time': '2026-07-01',
-                                    'activity_type': 'camp'}])
+    a = {'vega.com': {'date': '2026-07-01'}}
     res = {'events': []}
     added = recover_camp_transportation_events(res, [_email()], known_children=kids, camp_anchors=a)
     assert added == []
@@ -104,10 +161,8 @@ def test_idempotent_on_rerun():
     assert again == []  # already synthesized for this email
 
 
-def test_off_by_default(monkeypatch):
-    # PARKED: with the flag absent the synthesizer is dormant, so nothing is
-    # added even when a valid transport email + anchor are present.
-    monkeypatch.delenv('CAMP_TRANSPORT_EXTRACT', raising=False)
+def test_global_env_kill_switch(monkeypatch):
+    monkeypatch.setenv('CAMP_TRANSPORT_EXTRACT', '0')
     a = _build_camp_anchors(KIDS, ANCHOR_EVENTS)
     res = {'events': list(ANCHOR_EVENTS)}
     added = recover_camp_transportation_events(res, [_email()], known_children=KIDS, camp_anchors=a)
