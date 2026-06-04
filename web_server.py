@@ -16576,6 +16576,56 @@ def admin_camp_augment_test(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/camp-cohort')
+def admin_camp_cohort():
+    """Read-only: which users received a CAMP email (link_fetcher._looks_like_camp
+    on the stored sender+subject), and how many camp-sender events they currently
+    have stored. Use to confirm the camp rescan cohort + that theme days landed.
+    No writes."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = int(request.args.get('days', '180'))
+    except (TypeError, ValueError):
+        days = 180
+    db = Database()
+    from link_fetcher import _looks_like_camp
+    import sqlite3
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT u.email AS user_email, pe.user_id AS uid, pe.sender, pe.subject
+               FROM processed_emails pe JOIN users u ON u.id = pe.user_id
+               WHERE pe.processed_at >= date('now', ?)""",
+            (f'-{days} days',))
+        rows = [dict(r) for r in cur.fetchall()]
+    by_user = {}
+    for r in rows:
+        if _looks_like_camp(r.get('sender') or '', r.get('subject') or '', ''):
+            u = by_user.setdefault(r['user_email'], {'uid': r['uid'], 'subjects': set()})
+            u['subjects'].add((r.get('subject') or '')[:70])
+    result = []
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        for email, info in by_user.items():
+            cur.execute(
+                "SELECT source_sender, title FROM pending_events WHERE user_id = ?",
+                (info['uid'],))
+            camp_ev = sum(1 for r in cur.fetchall()
+                          if _looks_like_camp(r['source_sender'] or '', r['title'] or '', ''))
+            result.append({
+                'user': email,
+                'camp_email_subjects': sorted(info['subjects'])[:6],
+                'camp_events_stored': camp_ev,
+            })
+    result.sort(key=lambda x: -x['camp_events_stored'])
+    return {'camp_user_count': len(result), 'window_days': days, 'users': result}
+
+
 @app.route('/admin/clean-pending-event/<event_id>', methods=['POST', 'GET'])
 def admin_clean_pending_event(event_id):
     """Delete a single pending_events row by event_id. Used to clean up
