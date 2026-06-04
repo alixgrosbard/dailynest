@@ -544,12 +544,16 @@ def _match_camp(children, sender='', subject='', body=''):
         return (name, camp)
     elif len(kids) > 1:
         # Both/all registered kids attend the matched camp and the email isn't
-        # kid-specific -> route to "Family" so BOTH kids are covered, instead of
-        # bailing to (None, None) and losing the attribution entirely (that's
-        # why only Lucie, not Jack, was surfacing). apply_camp_routing only
-        # overrides Family/Unknown items, so a correctly kid-specific item is
-        # never clobbered to Family.
-        return ('Family', hits[0][1])
+        # kid-specific -> NAME the kids (comma value -> side-by-side pills) so
+        # it's accurate (this is why only Lucie, not Jack, was surfacing), per
+        # the convention "name the kids you know; Family only for whole-house/
+        # unsure". apply_camp_routing only overrides Family/Unknown items, so a
+        # correctly kid-specific item is never clobbered.
+        names = []
+        for n, _c in hits:
+            if n and n not in names:
+                names.append(n)
+        return (','.join(names), hits[0][1])
     return (None, None)
 
 

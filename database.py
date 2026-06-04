@@ -2887,6 +2887,16 @@ class Database:
             return raw_name
         if raw_name.strip().lower() in ('family', 'both', 'unknown', ''):
             return raw_name
+        # Multi-kid comma value ("Lucie,Jack") -> canonicalize EACH name and
+        # rejoin, so a two-kid event persists with both names (and renders as
+        # side-by-side pills) instead of being mangled by single-name resolution.
+        if ',' in raw_name:
+            seen = []
+            for p in (x.strip() for x in raw_name.split(',') if x.strip()):
+                c = self._resolve_canonical_kid_name(user_id, p) or p
+                if c and c not in seen:
+                    seen.append(c)
+            return ','.join(seen) if seen else raw_name
         canonical = self._resolve_canonical_kid_name(user_id, raw_name)
         if canonical and canonical != raw_name:
             print(f"[{log_prefix}] canonicalize: raw={raw_name!r} -> "
@@ -4570,12 +4580,11 @@ class Database:
         if known_children:
             known_names = {c['name'].strip().lower() for c in known_children if c.get('name')}
 
-            def keep_event(event):
-                child = (event.get('child_name') or '').strip().lower()
-                # Keep if no child specified, "family", or matches a known child
-                if not child or child in ('family', 'both', 'unknown'):
-                    return True
-                if child in known_names:
+            def _name_known(one: str) -> bool:
+                one = (one or '').strip()
+                if not one:
+                    return False
+                if one in known_names:
                     return True
                 # The stored name may carry a last name ("Charlie B.", "Charlie
                 # Anfang") that the parser wrote before the kid was registered
@@ -4583,8 +4592,19 @@ class Database:
                 # child's OWN event isn't dropped forever (audit #12). Still
                 # precise: a different kid ("Maya Jones", Maya not registered)
                 # drops as before.
-                first = (child.split() or [''])[0]
+                first = (one.split() or [''])[0]
                 return bool(first) and first in known_names
+
+            def keep_event(event):
+                child = (event.get('child_name') or '').strip().lower()
+                # Keep if no child specified, "family", or matches a known child
+                if not child or child in ('family', 'both', 'unknown'):
+                    return True
+                # A multi-kid event carries a COMMA-separated child ("lucie,jack",
+                # which the renderer shows as side-by-side pills). Keep it if ANY
+                # named kid is known — otherwise a two-kid event silently vanished
+                # on reload because "lucie,jack" matched no single registered name.
+                return any(_name_known(p) for p in child.split(','))
 
             deduped = [e for e in deduped if keep_event(e)]
 

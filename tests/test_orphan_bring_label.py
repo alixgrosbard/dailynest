@@ -1,5 +1,7 @@
-"""Orphan 'Bring:' items show their source org (Packer) instead of rendering
-context-free. Only for standalone brings; never a raw email or a described item."""
+"""A context-poor standalone action (a bring materials list, an orphan RSVP, a
+form/payment/sign-up) with no description shows WHERE it's from (e.g. "Packer
+Summer Camp") so it isn't unanchored. Never a raw email; a richer description
+always wins; generic senders show nothing."""
 from digest_sender import DigestSender
 
 def _ds(): return DigestSender.__new__(DigestSender)
@@ -11,17 +13,18 @@ def test_org_name_extraction():
     assert ds._v2_extract_org_name('noreply@school.org') == ''         # generic
     assert ds._v2_extract_org_name('') == ''
 
-def test_subtitle_shows_org_for_orphan_bring():
-    html = DigestSender._v2_why_subtitle({'task': 'Bring: Medications, EpiPens'},
-                                         source_org='Packer Summer Camp', is_bring=True)
-    assert 'Packer Summer Camp' in html
+def test_org_shows_for_any_context_poor_action():
+    # bring, RSVP, form -> all show the source org when there's no description
+    for task in ('Bring: Medications, EpiPens', 'RSVP to summer kickoff', 'Sign the medical form'):
+        html = DigestSender._v2_why_subtitle({'task': task}, source_org='Packer Summer Camp')
+        assert 'Packer Summer Camp' in html, task
 
-def test_subtitle_no_org_when_not_bring_or_no_org():
-    assert DigestSender._v2_why_subtitle({'task': 'RSVP'}, source_org='Packer Summer Camp', is_bring=False) == ''
-    assert DigestSender._v2_why_subtitle({'task': 'Bring: x'}, source_org='', is_bring=True) == ''
+def test_no_org_when_empty_org():
+    assert DigestSender._v2_why_subtitle({'task': 'Bring: x'}, source_org='') == ''
+    assert DigestSender._v2_why_subtitle({'task': 'RSVP'}, source_org='') == ''
 
 def test_description_wins_over_org():
     html = DigestSender._v2_why_subtitle(
         {'task': 'Bring: water', 'description': 'Field Day is June 13, please bring water bottles and sunscreen.'},
-        source_org='Some Camp', is_bring=True)
+        source_org='Some Camp')
     assert 'Field Day' in html and 'Some Camp' not in html

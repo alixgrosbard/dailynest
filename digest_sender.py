@@ -3459,7 +3459,7 @@ class DigestSender:
         return ''   # bare email, no display name -> no label
 
     @staticmethod
-    def _v2_why_subtitle(item: dict, source_org: str = '', is_bring: bool = False) -> str:
+    def _v2_why_subtitle(item: dict, source_org: str = '') -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
         synthesis-enabled users, and is byte-identical to today otherwise.
@@ -3509,10 +3509,13 @@ class DigestSender:
                 f'font-size:13px;line-height:1.45;color:#6b6b73;'
                 f'margin:5px 0 0 0;">{_esc(why)}</div>'
             )
-        # Fallback: a standalone "Bring: ..." item with no why/description shows
-        # WHERE it's from (e.g. "Packer Summer Camp"), so an orphan materials-list
-        # row isn't context-free. Only when is_bring + a clean source_org.
-        elif is_bring and source_org:
+        # Fallback: ANY standalone action with no why/description shows WHERE
+        # it's from (e.g. "Packer Summer Camp") — a bring materials list, an
+        # orphan RSVP, a form/payment/sign-up — so a context-poor row isn't
+        # left unanchored. Only fires when there's no richer context above AND
+        # a clean, non-generic source org (generic senders already filtered out
+        # by _v2_extract_org_name).
+        elif source_org:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
                 f'font-size:13px;line-height:1.45;color:#6b6b73;'
@@ -3644,7 +3647,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
-            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), is_bring=raw_task.lower().startswith("bring:"))}'
+            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""))}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
