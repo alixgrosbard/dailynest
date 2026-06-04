@@ -3150,6 +3150,14 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
             watch_keywords=prefs.get('watch_keywords'),
             skip_topics=prefs.get('skip_topics'),
             known_children=known_children,
+            # Wire db + user_id like the digest/week-ahead paths so the
+            # post-extraction recovery passes that need them work here too —
+            # notably block 0c (camp transportation), whose first-day anchor is
+            # read from already-committed pending_events via get_week_ahead_events.
+            # Without this, a rescan could only anchor off an in-batch camp-start
+            # email, so a camp whose start-date email predates the rescan window
+            # would silently drop the bus/pickup reminder.
+            user_id=user_id, db=db,
             timezone=user_tz,
         )
         parsed_data = parser.parse_emails(emails)
