@@ -1059,7 +1059,7 @@ class ClaudeParser:
                 single_kid_school_keep=_kid_keep,
             )
             br_rerouted, br_marketing = apply_attribution_rules(
-                all_results['items_to_bring'], 'action',
+                all_results['items_to_bring'], 'bring',
                 sender_lookup=_ac_sender,
                 children_list=self.known_children or [],
                 single_kid_school_keep=_kid_keep,

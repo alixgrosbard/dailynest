@@ -27,6 +27,7 @@ at all.
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Optional
 
@@ -428,6 +429,72 @@ def _infer_party_kid(title, children_list):
     return matches[0] if len(matches) == 1 else None
 
 
+# PA:/PTA:/PTO:/Parents Association SUBJECT PREFIX — the one institutional-
+# organizer signal verified false-positive-clean (does NOT match "PA system",
+# "Papa Johns", "PARCC", or a mid-subject "Spring PA:"). Anchored to the start.
+_PA_PREFIX = re.compile(
+    r'^\s*(?:pa|pta|pto|ptsa|parents?\s+assoc(?:iation)?)\s*[:–—\-]',
+    re.IGNORECASE)
+
+
+def _kid_first_names(children_list):
+    out = []
+    for c in (children_list or []):
+        if not isinstance(c, dict):
+            continue
+        name = (c.get('name') or '').strip()
+        if name:
+            out.append(name.split()[0].lower())
+        for nick in (c.get('nicknames') or []):
+            if nick:
+                out.append(str(nick).strip().lower())
+    return [n for n in out if n]
+
+
+def is_community_school_notice(title, subject_full, children_list):
+    """High-precision whole-community demote signal (Area 2, 2026-06-04).
+
+    True ONLY when a PA:/PTA:/PTO:/Parents Association SUBJECT PREFIX is present
+    AND the notice names NO registered kid AND matches NO registered kid's grade
+    (range-aware). Deliberately does NOT use a topic-word list — 'showcase' /
+    'fair' alone wrongly grabbed real kid items in adversarial review. Broader
+    whole-school detection (institutional sender, no PA prefix) is handled at
+    render time (the General School section), not here.
+    """
+    title = title or ''
+    subj = subject_full or ''
+    if not (_PA_PREFIX.match(title) or _PA_PREFIX.match(subj)):
+        return False
+    blob = (title + ' ' + subj).lower()
+    # GUARD 1: a registered kid is named -> it's about that kid.
+    for first in _kid_first_names(children_list):
+        if re.search(r'\b' + re.escape(first) + r'\b', blob):
+            return False
+    # GUARD 2: a grade in the title matches a registered kid (range-aware,
+    # mirroring the grade-mismatch guard; reads current_grade then legacy grade).
+    try:
+        from grade_utils import _all_grades_in_title, _normalize_grade_token
+        named = set(_all_grades_in_title(title) or [])
+        if named:
+            for c in (children_list or []):
+                if not isinstance(c, dict):
+                    continue
+                raw = c.get('current_grade') or c.get('grade')
+                kg = _normalize_grade_token(str(raw)) if raw not in (None, '') else None
+                if kg and kg in named:
+                    return False
+    except Exception:
+        pass
+    return True
+
+
+def _community_demote_enabled():
+    """Gate for the Area 2 PA-prefix demote. OFF by default; flip on with
+    COMMUNITY_SCHOOL_DEMOTE=1. Read at call time (no redeploy to flip)."""
+    return os.environ.get('COMMUNITY_SCHOOL_DEMOTE', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                             apply_marketing: bool = True,
                             single_kid_school_keep: bool = False):
@@ -467,6 +534,10 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
         title_field = 'title'
     elif item_kind == 'schedule_change':
         title_field = 'change'
+    elif item_kind == 'bring':
+        # items_to_bring store their text in 'item', not 'task' — reading 'task'
+        # left the all-school / community checks blind on brings (Area 2 fix).
+        title_field = 'item'
     else:
         title_field = 'task'
     child_field = 'child'
@@ -489,6 +560,20 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                 else:
                     it[child_field] = 'Family'
                     it['_routing_source'] = 'all_school_title'
+                    rerouted += 1
+
+        # Community/PA whole-school demote (Area 2, 2026-06-04, gated OFF by
+        # COMMUNITY_SCHOOL_DEMOTE). A PA:/PTA: prefixed notice that names no
+        # registered kid and matches no registered kid's grade is whole-
+        # community -> Family, even for a single-kid household (the case this
+        # fixes — it intentionally overrides single_kid_school_keep).
+        if _community_demote_enabled():
+            current = (it.get(child_field) or '').strip()
+            if current and current.lower() not in ('family', 'both', 'unknown', ''):
+                if is_community_school_notice(
+                        title, it.get('source_subject_full') or '', children_list):
+                    it[child_field] = 'Family'
+                    it['_routing_source'] = 'community_school_notice'
                     rerouted += 1
 
         # Age-based friend-party attribution (events + actions only). A friend's
