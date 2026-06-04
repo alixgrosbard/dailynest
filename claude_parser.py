@@ -367,6 +367,7 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             or _os.environ.get('CAMP_GUIDE_EXTRACT', '1').strip().lower()
             not in ('1', 'true', 'yes', 'on')):
         return []
+    from attribution_rules import _match_camp
     events = all_results.setdefault('events', [])
 
     def _norm(t):
@@ -381,13 +382,11 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             continue
         sender = email.get('sender') or email.get('from') or ''
         subject = email.get('subject') or ''
-        # Fire for ANY camp guide, registered or not (founder mandate 2026-06-04:
-        # read + render camp emails for all users). The fetched guide content IS
-        # the "this is a camp email" signal. Attribute to a kid when we can
-        # resolve one (registered-camp token OR a kid named in the email),
-        # otherwise Family — camp-wide specials read fine as Family.
-        kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
-        child = kid or 'Family'
+        # Only for a registered camp -> we know whose kid it is; else skip
+        # (keeps the focused call + any synthesized event scoped to camp families).
+        kid, _camp = _match_camp(known_children or [], sender, subject, body)
+        if not kid:
+            continue
         gid = email.get('id')
         _year_cap = datetime.now().year + 1
         for sp in _focused_guide_extract(content, client, model):
@@ -412,7 +411,7 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             seen.add(key)
             ev = {
                 'title': title, 'date': d,
-                'child': child, 'child_name': child,
+                'child': kid, 'child_name': kid,
                 'source_email_id': gid, 'gmail_id': gid,
                 'source_subject': subject,
                 'source_sender': sender,
@@ -445,10 +444,10 @@ _PICKUP_TIME_RE = re.compile(
 _PICKUP_LOC_RE = re.compile(
     r'pick[\s-]?up\s+location\s+(?:is\s+)?:?\s*([^\n]{4,90})', re.I)
 _MINIDAY_RE = re.compile(r'(mini[\s-]?day[^\n.]{0,80})', re.I)
-# DEAD-BUT-PARKED (2026-06-04): the transport reader ramped to ALL users
-# (founder mandate). The call-site allowlist gate was removed; the global env
-# kill switch CAMP_TRANSPORT_EXTRACT remains. Kept only so we can re-gate fast
-# (re-add `if _email in CAMP_TRANSPORT_ALLOWLIST` at the block-0c call site).
+# Ramp gate (call-site allowlist). The reader stays env-gated globally
+# (CAMP_TRANSPORT_EXTRACT); this limits WHO it runs for during verification so
+# there is zero fleet exposure while we prove it on the founder's + one
+# friendly's real accounts. Grow this (or return True at the gate) to ramp.
 CAMP_TRANSPORT_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'rachel.senio@gmail.com',
@@ -599,11 +598,11 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
             continue
         sender = email.get('sender') or email.get('from') or ''
         # Robust kid resolution (handles 'Camp Ramapo' word-order + kids named in
-        # the email); Family when no kid resolves (founder mandate: render camp
-        # emails for all users, registered or not). The anchor-domain match below
-        # is the camp confirmation.
+        # the email). The anchor-domain match below is the camp confirmation, so
+        # we no longer require _match_camp to also return a camp name.
         kid, _matched = _camp_match_kids(known_children or [], sender, subject, body)
-        child = kid or 'Family'
+        if not kid:
+            continue
         anchor = camp_anchors.get(_camp_sender_domain(sender))
         if not anchor or not anchor.get('date'):
             continue  # no first-day date known -> skip (recovers when it is)
@@ -633,7 +632,7 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
                      if (e.get('source_email_id') or e.get('gmail_id')) != gid]
         ev = {
             'title': title, 'date': anchor['date'], 'all_day': True,
-            'child': child, 'child_name': child,
+            'child': kid, 'child_name': kid,
             'source_email_id': gid, 'gmail_id': gid,
             'source_subject': subject, 'source_sender': sender,
             'activity_type': 'camp', 'memory_type': 'durable',
@@ -1249,23 +1248,30 @@ class ClaudeParser:
         #     reminder dated to the camp's first-day anchor (season-opener events,
         #     committed + this batch's, keyed by sender domain). Replaces the
         #     general parser's hallucinated same-email event. Bypasses grounding
-        #     via _recovered_from (date isn't in the body). Fires for ALL users
-        #     (founder mandate): only constrained by the transport detector + a
-        #     same-domain season-opener anchor, so no anchor -> safe no-op.
+        #     via _recovered_from (date isn't in the body). Ramp-gated to
+        #     CAMP_TRANSPORT_ALLOWLIST by user email so there's zero fleet
+        #     exposure while we verify on real accounts.
         try:
-            _cands = list(all_results.get('events') or [])
+            _tx_email = ''
             if getattr(self, 'db', None) and getattr(self, 'user_id', None):
                 try:
-                    _cands += (self.db.get_week_ahead_events(self.user_id) or [])
+                    _tx_email = ((self.db.get_user(self.user_id) or {}).get('email') or '').lower().strip()
                 except Exception:
-                    pass
-            _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
-            ct = recover_camp_transportation_events(
-                all_results, emails,
-                known_children=getattr(self, 'known_children', None),
-                camp_anchors=_anchors)
-            if ct:
-                print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
+                    _tx_email = ''
+            if _tx_email in CAMP_TRANSPORT_ALLOWLIST:
+                _cands = list(all_results.get('events') or [])
+                if getattr(self, 'db', None) and getattr(self, 'user_id', None):
+                    try:
+                        _cands += (self.db.get_week_ahead_events(self.user_id) or [])
+                    except Exception:
+                        pass
+                _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
+                ct = recover_camp_transportation_events(
+                    all_results, emails,
+                    known_children=getattr(self, 'known_children', None),
+                    camp_anchors=_anchors)
+                if ct:
+                    print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
         except Exception as e:
             print(f"[parser] camp transportation recovery failed: {e}")
 

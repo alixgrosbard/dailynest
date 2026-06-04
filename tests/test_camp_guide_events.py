@@ -64,22 +64,12 @@ def test_dedups_against_general_parser():
     assert sum(1 for e in res['events'] if e['title'] == 'Water Day') == 1
 
 
-def test_attributes_family_when_no_kid_resolved():
-    # Founder mandate 2026-06-04: render camp guides for ALL users, registered
-    # or not. With no resolvable kid, specials are attributed to Family (not
-    # skipped). The fetched guide content is the "this is a camp email" signal.
+def test_skips_when_no_registered_camp_match():
     res = {'events': []}
     added = recover_camp_guide_events(res, [_email(_AUG_BODY)],
                                       known_children=[{'name': 'X', 'camp': 'Vega'}],
                                       client=_FakeClient(GUIDE_JSON), model='m')
-    assert added and all(e['child'] == 'Family' for e in res['events'])
-
-
-def test_attributes_family_when_no_children_at_all():
-    res = {'events': []}
-    added = recover_camp_guide_events(res, [_email(_AUG_BODY)], known_children=[],
-                                      client=_FakeClient(GUIDE_JSON), model='m')
-    assert added and all(e['child'] == 'Family' for e in res['events'])
+    assert added == [] and res['events'] == []
 
 
 def test_skips_when_body_not_augmented():
