@@ -31,21 +31,20 @@ from typing import Optional
 _AMBIGUOUS = {'', 'other', 'admin', 'commerce', 'other_social', 'fundraising',
               'unknown', 'general', 'misc'}
 
-# Camp session / milestone vocabulary. Each alternative requires a camp-session
-# CONTEXT (a session/start/open/visiting-day phrase) so generic 'camp' mentions
-# do not match.
-_CAMP_RE = re.compile(
-    r'\bcamps?\s+(?:open|opens|opening|start|starts|starting|begin|begins|'
-    r'beginning|session|sessions|orientation|drop[\s-]?off|pick[\s-]?up|'
-    r'closes?|close|ends?|resumes?)\b'
-    r'|\bcamps?\s+(?:start|begin|close|end|open)s?\b'          # "Southampton camps start"
-    r'|\b(?:opening|first|last|final|arrival|departure|visiting)\s+day\s+of\s+camp\b'
-    r'|\b(?:first|last|final)\s+session\b'                      # "First session begins"
-    r'|\bsession\s+\d+\b'                                       # "Session 2", "Session 3 begins"
-    r'|\bvisiting\s+day\b'                                      # camp_milestone_title output
-    r'|\bday\s+camp\b|\bsleep[\s-]?away\s+camp\b|\bsummer\s+camp\b|\bovernight\s+camp\b',
-    re.IGNORECASE,
-)
+# A camp upgrade requires BOTH a 'camp' token AND an operational-milestone word
+# in the title. Requiring co-occurrence (not a single bare-noun or context-free
+# 'session' alternative) is what keeps adult/promo rows out: "Pilates session 2",
+# "Final session of our masterclass", "Visiting Day spa package", "Summer camp
+# guide 2026", "Summer camp enrollment now open" all FAIL (no camp+milestone).
+_CAMP_WORD = re.compile(r'\bcamps?\b', re.IGNORECASE)
+# Operational milestones ONLY. Deliberately EXCLUDES bare 'open'/'enrollment'/
+# 'register'/'reserve'/'guide' (marketing CTA language) so a camp marketing blast
+# is not rescued; "Camp Opens" still matches via 'opens'.
+_CAMP_MILESTONE = re.compile(
+    r'\b(?:opens|opening|starts|starting|start|begins|beginning|begin|'
+    r'first\s+day|last\s+day|drop[\s-]?off|drops?\s+off|pick[\s-]?up|pickups?|'
+    r'session|sessions|orientation|visiting\s+day|closes|ends|resumes|'
+    r'packing\s+list|move[\s-]?in)\b', re.IGNORECASE)
 
 # Commerce / promo language that disqualifies a camp upgrade even if a session
 # word is present. "Camp store sale", "Camp registration save $50", "20% off",
@@ -82,7 +81,8 @@ def normalize_activity_type(title: Optional[str], current: Optional[str]) -> Opt
     t = title or ''
     if not t.strip():
         return current
-    if _CAMP_RE.search(t) and not _CAMP_PROMO_NEG.search(t):
+    if (_CAMP_WORD.search(t) and _CAMP_MILESTONE.search(t)
+            and not _CAMP_PROMO_NEG.search(t)):
         return 'camp'
     if _RELIGIOUS_RE.search(t):
         return 'religious'

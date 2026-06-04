@@ -4467,10 +4467,23 @@ class DigestSender:
                     return True
                 return False
             if not allow_division:
-                return True  # don't division-gate free-text schedule changes
+                return True  # only EVENTS get division-gated (not free-text
+                #              actions/brings/schedule_changes with stray MS/HS)
             lvl = title_school_level(gate_title)
             kid_lvl = _grade_token_level(tok)
-            return not (lvl and kid_lvl and lvl != kid_lvl)
+            if lvl and kid_lvl and lvl != kid_lvl:
+                # Rising/transition exception: keep a NEXT-division orientation/
+                # welcome event for a kid one band below (incoming families),
+                # mirroring the grade-named arm's rising exception.
+                _order = {'lower': 0, 'middle': 1, 'high': 2}
+                _rising = re.search(
+                    r'\b(rising|incoming|welcome|orientation|new\s+famil|'
+                    r'transition|moving\s+up|step\s*up)\b',
+                    (gate_title + ' ' + (description or '')), re.IGNORECASE)
+                if _rising and _order.get(kid_lvl, 9) + 1 == _order.get(lvl, -9):
+                    return True
+                return False
+            return True
 
         for it in items:
             # Items from parsed_data use 'child', items from pending_events
@@ -4542,14 +4555,24 @@ class DigestSender:
             # for the division arm on free-text schedule_changes. Fails open per
             # kid on unparseable grade; collapses to 'Family' (never dropped)
             # when no resolved kid is in-grade.
+            # A single kid literally named in the BODY is explicit too (even via
+            # the single-school-match branch) — a named kid outranks a grade
+            # label, so exempt it from the gate.
+            if (chosen and ',' not in chosen and not chosen_from_explicit_name
+                    and kid_word_patterns.get(chosen)
+                    and kid_word_patterns[chosen].search(haystack_full)):
+                chosen_from_explicit_name = True
+
             if chosen and not chosen_from_explicit_name:
                 try:
                     _gate_title = str(it.get('title') or it.get('task')
                                       or it.get('item') or it.get('change') or '')
                     _gate_desc = str(it.get('description') or '')
-                    _is_sched = bool(it.get('change')) and not (
-                        it.get('title') or it.get('task') or it.get('item'))
-                    _allow_div = not _is_sched
+                    # Division-level gating applies ONLY to events (title-based).
+                    # Free-text actions/brings/schedule_changes (task/item/change)
+                    # must not be demoted by a stray 'MS'/'HS' building token;
+                    # they still get explicit-grade gating.
+                    _allow_div = bool(it.get('title'))
                     _parts = [p for p in chosen.split(',') if p]
                     _passing = [p for p in _parts
                                 if _kid_passes_grade_gate(p, _gate_title, _gate_desc, _allow_div)]

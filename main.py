@@ -2620,40 +2620,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # grade-mismatched item (discards the guard's `filtered` return)
                 # — a wrong-grade item reaching the wrong parent is the bug.
                 # Wrapped so a guard failure can't cascade past dismiss above.
+                # NOTE: grade-mismatch drops are intentionally DISCARDED for this
+                # render only (not persisted hidden). Persisting them made a
+                # false-positive permanent and un-recoverable when a parent later
+                # corrected a kid's grade; the render-only discard is re-evaluated
+                # every send, so it self-heals. Area 1's named-kid fail-open
+                # already prevents the common false drops that fed this.
                 try:
                     if _reg_grades:
                         from grade_utils import apply_grade_mismatch_guard
-                        for _key, _kind, _is_event in (
-                                ('events', 'event', True),
-                                ('coming_up', 'event', True),
-                                ('action_items', 'action', False),
-                                ('items_to_bring', 'action', False)):
+                        for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
+                                            ('action_items', 'action'),
+                                            ('items_to_bring', 'action')):
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
-                                _kept, _gm = apply_grade_mismatch_guard(
+                                _kept, _ = apply_grade_mismatch_guard(
                                     _lst, _reg_grades, item_kind=_kind,
                                     kid_grades=_kid_grades)
-                                # FIX 1c (2026-06-04): do NOT silently discard a
-                                # grade-mismatch drop. Persist it hidden (reason
-                                # 'grade_mismatch') so it surfaces in the
-                                # recoverable "We hid the following items" footer
-                                # — even a legitimate drop is never invisible. A
-                                # row with no persisted id can't be made
-                                # recoverable, so it is KEPT (never lost).
-                                for _it in _gm:
-                                    _pid = (_it.get('event_id') or _it.get('_action_id')
-                                            or _it.get('item_id') or '')
-                                    if not _pid:
-                                        _kept.append(_it)
-                                        continue
-                                    try:
-                                        if _is_event:
-                                            db.mark_event_hidden(user_id, _pid, 'grade_mismatch')
-                                        else:
-                                            db.mark_action_hidden(user_id, _pid, 'grade_mismatch')
-                                    except Exception as _mh:
-                                        _kept.append(_it)
-                                        print(f"[canonical] grade mark_hidden failed for {_pid}: {_mh}")
                                 parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")

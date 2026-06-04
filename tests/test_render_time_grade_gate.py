@@ -105,6 +105,31 @@ def test_schedule_change_not_division_gated():
     assert _route(kids, item) == 'Jack'
 
 
+def test_action_with_division_token_not_demoted():
+    # An incidental 'MS gym' in a free-text action must NOT demote the kid.
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'task': 'Bring a snack to the MS gym', 'child': 'Family', 'source_sender': ECFS}
+    assert _route(kids, item) == 'Jack'
+
+
+def test_body_named_single_kid_exempt():
+    # Single-kid household: the body names Jack, title says 5th grade -> a named
+    # kid outranks the grade label even via the single-school-match branch.
+    kids = [{'name': 'Jack', 'school': 'ECFS', 'current_grade': '1st grade'}]
+    item = {'title': '5th Grade Celebration', 'child': 'Family', 'source_sender': ECFS,
+            'description': "Jack's teacher invites you to the celebration"}
+    assert _route(kids, item) == 'Jack'
+
+
+def test_division_rising_orientation_kept():
+    # A 4th grader (lower) on a Middle School Orientation for incoming families
+    # is kept during the summer window (rising/transition exception).
+    kids = [{'name': 'Ron', 'school': 'ECFS', 'current_grade': '4th grade'}]
+    item = {'title': 'Middle School Orientation', 'child': 'Family', 'source_sender': ECFS,
+            'description': 'for incoming 5th grade families'}
+    assert _route(kids, item) == 'Ron'
+
+
 # ---- guardrails: correctly-attributed items must not change ----
 
 def test_correctly_graded_single_kid_unchanged():

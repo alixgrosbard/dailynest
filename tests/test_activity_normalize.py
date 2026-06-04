@@ -5,13 +5,30 @@ from activity_normalize import normalize_activity_type
 
 
 def test_camp_milestones_upgrade():
+    # Require BOTH a 'camp' token AND an operational milestone.
     assert normalize_activity_type('Camp Opens', 'other') == 'camp'
     assert normalize_activity_type('Southampton camps start', 'admin') == 'camp'
     assert normalize_activity_type('First Day of Camp', 'commerce') == 'camp'
-    assert normalize_activity_type('First session begins', 'other') == 'camp'
-    assert normalize_activity_type('Session 2 begins Monday', '') == 'camp'
-    assert normalize_activity_type('Visiting Day', 'other_social') == 'camp'
+    assert normalize_activity_type('Camp drop-off Monday', 'other') == 'camp'
     assert normalize_activity_type('Sleepaway camp packing list', 'other') == 'camp'
+    assert normalize_activity_type('Camp session 2 begins', '') == 'camp'
+
+
+def test_no_camp_word_not_upgraded():
+    # Context-free fragments with NO 'camp' token must NOT be rescued (they're
+    # adult/vague traps the family-noise LLM should still drop).
+    for t in ('First session begins', 'Session 2 begins Monday', 'Visiting Day',
+              'Pilates session 2', 'Final session of our masterclass',
+              'Wine down session 2'):
+        assert normalize_activity_type(t, 'other') == 'other', t
+
+
+def test_camp_marketing_not_upgraded():
+    # 'camp' present but NO operational milestone (or promo language) -> not camp.
+    for t in ('Summer camp guide 2026', 'Find the perfect summer camp',
+              'Summer camp enrollment now open - register today',
+              'Reserve your summer camp spot', 'Why our summer camp builds confidence'):
+        assert normalize_activity_type(t, 'commerce') == 'commerce', t
 
 
 def test_religious_upgrade():

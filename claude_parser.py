@@ -1124,28 +1124,12 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] attribution rules pass failed: {e}")
 
-        # 6c.5. Deterministic activity_type UPGRADE for ambiguous tags (Area 1,
-        #       2026-06-04). Terse camp/religious milestones ("Camp Opens",
-        #       "Southampton camps start", "First session begins") that the
-        #       model tagged other/admin/commerce would otherwise fall to the
-        #       family-noise vague-fragment LLM and be silently dropped. Upgrade
-        #       them to a recognized kid category BEFORE persistence so they hit
-        #       the keep-fence. Never overrides a confident category; skips
-        #       promo/commerce ("Camp store sale", "Boot camp fitness").
-        try:
-            from activity_normalize import normalize_activity_type
-            for _key, _tf in (('events', 'title'), ('action_items', 'task'),
-                              ('items_to_bring', 'item')):
-                _lst = all_results.get(_key)
-                if isinstance(_lst, list):
-                    for _it in _lst:
-                        if isinstance(_it, dict):
-                            _txt = (_it.get(_tf) or _it.get('title')
-                                    or _it.get('task') or _it.get('item') or '')
-                            _it['activity_type'] = normalize_activity_type(
-                                _txt, _it.get('activity_type'))
-        except Exception as e:
-            print(f"[parser] activity_type normalization (6c.5) failed: {e}")
+        # NOTE: activity_type normalization is intentionally NOT done here in the
+        # parser. Doing it pre-persistence would write an inferred 'camp' tag to
+        # pending_events and pollute the LUP activity_type taxonomy. Instead it
+        # runs in-memory in the canonical pass (main.py B2.5) on every send,
+        # BEFORE the family-noise filter — protecting both fresh and resurfaced
+        # rows without mutating the stored, model-emitted activity_type.
 
         # 6d. Per-kid grade refinement — runs AFTER attribution so child_name
         #     is final. The 6b guard above is union-only AND runs before
