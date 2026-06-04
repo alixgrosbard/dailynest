@@ -375,6 +375,120 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
     return added
 
 
+_TRANSPORT_SUBJECT_RE = re.compile(
+    r'\b(transportation|bus|busing|carpool|pick[\s-]?up\s+and\s+drop|'
+    r'drop[\s-]?off\s+and\s+pick)\b', re.I)
+_BUS_NUM_RE = re.compile(r'\bbus\s*(?:#|number|no\.?)?\s*(?:is\s+)?#?\s*(\d{1,3})\b', re.I)
+# Require pick-up + a TIME nearby (not a bare bus# mention) — blocker-3 guard.
+_PICKUP_TIME_RE = re.compile(
+    r'pick[\s-]?up\b[^\n]{0,80}?(\d{1,2}:\d{2}\s*(?:am|pm)?)', re.I)
+_PICKUP_LOC_RE = re.compile(
+    r'pick[\s-]?up\s+location\b[^\n:]*:?\s*([^\n.]{4,80})', re.I)
+_CAMP_START_TITLE_RE = re.compile(
+    r'\b(first\s+day|camp\s+starts?|opening\s+day|arrival\s+day|session\s+1\s+(?:begins|starts))\b', re.I)
+
+
+def _build_camp_anchors(known_children, candidate_events):
+    """Map a registered camp -> its first-day date, from camp-start events
+    (committed pending_events the caller fetched + the current in-batch events,
+    so a same-run camp-start is found too — blocker-2 fix). Returns
+    {compressed_camp_name: {'date':'YYYY-MM-DD','camp':<name>,'kids':'A,B'}}.
+    Pure (no DB) for testability."""
+    from attribution_rules import _camp_compress
+    anchors = {}
+    camp_names = []
+    for c in (known_children or []):
+        for camp in str(c.get('camp') or '').split(','):
+            camp = camp.strip()
+            if camp:
+                camp_names.append(camp)
+    if not camp_names:
+        return anchors
+    for ev in (candidate_events or []):
+        title = ev.get('title') or ''
+        date = (ev.get('start_time') or ev.get('date') or '')[:10]
+        if not re.match(r'^\d{4}-\d{2}-\d{2}$', date):
+            continue
+        at = (ev.get('activity_type') or '').lower()
+        if at != 'camp' and not _CAMP_START_TITLE_RE.search(title):
+            continue
+        if not _CAMP_START_TITLE_RE.search(title):
+            continue  # camp activity but not a clear first-day -> not an anchor
+        tcomp = _camp_compress(title)
+        for camp in camp_names:
+            comp = _camp_compress(camp)
+            if len(comp) >= 4 and comp in tcomp:
+                cur = anchors.get(comp)
+                if not cur or date < cur['date']:  # earliest first-day per camp
+                    kids = [c.get('name') for c in (known_children or [])
+                            if comp in _camp_compress(str(c.get('camp') or ''))]
+                    anchors[comp] = {'date': date, 'camp': camp,
+                                     'kids': ','.join([k for k in kids if k])}
+    return anchors
+
+
+def recover_camp_transportation_events(all_results, emails, known_children=None,
+                                       camp_anchors=None):
+    """Deterministic backstop: a camp TRANSPORTATION email (bus #, pickup
+    location + time) carries recurring logistics + a relative date ('Mini-Day
+    #1') with NO calendar date, so the parser drops it as 'not actionable'.
+    Synthesize ONE reminder dated to the camp's FIRST-DAY anchor (so it shows in
+    the run-up to + on day 1, then ages out — not daily). _recovered_from bypass
+    is required: the date is NOT in the body, so the grounding verifier would
+    otherwise kill it. Gated by CAMP_TRANSPORT_EXTRACT (default on). Returns
+    added events."""
+    import os as _os
+    if (not emails or not camp_anchors
+            or _os.environ.get('CAMP_TRANSPORT_EXTRACT', '1').strip().lower()
+            not in ('1', 'true', 'yes', 'on')):
+        return []
+    from attribution_rules import _match_camp, _camp_compress
+    events = all_results.setdefault('events', [])
+    have = {(e.get('gmail_id') or e.get('source_email_id'))
+            for e in events if e.get('_recovered_from') == 'camp_transportation'}
+    added = []
+    for email in emails:
+        subject = email.get('subject') or ''
+        body = email.get('body') or email.get('snippet') or ''
+        # Detector: transport subject AND a pickup+TIME (not bus# alone).
+        if not _TRANSPORT_SUBJECT_RE.search(subject):
+            continue
+        tm = _PICKUP_TIME_RE.search(body)
+        if not tm:
+            continue
+        gid = email.get('id')
+        if gid in have:
+            continue
+        sender = email.get('sender') or email.get('from') or ''
+        kid, camp = _match_camp(known_children or [], sender, subject, body)
+        if not kid or not camp:
+            continue
+        anchor = camp_anchors.get(_camp_compress(camp))
+        if not anchor or not anchor.get('date'):
+            continue  # no first-day date known -> skip (recovers when it is)
+        bus_m = _BUS_NUM_RE.search(body)
+        loc_m = _PICKUP_LOC_RE.search(body)
+        time_s = tm.group(1).strip()
+        loc = (loc_m.group(1).strip().rstrip('.') if loc_m else '')
+        # Title shares <=1 word with "First Day of {camp}" (milestone) so the
+        # render-side dedup (50% overlap) keeps them as separate rows — blocker-1.
+        title = f"Camp bus {bus_m.group(1)}" if bus_m else "Camp bus details"
+        lead = f"Bus {bus_m.group(1)}: " if bus_m else ""
+        desc = f"{lead}pick-up {time_s}" + (f" at {loc}" if loc else "") + " (camp transportation)."
+        ev = {
+            'title': title, 'date': anchor['date'], 'all_day': True,
+            'child': kid, 'child_name': kid,
+            'source_email_id': gid, 'gmail_id': gid,
+            'source_subject': subject, 'source_sender': sender,
+            'activity_type': 'camp', 'memory_type': 'durable',
+            'description': desc, '_recovered_from': 'camp_transportation',
+        }
+        events.append(ev)
+        have.add(gid)
+        added.append(ev)
+    return added
+
+
 def _sender_match_key(sender_raw: str) -> Dict[str, str]:
     """Break a sender header into matchable parts.
 
@@ -973,6 +1087,28 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(cg)} camp-guide special(s)")
         except Exception as e:
             print(f"[parser] camp-guide recovery failed: {e}")
+
+        # 0c. Camp TRANSPORTATION reminder (deterministic backstop). A bus/pickup
+        #     email has no calendar date ('Mini-Day #1') -> synthesize ONE
+        #     reminder dated to the camp's first-day anchor (committed camp-start
+        #     events + this batch's, so a same-run start is found too). Bypasses
+        #     grounding via _recovered_from (date isn't in the body).
+        try:
+            _cands = list(all_results.get('events') or [])
+            if getattr(self, 'db', None) and getattr(self, 'user_id', None):
+                try:
+                    _cands += (self.db.get_week_ahead_events(self.user_id) or [])
+                except Exception:
+                    pass
+            _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
+            ct = recover_camp_transportation_events(
+                all_results, emails,
+                known_children=getattr(self, 'known_children', None),
+                camp_anchors=_anchors)
+            if ct:
+                print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
+        except Exception as e:
+            print(f"[parser] camp transportation recovery failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
