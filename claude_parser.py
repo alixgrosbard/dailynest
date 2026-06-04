@@ -287,24 +287,21 @@ def _camp_guide_content(body):
     return body.split(_CAMP_GUIDE_MARKER, 1)[1].strip()[:24000]
 
 
-def _date_in_guide(iso, content):
-    """Deterministic date corroboration: does the ISO date appear, in any common
-    human rendering, in the FULL guide content? Used to (a) bypass the truncated
-    grounding verifier safely for specials we can prove are in the guide, and
-    (b) flag a model-stamped date that ISN'T in the guide. Digit-boundary guards
-    stop 'July 1' from false-matching 'July 15'. Returns True/False."""
-    try:
-        d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
-    except ValueError:
-        return False
-    # Normalise: drop periods/zero-width, collapse whitespace, lowercase.
+def _norm_guide_text(content):
+    """Normalise guide text for matching: lowercase, drop periods + zero-width
+    chars, collapse whitespace."""
     t = re.sub(r'[.​‌]', '', (content or '').lower())
-    t = re.sub(r'\s+', ' ', t)
+    return re.sub(r'\s+', ' ', t)
+
+
+def _date_render_patterns(d):
+    """Regex strings for the common human renderings of a date. Digit-boundary
+    guards stop 'July 1' from matching 'July 15'."""
     mon_full = d.strftime('%B').lower()      # july
     mon_abbr = d.strftime('%b').lower()      # jul
     day, mth, yr = d.day, d.month, d.year
     ordl = r'(?:st|nd|rd|th)?'
-    pats = [
+    return [
         rf'\b{mon_full}\s+0?{day}{ordl}(?!\d)',
         rf'\b{mon_abbr}\s+0?{day}{ordl}(?!\d)',
         rf'(?<!\d){day}{ordl}\s+{mon_full}\b',
@@ -314,7 +311,65 @@ def _date_in_guide(iso, content):
         rf'(?<!\d){mth}-{day}(?!\d)',
         re.escape(f'{yr:04d}-{mth:02d}-{day:02d}'),
     ]
-    return any(re.search(p, t) for p in pats)
+
+
+def _date_in_guide(iso, content):
+    """Deterministic date corroboration: does the ISO date appear, in any common
+    human rendering, in the FULL guide content? Used to (a) bypass the truncated
+    grounding verifier safely for specials we can prove are in the guide, and
+    (b) flag a model-stamped date that ISN'T in the guide. Returns True/False."""
+    try:
+        d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+    except ValueError:
+        return False
+    t = _norm_guide_text(content)
+    return any(re.search(p, t) for p in _date_render_patterns(d))
+
+
+# Structural / boilerplate words dropped when pairing a title to a date, so the
+# pairing keys off DISTINCTIVE words ('water', 'carnival', 'opens') not common
+# scaffolding. 'season'/'start'/'end'/'week' are here on purpose — a mispaired
+# 'Camp Season Opens / Week 1 Start' must NOT validate just because 'season'
+# happens to sit near the wrong date (next to 'Season Closes').
+_CAMP_TITLE_GENERIC = frozenset({
+    'camp', 'camps', 'day', 'days', 'week', 'weeks', 'session', 'sessions',
+    'the', 'and', 'for', 'season', 'start', 'starts', 'begin', 'begins',
+    'beginning', 'end', 'ends', 'ending', 'first', 'last', 'summer', 'parent',
+    'guide', 'theme', 'dates', 'date', 'are', 'your', 'our', 'all', 'from',
+    'until', 'through', 'schedule', 'note', 'deadline',
+})
+
+
+def _title_distinctive_tokens(title):
+    return [t for t in re.split(r'[^a-z0-9]+', (title or '').lower())
+            if len(t) >= 3 and not t.isdigit() and t not in _CAMP_TITLE_GENERIC]
+
+
+def _date_paired_with_title(iso, title, content):
+    """PAIRING GUARD: is the date written NEAR a distinctive word of its title in
+    the guide? Plain date-existence corroboration (_date_in_guide) is fooled by
+    title<->date MISPAIRING — the focused extractor sometimes stamps e.g.
+    'Camp Season Opens / Week 1 Start' on the LAST day (whose date exists in the
+    guide as 'Week 8 End'). This requires a distinctive title token to occur
+    within a window of an actual rendering of the date. Returns True only when
+    the pairing is corroborated; False (drop) when the title has no distinctive
+    token or none sits near the date."""
+    try:
+        d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+    except ValueError:
+        return False
+    toks = _title_distinctive_tokens(title)
+    if not toks:
+        return False  # nothing to pair on (e.g. 'Week 1 Start') -> can't trust
+    t = _norm_guide_text(content)
+    WINDOW = 180
+    for pat in _date_render_patterns(d):
+        for m in re.finditer(pat, t):
+            lo = max(0, m.start() - WINDOW)
+            window = t[lo:m.end() + WINDOW]
+            if any(tok in window for tok in toks):
+                return True
+    return False
 
 
 def _focused_guide_extract(content, client, model):

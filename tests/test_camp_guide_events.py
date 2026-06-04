@@ -4,7 +4,45 @@ general batch parser is non-deterministic (got 15 for one family, 0 for another
 from the same guide). Captures any dated special — not just literal "theme day".
 """
 import os
-from claude_parser import _camp_guide_content, recover_camp_guide_events, _date_in_guide
+from claude_parser import (_camp_guide_content, recover_camp_guide_events,
+                           _date_in_guide, _date_paired_with_title)
+
+
+# A guide where each special's date sits NEXT TO its label, with padding between
+# entries so a window can't bridge two different entries (mirrors a real ~16k
+# guide where 'opens' near June 29 is far from 'August 21').
+_PAD = ' filler text here. ' * 40
+_REAL_GUIDE = (
+    "Camp Season Opens Monday June 29 — Week 1 begins." + _PAD +
+    "Water Day is Wednesday July 15." + _PAD +
+    "August 5: World Famous Ramapo Carnival." + _PAD +
+    "Camp Closed July 3 for the holiday." + _PAD +
+    "August 21 is Week 8 End, Camp Season Closes.")
+
+
+def test_pairing_guard_keeps_correct_theme_days():
+    assert _date_paired_with_title('2026-07-15', 'Water Day (Theme Day Week 3)', _REAL_GUIDE)
+    assert _date_paired_with_title('2026-08-05', 'World Famous Ramapo Carnival', _REAL_GUIDE)
+    assert _date_paired_with_title('2026-07-03', 'Camp Closed (No Camp Day)', _REAL_GUIDE)
+
+
+def test_pairing_guard_keeps_correct_first_day():
+    assert _date_paired_with_title('2026-06-29', 'Camp Season Opens / Week 1 Start', _REAL_GUIDE)
+
+
+def test_pairing_guard_drops_mispaired_opener():
+    # The real bug: 'Camp Season Opens / Week 1 Start' stamped on the LAST day
+    # (Aug 21, whose context is 'Season Closes'). 'opens' is nowhere near Aug 21.
+    assert not _date_paired_with_title('2026-08-21', 'Camp Season Opens / Week 1 Start', _REAL_GUIDE)
+
+
+def test_pairing_guard_drops_titleless_week_boundary():
+    # 'Week 1 Start' has no distinctive token -> can't be trusted -> dropped.
+    assert not _date_paired_with_title('2026-06-29', 'Week 1 Start', _REAL_GUIDE)
+
+
+def test_pairing_guard_drops_date_absent_from_guide():
+    assert not _date_paired_with_title('2026-09-09', 'Mystery Day', _REAL_GUIDE)
 
 
 class _FakeResp:

@@ -16632,6 +16632,7 @@ def admin_camp_guide_debug(email):
                     'body_len': len(body)}
         kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
         parser = ClaudeParser(known_children=kids)
+        from claude_parser import _date_paired_with_title
         import re as _re
         out = []
         for sp in _focused_guide_extract(content, parser.client, parser.model):
@@ -16639,15 +16640,19 @@ def admin_camp_guide_debug(email):
             t = (sp.get('title') or '').strip()
             shape_ok = bool(_re.match(r'^\d{4}-\d{2}-\d{2}$', d))
             out.append({'date': d, 'title': t,
-                        'corroborated': bool(shape_ok and _date_in_guide(d, content))})
+                        'corroborated': bool(shape_ok and _date_in_guide(d, content)),
+                        'paired': bool(shape_ok and _date_paired_with_title(d, t, content))})
         corr = sum(1 for x in out if x['corroborated'])
+        paired = sum(1 for x in out if x['paired'])
         return {
             'gmail_id': gmail_id,
             'subject': detail.get('subject'),
             'content_len': len(content),
             'specials_total': len(out),
             'corroborated': corr,
-            'uncorroborated': [x for x in out if not x['corroborated']],
+            'paired_kept': paired,
+            'dropped_by_pairing_guard': [{'date': x['date'], 'title': x['title']}
+                                         for x in out if not x['paired']],
             'specials': out,
         }
     except Exception as e:
