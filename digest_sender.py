@@ -4493,6 +4493,70 @@ class DigestSender:
         days_until_sunday = (6 - today.weekday()) % 7
         return today, today + timedelta(days=days_until_sunday)
 
+    @staticmethod
+    def _v2_defer_day_camp_flood(events, camp_types, today_str,
+                                 per_camp_keep=2, far_days=21):
+        """Keep a DAY camp's many dates from flooding the digest, while letting
+        a SLEEPAWAY camp's few-but-spread dates through.
+
+        For events from a kid's DAY camp dated more than `far_days` out, show
+        only the nearest `per_camp_keep` per camp and DEFER the rest (returned
+        separately so the caller folds them into the recoverable "+N more on
+        your family timeline" link — never dropped, they resurface as they
+        approach). SLEEPAWAY camp events are never capped (few milestones over a
+        long span; parents need the lead time). Non-camp events and near-term
+        events (<= far_days out, or undated) are always kept untouched.
+
+        camp_types: {lowercased camp name: 'day_camp' | 'sleepaway'} for this
+        user's kids. Matching is substring on the event's title/source. Returns
+        (kept_events, deferred_events). Fail-soft: on any error, keep everything.
+        """
+        try:
+            if not events or not camp_types:
+                return (list(events or []), [])
+
+            from datetime import datetime as _dt, timedelta as _td
+            try:
+                _cutoff = (_dt.strptime(today_str[:10], '%Y-%m-%d')
+                           + _td(days=far_days)).strftime('%Y-%m-%d')
+            except Exception:
+                return (list(events or []), [])
+
+            def _far(ev):
+                d = ((ev.get('date') or ev.get('start_time') or '')[:10]).strip()
+                return bool(d) and d > _cutoff
+
+            def _camp_type(ev):
+                hay = ' '.join([
+                    str(ev.get('title') or ''), str(ev.get('source_subject') or ''),
+                    str(ev.get('source_subject_full') or ''), str(ev.get('source_sender') or ''),
+                ]).lower()
+                for name, typ in camp_types.items():
+                    if name and len(name) >= 3 and name in hay:
+                        return typ
+                return None
+
+            kept, deferred = [], []
+            day_camp_far = {}   # camp name -> list of far day-camp events
+            for ev in events:
+                typ = _camp_type(ev) if _far(ev) else None
+                if typ == 'day_camp':
+                    # group by which camp matched (first matching name)
+                    hay = ' '.join([str(ev.get('title') or ''), str(ev.get('source_subject') or ''),
+                                    str(ev.get('source_sender') or '')]).lower()
+                    key = next((n for n in camp_types if n and len(n) >= 3 and n in hay), 'day_camp')
+                    day_camp_far.setdefault(key, []).append(ev)
+                else:
+                    kept.append(ev)   # near-term, sleepaway, or non-camp — always keep
+            for _camp, evs in day_camp_far.items():
+                evs.sort(key=lambda e: (e.get('date') or e.get('start_time') or '')[:10])
+                kept.extend(evs[:per_camp_keep])
+                deferred.extend(evs[per_camp_keep:])
+            return (kept, deferred)
+        except Exception as e:
+            print(f"[v2] day-camp flood deferral failed (non-fatal): {e}")
+            return (list(events or []), [])
+
     def _v2_bucket_items(self, parsed_data: Dict):
         """Bucket parsed_data into four lists for the combined format:
           schedule_changes — today + future, rendered as a red-flag block

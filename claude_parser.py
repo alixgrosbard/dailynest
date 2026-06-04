@@ -501,6 +501,12 @@ class ClaudeParser:
         # but 25k pushed total Claude latency past gunicorn's 240s worker
         # timeout when stacked across 3-4 parse batches + summary + discovery.
         self.max_body_length = 12000
+        # Camp/activity guide bodies (the linked PDF appended after the
+        # "--- LINKED CAMP CONTENT ---" marker) must NOT be middle-truncated —
+        # the theme-day list + packing list live in the MIDDLE of the guide and
+        # were being silently cut, so only the tail (session list) survived.
+        # Camp guides are bounded, so keep them whole up to this higher cap.
+        self.max_camp_body_length = 30000
         self.batch_size = 10  # Process emails in batches
 
     @staticmethod
@@ -2685,9 +2691,15 @@ Return ONLY the JSON object, no other text."""
             # Smart truncation — if the body is way too long, prefer the END
             # of the newsletter (where reminder bullets live) over the front
             # (which is usually a salutation + lengthy intro paragraph).
-            if len(body) > self.max_body_length:
-                head_budget = int(self.max_body_length * 0.4)
-                tail_budget = self.max_body_length - head_budget - 64  # leave room for marker
+            # Camp guide bodies: keep whole up to the higher camp cap so the
+            # mid-document theme-day + packing lists aren't cut. The exhaustive
+            # newsletter pass also chunks the full body, but this guarantees the
+            # MAIN pass sees the whole guide even if that pass doesn't fire.
+            _is_camp_aug = '--- LINKED CAMP CONTENT' in body
+            _cap = getattr(self, 'max_camp_body_length', 30000) if _is_camp_aug else self.max_body_length
+            if len(body) > _cap:
+                head_budget = int(_cap * 0.4)
+                tail_budget = _cap - head_budget - 64  # leave room for marker
                 body = (
                     body[:head_budget]
                     + "\n... [middle truncated; tail preserved] ...\n"

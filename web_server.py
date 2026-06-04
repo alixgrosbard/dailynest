@@ -16700,6 +16700,99 @@ def admin_initial_scan(email):
     return {'status': 'scanning', 'email': email, 'user_id': user_id, 'days_back': hours_back // 24}
 
 
+@app.route('/admin/rescan-all')
+def admin_rescan_all():
+    """Retroactive rescan across ALL active users.
+
+    Re-fetches + re-augments + re-parses a recent window per user, so emails
+    already in processed_emails (e.g. camp guides that arrived BEFORE
+    CAMP_LINK_FETCH_ENABLED was turned on, or before a parser fix shipped) get
+    re-read with current logic and re-populate pending_events. Does NOT send any
+    digest — run_initial_scan_for_user only persists events (add_pending_event
+    dedups, so re-running is idempotent). The scanner does not use
+    processed_emails as a skip-gate, so a window scan naturally re-processes.
+
+    Safety: admin-key gated; DRY-RUN by default (lists who would rescan);
+    requires &execute=1 to actually run; bounded + paginated so it never tries
+    to rescan everyone at once on the single worker — page through with
+    next_offset; runs the batch in a background thread, fail-soft per user.
+
+    Usage:
+      /admin/rescan-all?key=...                              # dry-run, first batch
+      /admin/rescan-all?key=...&days=90&limit=10&offset=0    # dry-run a batch
+      /admin/rescan-all?key=...&days=90&limit=10&offset=0&execute=1   # run it (bg)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    try:
+        days = int(request.args.get('days', '90'))
+    except ValueError:
+        days = 90
+    hours_back = max(24, min(days * 24, 180 * 24))
+    try:
+        limit = int(request.args.get('limit', '10'))
+    except ValueError:
+        limit = 10
+    limit = max(1, min(limit, 100))
+    try:
+        offset = int(request.args.get('offset', '0'))
+    except ValueError:
+        offset = 0
+    offset = max(0, offset)
+
+    users = db.get_active_users() or []
+    users.sort(key=lambda u: (u.get('id') or ''))   # stable order across pages
+    batch = users[offset:offset + limit]
+    batch_ids = [(u['id'], u.get('email')) for u in batch]
+    next_offset = offset + limit if (offset + limit) < len(users) else None
+
+    if not request.args.get('execute'):
+        return {
+            'status': 'dry_run',
+            'total_active': len(users),
+            'window_days': hours_back // 24,
+            'batch_offset': offset,
+            'batch_size': len(batch),
+            'batch_emails': [e for _i, e in batch_ids],
+            'next_offset': next_offset,
+            'note': 'Dry run. Add &execute=1 to rescan this batch. Re-call with offset=next_offset to continue.',
+        }
+
+    def run_bg(app_context, ids, hb, off):
+        with app_context:
+            ok, failed = 0, 0
+            for uid, em in ids:
+                try:
+                    from main import run_initial_scan_for_user
+                    run_initial_scan_for_user(uid, hours_back=hb)
+                    ok += 1
+                except Exception:
+                    failed += 1
+                    import traceback
+                    app._last_error = traceback.format_exc()
+                    print(f"[rescan-all] FAILED uid={uid} email={em}")
+            print(f"[rescan-all] batch done offset={off}: ok={ok} failed={failed}")
+
+    thread = threading.Thread(
+        target=run_bg, args=(app.app_context(), batch_ids, hours_back, offset), daemon=True,
+    )
+    thread.start()
+
+    return {
+        'status': 'scanning',
+        'total_active': len(users),
+        'window_days': hours_back // 24,
+        'batch_offset': offset,
+        'batch_size': len(batch),
+        'next_offset': next_offset,
+        'note': 'Background rescan of this batch started (sequential, fail-soft). Re-call with offset=next_offset for the next batch.',
+    }
+
+
 @app.route('/admin/send-week-ahead/<email>')
 def admin_send_week_ahead(email):
     """Trigger a Week Ahead email for any user by email. Requires admin key.
