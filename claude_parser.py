@@ -610,7 +610,13 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
         loc_m = _PICKUP_LOC_RE.search(body)
         mini_m = _MINIDAY_RE.search(body)
         time_s = tm.group(1).strip()
-        loc = (loc_m.group(1).strip().strip('*').rstrip('.').strip() if loc_m else '')
+        loc = ''
+        if loc_m:
+            # Cut the capture at the next sentence ('. Your approximate...',
+            # 'Note:', 'If you...') so the location doesn't bleed in, but keep
+            # internal abbreviation periods ('79th St.').
+            loc = re.split(r'(?i)\s+(?:your|note|if\s+you)\b', loc_m.group(1), 1)[0]
+            loc = loc.strip().strip('*').rstrip('.').strip()
         # Title shares <=1 word with "First Day of {camp}" (milestone) so the
         # render-side dedup (50% overlap) keeps them as separate rows — blocker-1.
         title = f"Camp bus {bus_m.group(1)}" if bus_m else "Camp bus details"
