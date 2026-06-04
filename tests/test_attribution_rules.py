@@ -411,10 +411,12 @@ def test_match_camp_kid_comma_list():
     kids = [{'name': 'Leo', 'camp': "Steve & Kate's, Asphalt Green"}]
     assert match_camp_kid(kids, sender='info@asphaltgreen.org', subject='Week 4', body='') == 'Leo'
 
-def test_match_camp_kid_ambiguous_returns_none():
+def test_match_camp_kid_multi_kid_routes_to_family():
+    # Both kids attend the same camp + the email is non-specific -> "Family"
+    # (covers both) instead of bailing to None and losing the attribution.
     from attribution_rules import match_camp_kid
     kids = [{'name': 'A', 'camp': 'Camp Vega'}, {'name': 'B', 'camp': 'Camp Vega'}]
-    assert match_camp_kid(kids, sender='x@campvega.com', subject='', body='Camp Vega') is None
+    assert match_camp_kid(kids, sender='x@campvega.com', subject='', body='Camp Vega') == 'Family'
 
 def test_match_camp_kid_no_camp_set():
     from attribution_rules import match_camp_kid
@@ -450,9 +452,15 @@ def test_apply_camp_routing_skips_unrelated():
     assert apply_camp_routing(items, [{'name': 'Addie', 'camp': 'Camp Vega'}]) == 0
     assert items[0]['child_name'] == 'Family'
 
-def test_apply_camp_routing_ambiguous_no_route():
+def test_apply_camp_routing_multi_kid_routes_to_family():
+    # Both kids at the camp -> the shared camp item is routed to "Family"
+    # (covering both) and given the camp-milestone title, instead of being
+    # left unattributed. (It was already Family here; routing/retitle still
+    # counts as 1.)
     from attribution_rules import apply_camp_routing
     kids = [{'name': 'Addie', 'camp': 'Camp Vega'}, {'name': 'Theo', 'camp': 'Camp Vega'}]
     items = [{'title': 'Opening Day', 'child_name': 'Family',
               'source_sender': 'x@campvega.com', 'source_subject': ''}]
-    assert apply_camp_routing(items, kids) == 0
+    assert apply_camp_routing(items, kids) == 1
+    assert items[0]['child_name'] == 'Family'
+    assert items[0]['title'] == 'First Day of Camp Vega'

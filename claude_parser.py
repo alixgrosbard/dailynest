@@ -1850,6 +1850,7 @@ STRICT RULES:
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
+- CHILD-ENUMERATION RULE: when the email lists MULTIPLE registered kids with PER-KID details (e.g. "Lucie: Flex 6 (Jun 29-Aug 21) ... Jack: Flex 7 (Jul 1-Aug 9)"), emit ONE event PER KID with that kid's own dates/details (child=<that kid>), NOT a single Family event — the per-kid breakdown means separate calendar commitments. Apply ONLY when (1) the sender is an institution (school/camp/activity provider, not a peer parent), (2) you can clearly identify 2+ registered kids by name, and (3) each has distinct dates/details. Do NOT apply when a kid is merely mentioned in passing.
 - SHARED-SCHOOL OVERRIDE: when 2+ of this family's registered kids attend the SAME school AND the
   email is about the WHOLE SCHOOL (school-wide events, all-grade announcements, parent committee
   meetings, school closures, family/community nights), use "Family". This OVERRIDES per-kid keyword

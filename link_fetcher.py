@@ -393,7 +393,8 @@ def select_candidate_links(html, sender='', subject='', max_links=8):
 _CAMP_RE = re.compile(
     r'\b(camps?|day\s*camp|sleepaway|parent\s+guide|packing\s+list|packing|'
     r'theme\s+day|visiting\s+day|color\s+war|campers?|counselors?|'
-    r'cabin|bunk|drop-?off|pick-?up)\b', re.I)
+    r'cabin|bunk|drop-?off|pick-?up|session\s+dates?|bunk\s+assignment|'
+    r'cabin\s+assignment|camper\s+guide)\b', re.I)
 
 
 def _looks_like_camp(sender, subject, body_text):
@@ -404,8 +405,15 @@ def _looks_like_camp(sender, subject, body_text):
         from attribution_rules import _CAMP_PLATFORM_ROOTS
         m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
         if m:
-            root = '.'.join(m.group(1).rstrip('.>').split('.')[-2:])
+            domain = m.group(1).rstrip('.>')
+            root = '.'.join(domain.split('.')[-2:])
             if root in _CAMP_PLATFORM_ROOTS:
+                return True
+            # Sender DOMAIN contains 'camp' (ramapocamp.com, campvega.com).
+            # No leading \b: 'camp' as a domain SUFFIX (ramapoCAMP) must match,
+            # and a \b would block it (preceded by a word char). Negative
+            # lookahead still excludes 'campaign'/'campus'.
+            if re.search(r'camp(?!aign|us)\w*\.', domain):
                 return True
     except Exception:
         pass

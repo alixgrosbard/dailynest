@@ -3436,8 +3436,30 @@ class DigestSender:
             f'{"".join(assigned_rows)}{nudge_html}</table></div>'
         )
 
+    def _v2_extract_org_name(self, source_sender: str) -> str:
+        """Clean org/camp name from a sender, for labeling a standalone bring
+        item that has no other context. Returns the DISPLAY name
+        ("Packer Summer Camp <camp@...>" -> "Packer Summer Camp"); empty for
+        generic/automated senders or a bare email address (we never surface a
+        raw email as a label)."""
+        s = (source_sender or '').strip()
+        if not s:
+            return ''
+        low = s.lower()
+        _GENERIC = ('noreply', 'no-reply', 'do-not-reply', 'donotreply',
+                    'notifications@', 'mailer', 'info@', 'admin@', 'support@',
+                    'automated', 'bounce')
+        if any(g in low for g in _GENERIC):
+            return ''
+        import re as _re_org
+        m = _re_org.match(r'^"?([^"<]+?)"?\s*<', s)
+        if m:
+            name = m.group(1).strip()
+            return name if (name and '@' not in name) else ''
+        return ''   # bare email, no display name -> no label
+
     @staticmethod
-    def _v2_why_subtitle(item: dict) -> str:
+    def _v2_why_subtitle(item: dict, source_org: str = '', is_bring: bool = False) -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
         synthesis-enabled users, and is byte-identical to today otherwise.
@@ -3486,6 +3508,15 @@ class DigestSender:
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
                 f'font-size:13px;line-height:1.45;color:#6b6b73;'
                 f'margin:5px 0 0 0;">{_esc(why)}</div>'
+            )
+        # Fallback: a standalone "Bring: ..." item with no why/description shows
+        # WHERE it's from (e.g. "Packer Summer Camp"), so an orphan materials-list
+        # row isn't context-free. Only when is_bring + a clean source_org.
+        elif is_bring and source_org:
+            out += (
+                f'<div style="font-family:Nunito,-apple-system,sans-serif;'
+                f'font-size:13px;line-height:1.45;color:#6b6b73;'
+                f'margin:5px 0 0 0;">{_esc(source_org)}</div>'
             )
         return out
 
@@ -3613,7 +3644,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
-            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict)}'
+            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), is_bring=raw_task.lower().startswith("bring:"))}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -4493,6 +4524,30 @@ class DigestSender:
         days_until_sunday = (6 - today.weekday()) % 7
         return today, today + timedelta(days=days_until_sunday)
 
+    def _v2_build_camp_types_dict(self) -> dict:
+        """{lowercased camp name: 'day_camp'|'sleepaway'} from the user's
+        children.programs (get_user_children parses programs to a list).
+        Fail-soft: any error -> {} (no-op deferral)."""
+        try:
+            if not (self.user_id and self.db):
+                return {}
+            out = {}
+            for child in (self.db.get_user_children(self.user_id) or []):
+                programs = child.get('programs') or []
+                if not isinstance(programs, list):
+                    continue
+                for prog in programs:
+                    if not isinstance(prog, dict):
+                        continue
+                    name = (prog.get('name') or '').strip()
+                    typ = (prog.get('type') or '').strip()
+                    if name and len(name) >= 3 and typ in ('day_camp', 'sleepaway'):
+                        out[name.lower()] = typ
+            return out
+        except Exception as e:
+            print(f"[v2 camp-types build] failed (no-op): {e}")
+            return {}
+
     @staticmethod
     def _v2_defer_day_camp_flood(events, camp_types, today_str,
                                  per_camp_keep=2, far_days=21):
@@ -4889,6 +4944,25 @@ class DigestSender:
 
         this_week_events.sort(key=lambda e: (e.get('date') or ''))
         coming_up_events.sort(key=lambda e: (e.get('date') or ''))
+
+        # DAY-CAMP FLOOD CONTROL: a day camp's many far-future theme days get
+        # capped per camp (nearest few shown, the rest DEFERRED to the
+        # recoverable "+N more on your family timeline" link — never dropped);
+        # sleepaway's few-but-spread dates pass through untouched. Keyed on the
+        # user's children.programs type. Fail-soft + no-op when no camp programs.
+        deferred_camp_count = 0
+        try:
+            camp_types = self._v2_build_camp_types_dict()
+            if camp_types:
+                coming_up_events, _deferred = self._v2_defer_day_camp_flood(
+                    coming_up_events, camp_types, today_str)
+                deferred_camp_count = len(_deferred)
+                if deferred_camp_count:
+                    print(f"[v2 camp-deferral] deferred {deferred_camp_count} "
+                          f"far-future day-camp event(s) to the timeline link")
+        except Exception as e:
+            print(f"[v2 camp-deferral] failed (no-op): {e}")
+        self._v2_deferred_camp_event_count = deferred_camp_count
 
         # Render-time routing pass — heals stale child_name attributions
         # on items that came from pending_events (extracted before the
@@ -8197,6 +8271,10 @@ class DigestSender:
         rest_actions_overflow = max(0, len(rest_actions) - REST_ACTIONS_CAP)
         rest_events_overflow = max(0, len(rest_this_week) - REST_EVENTS_CAP)
         coming_up_overflow = max(0, len(coming_up) - COMING_UP_CAP)
+        # Fold deferred day-camp events into the overflow so the "+N more on your
+        # family timeline" link shows + counts them (they're in pending_events,
+        # recoverable via /history — never silently dropped).
+        coming_up_overflow += getattr(self, '_v2_deferred_camp_event_count', 0)
         undated_overflow = max(0, len(undated_actions) - REST_ACTIONS_CAP)
         undated_actions = undated_actions[:REST_ACTIONS_CAP]
         rest_actions = rest_actions[:REST_ACTIONS_CAP]

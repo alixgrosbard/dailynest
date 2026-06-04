@@ -506,10 +506,12 @@ Return ONLY the JSON, no other text."""
         'homework help',
         'kumon', 'mathnasium', 'sylvan', 'huntington learning',
         'code ninjas', 'outschool', 'varsity tutors',
-        # Camps (added May 9 2026)
+        # Camps (added May 9 2026; expanded June 3 2026 for camp-guide detection)
         'summer camp', 'day camp', 'sleepaway camp', 'overnight camp',
         'specialty camp', 'stem camp', 'arts camp', 'sports camp',
         'camp registration', 'camp packing', 'cabin assignment',
+        'camper guide', 'parent guide', 'packing list',
+        'bunk assignment', 'session dates',
         'campfire usa', 'cit program',
         # Religious ed / scouts (added May 9 2026)
         'sunday school', 'hebrew school', 'ccd', 'confirmation class',
@@ -1144,6 +1146,20 @@ Return ONLY the JSON, no other text."""
                 # don't break the scanner — log and fall through.
                 print(f"[Scanner] marketing-sender check failed (non-fatal): {_mk_e}")
 
+            # Tier 2.15 (new 2026-06-03): pre-AI camp detection. If the email
+            # is clearly from a camp (sender domain contains 'camp' or a camp
+            # platform root, or camp language in subject/snippet), flag it so
+            # the learned-skip tier below can't lock it out — office@ramapocamp.com
+            # was being dropped before reaching the camp keyword tier. The flag
+            # only BYPASSES skip; the AI/keyword tiers still decide. Fail-soft.
+            try:
+                from link_fetcher import _looks_like_camp
+                if _looks_like_camp(sender, email.get('subject', '') or '',
+                                    email.get('snippet', '') or ''):
+                    email['_appears_camp'] = True
+            except Exception:
+                pass
+
             # Tier 2.25 (TELEMETRY, Phase 1 of trust-window filter):
             # Gmail's CATEGORY_PROMOTIONS label is set server-side by
             # Google's promotional-email classifier. We log emails that
@@ -1271,7 +1287,11 @@ Return ONLY the JSON, no other text."""
                 cls, conf, last_seen = learned[domain]
                 if cls == 'skip' and conf >= 2:
                     if self._is_skip_binding_fresh(last_seen):
-                        continue
+                        # A camp email (Tier 2.15 flag) bypasses a fresh skip so
+                        # the camp keyword tier / AI can still catch it — a camp
+                        # whose domain got skip-learned must not stay dark.
+                        if not email.get('_appears_camp'):
+                            continue
                     # else: stale skip — fall through to AI re-judgment.
                     # The auto-learn loop in _classify_emails will
                     # refresh last_seen if the AI rejects again.
