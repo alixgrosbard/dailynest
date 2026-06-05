@@ -6246,12 +6246,178 @@ class DigestSender:
             out.append(ev)
         return out
 
+    # Single-token generic titles carry no information ("Class", "Camp").
+    _GENERIC_TITLE_TOKENS = {
+        'class', 'camp', 'event', 'activity', 'meeting', 'practice', 'game',
+        'lesson', 'session', 'program', 'club', 'rehearsal',
+    }
+    # Low-signal words ignored when deciding if a title is "just generic", and
+    # stripped from a candidate phrase so we don't enrich into noise.
+    _WEAK_TITLE_TOKENS = {
+        'june', 'july', 'may', 'april', 'august', 'september', 'october',
+        'november', 'december', 'january', 'february', 'march',
+        'spring', 'summer', 'fall', 'winter', 'update', 'updates', 'reminder',
+        'info', 'the', 'a', 'an', 'weekly',
+    }
+
+    def _v2_enrich_generic_title(self, ev: dict) -> str:
+        """ENRICH-ONLY: when a title reduces to a single generic token ("Class",
+        "Camp"), derive a better name from the source subject. Never drops and
+        never touches a well-formed title — returns the original whenever the
+        title isn't bare-generic or the subject yields no clean phrase. Fixes
+        the spot-check vague titles without risking a real title.
+
+        Conservative by construction: requires the significant title words to be
+        EXACTLY one token and that token to be generic; pulls a subject segment
+        that (after stripping Re:/season-year/day-time cruft) still contains a
+        non-generic word.
+        """
+        import re as _re
+        title = (ev.get('title') or '').strip()
+        if not title:
+            return title
+        base = title.split('--')[-1]
+        sig = [w for w in _re.sub(r'[^a-z0-9 ]', ' ', base.lower()).split()
+               if w not in self._WEAK_TITLE_TOKENS]
+        if not (len(sig) == 1 and sig[0] in self._GENERIC_TITLE_TOKENS):
+            return title
+        subj = ev.get('source_subject_full') or ev.get('source_subject') or ''
+        subj = _re.sub(r'^\s*(?:re|fwd|fw)\s*:\s*', '', subj, flags=_re.I)
+        subj = _re.sub(r"\b(?:spr|spring|fall|summer|sum|winter|win)['’]?\s*\d{2,4}\b",
+                       '', subj, flags=_re.I)
+        # Split ONLY on spaced separators so "(3-4yo)" and "1:00pm" stay intact.
+        segs = [s.strip() for s in _re.split(r'\s+[-–|]\s+', subj) if s.strip()]
+        _daytime = _re.compile(
+            r'^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b'
+            r'|\b\d{1,2}:\d{2}\s*(?:am|pm)?\b|\b\d{1,2}\s*(?:am|pm)\b', _re.I)
+        cand = []
+        for seg in segs:
+            if _daytime.search(seg):
+                continue
+            sw = [w for w in _re.sub(r'[^a-z0-9 ]', ' ', seg.lower()).split()
+                  if w not in self._WEAK_TITLE_TOKENS]
+            if not sw or all(w in self._GENERIC_TITLE_TOKENS for w in sw):
+                continue
+            cand.append(seg)
+        if not cand:
+            return title
+        best = max(cand, key=len)
+        return best if 3 <= len(best) <= 60 else title
+
+    def _v2_collapse_dup_slots(self, events: list) -> list:
+        """Collapse duplicate copies of ONE recurring-class thread that the
+        date+kid+fuzzy-title passes miss. A single weekly class (e.g. a Multi-
+        Sport thread) arrives as several emails/replies and gets re-extracted
+        with drifting vague titles ("Class", "Class - June", "Multi-Sport
+        Class") and inconsistent kid attribution (Family vs the kid), so the
+        same-kid + >=3-shared-word passes never collapse them.
+
+        Tight, structural key so genuinely different events never merge:
+          - SAME calendar date AND SAME concrete start time (HH:MM) AND SAME
+            normalized source subject (the thread). All-day rows are skipped
+            (no concrete time), which excludes week-ahead newsletters that
+            list several distinct all-day events under one subject.
+          - within that slot, only merge when one title's significant words
+            are a STRICT SUBSET of another's ("class" ⊆ "class june"), so
+            "Field Day" and "Assembly" (no subset) never collapse.
+        Survivor keeps a named-kid attribution over Family and the most
+        specific title in the cluster. Render-layer only; stored rows
+        untouched; dismissed rows aren't in this list, so no dismiss-state is
+        merged (a dismissed week never silently hides a live one)."""
+        import re as _re
+        _STOP = {'a', 'an', 'the', 'of', 'for', 'and', 'or', 'to', 'in', 'on',
+                 'at', 'with', 'this', 'that', 'by', 'is', 'family'}
+
+        def _sig(ev):
+            t = ev.get('title') or ''
+            if '--' in t:
+                t = t.split('--', 1)[1]
+            return set(self._v2_normalize_text(t).split()) - _STOP
+
+        def _slot(ev):
+            raw = str(ev.get('date') or ev.get('start_time') or '')
+            d = raw[:10]
+            m = _re.search(r'\b(\d{1,2}):(\d{2})\b', raw)
+            tm = f"{int(m.group(1)):02d}:{m.group(2)}" if m else ''
+            subj = ev.get('source_subject_full') or ev.get('source_subject') or ''
+            subj = _re.sub(r'^\s*(?:re|fwd|fw)\s*:\s*', '', subj, flags=_re.I)
+            subj = self._v2_normalize_text(subj)
+            # Eligible only with date + concrete time + subject all present.
+            if not (d and tm and subj):
+                return None
+            return (d, tm, subj)
+
+        # Bucket eligible rows by slot, preserving first-seen order.
+        slots = {}
+        order = []
+        for idx, ev in enumerate(events):
+            k = _slot(ev)
+            if k is None:
+                continue
+            if k not in slots:
+                slots[k] = []
+                order.append(k)
+            slots[k].append(idx)
+
+        drop = set()       # indices removed (merged away)
+        for k in order:
+            members = slots[k]
+            if len(members) < 2:
+                continue
+            # Anchor on the most specific title (largest sig set, then longest
+            # string); attach any member whose sig set is a strict subset.
+            members_sorted = sorted(
+                members,
+                key=lambda i: (len(_sig(events[i])), len(events[i].get('title') or '')),
+                reverse=True,
+            )
+            used = set()
+            for ai in members_sorted:
+                if ai in used:
+                    continue
+                a_sig = _sig(events[ai])
+                cluster = [ai]
+                for bi in members_sorted:
+                    if bi == ai or bi in used:
+                        continue
+                    b_sig = _sig(events[bi])
+                    if not b_sig:
+                        continue
+                    # strict subset either way (b ⊆ a is the common case since a
+                    # is the most specific; a ⊆ b can happen on ties)
+                    if b_sig <= a_sig or a_sig <= b_sig:
+                        cluster.append(bi)
+                if len(cluster) < 2:
+                    continue
+                used.update(cluster)
+                # Survivor = a named-kid member if any, else the anchor. Adopt
+                # the most specific title across the whole cluster.
+                survivor = next(
+                    (i for i in cluster
+                     if self._v2_effective_kid(events[i]) not in ('family', 'unknown', 'both')),
+                    ai,
+                )
+                best_title_i = max(
+                    cluster,
+                    key=lambda i: (len(_sig(events[i])), len(events[i].get('title') or '')),
+                )
+                events[survivor]['title'] = events[best_title_i].get('title') or events[survivor].get('title')
+                for i in cluster:
+                    if i != survivor:
+                        drop.add(i)
+                print(f"[v2 dedup] collapsed {len(cluster)} same-slot copies "
+                      f"-> {events[survivor].get('title')!r} ({k[0]} {k[1]})")
+
+        return [ev for i, ev in enumerate(events) if i not in drop]
+
     def _v2_dedup_events(self, events: list) -> list:
         """Same effective-kid + fuzzy-similar title within 3 days → keep
         earliest. Catches parser hallucinations that invent neighboring
         dates with slightly different titles or inconsistent kid
-        attribution. First collapses kid/Family duplicate copies of the
+        attribution. First collapses same-slot recurring-class copies
+        (_v2_collapse_dup_slots) then kid/Family duplicate copies of the
         same all-school event (_v2_drop_dup_family)."""
+        events = self._v2_collapse_dup_slots(events)
         events = self._v2_drop_dup_family(events)
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
@@ -6320,6 +6486,12 @@ class DigestSender:
             if not is_dup:
                 deduped.append(ev)
                 kept.append((kid, words, date_iso, ev.get('title') or ''))
+        # Last: enrich any title that's still a bare generic token ("Class",
+        # "Camp") from its source subject. ENRICH-ONLY — never drops a row.
+        for ev in deduped:
+            enriched = self._v2_enrich_generic_title(ev)
+            if enriched and enriched != (ev.get('title') or ''):
+                ev['title'] = enriched
         return deduped
 
     # ============================================================
