@@ -5,6 +5,7 @@ No whitelist needed - Claude figures out what's relevant.
 
 import json
 import os
+import re
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
