@@ -1020,6 +1020,34 @@ Return ONLY the JSON, no other text."""
         user_ctx = self._load_user_context()
         school_compressed_forms = user_ctx.get('school_compressed_forms') or []
 
+        # Refresh the base-wide learned-marketing set (no-op unless
+        # LEARNED_MARKETING_ENABLED is on) and build this household's enrolled-
+        # program tokens for the marketing "about my kid" guard at Tier 2.1.
+        try:
+            from attribution_rules import refresh_learned_marketing_domains
+            if self.db:
+                refresh_learned_marketing_domains(self.db)
+        except Exception as _lm_e:
+            print(f"[Scanner] learned-marketing refresh skipped: {_lm_e}")
+        _enrolled_tokens = set()
+        for raw in (user_ctx.get('school_strings_raw') or []):
+            c = re.sub(r'[^a-z0-9]', '', (raw or '').lower())
+            if len(c) >= 5:
+                _enrolled_tokens.add(c)
+        for a in (user_ctx.get('activities') or []):
+            c = re.sub(r'[^a-z0-9]', '', (a or '').lower())
+            if len(c) >= 5:
+                _enrolled_tokens.add(c)
+        if self.user_id and self.db:
+            try:
+                for ch in (self.db.get_user_children(self.user_id) or []):
+                    c = re.sub(r'[^a-z0-9]', '', (ch.get('camp') or '').lower())
+                    if len(c) >= 5:
+                        _enrolled_tokens.add(c)
+            except Exception:
+                pass
+        self._enrolled_tokens = _enrolled_tokens
+
         # Build a per-user lookup of learned sender bindings (one DB call).
         # We now also read last_seen so the TTL freshness check in Tier 5
         # can decide whether a stale skip should be enforced or ignored.
@@ -1133,8 +1161,11 @@ Return ONLY the JSON, no other text."""
             # the AI; genuine marketing is still caught at Tier 6
             # (CATEGORY_PROMOTIONS) and by the AI classifier.
             try:
-                from attribution_rules import is_marketing_domain_strict as _is_mkt
-                if _is_mkt(sender):
+                from attribution_rules import marketing_drop_decision as _mkt_drop
+                _mk_text = re.sub(
+                    r'[^a-z0-9]', '',
+                    f"{email.get('subject') or ''} {email.get('snippet') or ''}".lower())
+                if _mkt_drop(sender, _mk_text, getattr(self, '_enrolled_tokens', set())):
                     print(
                         f"[Scanner] tier=marketing_strict user={(self.user_id or '')[:8]} "
                         f"sender={sender[:60]!r} "

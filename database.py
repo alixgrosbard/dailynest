@@ -884,6 +884,31 @@ class Database:
                 "ON learned_senders(user_id, domain)"
             )
 
+            # Learned marketing senders — base-wide, auto-discovered replacement
+            # for the hand-edited attribution_rules._MARKETING_DOMAINS list. The
+            # nightly learner aggregates per-sender stats across all users, applies
+            # the enrolled-program interlock, an AI double-check, and writes the
+            # confirmed senders here. is_marketing_sender() unions ACTIVE rows.
+            # status: 'active' (suppressed) | 'cleared' (exonerated; sticky, never
+            # re-flagged). See the 2026-06-05 spec.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS learned_marketing_senders (
+                    domain TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    score INTEGER DEFAULT 0,
+                    reason TEXT,
+                    sample_subjects TEXT,
+                    user_count INTEGER DEFAULT 0,
+                    family_events INTEGER DEFAULT 0,
+                    first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_learned_marketing_status "
+                "ON learned_marketing_senders(status)"
+            )
+
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
             # appear in kid-context ("Daniel's class", "Daniel was great").
@@ -3622,6 +3647,84 @@ class Database:
             count = cursor.rowcount
             conn.commit()
             return count
+
+    # -------- Learned marketing senders (base-wide auto-suppression) --------
+
+    def get_active_marketing_domains(self) -> set:
+        """Set of domains the learner has confirmed as marketing (suppressed).
+        Unioned with the hardcoded list by is_marketing_sender()."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT domain FROM learned_marketing_senders WHERE status = 'active'"
+            ).fetchall()
+            return {r[0] for r in rows}
+
+    def get_cleared_marketing_domains(self) -> set:
+        """Domains manually/AI exonerated — sticky, never re-flag."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT domain FROM learned_marketing_senders WHERE status = 'cleared'"
+            ).fetchall()
+            return {r[0] for r in rows}
+
+    def upsert_learned_marketing_sender(self, domain: str, *, status: str,
+                                        score: int = 0, reason: str = '',
+                                        sample_subjects: str = '',
+                                        user_count: int = 0,
+                                        family_events: int = 0) -> None:
+        """Insert/update a learned marketing sender. A 'cleared' row is sticky —
+        never downgrade it back to 'active' here (the caller filters cleared out
+        before the AI step, so this only writes new verdicts)."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return
+        with self._connection() as conn:
+            conn.execute(
+                """INSERT INTO learned_marketing_senders
+                       (domain, status, score, reason, sample_subjects,
+                        user_count, family_events, first_flagged_at, last_evaluated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   ON CONFLICT(domain) DO UPDATE SET
+                       status = excluded.status,
+                       score = excluded.score,
+                       reason = excluded.reason,
+                       sample_subjects = excluded.sample_subjects,
+                       user_count = excluded.user_count,
+                       family_events = excluded.family_events,
+                       last_evaluated_at = CURRENT_TIMESTAMP""",
+                (domain, status, score, reason, sample_subjects,
+                 user_count, family_events),
+            )
+            conn.commit()
+
+    def clear_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
+        """Exonerate a domain (set status='cleared', sticky). Returns rows touched."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """INSERT INTO learned_marketing_senders (domain, status, reason)
+                   VALUES (?, 'cleared', ?)
+                   ON CONFLICT(domain) DO UPDATE SET
+                       status = 'cleared', reason = excluded.reason,
+                       last_evaluated_at = CURRENT_TIMESTAMP""",
+                (domain, f'cleared: {reason}'[:80]),
+            )
+            n = cur.rowcount
+            conn.commit()
+            return n
+
+    def list_learned_marketing_senders(self) -> List[Dict]:
+        """All rows for the audit endpoint."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM learned_marketing_senders "
+                "ORDER BY status, score DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def purge_old_discovery_telemetry(self, days: int = 90) -> int:
         """Hard-delete discovery_telemetry rows older than `days` days.

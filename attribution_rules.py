@@ -263,6 +263,86 @@ _CAMP_PLATFORM_ROOTS = frozenset({
 })
 
 
+# Cultural-venue marketing domains (a subset of _MARKETING_DOMAINS) and the
+# auto-learned senders are "CONDITIONAL": at the scanner they are dropped UNLESS
+# the email is about this household's enrolled program (an enrolled school/camp/
+# activity token appears). That keeps the system from going permanently blind to
+# a venue that later enrolls a kid (e.g. a museum day camp) — a now-relevant email
+# gets through, produces a named-kid event, and the nightly learner's interlock
+# then auto-clears the sender. Pure-commercial entries (DoorDash, Lego) are NOT
+# conditional. See the 2026-06-05 learned-marketing spec.
+_VENUE_DOMAINS = frozenset({
+    'brooklynkids.org', 'cmom.org', 'nybg.org', 'licm.ccsend.com',
+    'newyorkfamily.com',
+})
+
+# Populated at runtime from the learned_marketing_senders table (base-wide,
+# AI-confirmed). Empty unless LEARNED_MARKETING_ENABLED is on — refresh_learned_
+# marketing_domains() respects that flag, so when off this stays empty and
+# behavior is byte-identical to the hardcoded list.
+_LEARNED_MARKETING_DOMAINS = set()
+_learned_refresh_state = {'ts': 0.0}
+
+
+def learned_marketing_enabled() -> bool:
+    import os
+    return (os.environ.get('LEARNED_MARKETING_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def set_learned_marketing_domains(domains) -> None:
+    """Replace the in-process learned-marketing set (also used by tests)."""
+    global _LEARNED_MARKETING_DOMAINS
+    _LEARNED_MARKETING_DOMAINS = {(d or '').lower().strip() for d in (domains or set()) if d}
+
+
+def refresh_learned_marketing_domains(db, ttl: int = 600) -> None:
+    """Refresh the learned set from the DB at most once per `ttl` seconds.
+    No-op (and clears the set) when LEARNED_MARKETING_ENABLED is off, so the
+    feature ships dark. `db` is passed in to avoid a Database import here."""
+    import time
+    if not learned_marketing_enabled():
+        if _LEARNED_MARKETING_DOMAINS:
+            set_learned_marketing_domains(set())
+        return
+    now = time.monotonic()
+    if now - _learned_refresh_state['ts'] < ttl and _LEARNED_MARKETING_DOMAINS:
+        return
+    try:
+        set_learned_marketing_domains(db.get_active_marketing_domains())
+        _learned_refresh_state['ts'] = now
+    except Exception as e:
+        print(f"[marketing] learned refresh failed (non-fatal): {e}")
+
+
+def _domain_of(sender: Optional[str]) -> str:
+    if not sender:
+        return ''
+    m = re.search(r'@([a-z0-9\.\-]+)', str(sender).lower())
+    return m.group(1).rstrip('.>') if m else ''
+
+
+def marketing_drop_decision(sender: Optional[str], email_text: str = '',
+                            household_tokens=()) -> bool:
+    """Scanner-side drop decision (True = drop the email pre-extraction). Like
+    is_marketing_domain_strict, but a CONDITIONAL domain (venue or learned) is
+    KEPT when the email carries one of this household's enrolled-program tokens —
+    the 'unless it's about my kid' guard that keeps the system from going blind."""
+    domain = _domain_of(sender)
+    if not domain:
+        return False
+    if '.'.join(domain.split('.')[-2:]) in _CAMP_PLATFORM_ROOTS:
+        return False
+    if domain not in _MARKETING_DOMAINS and domain not in _LEARNED_MARKETING_DOMAINS:
+        return False
+    conditional = domain in _VENUE_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS
+    if conditional and household_tokens:
+        t = (email_text or '').lower()
+        if any(tok and tok in t for tok in household_tokens):
+            return False  # about my kid -> keep, let it through
+    return True
+
+
 def is_marketing_sender(sender: Optional[str]) -> bool:
     """True when the sender's domain looks like bulk-mail marketing
     infrastructure (not a legitimate school/parent/personal sender).
@@ -287,8 +367,8 @@ def is_marketing_sender(sender: Optional[str]) -> bool:
     if root in _CAMP_PLATFORM_ROOTS:
         return False
 
-    # Strict commercial-domain match
-    if domain in _MARKETING_DOMAINS:
+    # Strict commercial-domain match (hardcoded + auto-learned)
+    if domain in _MARKETING_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS:
         return True
 
     # Subdomain prefix match — only when there's a clear .COMPANY.TLD
@@ -332,7 +412,7 @@ def is_marketing_domain_strict(sender: Optional[str]) -> bool:
     root = '.'.join(domain.split('.')[-2:])
     if root in _CAMP_PLATFORM_ROOTS:
         return False
-    return domain in _MARKETING_DOMAINS
+    return domain in _MARKETING_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS
 
 
 # =================================================================
