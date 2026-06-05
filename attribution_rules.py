@@ -381,8 +381,30 @@ def _is_only_kid_at_their_school(kid_name, children_list):
 
 def _grade_to_age_range(grade):
     """Approx (low, high) age for a US grade label. None if unparseable.
-    Pre-K ~ 3-4, K ~ 5-6, grade g ~ (g+5, g+6)."""
-    g = (grade or '').strip().lower()
+    Pre-K ~ 3-4, K ~ 5-6, grade g ~ (g+5, g+6).
+
+    Accepts EITHER the text label ('1st', 'Pre-K') OR the legacy integer
+    `grade` column, including its sentinels: 0=Kindergarten, -1=Pre-K,
+    -2=preschool/nursery/daycare, -3=not-in-school-yet. The integer path
+    is essential — most kids have a null `current_grade` text field and only
+    the integer set, and the old string-only code threw on the int (and the
+    naive str(-1) regex misread Pre-K as grade 1), so party-age cohort
+    routing silently failed for the youngest cohort."""
+    if grade is None:
+        return None
+    if isinstance(grade, bool):          # guard: bool is an int subclass
+        return None
+    if isinstance(grade, int):
+        if grade == 0:
+            return (5, 6)                # Kindergarten
+        if grade in (-1, -2):
+            return (3, 4)                # Pre-K / preschool / nursery
+        if grade <= -3:
+            return None                  # not in school yet — age unknown
+        if 1 <= grade <= 12:
+            return (grade + 5, grade + 6)
+        return None
+    g = str(grade).strip().lower()
     if not g:
         return None
     if 'pre' in g and ('k' in g or 'kind' in g):      # pre-k, prek, pre-kindergarten
@@ -425,7 +447,12 @@ def _infer_party_kid(title, children_list):
         name = (c.get('name') or '').strip()
         if not name:
             continue
-        rng = _grade_to_age_range(c.get('current_grade') or c.get('grade') or '')
+        # Prefer the text grade; fall back to the integer column. Don't use
+        # `or` chaining — grade==0 (Kindergarten) is falsy and would be lost.
+        gv = c.get('current_grade')
+        if gv is None or (isinstance(gv, str) and not gv.strip()):
+            gv = c.get('grade')
+        rng = _grade_to_age_range(gv)
         if not rng:
             continue
         lo, hi = rng
