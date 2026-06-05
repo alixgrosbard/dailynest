@@ -34,6 +34,11 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
+# Same-event consolidation (2026-06-05) — gated to a single founder account while
+# it bakes. Parked-allowlist pattern: widen the set to ramp; the gate reads
+# user_email against this. See event_consolidation.py.
+EVENT_CONSOLIDATION_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
 # A3 — pre-send distribution sanity check thresholds.
 # Trigger only on enough volume to make distribution meaningful
 # (random fluctuation at low counts shouldn't cross into Family).
@@ -2419,6 +2424,25 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[Digest] Warning: could not fetch upcoming events: {e}")
             parsed_data['coming_up'] = []
+
+        # Same-event consolidation (2026-06-05). The SAME real-world event can
+        # explode into several pending_events rows the existing dedup misses:
+        # camp is exempt from collapse (to protect distinct theme days), and a
+        # re-scanned invite drifts its parsed date. This pass groups same-event
+        # facets -> one rich survivor (earliest/reschedule-aware date, kid-set
+        # union, bus/packing folded into the description). Scoped so different-
+        # date camp rows (theme days) NEVER merge. Gated to a single founder
+        # account while it bakes; non-fatal. See event_consolidation.py +
+        # docs/superpowers/specs/2026-06-05-event-consolidation-design.md.
+        if (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST:
+            try:
+                from event_consolidation import consolidate_event_lists
+                _removed = consolidate_event_lists(parsed_data)
+                if _removed:
+                    print(f"[Digest] event-consolidation folded {_removed} "
+                          f"duplicate row(s) for {user_email}")
+            except Exception as _ce:
+                print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
 
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the

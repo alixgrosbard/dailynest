@@ -1,0 +1,322 @@
+"""Event consolidation (2026-06-05).
+
+The same real-world event explodes into multiple ``pending_events`` rows that the
+current dedup misses (camp is exempt from collapse; re-scans drift the date). This
+module is the pure, unit-tested core of a same-event consolidation pass.
+
+Step 1 — reschedule-aware date resolution
+-----------------------------------------
+When a group of rows describes ONE event with conflicting dates, the earliest
+(first-seen) date wins: the first extraction is closest to the source, and later
+re-scans of reminder emails drift the parsed date later. Russell's birthday was
+re-scanned 3x on 6/4 with the date drifting 6/4 -> 6/6 -> 6/7; earliest (6/4) is
+the truth.
+
+EXCEPTION (founder's caveat) — a genuine reschedule. If a LATER-arriving row's
+subject/body carries a high-precision date-change signal ("rescheduled", "new
+date", "moved to", "postponed", ...), we trust that newer email's date instead.
+Precision over recall: a bare "Re:" or "Reminder" is NOT a reschedule.
+"""
+import re
+
+# High-precision date-change signal. Word-boundaried, case-insensitive. Matches a
+# genuine reschedule ("Rescheduled to...", "New date:", "Date changed", "moved to
+# Saturday", "Postponed", "Updated date", "new time") but NOT "Reminder" / "Re:".
+_RESCHEDULE_RE = re.compile(
+    r'(?i)('
+    r'reschedul'                       # reschedule / rescheduled / rescheduling
+    r'|new\s+date'                     # new date
+    r'|date\s+(?:has\s+)?changed?'     # date changed / date has changed / date change
+    r'|moved\s+to'                     # moved to <when>
+    r'|now\s+(?:on|being\s+held)'      # now on <day> / now being held
+    r'|postponed?'                     # postpone / postponed
+    r'|updated?\s+(?:the\s+)?date'     # updated date / update the date
+    r'|new\s+time'                     # new time
+    r')'
+)
+
+
+def looks_like_reschedule(text):
+    """True iff ``text`` carries a high-precision date/time-change signal."""
+    return bool(_RESCHEDULE_RE.search(text or ''))
+
+
+def resolve_event_date(rows):
+    """Resolve the true date for a group of rows describing the SAME event.
+
+    Each row is a dict with ``start_time`` (the parsed event date), ``created_at``
+    (when we extracted it), and ``source_subject`` (the email subject/snippet).
+
+    Default: earliest ``start_time`` wins (kills re-scan drift). Exception: if any
+    row whose subject looks like a genuine reschedule arrived, the latest-created
+    such reschedule row's date wins.
+    """
+    if not rows:
+        return None
+
+    reschedules = [r for r in rows if looks_like_reschedule(r.get('source_subject'))]
+    if reschedules:
+        # The most recently extracted reschedule is the latest word on the date.
+        latest = max(reschedules, key=lambda r: r.get('created_at') or '')
+        return (latest.get('start_time') or '')[:10] or None
+
+    # No reschedule signal: trust the FIRST extraction. The earliest-created row
+    # is closest to the source; later re-scans of reminder emails drift the parsed
+    # date (Russell: 6/4 -> 6/6 -> 6/7 across three 6/4 re-scans).
+    # Tie-break on date so this stays deterministic (and picks the earliest date)
+    # when created_at is missing on real rows.
+    first_seen = min(rows, key=lambda r: (r.get('created_at') or '',
+                                          (r.get('start_time') or '')[:10]))
+    return (first_seen.get('start_time') or '')[:10] or None
+
+
+# --- Step 2: grouping + survivor selection -------------------------------------
+
+# Title tokens that carry no event identity -- re-scan / forwarding noise. Dropped
+# before computing title overlap so "Birthday Party" and "Birthday Party Reminder"
+# read as the same event.
+_TITLE_STOPWORDS = frozenset({
+    'reminder', 'invite', 'invitation', 'rsvp', 're', 'fwd', 'fw', 'reply',
+    'the', 'a', 'an', 'to', 'for', 'of', 'and', 'your', 'you', 'is', 'are',
+    'with', 'from', 'this', 'starts', 'start',
+})
+
+_TITLE_OVERLAP_MIN = 0.6
+
+
+def _sender_domain(sender):
+    """Full domain after @ (lowercased), or '' -- 'ramapo.campminder.com'."""
+    m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+    return m.group(1).rstrip('.>') if m else ''
+
+
+def _get_sender(row):
+    """Sender, tolerant of the parsed_data field name (`source_sender`)."""
+    return row.get('sender') or row.get('source_sender') or ''
+
+
+def _get_child(row):
+    """Kid label, tolerant of the parsed_data field name (`child_name`)."""
+    return row.get('child') or row.get('child_name') or ''
+
+
+def _is_camp(row):
+    """Camp via sender-domain OR camp-shaped title -- mirrors the shipped readers."""
+    sender = _get_sender(row)
+    title = row.get('title') or ''
+    if (row.get('activity_type') or '').lower() == 'camp':
+        return True
+    try:
+        from link_fetcher import _looks_like_camp
+        if _looks_like_camp(sender, '', ''):
+            return True
+    except Exception:
+        pass
+    try:
+        from activity_normalize import is_camp_title
+        if is_camp_title(title):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _camp_identity(row):
+    """A stable key for WHICH camp a row belongs to: the camp's display-name label
+    when present, else the full sender domain. Different camps never collide."""
+    sender = _get_sender(row)
+    try:
+        from activity_normalize import camp_label_from_sender
+        label = camp_label_from_sender(sender)
+        if label:
+            return ('label', label.lower().strip())
+    except Exception:
+        pass
+    return ('domain', _sender_domain(sender))
+
+
+def _title_tokens(title):
+    toks = re.findall(r'[a-z0-9]+', (title or '').lower())
+    return {t for t in toks if len(t) > 1 and t not in _TITLE_STOPWORDS}
+
+
+def _title_overlap(a, b):
+    ta, tb = _title_tokens(a), _title_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def _same_event(a, b):
+    """Do two rows describe the SAME real-world event?"""
+    a_camp, b_camp = _is_camp(a), _is_camp(b)
+    if a_camp != b_camp:
+        return False  # never merge a camp row with a non-camp row
+
+    if a_camp:  # both camp
+        # Same camp AND same date. The date gate is the whole point: different-date
+        # camp rows are theme days / sessions / closures and must stay separate.
+        if _camp_identity(a) != _camp_identity(b):
+            return False
+        return (a.get('start_time') or '')[:10] == (b.get('start_time') or '')[:10]
+
+    # Neither camp: same sender (when both known) AND a high title overlap. Dates
+    # may differ -- a re-scanned invite drifts; resolve_event_date sorts it out.
+    da, db = _sender_domain(_get_sender(a)), _sender_domain(_get_sender(b))
+    if da and db and da != db:
+        return False
+    return _title_overlap(a.get('title'), b.get('title')) >= _TITLE_OVERLAP_MIN
+
+
+def group_events(rows):
+    """Partition rows into connected components under :func:`_same_event`.
+
+    Pure + order-stable: returns a list of groups (each a list of the original row
+    dicts) in first-appearance order. Singletons are returned as 1-element groups.
+    """
+    n = len(rows)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if find(i) != find(j) and _same_event(rows[i], rows[j]):
+                parent[find(j)] = find(i)
+
+    groups = {}
+    order = []
+    for i in range(n):
+        root = find(i)
+        if root not in groups:
+            groups[root] = []
+            order.append(root)
+        groups[root].append(rows[i])
+    return [groups[r] for r in order]
+
+
+def _merge_kids(group):
+    """Union the kid-set: one named kid -> that kid; many (or mixed) -> 'Family'."""
+    kids = set()
+    for r in group:
+        k = (_get_child(r) or '').strip()
+        if k and k.lower() != 'family':
+            kids.add(k)
+    if not kids:
+        return 'Family'
+    if len(kids) == 1:
+        return next(iter(kids))
+    return 'Family'
+
+
+def select_survivor(group):
+    """Collapse a group to ONE rich survivor row.
+
+    Base = the richest row (longest description, then longest title). Kid-set is
+    unioned, the date is resolved (earliest / reschedule-aware), and
+    ``activity_type='camp'`` is preserved if any row in the group is a camp row.
+    The non-survivor rows are attached as ``_folded`` for Step 3 (description fold);
+    nothing is dropped.
+    """
+    if not group:
+        return None
+    base = max(group, key=lambda r: (len(r.get('description') or ''),
+                                     len(r.get('title') or '')))
+    survivor = dict(base)
+    survivor['child'] = survivor['child_name'] = _merge_kids(group)
+    survivor['start_time'] = resolve_event_date(group)
+    if any(_is_camp(r) for r in group):
+        survivor['activity_type'] = 'camp'
+    folded = [r for r in group if r is not base]
+    survivor['_folded'] = folded
+    survivor['description'] = _fold_description(base.get('description') or '', folded)
+    return survivor
+
+
+def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up')):
+    """Consolidate same-event rows across the parsed_data event lists in place.
+
+    Pure side effect on ``parsed_data``: multi-row same-event groups collapse to ONE
+    survivor (richest base, kid-set unioned, date resolved, facets folded into the
+    description). The survivor takes the slot of the group's first-scanned member;
+    the other members are removed from their list. Singleton groups are untouched.
+
+    Returns the number of rows removed (folded duplicates). Never raises on a single
+    bad row -- grouping is best-effort and any failure leaves the lists unchanged.
+    """
+    # Flatten, preserving each row's identity so we can rebuild the exact lists.
+    rows = []
+    for key in list_keys:
+        for r in (parsed_data.get(key) or []):
+            if isinstance(r, dict):
+                rows.append(r)
+    if len(rows) < 2:
+        return 0
+
+    groups = group_events(rows)
+    anchor_to_survivor = {}   # id(anchor row) -> survivor dict
+    drop_ids = set()          # id() of folded (non-anchor) members
+    removed = 0
+    for g in groups:
+        if len(g) < 2:
+            continue
+        anchor = g[0]
+        anchor_to_survivor[id(anchor)] = select_survivor(g)
+        for member in g[1:]:
+            drop_ids.add(id(member))
+            removed += 1
+
+    if not removed:
+        return 0
+
+    for key in list_keys:
+        lst = parsed_data.get(key)
+        if not isinstance(lst, list):
+            continue
+        rebuilt = []
+        for r in lst:
+            if not isinstance(r, dict):
+                rebuilt.append(r)
+                continue
+            if id(r) in anchor_to_survivor:
+                rebuilt.append(anchor_to_survivor[id(r)])
+            elif id(r) in drop_ids:
+                continue  # folded into a survivor; its content is preserved there
+            else:
+                rebuilt.append(r)
+        parsed_data[key] = rebuilt
+    return removed
+
+
+def _facet_text(row):
+    """The single most informative line for a folded row: its description when it
+    adds detail over the title, else the title."""
+    title = (row.get('title') or '').strip()
+    desc = (row.get('description') or '').strip()
+    if desc and len(desc) > len(title):
+        return desc
+    return title
+
+
+def _norm_facet(s):
+    return re.sub(r'\s+', ' ', (s or '').lower()).strip()
+
+
+def _fold_description(base_desc, folded_rows):
+    """Append each folded row's facet line to the base description, skipping any
+    facet whose text is already present (dedup-aware, order-stable)."""
+    lines = [base_desc] if base_desc.strip() else []
+    seen = _norm_facet(base_desc)
+    for r in folded_rows:
+        facet = _facet_text(r)
+        nf = _norm_facet(facet)
+        if not nf or nf in seen:
+            continue
+        lines.append(facet)
+        seen = seen + ' ' + nf
+    return '\n'.join(lines)
+

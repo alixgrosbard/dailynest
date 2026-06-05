@@ -1,0 +1,92 @@
+"""Event consolidation (2026-06-05). Step 2: grouping + survivor selection.
+
+Group rows that describe ONE real-world event into a single group, then pick one
+rich survivor (kid-set = union, date = resolve_event_date). The carve-out from the
+blanket camp-collapse exemption is SCOPED: camp rows merge only when they share a
+date (the first-day pile), so different-date theme days (Water Day vs Wacky Day)
+stay separate -- exactly what the camp exemption protects.
+"""
+from event_consolidation import group_events, select_survivor
+
+
+def _e(title, child='Family', date='2026-06-29', sender='', desc='',
+       act='', created='2026-06-04 00:00:00'):
+    return {'title': title, 'child': child, 'child_name': child,
+            'start_time': date, 'sender': sender, 'description': desc,
+            'activity_type': act, 'created_at': created}
+
+
+RAMAPO = 'info@ramapo.campminder.com'
+
+
+def test_ramapo_first_day_six_rows_one_group():
+    # One real thing (camp starts 6/29), six rows across kids + facets. Same camp
+    # sender + same date -> one group.
+    rows = [
+        _e('Jack and Lucie - Ramapo Summer Camp', child='Family', sender=RAMAPO),
+        _e('Ramapo Country Day Camp', child='Family', sender=RAMAPO),
+        _e('Lucie - Ramapo Camp starts', child='Lucie', sender=RAMAPO),
+        _e('Camp bus 13', child='Jack', sender=RAMAPO),
+        _e('Bring: 2 bathing suits, 2 towels', child='Family', sender=RAMAPO),
+        _e('Bring: sunscreen, water bottle', child='Lucie', sender=RAMAPO),
+    ]
+    groups = group_events(rows)
+    assert len(groups) == 1
+    assert len(groups[0]) == 6
+
+
+def test_russell_three_rescans_one_group_earliest_date():
+    # Same Paperless Post invite re-scanned 3x, date drifts -> one group, survivor
+    # keeps the first-seen date (6/4), not the drifted 6/6 / 6/7.
+    pp = 'invites@paperlesspost.com'
+    rows = [
+        _e("Russell's 7th Birthday Party", child='Family', date='2026-06-04',
+           sender=pp, created='2026-06-04 04:15:59'),
+        _e("Russell's 7th Birthday Party Reminder", child='Family', date='2026-06-06',
+           sender=pp, created='2026-06-04 15:59:06'),
+        _e("Russell's 7th Birthday Party Reminder", child='Family', date='2026-06-07',
+           sender=pp, created='2026-06-04 20:12:55'),
+    ]
+    groups = group_events(rows)
+    assert len(groups) == 1
+    assert select_survivor(groups[0])['start_time'][:10] == '2026-06-04'
+
+
+def test_theme_days_stay_separate():
+    # Two camp theme days, same sender, DIFFERENT dates -> NEVER merged.
+    rows = [
+        _e('Water Day', child='Jack', date='2026-07-01', sender=RAMAPO),
+        _e('Wacky Hat Day', child='Jack', date='2026-07-08', sender=RAMAPO),
+    ]
+    groups = group_events(rows)
+    assert len(groups) == 2
+
+
+def test_survivor_unions_kids_to_family():
+    rows = [
+        _e('Ramapo Country Day Camp', child='Jack', sender=RAMAPO),
+        _e('Ramapo Country Day Camp', child='Lucie', sender=RAMAPO),
+    ]
+    survivor = select_survivor(group_events(rows)[0])
+    assert survivor['child'] == 'Family'
+    assert survivor.get('activity_type') == 'camp'
+
+
+def test_survivor_keeps_single_kid():
+    rows = [
+        _e('Lucie - Ramapo Camp starts', child='Lucie', sender=RAMAPO, desc='short'),
+        _e('Lucie - Ramapo Camp starts', child='Lucie', sender=RAMAPO,
+           desc='a much longer richer description with the bus and packing info'),
+    ]
+    survivor = select_survivor(group_events(rows)[0])
+    assert survivor['child'] == 'Lucie'
+    # richest (longest description) wins as the survivor base
+    assert 'richer description' in survivor['description']
+
+
+def test_different_senders_do_not_merge():
+    rows = [
+        _e('Ramapo Country Day Camp', sender=RAMAPO),
+        _e('Ramapo Country Day Camp', sender='info@hampton.campminder.com'),
+    ]
+    assert len(group_events(rows)) == 2
