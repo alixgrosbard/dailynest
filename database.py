@@ -5035,6 +5035,16 @@ class Database:
                 # (audit #12, applied to to-dos too).
                 return (c.split() or [''])[0] in known
             deduped = [r for r in deduped if keep(r)]
+        # Drop building/mailroom package-pickup notices (BuildingLink-style):
+        # household logistics, not kid to-dos. High-precision (a retrieve-verb
+        # next to package/parcel AND a delivery corroborator). This is the
+        # durable chokepoint both the digest's to-do section and the dry-run
+        # load from, so committed package rows disappear everywhere.
+        try:
+            from family_filters import is_package_pickup_noise as _pkg_noise
+            deduped = [r for r in deduped if not _pkg_noise(r.get('task') or '')]
+        except Exception as _pe:
+            print(f"[DB] package-pickup filter skipped: {_pe}")
         return deduped
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,
