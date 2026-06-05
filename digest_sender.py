@@ -9368,6 +9368,21 @@ class DigestSender:
             # + order-preserving, so it only removes genuine re-worded duplicates.
             today_actions = self._v2_dedup_actions(today_actions)
             rest_actions = self._v2_dedup_actions(rest_actions)
+            # Re-merge same-event camp/re-scan EVENT duplicates the today-safety-net
+            # or completeness floor may have re-added (Samantha 2026-06-05: the same
+            # ShipCamps pickup rendered twice on one day). consolidate_event_lists is
+            # idempotent for already-merged rows and only collapses genuine same-event
+            # facets (same camp + same date, or same-email re-scan drift).
+            try:
+                from event_consolidation import consolidate_event_lists as _cel
+                _te = {'events': today_events, 'coming_up': []}
+                _cel(_te)
+                today_events = _te['events']
+                _rf = {'events': rest_this_week, 'coming_up': coming_up_capped}
+                _cel(_rf)
+                rest_this_week, coming_up_capped = _rf['events'], _rf['coming_up']
+            except Exception as _ce2:
+                print(f"[v2 final event-consolidation] skipped (non-fatal): {_ce2}")
             self._v2_active_section_label = 'today'
             today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
             self._v2_active_section_label = None
