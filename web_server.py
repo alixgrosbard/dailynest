@@ -17129,6 +17129,19 @@ def admin_camp_cohort():
     return {'camp_user_count': len(result), 'window_days': days, 'users': result}
 
 
+@app.route('/admin/consolidation-debug')
+def admin_consolidation_debug():
+    """Read the last digest run's consolidation instrumentation (module global set
+    in main.run_digest_for_user). One gunicorn worker -> the global survives between
+    the send and this read. Temporary diagnostic."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import main as _main
+    return {'last_consolidation_debug': getattr(_main, '_LAST_CONSOLIDATION_DEBUG', None)}
+
+
 @app.route('/admin/consolidation-probe/<email>')
 def admin_consolidation_probe(email):
     """READ-ONLY diagnostic (2026-06-05): run event consolidation on a user's LIVE
