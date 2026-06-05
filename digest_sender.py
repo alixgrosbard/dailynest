@@ -8752,9 +8752,42 @@ class DigestSender:
         if not items:
             return ''
         from collections import OrderedDict as _OD
+        # Dedupe by normalized title BEFORE grouping. All-school items are often
+        # dual-attributed (a 'Family' copy AND a kid copy), which otherwise renders
+        # the same item in BOTH a generic section and the kid's school section.
+        # Keep the copy that resolves to a school over a school-less (Family) copy.
+        _by_title = _OD()
+        for it in items:
+            k = self._v2_normalize_text((it.get('title') or it.get('task') or ''))
+            if not k:
+                _by_title[id(it)] = it
+                continue
+            prev = _by_title.get(k)
+            if prev is None or (self._v2_general_school_for_item(it)
+                                and not self._v2_general_school_for_item(prev)):
+                _by_title[k] = it
+        items = list(_by_title.values())
+        # Seed sender-domain -> school from kid-resolvable items, so a Family-tagged
+        # schoolwide item (e.g. "All School Shabbat" from the ECFS domain, with no
+        # kid copy) lands in the right school section instead of a generic one.
+        import re as _re_d
+        def _dom(it):
+            m = _re_d.search(r'@([\w.\-]+)', (it.get('source_sender')
+                                              or it.get('sender') or '').lower())
+            return m.group(1).rstrip('>').strip() if m else ''
+        dom_school = {}
+        for it in items:
+            sch = self._v2_general_school_for_item(it)
+            d = _dom(it)
+            if sch and d:
+                dom_school.setdefault(d, sch)
+
+        def _assign(it):
+            return self._v2_general_school_for_item(it) or dom_school.get(_dom(it), '')
+
         groups = _OD()
         for it in items:
-            groups.setdefault(self._v2_general_school_for_item(it), []).append(it)
+            groups.setdefault(_assign(it), []).append(it)
         known = [s for s in groups if s]
         if len(known) > 1:
             out = []

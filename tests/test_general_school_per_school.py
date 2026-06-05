@@ -55,6 +55,35 @@ def test_two_schools_render_two_labeled_sections():
     assert min(d_idx, f_idx) < gym_idx and min(d_idx, f_idx) < shab_idx
 
 
+def test_dual_attributed_and_family_items_resolve_to_school_no_generic():
+    # All-school items are often dual-attributed (a Family copy + a kid copy), and
+    # some are Family-only. Neither should produce a third generic section or a
+    # cross-section duplicate: dedupe by title (prefer the kid copy) + assign
+    # Family items by sender domain seeded from the kid-resolvable items.
+    s = _ds(SAM)
+    ecfs = 'ECFS <news@ecfs.org>'
+    items = [
+        # dual-attributed: Family copy + Addie copy of the same event
+        {'title': 'Tech Working Group community conversation', 'child': 'Family',
+         'date': '2026-06-05', 'source_sender': ecfs},
+        {'title': 'Tech Working Group community conversation', 'child': 'Addie',
+         'date': '2026-06-05', 'source_sender': ecfs},
+        # Family-only ECFS item (no kid copy) -> assigned via sender domain
+        {'title': 'All School Shabbat Dinner', 'child': 'Family',
+         'date': '2026-06-05', 'source_sender': ecfs},
+        # a Dalton kid item
+        {'title': 'Gym Lockers Deadline', 'child': 'Benny', 'date': '2026-06-06',
+         'source_sender': 'Dalton <news@dalton.org>'},
+    ]
+    html = s._v2_render_general_school_block(items)
+    # exactly two school sections, no generic "Happening at the school" intro
+    assert 'Happening at the school' not in html
+    assert html.count('General School') == 2          # Dalton + Fieldston only
+    # the dual-attributed item renders once
+    assert html.count('Tech Working Group community conversation') == 1
+    assert 'All School Shabbat' in html and 'Gym Lockers' in html
+
+
 def test_single_school_stays_one_section():
     s = _ds([{'name': 'Benny', 'school': 'The Dalton School'}])
     items = [{'title': 'All School Assembly', 'child': 'Benny', 'date': '2026-06-05'},
