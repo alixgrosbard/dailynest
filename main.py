@@ -34,9 +34,9 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
-# Same-event consolidation (2026-06-05) — gated to a single founder account while
-# it bakes. Parked-allowlist pattern: widen the set to ramp; the gate reads
-# user_email against this. See event_consolidation.py.
+# Same-event consolidation (2026-06-05). RAMPED TO ALL USERS 2026-06-05 — this
+# constant is now dead-but-parked (the gate in run_digest_for_user runs for everyone;
+# kept only for a one-line rollback). See event_consolidation.py.
 EVENT_CONSOLIDATION_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 # A3 — pre-send distribution sanity check thresholds.
@@ -2442,15 +2442,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # date camp rows (theme days) NEVER merge. Gated to a single founder
         # account while it bakes; non-fatal. See event_consolidation.py +
         # docs/superpowers/specs/2026-06-05-event-consolidation-design.md.
-        if (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST:
-            try:
-                from event_consolidation import consolidate_event_lists
-                _removed = consolidate_event_lists(parsed_data)
-                if _removed:
-                    print(f"[Digest] event-consolidation folded {_removed} "
-                          f"duplicate row(s) for {user_email}")
-            except Exception as _ce:
-                print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
+        # Ramped to ALL users 2026-06-05 (founder go). EVENT_CONSOLIDATION_ALLOWLIST
+        # is now dead-but-parked for one-line rollback: re-wrap the body in
+        #   if (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST:
+        # Fail-open: any error leaves parsed_data untouched.
+        try:
+            from event_consolidation import consolidate_event_lists
+            _removed = consolidate_event_lists(parsed_data)
+            if _removed:
+                print(f"[Digest] event-consolidation folded {_removed} "
+                      f"duplicate row(s) for {user_email}")
+        except Exception as _ce:
+            print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
 
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the
