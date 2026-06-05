@@ -122,17 +122,15 @@ def _is_camp(row):
 
 
 def _camp_identity(row):
-    """A stable key for WHICH camp a row belongs to: the camp's display-name label
-    when present, else the full sender domain. Different camps never collide."""
-    sender = _get_sender(row)
-    try:
-        from activity_normalize import camp_label_from_sender
-        label = camp_label_from_sender(sender)
-        if label:
-            return ('label', label.lower().strip())
-    except Exception:
-        pass
-    return ('domain', _sender_domain(sender))
+    """A stable key for WHICH camp a row belongs to: the sender DOMAIN.
+
+    Keying on the domain (not the From display-name) is deliberate: one camp often
+    sends from several From-names on a single domain -- Ramapo sends "Ramapo Country
+    Day Camp" AND "Ramapo Camp Office" from office@ramapocamp.com. The display-name
+    label diverged and split one camp into two, so the first-day rows never merged.
+    The full domain is stable, and for a shared booking platform the subdomain still
+    distinguishes camps (ramapo.campminder.com vs hampton.campminder.com)."""
+    return ('domain', _sender_domain(_get_sender(row)))
 
 
 def _title_tokens(title):
@@ -227,7 +225,23 @@ def select_survivor(group):
     base = max(group, key=lambda r: (len(r.get('description') or ''),
                                      len(r.get('title') or '')))
     survivor = dict(base)
-    survivor['child'] = survivor['child_name'] = _merge_kids(group)
+    merged_kid = _merge_kids(group)
+    survivor['child'] = survivor['child_name'] = merged_kid
+    # When the kid-set merged (pill now says Family), a leftover "<Kid> -- " prefix
+    # in the base title is redundant and confusing ("Lucie -- Ramapo Camp starts"
+    # under a Family pill). Strip a leading prefix that names a kid actually in this
+    # group -- safe because we only strip names we know belong here.
+    _kids_in_group = {(_get_child(r) or '').strip() for r in group}
+    _kids_in_group.discard('')
+    _t = survivor.get('title') or ''
+    for _k in _kids_in_group:
+        if _k and _k.lower() != 'family':
+            _m = re.match(r'^\s*' + re.escape(_k) + r"(?:'s)?\s*(?:--|—|-|:)\s+",
+                          _t, re.IGNORECASE)
+            if _m:
+                _t = _t[_m.end():].strip()
+                break
+    survivor['title'] = _t or survivor.get('title')
     survivor['start_time'] = resolve_event_date(group)
     if any(_is_camp(r) for r in group):
         survivor['activity_type'] = 'camp'

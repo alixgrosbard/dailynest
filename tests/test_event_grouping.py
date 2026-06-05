@@ -90,3 +90,26 @@ def test_different_senders_do_not_merge():
         _e('Ramapo Country Day Camp', sender='info@hampton.campminder.com'),
     ]
     assert len(group_events(rows)) == 2
+
+
+def test_same_camp_domain_different_from_names_merge_to_family():
+    # Real Ramapo bug (2026-06-05): TWO emails from office@ramapocamp.com with
+    # DIFFERENT From names ("Ramapo Country Day Camp" vs "Ramapo Camp Office") for
+    # the SAME camp + same first day. Camp identity keys on the DOMAIN, not the
+    # display name, so they merge -> one Family row (both kids go to this camp).
+    rows = [
+        _e('Camp bus 13', child='Jack', date='2026-06-29',
+           sender='Ramapo Country Day Camp <office@ramapocamp.com>',
+           desc='Bus 13: pick-up 8:00 AM at 79th St.'),
+        _e('Lucie -- Ramapo Camp starts', child='Lucie', date='2026-06-29',
+           sender='Ramapo Camp Office <office@ramapocamp.com>',
+           desc='Ramapo Country Day Camp summer session for Jack and Lucie.'),
+    ]
+    groups = group_events(rows)
+    assert len(groups) == 1
+    surv = select_survivor(groups[0])
+    assert surv['child'] == 'Family'                       # both kids -> Family
+    # the leftover single-kid title prefix is cleaned (pill says Family now)
+    assert not surv['title'].lower().startswith('lucie')
+    # the bus facet is folded into the survivor
+    assert 'Bus 13' in surv['description']
