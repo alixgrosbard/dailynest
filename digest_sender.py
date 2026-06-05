@@ -923,6 +923,14 @@ NEEDS_YOU_ALLOWLIST = {
     'alixgrosbard@gmail.com',
 }
 
+# "Flagged for you to confirm" box DISABLED 2026-06-05 (founder): it surfaced
+# low-confidence validator overrides but had NO confirm action, so the heading
+# promised something the box couldn't do — and the items were usually already
+# correct. Off -> those items render normally in their own sections (never
+# partitioned out), so nothing is hidden. Flip True to restore (only worthwhile
+# alongside a real confirm/undo affordance).
+FLAGGED_BOX_ENABLED = False
+
 # Compact "Schoolwide" block (founder test, 2026-06-02). A high-volume school
 # newsletter's GENERAL events (no explicit grade, not an alert) render as a small
 # header + "Title · date · time" lines instead of full rows or a hidden link.
@@ -9061,18 +9069,21 @@ class DigestSender:
         # user_name_guard) set low_confidence on items they had to
         # override; surfacing them separately is the trust signal.
         try:
-            today_actions, today_events, rest_actions, rest_this_week, \
-                coming_up_capped, flagged_items = self._v2_partition_low_confidence(
-                    today_actions, today_events, rest_actions, rest_this_week, coming_up_capped
-                )
-            # Recompute downstream HTML strings to reflect the partition.
-            # Re-apply section-flag + sorted render for today / rest.
-            today_combined = today_actions + today_events
-            self._v2_active_section_label = 'today'
-            today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
-            self._v2_active_section_label = None
-            rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
-            coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+            if FLAGGED_BOX_ENABLED:
+                today_actions, today_events, rest_actions, rest_this_week, \
+                    coming_up_capped, flagged_items = self._v2_partition_low_confidence(
+                        today_actions, today_events, rest_actions, rest_this_week, coming_up_capped
+                    )
+                # Recompute downstream HTML strings to reflect the partition.
+                # Re-apply section-flag + sorted render for today / rest.
+                today_combined = today_actions + today_events
+                self._v2_active_section_label = 'today'
+                today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+                self._v2_active_section_label = None
+                rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
+                coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
+            else:
+                flagged_items = []  # box disabled: items stay in their normal sections
         except Exception as e:
             print(f"[v2 flagged partition] failed: {e}")
             flagged_items = []
