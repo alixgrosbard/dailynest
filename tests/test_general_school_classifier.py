@@ -37,6 +37,18 @@ def test_collapses_schoolwide_family_items_even_when_mis_tagged():
     assert g._v2_is_general_school(_item('Current semester wraps up', act='other'))
 
 
+def test_collapses_pt_survey_and_lost_and_found():
+    # Two more from Rachel's live digest that were rendering as full cards and
+    # bloating the clip: the P+T (parent-teacher org) survey, and a lost & found
+    # donation deadline. 'FamilyP+T' is a real glued render artifact.
+    g = _gs()
+    assert g._v2_is_general_school(
+        _item('FamilyP+T Social Venues and Recommendations Survey deadline (extended)'))
+    assert g._v2_is_general_school(_item('P+T Social Venues Survey', act='camp'))
+    assert g._v2_is_general_school(_item('Lost & Found donation deadline', act=None))
+    assert g._v2_is_general_school(_item('Lost and Found items donated Friday'))
+
+
 def test_explicit_schoolwide_collapses_even_when_tagged_to_kids():
     # 'All School Shabbat Dinner' / 'Community Conversation' are school-wide no
     # matter which kids they resolve to (live: both stored Family but resolved to

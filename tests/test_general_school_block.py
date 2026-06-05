@@ -113,6 +113,25 @@ def test_partition_empty_leaves_lists_untouched():
     assert general == [] and cleaned_tw == tw
 
 
+def test_partition_covers_today_lists_too():
+    # 2026-06-05: TODAY's school-wide items collapse too, but a today kid-item and
+    # a today SAFETY alert stay full Today rows. Mirrors the live call that now
+    # passes today_actions/today_events through the partition.
+    s = _ds({'benny'}, SOLO)
+    today_a = [{'title': 'P+T Survey deadline', 'child': 'Family',
+                'activity_type': 'school', 'deadline': '2026-06-05'}]
+    today_e = [_ev('All School Shabbat Dinner', child='Family', at='religious', date='2026-06-05'),
+               _ev('Early Dismissal at noon', child='Family', at='school', date='2026-06-05'),
+               _ev("Benny's Spring Concert", child='Benny', date='2026-06-05')]
+    this_week = [_ev('Annual Fund Gift Deadline', child='Family')]
+    c_ta, c_te, c_tw, general = s._v2_partition_general_school(today_a, today_e, this_week)
+    titles = {g['title'] for g in general}
+    assert titles == {'P+T Survey deadline', 'All School Shabbat Dinner', 'Annual Fund Gift Deadline'}
+    assert c_ta == []                                  # P+T pulled from today actions
+    kept_today = {e['title'] for e in c_te}
+    assert kept_today == {'Early Dismissal at noon', "Benny's Spring Concert"}  # alert + kid stay
+
+
 # ---- render ----
 
 def test_render_compact_small_font_no_mutation():

@@ -8582,7 +8582,8 @@ class DigestSender:
         r'|\bclosing\s+(?:of\s+school|assembly)\b|\bclosing\s+assembly\b'
         r'|\bsummer\s+(?:library|loan)\b|\blibrary\s+(?:closes?|loans?|books?)\b'
         r'|\bpride\s+march\b|\bcommunity\s+group\b|\bshabbat\b|\bpa:\s'
-        r'|\bparent\s+association\b|\bsemester\s+wraps\b', re.IGNORECASE)
+        r'|\bparent\s+association\b|\bsemester\s+wraps\b'
+        r'|p\s*\+\s*t\b|\blost\s*(?:&|and)\s*found\b', re.IGNORECASE)
 
     def _v2_is_general_school(self, item) -> bool:
         """True when an item is a school-WIDE notice not tied to a kid's own
@@ -9269,12 +9270,25 @@ class DigestSender:
         # users keep their own compact path — never double-partition.
         if _gs_email not in COMPACT_SCHOOLWIDE_ALLOWLIST:
             try:
-                _gs_ra, _gs_tw, _gs_cu, _gs_items = self._v2_partition_general_school(
-                    rest_actions, rest_this_week, coming_up_capped)
+                # Cover TODAY too (2026-06-05): a school-wide notice dated today
+                # (All School Shabbat tonight, a P+T survey deadline) was rendering
+                # as a full Today card and bloating the clip. The classifier is
+                # high-precision — a kid's own item, a grade item, and any
+                # closure/early-dismissal SAFETY alert stay full Today rows — so
+                # collapsing today's school-wide items is consistent with how the
+                # rest of the digest already treats them. v3's Today bucket re-reads
+                # today_actions/today_events below, so reassigning them here flows
+                # through; today_rows_html (legacy fallback) is re-rendered too.
+                _gs_ta, _gs_te, _gs_ra, _gs_tw, _gs_cu, _gs_items = \
+                    self._v2_partition_general_school(
+                        today_actions, today_events,
+                        rest_actions, rest_this_week, coming_up_capped)
                 _gs_block = self._v2_render_general_school_block(_gs_items)
                 if _gs_block:
                     general_school_html = _gs_block
+                    today_actions, today_events = _gs_ta, _gs_te
                     rest_actions, rest_this_week, coming_up_capped = _gs_ra, _gs_tw, _gs_cu
+                    today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
                     rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
                     coming_up_html = ''.join(
                         self._v2_render_event_row(e) for e in coming_up_capped)
