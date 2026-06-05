@@ -17158,7 +17158,14 @@ def admin_send_digest(email):
     job_id = db.create_digest_job(user_id, trigger_source='admin')
     # ?self=1 sends ONLY to the user's own inbox (not their co-parent/recipients),
     # for first-on-self testing without emailing anyone else.
-    to_recips = [email] if request.args.get('self') else None
+    # ?to=<addr> renders THIS user's digest but delivers ONLY to <addr> — preview a
+    # customer's real digest to the founder without emailing the customer. Takes
+    # precedence over ?self.
+    _to_arg = (request.args.get('to') or '').strip()
+    if _to_arg:
+        to_recips = [_to_arg]
+    else:
+        to_recips = [email] if request.args.get('self') else None
     # A/B render variant for side-by-side comparison sends. 'prod' (default)
     # is the live behavior; 'new'/'old' are only used by the manual A/B run
     # and never by the scheduler. Invalid values fall back to 'prod'.
