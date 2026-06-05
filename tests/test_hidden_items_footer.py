@@ -5,9 +5,10 @@ Verifies:
 2. mark_event_hidden / unhide_event work
 3. mark_action_hidden / unhide_action work
 4. get_hidden_items_for_user_since returns the right rows in the right shape
-5. _v2_render_hidden_items_block produces "We hid the following..." HTML
-   with Add buttons
+5. _v2_render_hidden_items_block produces the collapsed "We hid N items
+   ... Review ->" summary line (2026-06-04: no longer enumerated inline)
 6. signed_unhide_url + verify_unhide_token round-trip
+7. signed_hidden_review_url + verify_hidden_review_token round-trip
 """
 import os
 import sys
@@ -254,7 +255,12 @@ def test_signed_unhide_url_rejects_wrong_user():
     assert verify_unhide_token('user-DIFFERENT', 'event', 'event-xyz', token) is False
 
 
-# ----- _v2_render_hidden_items_block ----------------------------
+# ----- _v2_render_hidden_items_block (collapsed, 2026-06-04) -----
+# Founder call: the Hidden box is now a single muted summary line with a
+# COUNT + a "Review ->" link to the signed /digest/hidden page. It no
+# longer enumerates titles or per-item Add links inline — the digest body
+# stays clean and recovery moves to the Review page. The count is the
+# transparency signal (nothing was silently dropped).
 
 def test_render_hidden_block_empty_returns_empty_string(sender):
     assert sender._v2_render_hidden_items_block({}) == ''
@@ -262,60 +268,61 @@ def test_render_hidden_block_empty_returns_empty_string(sender):
     assert sender._v2_render_hidden_items_block(None) == ''
 
 
-def test_render_hidden_block_has_headline(sender):
+def test_render_hidden_block_is_collapsed_summary_with_count(sender):
     hidden = {
-        'events': [{
-            'event_id': 'ev1',
-            'title': '5th Grade Celebration',
-            'child': 'Family',
-        }],
-        'actions': [],
+        'events': [{'event_id': 'ev1', 'title': '5th Grade Celebration', 'child': 'Family'}],
+        'actions': [{'item_id': 'ac1', 'task': 'Sign up for Music', 'child': 'Jack'}],
     }
     html = sender._v2_render_hidden_items_block(hidden)
-    assert "We hid the following items because they aren't relevant" in html
-    assert 'Click "Add" if any of them should be added back' in html
+    # Summary names the count (2 = 1 event + 1 action) and links to Review.
+    assert 'We hid 2 items' in html
+    assert 'Review' in html
+    assert '/digest/hidden?u=test-uid-1' in html
+    # Collapsed: must NOT enumerate titles or per-item unhide links inline.
+    assert '5th Grade Celebration' not in html
+    assert 'Sign up for Music' not in html
+    assert '/digest/unhide/' not in html
 
 
-def test_render_hidden_block_includes_title_and_add(sender):
-    hidden = {
-        'events': [{
-            'event_id': 'ev1',
-            'title': '5th Grade Celebration',
-            'child': 'Family',
-        }],
-        'actions': [],
-    }
+def test_render_hidden_block_singular_noun_for_one(sender):
+    hidden = {'events': [{'event_id': 'ev1', 'title': 'X', 'child': 'Family'}], 'actions': []}
     html = sender._v2_render_hidden_items_block(hidden)
-    assert '5th Grade Celebration' in html
-    assert '>Add</a>' in html
-    assert '/digest/unhide/event/ev1' in html
+    assert 'We hid 1 item ' in html  # singular 'item', not 'items'
 
 
-def test_render_hidden_block_renders_actions_too(sender):
-    hidden = {
-        'events': [],
-        'actions': [{
-            'item_id': 'ac1',
-            'task': 'Sign up for Before School Music',
-            'child': 'Jack',
-        }],
-    }
-    html = sender._v2_render_hidden_items_block(hidden)
-    assert 'Sign up for Before School Music' in html
-    assert '/digest/unhide/action/ac1' in html
-
-
-def test_render_hidden_block_skips_rows_missing_id(sender):
+def test_render_hidden_block_count_skips_rows_missing_id_or_title(sender):
     hidden = {
         'events': [
-            {'event_id': '', 'title': 'No id', 'child': 'Family'},
-            {'event_id': 'ev1', 'title': 'Has id', 'child': 'Family'},
+            {'event_id': '', 'title': 'No id', 'child': 'Family'},        # skipped (no id)
+            {'event_id': 'ev1', 'title': '', 'child': 'Family'},          # skipped (no title)
+            {'event_id': 'ev2', 'title': 'Counts', 'child': 'Family'},    # counts
         ],
-        'actions': [],
+        'actions': [
+            {'item_id': 'ac1', 'task': 'Counts too', 'child': 'Jack'},    # counts
+        ],
     }
     html = sender._v2_render_hidden_items_block(hidden)
-    assert 'No id' not in html
-    assert 'Has id' in html
+    assert 'We hid 2 items' in html
+
+
+# ----- signed_hidden_review_url + verify_hidden_review_token -----
+
+def test_signed_hidden_review_url_round_trip():
+    from digest_sender import signed_hidden_review_url, verify_hidden_review_token
+    url = signed_hidden_review_url('https://dailynest.io', 'user-abc')
+    assert url.startswith('https://dailynest.io/digest/hidden?u=user-abc')
+    token = url.rsplit('t=', 1)[1]
+    assert verify_hidden_review_token('user-abc', token) is True
+
+
+def test_signed_hidden_review_url_rejects_tampered_and_wrong_user():
+    from digest_sender import signed_hidden_review_url, verify_hidden_review_token
+    url = signed_hidden_review_url('https://dailynest.io', 'user-abc')
+    token = url.rsplit('t=', 1)[1]
+    assert verify_hidden_review_token('user-abc', 'badtoken') is False
+    assert verify_hidden_review_token('user-DIFFERENT', token) is False
+    assert verify_hidden_review_token('', token) is False
+    assert verify_hidden_review_token('user-abc', '') is False
 
 
 # ----- Dismissed items must NOT appear in Hidden footer ---------

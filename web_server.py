@@ -6347,6 +6347,111 @@ def unhide_item_route(item_kind, item_id):
     )
 
 
+@app.route('/digest/hidden', methods=['GET'])
+def hidden_items_review_route():
+    """Recovery surface behind the digest's collapsed 'Hidden' line.
+
+    The digest body now shows only a one-line summary ('We hid N items...
+    Review ->'). This page is where that link lands: it lists every
+    currently-hidden item for the user, each with a one-tap 'Add' button
+    that reuses the existing signed /digest/unhide/<kind>/<id> endpoint.
+
+    Signed with verify_hidden_review_token so a guessed URL can't enumerate
+    another user's hidden items. Read-only (the Add buttons do the writes,
+    each individually signed). Fail-closed: bad/missing token -> 404.
+    """
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not user_id or not token:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    from digest_sender import verify_hidden_review_token, signed_unhide_url
+    if not verify_hidden_review_token(user_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    db = Database()
+    # Wide window so the page shows everything currently hidden, not just
+    # the last digest cycle. get_hidden_items_for_user_since already filters
+    # out dismissed + marketing_sender rows.
+    from datetime import datetime as _dt, timedelta as _td
+    since_iso = (_dt.now() - _td(days=365)).strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        hidden = db.get_hidden_items_for_user_since(user_id, since_iso)
+    except Exception as e:
+        print(f"[hidden-review] load failed for {user_id}: {e}")
+        hidden = {'events': [], 'actions': []}
+
+    base_url = request.host_url.rstrip('/')
+    rows = []
+    for ev in (hidden.get('events') or []):
+        eid = ev.get('event_id') or ev.get('_event_id') or ''
+        title = (ev.get('title') or '').strip()
+        if not eid or not title:
+            continue
+        kid = (ev.get('child') or 'Family').strip() or 'Family'
+        add_url = signed_unhide_url(base_url, user_id, 'event', eid) or \
+            f'{base_url}/digest/unhide/event/{eid}?u={user_id}'
+        rows.append((kid, title, add_url))
+    for ac in (hidden.get('actions') or []):
+        aid = ac.get('item_id') or ac.get('_action_id') or ''
+        task = (ac.get('task') or '').strip()
+        if not aid or not task:
+            continue
+        kid = (ac.get('child') or 'Family').strip() or 'Family'
+        add_url = signed_unhide_url(base_url, user_id, 'action', aid) or \
+            f'{base_url}/digest/unhide/action/{aid}?u={user_id}'
+        rows.append((kid, task, add_url))
+
+    from markupsafe import escape as _esc
+    if rows:
+        row_html = ''.join(
+            f'<tr><td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
+            f'<span style="display:inline-block;background:#EFE9E1;color:#8A8A94;'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'letter-spacing:0.5px;border-radius:6px;padding:2px 8px;margin-right:8px;">'
+            f'{_esc(kid)}</span>'
+            f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            f'color:#1A1A1F;">{_esc(title)}</span>'
+            f'<a href="{_esc(add_url)}" style="float:right;background:#4A7AE5;color:#fff;'
+            f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
+            f'text-decoration:none;border-radius:999px;padding:6px 16px;">Add</a>'
+            f'</td></tr>'
+            for kid, title, add_url in rows
+        )
+        body = (
+            f'<p style="font-family:Nunito,sans-serif;font-size:15px;color:#4A4A52;'
+            f'line-height:1.6;margin:0 0 20px 0;">These are the items we filtered out '
+            f'of your recent digests because they didn\'t look relevant. If any of them '
+            f'belong in your digest, tap <strong>Add</strong> and we\'ll bring it back '
+            f'and learn from it.</p>'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            f'style="width:100%;border-collapse:collapse;">{row_html}</table>'
+        )
+    else:
+        body = (
+            '<p style="font-family:Nunito,sans-serif;font-size:15px;color:#4A4A52;'
+            'line-height:1.6;margin:0;">Nothing hidden right now. We\'ll list anything '
+            'we filter out here, so you can always pull it back.</p>'
+        )
+
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Hidden items - DailyNest</title>'
+        '<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..700&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">'
+        '</head><body style="margin:0;background:#FDF8F3;padding:32px 16px;">'
+        '<div style="max-width:640px;margin:0 auto;background:#FFFEFC;'
+        'border:1px solid #E4DCD0;border-radius:14px;padding:28px 28px 32px 28px;">'
+        '<div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+        'color:#8A8A94;letter-spacing:2px;text-transform:uppercase;margin:0 0 6px 0;">Hidden</div>'
+        '<h1 style="font-family:\'Fraunces\',Georgia,serif;font-size:26px;color:#1A1A1F;'
+        'font-weight:600;margin:0 0 18px 0;">Items we set aside</h1>'
+        f'{body}'
+        '</div></body></html>'
+    )
+    return page
+
+
 @app.route('/event/<event_id>/undismiss', methods=['GET'])
 def undismiss_event_route(event_id):
     """Reverse a Smart Dismiss. Same signed-token contract."""
