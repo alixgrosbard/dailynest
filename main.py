@@ -2899,6 +2899,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     and (r.get('start_time') or r.get('date') or '')[:10] == '2026-06-29'
                     and 'ramapo' in ((r.get('title') or '') + (r.get('source_sender') or '')).lower())
                 _d['ev_at_send'] = len(parsed_data.get('events') or [])
+                def _dump(_lst):
+                    out = []
+                    for r in (_lst or []):
+                        if not isinstance(r, dict):
+                            continue
+                        _dt = (r.get('start_time') or r.get('date') or '')[:10]
+                        if _dt == '2026-06-29' and 'ramapo' in (
+                                (r.get('title') or '') + (r.get('source_sender') or '')).lower():
+                            out.append({'title': (r.get('title') or '')[:30],
+                                        'child': r.get('child') or r.get('child_name'),
+                                        'src': (r.get('source_sender') or r.get('sender') or '')[:30],
+                                        'act': r.get('activity_type'),
+                                        'has_start_time': bool(r.get('start_time')),
+                                        'has_date': bool(r.get('date'))})
+                    return out
+                _d['ramapo_in_events'] = _dump(parsed_data.get('events'))
+                _d['ramapo_in_coming_up'] = _dump(parsed_data.get('coming_up'))
         except Exception:
             pass
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
