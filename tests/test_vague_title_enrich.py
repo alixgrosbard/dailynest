@@ -1,6 +1,8 @@
-"""Enrich a bare generic event title ("Class", "Camp") from its source subject,
-ENRICH-ONLY (never drops, never touches a well-formed title). Spot-check:
-allison's "Class"/"Class - June" and jpkafenbaum's "Camp"."""
+"""Enrich a bare generic event title ("Class", "Camp") with NUANCE: prefer what
+we know about the kid (their registered camp), use the subject only when it's
+genuinely descriptive, else keep the plain title. ENRICH-ONLY (never drops,
+never touches a well-formed title). Spot-check: allison's "Class"/"Class - June"
+and jpkafenbaum's "Camp"."""
 from digest_sender import DigestSender
 
 
@@ -8,19 +10,26 @@ def _ds():
     return DigestSender(None, "https://dailynest.io", None, user_id=None)
 
 
-def test_enriches_bare_class_from_subject():
+def test_camp_uses_registered_camp_when_known():
+    ds = _ds()
+    ds._kid_camp_cache = {'daniel': 'Hampton Country Day Camp'}
+    ev = {'title': 'Camp', 'child': 'Daniel', 'source_subject': 'MDH Summer Camp 26'}
+    assert ds._v2_enrich_generic_title(ev) == 'Hampton Country Day Camp'
+
+
+def test_keeps_camp_when_no_registered_camp_and_weak_subject():
+    ds = _ds()
+    ds._kid_camp_cache = {}
+    # No registered camp + a thin subject (one real word) -> keep the plain title
+    # rather than force a misleading one.
+    ev = {'title': 'Camp', 'child': 'Family', 'source_subject': 'MDH 26 Update'}
+    assert ds._v2_enrich_generic_title(ev) == 'Camp'
+
+
+def test_enriches_bare_class_from_descriptive_subject():
     ev = {'title': 'Class - June',
           'source_subject': "Re: Spr' 26 - Multi Sport (3-4yo) - Fri 1:00pm"}
     assert _ds()._v2_enrich_generic_title(ev) == 'Multi Sport (3-4yo)'
-
-
-def test_enriches_bare_camp_from_subject():
-    ev = {'title': 'Camp', 'source_subject': 'MDH Summer Camp 26'}
-    assert _ds()._v2_enrich_generic_title(ev) == 'MDH Summer Camp 26'
-
-
-def test_keeps_camp_when_no_usable_subject():
-    assert _ds()._v2_enrich_generic_title({'title': 'Camp', 'source_subject': ''}) == 'Camp'
 
 
 def test_does_not_touch_wellformed_titles():

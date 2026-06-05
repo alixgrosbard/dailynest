@@ -461,6 +461,121 @@ def _infer_party_kid(title, children_list):
     return matches[0] if len(matches) == 1 else None
 
 
+# --- Early-childhood "look around" routing ---------------------------------
+# Preschool/nursery classrooms are named by COLOR/animal ("Red Room", "Gold
+# Room"), and their newsletters say "nursery"/"pre-k". That content obviously
+# belongs to a nursery-age kid, not an older sibling at an elementary school.
+# Spot-check: "Moving Up Day (Red Room)" was wrongly tagged Mason (Kindergarten,
+# PS 267) when it's Julian's (Central Synagogue Nursery). Safe by construction:
+# only routes when the family has EXACTLY ONE nursery/preschool kid, so it can
+# never pick the wrong sibling. Color-room is matched in the TITLE only (a
+# "Gold Room Newsletter" masthead in the subject must not claim every item),
+# while an explicit nursery/pre-k keyword counts in title OR subject.
+_EARLY_GRADE_TEXT_RE = re.compile(
+    r'\b(?:nursery|pre-?school|pre-?k\w*|transitional\s+kindergarten|\btk\b|'
+    r'daycare|toddler)\b', re.IGNORECASE)
+_EARLY_KEYWORD_RE = re.compile(
+    r'\b(?:nursery|pre-?school|pre-?k\w*|toddler)\b', re.IGNORECASE)
+# Preschool classrooms are color-named. Kept to actual colors (the Central
+# Synagogue rooms are Red/Gold/Silver); nature words like sun/moon/star collide
+# too often with studios/awards, so they're excluded.
+_COLOR_ROOM_RE = re.compile(
+    r'\b(?:red|blue|green|gold|silver|yellow|orange|purple|pink)\s+rooms?\b',
+    re.IGNORECASE)
+# OLDER / school-wide / grade-spanning context — when present, the item is NOT
+# exclusively the nursery kid's, so early-childhood routing must bail (prevents
+# grabbing "Pre-K through 5th Field Day", "Star Room grades 3-5", a Kindergarten
+# notice, an all-school newsletter).
+_OLDER_OR_ALLSCHOOL_RE = re.compile(
+    r'\bk\s*[-–]\s*\d'                       # K-5
+    r'|\bgrades?\b'                          # "grade(s)"
+    r'|\bthrough\s+\d'                       # "through 5th"
+    r'|\b[1-9]\d?\s*(?:st|nd|rd|th)\s+grade' # "3rd grade"
+    r'|\bkindergart'                         # kindergarten (the OLDER sibling band)
+    r'|\belementary\b|\bmiddle\s+school\b|\bhigh\s+school\b'
+    r'|\ball[\s-]?school\b|\ball\s+grades\b|\bschool[\s-]?wide\b',
+    re.IGNORECASE)
+# Theater "green room" / adult-class collisions for the color-room signal.
+_PERF_ADULT_RE = re.compile(
+    r'\b(?:concert|play|performance|show|theat(?:er|re)|backstage|recital|'
+    r'adults?|grown[\s-]?ups?)\b', re.IGNORECASE)
+
+
+def _is_early_childhood_kid(c) -> bool:
+    """True for a nursery/preschool/pre-K kid (text grade or the -1/-2 sentinel
+    integers). Excludes -3 'not in school yet' (younger than nursery)."""
+    if not isinstance(c, dict):
+        return False
+    g = c.get('current_grade')
+    if isinstance(g, str) and _EARLY_GRADE_TEXT_RE.search(g):
+        return True
+    gi = c.get('grade')
+    return isinstance(gi, int) and not isinstance(gi, bool) and gi in (-1, -2)
+
+
+def _ec_get_child(it) -> str:
+    v = it.get('child')
+    if v is None:
+        v = it.get('child_name')
+    return str(v or '').strip()
+
+
+def _ec_set_child(it, kid):
+    # Write BOTH keys the row carries (parser items set both; the persistence
+    # layer reads 'child'). Keep them consistent so the reroute survives the save.
+    wrote = False
+    if 'child' in it:
+        it['child'] = kid; wrote = True
+    if 'child_name' in it:
+        it['child_name'] = kid; wrote = True
+    if not wrote:
+        it['child'] = kid
+
+
+def route_early_childhood(items, children_list, item_kind: str = 'event') -> int:
+    """Route obviously early-childhood items (color-room / nursery / pre-k) to
+    the family's single nursery/preschool kid. No-op unless EXACTLY ONE such kid
+    exists, so it can never pick a wrong sibling. Guards:
+      - bails on any older/school-wide/grade-spanning token (never grabs an
+        all-school or older-sibling item);
+      - color-room must not be a theater/adult-class collision;
+      - PROMOTES Family/empty on any early signal, but only OVERRIDES a
+        different (older) sibling on a STRONG signal in the TITLE (color-room or
+        an explicit nursery keyword) — a subject masthead alone never flips a
+        confident attribution.
+    Mutates items in place; returns the count rerouted."""
+    early = [c for c in (children_list or [])
+             if _is_early_childhood_kid(c) and (c.get('name') or '').strip()]
+    if len(early) != 1:
+        return 0
+    kid = (early[0].get('name') or '').strip()
+    rerouted = 0
+    for it in items:
+        title = str(it.get('title') or it.get('task') or it.get('change') or '')
+        subj = str(it.get('source_subject_full') or it.get('source_subject') or '')
+        hay = f"{title}  {subj}"
+        # Guard 1: any older / school-wide / grade-spanning signal → not ours.
+        if _OLDER_OR_ALLSCHOOL_RE.search(hay):
+            continue
+        color_in_title = bool(_COLOR_ROOM_RE.search(title)) and not _PERF_ADULT_RE.search(hay)
+        kw_in_title = bool(_EARLY_KEYWORD_RE.search(title))
+        kw_in_subj = bool(_EARLY_KEYWORD_RE.search(subj))
+        strong = color_in_title or kw_in_title    # title-level → may override sibling
+        weak = kw_in_subj                          # subject masthead → promote-only
+        if not (strong or weak):
+            continue
+        cur = _ec_get_child(it)
+        cur_l = cur.lower()
+        if cur_l in ('', 'family', 'both', 'unknown'):
+            _ec_set_child(it, kid); it['_routing_source'] = 'early_childhood'; rerouted += 1
+        elif cur_l != kid.lower() and strong:
+            # Overriding a sibling: only when that sibling is NOT himself an
+            # early-childhood kid (here there's exactly one early kid, so any
+            # other registered kid is older) AND the signal is strong + in-title.
+            _ec_set_child(it, kid); it['_routing_source'] = 'early_childhood'; rerouted += 1
+    return rerouted
+
+
 # PA:/PTA:/PTO:/Parents Association SUBJECT PREFIX — the one institutional-
 # organizer signal verified false-positive-clean (does NOT match "PA system",
 # "Papa Johns", "PARCC", or a mid-subject "Spring PA:"). Anchored to the start.

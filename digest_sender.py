@@ -6260,17 +6260,34 @@ class DigestSender:
         'info', 'the', 'a', 'an', 'weekly',
     }
 
+    def _v2_kid_camp_map(self) -> dict:
+        """Cached {lowercased kid name -> registered camp name}. Used to give a
+        bare 'Camp' row a real name from what we already KNOW about the kid,
+        rather than guessing from the email subject."""
+        if getattr(self, '_kid_camp_cache', None) is None:
+            m = {}
+            try:
+                for c in (self.db.get_user_children(self.user_id) or []):
+                    nm = (c.get('name') or '').strip().lower()
+                    camp = (c.get('camp') or '').strip()
+                    if nm and camp:
+                        m[nm] = camp
+            except Exception:
+                pass
+            self._kid_camp_cache = m
+        return self._kid_camp_cache
+
     def _v2_enrich_generic_title(self, ev: dict) -> str:
         """ENRICH-ONLY: when a title reduces to a single generic token ("Class",
-        "Camp"), derive a better name from the source subject. Never drops and
-        never touches a well-formed title — returns the original whenever the
-        title isn't bare-generic or the subject yields no clean phrase. Fixes
-        the spot-check vague titles without risking a real title.
-
-        Conservative by construction: requires the significant title words to be
-        EXACTLY one token and that token to be generic; pulls a subject segment
-        that (after stripping Re:/season-year/day-time cruft) still contains a
-        non-generic word.
+        "Camp"), give it a better name. Never drops and never touches a
+        well-formed title. 'Looks around' rather than blindly trusting the
+        subject:
+          1. a bare 'Camp' row for a kid with a REGISTERED camp -> that camp
+             name (what we already know beats guessing);
+          2. otherwise a subject phrase, but ONLY when it's genuinely
+             descriptive (>=2 meaningful words after dropping cruft) — a weak
+             subject ("Updates", "Reminder", "MDH 26") is rejected and the bare
+             title is kept, because a misleading title is worse than a plain one.
         """
         import re as _re
         title = (ev.get('title') or '').strip()
@@ -6281,6 +6298,13 @@ class DigestSender:
                if w not in self._WEAK_TITLE_TOKENS]
         if not (len(sig) == 1 and sig[0] in self._GENERIC_TITLE_TOKENS):
             return title
+        # 1. Look around: the kid's own registered camp (highest confidence).
+        if sig[0] == 'camp':
+            kid = self._v2_effective_kid(ev)
+            camp = self._v2_kid_camp_map().get(kid)
+            if camp:
+                return camp
+        # 2. A genuinely descriptive subject phrase.
         subj = ev.get('source_subject_full') or ev.get('source_subject') or ''
         subj = _re.sub(r'^\s*(?:re|fwd|fw)\s*:\s*', '', subj, flags=_re.I)
         subj = _re.sub(r"\b(?:spr|spring|fall|summer|sum|winter|win)['’]?\s*\d{2,4}\b",
@@ -6294,11 +6318,14 @@ class DigestSender:
         for seg in segs:
             if _daytime.search(seg):
                 continue
-            sw = [w for w in _re.sub(r'[^a-z0-9 ]', ' ', seg.lower()).split()
-                  if w not in self._WEAK_TITLE_TOKENS]
-            if not sw or all(w in self._GENERIC_TITLE_TOKENS for w in sw):
-                continue
-            cand.append(seg)
+            # "Meaningful" words: alpha, >=3 chars, not weak, not generic. A
+            # descriptive phrase needs >=2 of them ("Multi Sport"), so a bare
+            # "Updates" / "MDH 26" is rejected and we keep the plain title.
+            meaningful = [w for w in _re.sub(r'[^a-z ]', ' ', seg.lower()).split()
+                          if len(w) >= 3 and w not in self._WEAK_TITLE_TOKENS
+                          and w not in self._GENERIC_TITLE_TOKENS]
+            if len(meaningful) >= 2:
+                cand.append(seg)
         if not cand:
             return title
         best = max(cand, key=len)

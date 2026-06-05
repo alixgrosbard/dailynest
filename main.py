@@ -2303,6 +2303,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         db=db,
                     )
                     coming_up = validator._enforce_school_routing(coming_up)
+                    # Early-childhood "look around": a color-room / nursery item
+                    # goes to the single nursery-age kid (corrects a stored
+                    # wrong-sibling tag, e.g. "Red Room" -> Julian, not Mason).
+                    try:
+                        from attribution_rules import route_early_childhood
+                        route_early_childhood(coming_up, kids_for_validator, item_kind='event')
+                    except Exception as _e:
+                        print(f"[Digest] Coming Up early-childhood routing skipped: {_e}")
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
 
