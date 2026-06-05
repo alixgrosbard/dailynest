@@ -41,6 +41,39 @@ def _strip_salutation(text: str) -> str:
     return _SALUTATION_RE.sub('', text, count=1).lstrip()
 
 
+# A subtitle that LEADS with "<Name>'s [Nth] birthday/party/..." is describing
+# a specific person's party. The AI batch parser (10 emails/call) occasionally
+# cross-wires one email's party description onto a different event in the same
+# batch (spot-check: "Birthday party for Maude" rendered Myla's party text).
+# Mirrors claude_parser._PARTY_NAME_RE. Used to veto a foreign-party subtitle:
+# if the named honoree isn't anywhere in the row's own title, drop the subtitle
+# (no-context beats wrong-context). Deliberately requires the possessive +
+# party word, so it never fires on normal descriptions ("Mom's note", a generic
+# sentence) — only on "<Name>'s ... party"-style leads.
+_SUBTITLE_PARTY_HONOREE_RE = re.compile(
+    r"^\s*([A-Z][\w']+(?:\s*(?:and|&)\s*[A-Z][\w']+)?)'s\s+"
+    r"(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?:birthday|party|celebration|bash)",
+    re.IGNORECASE,
+)
+
+
+def _subtitle_is_foreign_party(subtitle: str, title: str) -> bool:
+    """True when the subtitle leads with '<Name>'s party' but <Name> does NOT
+    appear in the row's own title — i.e. it's describing a different party than
+    the one this row is about. Guards against the cross-wired-description bug
+    without touching normal subtitles (returns False unless the possessive +
+    party-word lead matches AND the honoree is absent from the title)."""
+    m = _SUBTITLE_PARTY_HONOREE_RE.match(subtitle or '')
+    if not m:
+        return False
+    # The capture may be "Lexie and Trevor" — split on and/& and require EACH
+    # named honoree to be present in the title; a single missing name is enough
+    # to call it foreign (the description is about someone this row doesn't name).
+    title_low = (title or '').lower()
+    honorees = re.split(r"\s*(?:and|&)\s*", m.group(1).strip(), flags=re.IGNORECASE)
+    return any(h and h.lower() not in title_low for h in honorees)
+
+
 def _esc(value) -> str:
     """HTML-escape a value for safe interpolation into digest HTML.
 
@@ -3549,6 +3582,13 @@ class DigestSender:
                     r'|https?://', _re.I)
                 _lead = next((s for s in _sents if _act.search(s)), None)
                 why = (_lead or (_sents[0] if _sents else desc))[:180].strip()
+        # Veto a foreign-party subtitle: if the text leads with "<Name>'s party"
+        # and that name isn't in this row's title, it was cross-wired from a
+        # different event's email (AI batch contamination). Drop it — render
+        # title-only — rather than show a confidently-wrong description. Applies
+        # to both the synthesized _why and the parser description paths.
+        if why and _subtitle_is_foreign_party(why, item.get('title') or item.get('task') or ''):
+            why = ''
         if why:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
