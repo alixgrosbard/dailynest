@@ -65,6 +65,27 @@ _PROMO_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# High-precision REGISTRATION / BOOKING-marketing language in a title. These are
+# enrollment-window adverts and "now booking" sales blasts that get extracted as
+# events (spot-check: "Registration Opens at 5:00pm", "Now Booking ... Camp").
+# Deliberately narrow so a REAL enrollment window survives: it requires either a
+# promotional booking verb ("now booking", "enroll now", "book your spot",
+# "spots filling") OR the countdown framing "registration opens at <clock>".
+# It does NOT match a bare "... Registration Opens" / "Fall Registration" /
+# "Registration Deadline", which are real logistics the founder surfaces (and
+# all-school titles are kept one step earlier regardless). Runs at 4b alongside
+# _PROMO_TITLE_RE — after the age + all-school keeps, before the camp fence — so
+# a promo MIS-tagged activity_type='camp' still drops.
+_REGISTRATION_PROMO_RE = re.compile(
+    r'\bnow booking\b'
+    r'|\b(?:book|reserve|save|grab|claim)\s+your\s+(?:spot|seat|place)\b'
+    r'|\b(?:enroll|register|sign[\s-]?up|book)\s+(?:now|today)\b'
+    r'|\bspots?\s+(?:are\s+)?(?:filling|going\s+fast|limited|available|still\s+available)\b'
+    r'|\blimited\s+spots?\b'
+    r'|\bregistration\s+opens?\s+at\s+\d',
+    re.IGNORECASE,
+)
+
 # Building / mailroom PACKAGE-PICKUP notices (BuildingLink-style): "Pick up
 # FedEx/Amazon packages from building lobby ... (Tracking: O0000056158)". Pure
 # household logistics, not a kid/school/camp event. Require BOTH a retrieve-verb
@@ -143,7 +164,7 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #     here) and BEFORE the kid activity_type fence (so a promo MIS-tagged
     #     'kid_party' still drops). A real party CONFIRM has no promo tokens →
     #     it falls through and survives.
-    if _PROMO_TITLE_RE.search(title):
+    if _PROMO_TITLE_RE.search(title) or _REGISTRATION_PROMO_RE.search(title):
         return 'drop'
     # 4c. Building/mailroom package-pickup notice → drop (retrieve-verb adjacent
     #     to package AND a delivery corroborator both required → high precision,

@@ -219,6 +219,11 @@ _MARKETING_DOMAINS = (
     'shop.mattel.com',
     'pottery-barn-kids.com',
     'email.crateandbarrel.com',
+    # Public-attraction marketing newsletters — mass "what's on" blasts (Pride
+    # month kickoff, Juneteenth, sing-alongs) that get over-extracted into a
+    # flood of Family events. Confirmed marketing senders, NOT a kid's enrolled
+    # program. (Spot-check: brooklynkids.org → 6+ generic events in one digest.)
+    'brooklynkids.org',
     # Sports / media
     'news.mlb.com',
     'mail.nfl.com',
