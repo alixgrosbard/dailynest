@@ -16493,6 +16493,53 @@ def admin_list_pending_events(email):
     return {'count': len(rows), 'events': rows}
 
 
+@app.route('/admin/cu-dump/<email>')
+def admin_cu_dump(email):
+    """DIAGNOSTIC (read-only): trace where camp events land in the Coming-Up
+    pipeline — loaded -> bucketed (this_week/coming_up) -> capped. Pinpoints
+    which stage drops them. No send, no write."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    uid = user['id']
+    try:
+        from digest_sender import DigestSender
+        coming_up = db.get_week_ahead_events(uid) or []
+        actions = db.get_open_action_items(uid) or []
+        parsed_data = {'events': [], 'coming_up': coming_up, 'action_items': actions,
+                       'items_to_bring': [], 'schedule_changes': []}
+        base_url = os.environ.get('BASE_URL', 'https://dailynest.io')
+        sender = DigestSender(None, base_url, db, user_id=uid)
+
+        def _camp(lst):
+            return [{'d': (e.get('date') or e.get('start_time') or '')[:10],
+                     't': (e.get('title') or '')[:34], 'act': e.get('activity_type'),
+                     'kid': e.get('child_name')}
+                    for e in (lst or [])
+                    if (e.get('activity_type') or '').lower() == 'camp'
+                    or 'ramapo' in ((e.get('title') or '') + (e.get('source_subject') or '')).lower()
+                    or 'camp bus' in (e.get('title') or '').lower()]
+
+        loaded_camp = _camp(coming_up)
+        sc, acts, this_week, cu = sender._v2_bucket_items(parsed_data)
+        capped = sender._v2_promote_near_term_kids(cu, 30)
+        return {
+            'email': email,
+            'loaded_total': len(coming_up), 'loaded_camp': loaded_camp,
+            'this_week_total': len(this_week), 'this_week_camp': _camp(this_week),
+            'coming_up_total': len(cu), 'coming_up_camp': _camp(cu),
+            'capped_total': len(capped), 'capped_camp': _camp(capped),
+        }
+    except Exception as e:
+        import traceback
+        return {'error': str(e), 'traceback': traceback.format_exc()[-1800:]}, 500
+
+
 @app.route('/admin/camp-augment-test/<email>')
 def admin_camp_augment_test(email):
     """Diagnostic: run the camp link-reader on ONE real email and report whether
