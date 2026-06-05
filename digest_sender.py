@@ -9292,6 +9292,14 @@ class DigestSender:
             today_events = self._v2_drop_dup_family(today_events)
             rest_this_week = self._v2_drop_dup_family(rest_this_week)
             coming_up_capped = self._v2_drop_dup_family(coming_up_capped)
+            # Re-apply the fuzzy action dedup on the FINAL lists. The today-safety-net
+            # + completeness floor re-query the durable store and force-add actions
+            # using an exact-key check, which can re-introduce a re-worded duplicate
+            # the bucket-stage dedup had already collapsed (founder 2026-06-05: two
+            # "Call Ramapo Camp ... Aussie Paul ... transportation" to-dos). Idempotent
+            # + order-preserving, so it only removes genuine re-worded duplicates.
+            today_actions = self._v2_dedup_actions(today_actions)
+            rest_actions = self._v2_dedup_actions(rest_actions)
             self._v2_active_section_label = 'today'
             today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
             self._v2_active_section_label = None
