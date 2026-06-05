@@ -87,3 +87,82 @@ def normalize_activity_type(title: Optional[str], current: Optional[str]) -> Opt
     if _RELIGIOUS_RE.search(t):
         return 'religious'
     return current
+
+
+# High-precision NON-camp markers: titles that are unambiguously a school /
+# synagogue / fundraiser event, never a camp activity. Deliberately tiny and
+# specific (false-negative biased) so a genuine camp row is NEVER demoted — the
+# founder's stated risk. Seeded from the live over-tags ('Community Conversation
+# about AI', 'All School Shabbat Dinner') plus a few unmistakable non-camp event
+# types. Grow only with confirmed over-tags.
+_NONCAMP_OVERTAG_RE = re.compile(
+    r'\bshabbat\b|\bcommunity conversation\b|\ball[\s-]?school\b'
+    r'|\bpta\b|\bpto\b|\bgala\b|\bfundraiser\b|\bauction\b'
+    r'|\bboard meeting\b|\btown hall\b|\bcurriculum night\b'
+    r'|\bback[\s-]?to[\s-]?school night\b',
+    re.IGNORECASE,
+)
+
+
+# Activity + camp program names ("Summer Camp", "Chess Camp", "Day Camp"), the
+# form real camps relayed through generic platforms (Fastbreak/dashplatform,
+# Veracross school camps, NORY, Asphalt Green) use — their SENDER domain doesn't
+# say 'camp', so the sender signal misses them, but the TITLE is unambiguous.
+_CAMP_TITLE_STRONG = re.compile(
+    r'\b(?:summer|day|sleepaway|overnight|vacation|sports|multi-?sport|chess|art|'
+    r'tennis|soccer|basketball|football|baseball|softball|cheer|fashion|robotics|'
+    r'stem|coding|gymnastics|swim|sailing|circus|cooking|nature|adventure|music|'
+    r'theat(?:er|re)|dance|science)\s+camps?\b', re.IGNORECASE)
+_CAMP_WEEK_NUM = re.compile(r'\bweek\s*\d', re.IGNORECASE)
+
+
+def is_camp_title(title: Optional[str]) -> bool:
+    """High-precision: does the TITLE itself identify a camp? Catches camps relayed
+    through non-camp senders, WITHOUT trusting the corrupted activity_type column
+    and WITHOUT the broad logistics false-keeps (a bare 'pick-up'/'drop-off' is NOT
+    enough — the word 'camp' must be present). Excludes promo/commerce ('Camp store
+    sale', 'Boot camp fitness'). Used by the render-stage camp carve-outs alongside
+    the camp-SENDER signal."""
+    t = title or ''
+    if not t.strip():
+        return False
+    if _CAMP_PROMO_NEG.search(t):
+        return False
+    # 1. activity/season + 'camp' program name ("Flag Football Summer Camp")
+    if _CAMP_TITLE_STRONG.search(t):
+        return True
+    # 2. 'camp' + an operational milestone ("Camp Opens", "East Hampton Camp End")
+    if _CAMP_WORD.search(t) and _CAMP_MILESTONE.search(t):
+        return True
+    # 3. 'camp' + a week number ("Camp Week 1 Ends", "CGPS Camp34 Week 3")
+    if _CAMP_WORD.search(t) and _CAMP_WEEK_NUM.search(t):
+        return True
+    return False
+
+
+def demote_overtagged_camp(title: Optional[str], current: Optional[str],
+                           sender: Optional[str] = '') -> Optional[str]:
+    """Demote an OBVIOUS over-tag: a row stored activity_type='camp' that is
+    plainly a school/synagogue/fundraiser event ('Community Conversation about
+    AI', 'All School Shabbat Dinner'). Returns None (ambiguous) so it no longer
+    gets camp protection; otherwise returns `current` unchanged.
+
+    Two guards keep this high-precision so a real camp row is never demoted
+    (the founder's explicit concern):
+      1. Only touches rows already tagged 'camp'.
+      2. NEVER demotes a row from a verified camp/activity-platform SENDER — a
+         camp's own email is trusted no matter how its title reads.
+      3. Demotes only on a tiny, unambiguous NON-camp title marker.
+    Store-time only (called from add_pending_event, an INSERT-OR-IGNORE path), so
+    existing rows are never retro-mutated."""
+    if (current or '').strip().lower() != 'camp':
+        return current
+    try:
+        from link_fetcher import _looks_like_camp
+        if _looks_like_camp(sender or '', '', ''):
+            return current  # trust the camp sender — never demote its rows
+    except Exception:
+        pass
+    if title and _NONCAMP_OVERTAG_RE.search(title):
+        return None
+    return current

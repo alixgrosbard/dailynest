@@ -292,6 +292,62 @@ DIGEST_STATE_LEGACY = 'legacy'
 # ============================================================================
 
 
+def _camp_sender_key(event) -> 'str | None':
+    """Trustworthy camp signal for render-stage carve-outs (Fix #1, 2026-06-04).
+
+    Returns a per-camp key (the registrable sender domain) when the row's SENDER
+    is a camp platform / camp-domain sender, else None.
+
+    Deliberately keys on the SENDER, never on the activity_type column: live data
+    showed that column is bidirectionally corrupted — real camp rows get stored
+    activity_type=NULL while non-camp rows ('Community Conversation about AI',
+    'All School Shabbat Dinner') get stored 'camp'. The sender domain
+    (office@ramapocamp.com, mayu@campvega.com, shipcamps@notify.shipcamps.com)
+    is the registration-independent, corruption-resistant signal. Reuses
+    link_fetcher._looks_like_camp as the single source of camp-sender truth, with
+    empty subject/body so ONLY the sender domain is consulted (a bare subject
+    would false-positive on generic 'pick-up'/'drop-off' logistics)."""
+    try:
+        sender = (event.get('source_sender') or '').strip()
+        if not sender:
+            return None
+        from link_fetcher import _looks_like_camp
+        if not _looks_like_camp(sender, '', ''):
+            return None
+        m = re.search(r'@([a-z0-9.\-]+)', sender.lower())
+        if not m:
+            return 'camp'
+        domain = m.group(1).rstrip('.>')
+        return '.'.join(domain.split('.')[-2:])
+    except Exception:
+        return None
+
+
+def _is_camp_row(event) -> bool:
+    """Trustworthy camp test for render-stage carve-outs: TRUE if the row is from a
+    camp/activity-platform SENDER (_camp_sender_key) OR its TITLE unambiguously
+    names a camp (activity_normalize.is_camp_title). Covers camps relayed through
+    generic platforms (Fastbreak/dashplatform, Veracross, NORY) whose sender domain
+    doesn't say 'camp'. Never trusts the corrupted activity_type column."""
+    try:
+        if _camp_sender_key(event) is not None:
+            return True
+        from activity_normalize import is_camp_title
+        return is_camp_title(event.get('title'))
+    except Exception:
+        return False
+
+
+def _camp_group_key(event) -> 'str | None':
+    """Per-camp grouping key for the byte-cap reservation: the row's sender address
+    (so one camp's many far-future theme days share a bucket and a day-camp flood is
+    capped per camp). Only meaningful for camp rows; returns None for non-camp."""
+    if not _is_camp_row(event):
+        return None
+    sender = (event.get('source_sender') or '').strip().lower()
+    m = re.search(r'@([a-z0-9.\-]+)', sender)
+    return (m.group(1).rstrip('.>') if m else sender) or 'camp'
+
 
 def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
     """
@@ -6012,7 +6068,12 @@ class DigestSender:
                 # cap. Protect them like near-term kid events. (Already in the
                 # 30-day horizon here; day-camp floods are pre-deferred upstream
                 # by _v2_defer_day_camp_flood for registered camps.)
-                return (e.get('activity_type') or '').strip().lower() == 'camp'
+                # Honor the trustworthy camp signal (sender OR high-precision title)
+                # too: real camp rows are sometimes stored activity_type=NULL (the
+                # bidirectional tag defect) or relayed via a non-camp platform sender
+                # — they must still be protected from the cap (Fix #2, 2026-06-04).
+                return ((e.get('activity_type') or '').strip().lower() == 'camp'
+                        or _is_camp_row(e))
 
             def _protected(e):
                 return _near_term_kid(e) or _is_camp(e)
@@ -6048,12 +6109,37 @@ class DigestSender:
                 return list(coming_up_capped), 0
             used = used_bytes
             kept = []
+            # Camp protection (Fix #1, confirmed live 2026-06-04): a camp's soonest
+            # dates (start date, first bus) must survive even when they fall in the
+            # far-future tail that this cap trims and the <=14d completeness floor
+            # below cannot recover. Reserve up to PER_CAMP_RESERVE rows per camp,
+            # keyed on the trustworthy camp-SENDER signal (never activity_type).
+            # Bounded by HARD_CEIL so the reservation can NEVER push the body past
+            # Gmail's ~102KB clip (which would silently truncate the bottom — a new
+            # drop). The list is chronological, so "soonest per camp" falls out
+            # naturally, and a day-camp's far-future theme-day flood still overflows
+            # to the "+N more" link.
+            PER_CAMP_RESERVE = 3
+            HARD_CEIL = 98000
+            camp_kept = {}
             for e in coming_up_capped:
                 row_bytes = len(self._v2_render_event_row(e))
+                key = _camp_group_key(e)
                 if kept and used + row_bytes > budget:
-                    break  # this row + all farther-future ones -> overflow link
+                    # Over the soft budget: keep ONLY the soonest reservable camp
+                    # rows (under the per-camp cap and the hard byte ceiling); all
+                    # other far-future rows overflow. Keep scanning — do not break —
+                    # so a camp row sitting behind trimmed non-camp rows survives.
+                    if (key and camp_kept.get(key, 0) < PER_CAMP_RESERVE
+                            and used + row_bytes <= HARD_CEIL):
+                        used += row_bytes
+                        kept.append(e)
+                        camp_kept[key] = camp_kept.get(key, 0) + 1
+                    continue
                 used += row_bytes
                 kept.append(e)
+                if key:
+                    camp_kept[key] = camp_kept.get(key, 0) + 1
             return kept, max(0, len(coming_up_capped) - len(kept))
         except Exception as _e:
             print(f"[v2 never-clip byte cap] failed, no trim: {_e}")

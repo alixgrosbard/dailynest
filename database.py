@@ -4338,6 +4338,18 @@ class Database:
                             conn.commit()
                         return row['event_id']
 
+        # Fix #2 (2026-06-04): demote an obvious activity_type='camp' OVER-tag
+        # ('Community Conversation about AI', 'All School Shabbat Dinner') at store
+        # time so it never earns camp protection downstream. High-precision +
+        # camp-sender-exempt (activity_normalize.demote_overtagged_camp). This runs
+        # ONLY on the fresh-INSERT path below (the dedup early-return above never
+        # reaches here), so existing rows are never retro-mutated. Fail-open.
+        try:
+            from activity_normalize import demote_overtagged_camp
+            activity_type = demote_overtagged_camp(title, activity_type, source_sender)
+        except Exception:
+            pass
+
         with self._connection() as conn:
             cursor = conn.cursor()
             # INSERT OR IGNORE: the unique index on

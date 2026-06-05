@@ -171,6 +171,21 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #     recoverable via the Hidden footer). Runs after the age/all-school keeps.
     if is_package_pickup_noise(title):
         return 'drop'
+    # 4d. Camp-SENDER hard-keep (Fix #2, 2026-06-04): a row from a verified camp /
+    #     activity-platform sender is kid-relevant even when activity_type was
+    #     stored NULL. Live: Meg's Camp Takajo Family rows (stored activity_type
+    #     =None) were falling through to the residue LLM, which is prompted to drop
+    #     "vague fragments" — silently losing real camp milestones. Keyed on the
+    #     trustworthy SENDER, never the bidirectionally-corrupted column. Runs AFTER
+    #     the marketing/promo/package drops above, so a camp PROMO blast still drops;
+    #     only genuine camp content is fence-kept.
+    try:
+        from link_fetcher import _looks_like_camp
+        from activity_normalize import is_camp_title
+        if _looks_like_camp(sender, '', '') or is_camp_title(title):
+            return 'keep'
+    except Exception:
+        pass
     at = str(item.get('activity_type') or '').strip().lower()
     if at in _KID_KEEP_ACTIVITY_TYPES:
         return 'keep'
