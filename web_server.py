@@ -6106,6 +6106,21 @@ def track_click_route():
         except Exception:
             pass
 
+    # +Calendar short-link (2026-06-05): the email no longer embeds the full
+    # Google Calendar URL in `next` (it was ~700 chars per event row). Rebuild it
+    # server-side from the stored event. Falls back to /dashboard if the event is
+    # gone (rare) — never an open redirect, since the URL is built by our own
+    # _gcal_url and always points at calendar.google.com.
+    if affordance == 'add_to_calendar' and not next_url and item_id:
+        try:
+            from digest_sender import _gcal_url_for_event
+            _ev = Database().get_pending_event(item_id)
+            _cal = _gcal_url_for_event(_ev) if _ev else ''
+            if _cal:
+                safe_next = _cal
+        except Exception as _ce:
+            print(f"[/track] calendar rebuild failed for id={item_id}: {_ce}")
+
     # Verify token + log. Token failure is non-fatal — we still
     # redirect so the user's click works.
     from digest_sender import verify_track_token

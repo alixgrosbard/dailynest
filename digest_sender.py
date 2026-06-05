@@ -580,9 +580,30 @@ def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> b
     return hmac.compare_digest(expected, token)
 
 
+def _gcal_url_for_event(event: dict) -> str:
+    """Rebuild a Google Calendar 'new event' URL from a stored pending_events row.
+
+    Used by /track to reconstruct the +Calendar destination server-side, so the
+    digest email no longer has to embed the full (long) calendar URL in every
+    +Calendar link. Returns '' for a missing/empty row."""
+    if not event:
+        return ''
+    start = event.get('start_time') or ''
+    if not start:
+        return ''
+    return _gcal_url(
+        title=event.get('title') or '',
+        start=start,
+        end=event.get('end_time'),
+        description=event.get('description') or '',
+        all_day=bool(event.get('all_day', True)),
+        child_name=event.get('child_name'),
+    )
+
+
 def signed_track_url(base_url: str, user_id: str, item_kind: str,
                       item_id: str, affordance: str, dest_url: str,
-                      source: str = 'digest') -> str:
+                      source: str = 'digest', embed_dest: bool = True) -> str:
     """Wrap dest_url so a click first hits /track which logs the click
     to affordance_clicks and 302-redirects to dest_url. Returns the
     wrapped URL.
@@ -606,12 +627,18 @@ def signed_track_url(base_url: str, user_id: str, item_kind: str,
     payload = f"track:{user_id}:{item_kind}:{item_id}:{affordance}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     from urllib.parse import urlencode
-    qs = urlencode({
+    params = {
         'u': user_id, 'kind': item_kind, 'id': item_id,
-        'aff': affordance, 'src': source or 'digest',
-        'next': dest_url, 't': sig,
-    })
-    return f"{base_url.rstrip('/')}/track?{qs}"
+        'aff': affordance, 'src': source or 'digest', 't': sig,
+    }
+    # embed_dest=False drops the (often huge) destination URL from the link; the
+    # endpoint reconstructs it server-side. Used for +Calendar, whose dest_url is a
+    # ~700-char Google Calendar template URL repeated on every event row. The token
+    # never signed `next`, so verification is unaffected. dest_url is still required
+    # above so the missing-arg fallback (return dest_url) stays intact.
+    if embed_dest:
+        params['next'] = dest_url
+    return f"{base_url.rstrip('/')}/track?{urlencode(params)}"
 
 
 def verify_track_token(user_id: str, item_kind: str, item_id: str,
@@ -4135,9 +4162,13 @@ class DigestSender:
                 print(f"[v2] event_id fallback lookup failed: {e}")
 
         if cal_url:
+            # embed_dest=False: ship a SHORT tracked link and let /track rebuild the
+            # (long) Google Calendar URL server-side from the event id. Saves ~700
+            # chars per +Calendar link x every event row. Falls back to the inline
+            # cal_url only when we have no event_id to rebuild from.
             tracked_cal = signed_track_url(
                 self.base_url, self.user_id, 'event', event_id,
-                'add_to_calendar', cal_url, source='digest',
+                'add_to_calendar', cal_url, source='digest', embed_dest=False,
             ) if event_id else cal_url
             primary_links.append(
                 f'<a href="{tracked_cal}" style="font-family:Nunito,sans-serif;'
