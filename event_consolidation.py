@@ -259,7 +259,11 @@ def select_survivor(group):
         survivor['activity_type'] = 'camp'
     folded = [r for r in group if r is not base]
     survivor['_folded'] = folded
-    survivor['description'] = _fold_description(base.get('description') or '', folded)
+    # Folded facets (bus / packing) go ONLY into _folded_lines, which the renderer
+    # shows as a discrete visible sub-line. We deliberately do NOT append them to
+    # `description`: the why-subtitle renders one "actionable" sentence and would
+    # pull a "Bring: ..." facet, double-rendering it. description stays the base's.
+    survivor['_folded_lines'] = _folded_facet_lines(base.get('description') or '', folded)
     return survivor
 
 
@@ -332,10 +336,10 @@ def _norm_facet(s):
     return re.sub(r'\s+', ' ', (s or '').lower()).strip()
 
 
-def _fold_description(base_desc, folded_rows):
-    """Append each folded row's facet line to the base description, skipping any
-    facet whose text is already present (dedup-aware, order-stable)."""
-    lines = [base_desc] if base_desc.strip() else []
+def _folded_facet_lines(base_desc, folded_rows):
+    """The dedup-aware facet lines from the folded rows (each row's single most
+    informative line), skipping any already present in the base description."""
+    lines = []
     seen = _norm_facet(base_desc)
     for r in folded_rows:
         facet = _facet_text(r)
@@ -344,5 +348,13 @@ def _fold_description(base_desc, folded_rows):
             continue
         lines.append(facet)
         seen = seen + ' ' + nf
+    return lines
+
+
+def _fold_description(base_desc, folded_rows):
+    """Append each folded row's facet line to the base description, skipping any
+    facet whose text is already present (dedup-aware, order-stable)."""
+    extra = _folded_facet_lines(base_desc, folded_rows)
+    lines = ([base_desc] if base_desc.strip() else []) + extra
     return '\n'.join(lines)
 

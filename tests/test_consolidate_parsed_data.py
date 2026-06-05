@@ -90,7 +90,7 @@ def test_cross_list_date_vs_start_time_merges():
     # survivor carries the date in BOTH fields so either render path reads it
     assert (surv.get('date') or '')[:10] == '2026-06-29'
     assert (surv.get('start_time') or '')[:10] == '2026-06-29'
-    assert 'Bus 13' in surv['description']
+    assert any('Bus 13' in l for l in (surv.get('_folded_lines') or []))
 
 
 def test_returns_count_of_rows_removed():

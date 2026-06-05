@@ -111,5 +111,5 @@ def test_same_camp_domain_different_from_names_merge_to_family():
     assert surv['child'] == 'Family'                       # both kids -> Family
     # the leftover single-kid title prefix is cleaned (pill says Family now)
     assert not surv['title'].lower().startswith('lucie')
-    # the bus facet is folded into the survivor
-    assert 'Bus 13' in surv['description']
+    # the bus facet is folded into the survivor (exposed for the renderer)
+    assert any('Bus 13' in l for l in (surv.get('_folded_lines') or []))

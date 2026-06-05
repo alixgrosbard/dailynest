@@ -4082,6 +4082,30 @@ class DigestSender:
                     f'{joined}</div>'
                 )
 
+        # Folded camp logistics (2026-06-05). event_consolidation merges a camp
+        # first-day's bus/packing facets into one survivor and exposes their lines
+        # in `_folded_lines`. Render them as a tinted sub-line so the pickup time /
+        # packing list stay VISIBLE (the why-subtitle only shows one sentence, so
+        # the folded lines in the description alone would be invisible).
+        folded_lines_html = ''
+        _folded_lines = event_dict.get('_folded_lines') or []
+        if _folded_lines:
+            _seen_fl: set = set()
+            _fl_clean: list = []
+            for _ln in _folded_lines:
+                _t = (_ln or '').strip()
+                if not _t or _t.lower() in _seen_fl:
+                    continue
+                _seen_fl.add(_t.lower())
+                _fl_clean.append(_t)
+            if _fl_clean:
+                _joined_fl = '<br>'.join(_esc(_ln) for _ln in _fl_clean)
+                folded_lines_html = (
+                    f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+                    f'line-height:1.5;color:#6b6b73;font-weight:600;margin-top:4px;">'
+                    f'{_joined_fl}</div>'
+                )
+
         # B-7/B-8: nested linked actions. _v2_attach_linked_actions_to_events
         # populates _attached_actions when the parser emitted an action
         # whose related_event_title matches this event's title. Render
@@ -4293,6 +4317,7 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
             f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(event_dict)}'
+            f'{folded_lines_html}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
             f'{cluster_badge_html}'
