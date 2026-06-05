@@ -2442,23 +2442,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # date camp rows (theme days) NEVER merge. Gated to a single founder
         # account while it bakes; non-fatal. See event_consolidation.py +
         # docs/superpowers/specs/2026-06-05-event-consolidation-design.md.
-        _gate_ok = (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST
-        _consol_dbg = {'user_email': user_email, 'gate_ok': _gate_ok,
-                       'cu_before': len(parsed_data.get('coming_up') or []),
-                       'ev_before': len(parsed_data.get('events') or [])}
-        if _gate_ok:
+        if (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST:
             try:
                 from event_consolidation import consolidate_event_lists
                 _removed = consolidate_event_lists(parsed_data)
-                _consol_dbg['removed'] = _removed
-                _consol_dbg['cu_after'] = len(parsed_data.get('coming_up') or [])
                 if _removed:
                     print(f"[Digest] event-consolidation folded {_removed} "
                           f"duplicate row(s) for {user_email}")
             except Exception as _ce:
-                _consol_dbg['error'] = f"{type(_ce).__name__}: {_ce}"
                 print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
-        globals()['_LAST_CONSOLIDATION_DEBUG'] = _consol_dbg
 
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the
@@ -2889,35 +2881,6 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             parsed_data.get('_canonical_dropped_event_ids') or [])
         sender._v2_canonical_dropped_action_ids = set(
             parsed_data.get('_canonical_dropped_action_ids') or [])
-        try:
-            _d = globals().get('_LAST_CONSOLIDATION_DEBUG')
-            if isinstance(_d, dict) and (user_email or '') == _d.get('user_email'):
-                _cu = parsed_data.get('coming_up') or []
-                _d['cu_at_send'] = len(_cu)
-                _d['ramapo_jun29_at_send'] = sum(
-                    1 for r in _cu if isinstance(r, dict)
-                    and (r.get('start_time') or r.get('date') or '')[:10] == '2026-06-29'
-                    and 'ramapo' in ((r.get('title') or '') + (r.get('source_sender') or '')).lower())
-                _d['ev_at_send'] = len(parsed_data.get('events') or [])
-                def _dump(_lst):
-                    out = []
-                    for r in (_lst or []):
-                        if not isinstance(r, dict):
-                            continue
-                        _dt = (r.get('start_time') or r.get('date') or '')[:10]
-                        if _dt == '2026-06-29' and 'ramapo' in (
-                                (r.get('title') or '') + (r.get('source_sender') or '')).lower():
-                            out.append({'title': (r.get('title') or '')[:30],
-                                        'child': r.get('child') or r.get('child_name'),
-                                        'src': (r.get('source_sender') or r.get('sender') or '')[:30],
-                                        'act': r.get('activity_type'),
-                                        'has_start_time': bool(r.get('start_time')),
-                                        'has_date': bool(r.get('date'))})
-                    return out
-                _d['ramapo_in_events'] = _dump(parsed_data.get('events'))
-                _d['ramapo_in_coming_up'] = _dump(parsed_data.get('coming_up'))
-        except Exception:
-            pass
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
         if not success:
