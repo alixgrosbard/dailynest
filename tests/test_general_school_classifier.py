@@ -37,6 +37,18 @@ def test_collapses_schoolwide_family_items_even_when_mis_tagged():
     assert g._v2_is_general_school(_item('Current semester wraps up', act='other'))
 
 
+def test_collapses_teacher_appreciation_but_keeps_named_kid_program():
+    # From Samantha's ECFS digest (2026-06-05): the whole-school Teacher
+    # Appreciation Gift Drive collapses, but "EC Link Family Program" names Addie
+    # in the body (tagged to her) and must STAY a normal kid row -- it's not a
+    # general schoolwide notice.
+    g = _gs()
+    assert g._v2_is_general_school(
+        _item('FL End of Year Teacher Appreciation Gift Drive - Last Day to Donate', child='Addie'))
+    assert not g._v2_is_general_school(
+        _item('Welcome to EC Link Family Program (ECFS)', child='Addie'))
+
+
 def test_collapses_pt_survey_and_lost_and_found():
     # Two more from Rachel's live digest that were rendering as full cards and
     # bloating the clip: the P+T (parent-teacher org) survey, and a lost & found

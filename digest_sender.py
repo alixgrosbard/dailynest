@@ -962,9 +962,13 @@ FLAGGED_BOX_ENABLED = False
 # newsletter's GENERAL events (no explicit grade, not an alert) render as a small
 # header + "Title · date · time" lines instead of full rows or a hidden link.
 # Gated to one account for a morning review; everyone else is byte-identical.
-COMPACT_SCHOOLWIDE_ALLOWLIST = frozenset({
-    'samanthasrappaport@gmail.com',
-})
+# Emptied 2026-06-05: Samantha moved off this older sender-pile-based compact path
+# onto the (better, content/title-based) General School section — her schoolwide
+# items came from varied senders so the >=6-same-sender compact path never fired,
+# leaving her ECFS schoolwide events (All School Shabbat, Tech Working Group AI) as
+# full rows. With this empty, the compact-schoolwide gate is off for everyone and
+# General School is on for everyone. Path kept dead-but-parked for rollback.
+COMPACT_SCHOOLWIDE_ALLOWLIST = frozenset()
 
 # A "Schoolwide at X" group must come from an actual SCHOOL, never a person. A
 # consumer-domain sender (or the user's own address, i.e. a reply thread where
@@ -8633,7 +8637,8 @@ class DigestSender:
         r'|\bsummer\s+(?:library|loan)\b|\blibrary\s+(?:closes?|loans?|books?)\b'
         r'|\bpride\s+march\b|\bcommunity\s+group\b|\bshabbat\b|\bpa:\s'
         r'|\bparent\s+association\b|\bsemester\s+wraps\b'
-        r'|p\s*\+\s*t\b|\blost\s*(?:&|and)\s*found\b', re.IGNORECASE)
+        r'|p\s*\+\s*t\b|\blost\s*(?:&|and)\s*found\b'
+        r'|\bteacher\s+appreciation\b', re.IGNORECASE)
 
     def _v2_is_general_school(self, item) -> bool:
         """True when an item is a school-WIDE notice not tied to a kid's own

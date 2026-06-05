@@ -6394,6 +6394,18 @@ class Database:
                     })
         except Exception as e:
             print(f"[DB] get_hidden_items_for_user_since failed: {e}")
+        # Lobby/mailroom package-pickup notices (BuildingLink-style) shouldn't be
+        # picked up at all -- not even surfaced in the Hidden box. The to-do query
+        # (get_open_action_items) already drops them; apply the SAME high-precision
+        # filter here so they disappear everywhere, including items already hidden.
+        # Camp shipments (ShipCamps luggage) are NOT a package/parcel notice and
+        # are unaffected.
+        try:
+            from family_filters import is_package_pickup_noise as _pkg_noise
+            out['actions'] = [a for a in out['actions']
+                              if not _pkg_noise(a.get('task') or '')]
+        except Exception as _pe:
+            print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
         return out
 
     def is_event_hidden(self, event_id: str) -> bool:
