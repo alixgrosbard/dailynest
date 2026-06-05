@@ -140,6 +140,51 @@ def is_camp_title(title: Optional[str]) -> bool:
     return False
 
 
+# Generic words that don't distinguish one camp from another — skipped when
+# checking whether a title already names the camp.
+_CAMP_LABEL_GENERIC = {'camp', 'camps', 'day', 'country', 'the', 'of', 'at',
+                       'and', 'summer', 'club', 'academy', 'kids', 'school'}
+_TRAILING_CAMP_RE = re.compile(r'\s*\bcamps?\b\s*$', re.IGNORECASE)
+
+
+def camp_label_from_sender(sender: Optional[str]) -> Optional[str]:
+    """A short, human camp name from the sender's DISPLAY name, or None.
+
+    'Hampton Country Day Camp <fun@...>' -> 'Hampton Country Day'
+    'Camp Vega <mayu@...>'               -> 'Camp Vega'  (leading 'Camp' kept)
+    'Mohawk Day Camp via CampSite <...>' -> 'Mohawk Day'
+    'PS 9 Parents <news@ps9school.org>'  -> None          (no 'camp' in the name)
+
+    Only returns a label when the display name actually NAMES a camp (contains
+    'camp'), so we never prefix a non-camp sender. Strips only a TRAILING 'Camp'
+    word and any 'via <relay>' suffix."""
+    disp = re.split(r'<', sender or '', 1)[0].strip().strip('"').strip()
+    if not disp or 'camp' not in disp.lower():
+        return None
+    disp = re.split(r'\s+via\s+', disp, 1)[0].strip()
+    label = _TRAILING_CAMP_RE.sub('', disp).strip()
+    return label or disp
+
+
+def enrich_camp_title(title: Optional[str], sender: Optional[str]) -> Optional[str]:
+    """Prefix a bare camp theme-day title with the camp's name so a parent with
+    kids at multiple camps knows which is which: 'World Cup Jersey Day' ->
+    'Hampton Country Day World Cup Jersey Day'. Returns the title unchanged when
+    the sender isn't a named camp, or when the title already names the camp
+    (avoids 'Ramapo ... Ramapo Spirit Day'). Render-time only, idempotent."""
+    t = title or ''
+    if not t.strip():
+        return title
+    label = camp_label_from_sender(sender)
+    if not label:
+        return title
+    distinctive = next((w for w in re.findall(r'[A-Za-z]+', label)
+                        if w.lower() not in _CAMP_LABEL_GENERIC), '')
+    if distinctive and re.search(r'\b' + re.escape(distinctive) + r'\b', t, re.IGNORECASE):
+        return title  # title already names the camp
+    return f"{label} {t}"
+
+
 def demote_overtagged_camp(title: Optional[str], current: Optional[str],
                            sender: Optional[str] = '') -> Optional[str]:
     """Demote an OBVIOUS over-tag: a row stored activity_type='camp' that is

@@ -3914,6 +3914,15 @@ class DigestSender:
         # cases (RSVP by Tuesday stays intact).
         title = self._v2_strip_trailing_date(title)
         title = self._v2_sanitize_title(title)
+        # Part 3 (2026-06-05): prefix the camp's name on a bare theme-day title
+        # ("World Cup Jersey Day" -> "Hampton Country Day World Cup Jersey Day") so
+        # a parent with kids at multiple camps knows which is which. No-op for
+        # non-camp senders and titles that already name the camp. Render-only.
+        try:
+            from activity_normalize import enrich_camp_title
+            title = enrich_camp_title(title, event_dict.get('source_sender'))
+        except Exception:
+            pass
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
