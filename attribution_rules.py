@@ -747,6 +747,12 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
                 it['_filter_reason'] = 'marketing_sender'
                 marketing += 1
 
+    # Early-childhood "look around" (color-room / nursery → the single nursery
+    # kid). Runs here so it applies everywhere apply_attribution_rules does —
+    # the parser chain AND the /admin/reattribute retroactive pass that fixes
+    # already-stored rows. No-op unless exactly one nursery/preschool kid.
+    rerouted += route_early_childhood(items, children_list, item_kind=item_kind)
+
     return rerouted, marketing
 
 

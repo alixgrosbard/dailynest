@@ -1438,17 +1438,9 @@ class ClaudeParser:
                 all_results[k] = self._enforce_activity_routing(all_results[k])
             except Exception as e:
                 print(f"[parser] activity routing failed for {k}: {e}")
-
-        # 2a. Early-childhood routing — a color-room / nursery / pre-k item goes
-        #     to the family's single nursery-age kid (e.g. "Moving Up Day (Red
-        #     Room)" -> Julian, not his elementary-school sibling). No-op unless
-        #     exactly one nursery/preschool kid, so it can't pick the wrong kid.
-        try:
-            from attribution_rules import route_early_childhood
-            for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
-                route_early_childhood(all_results[k], self.known_children or [], item_kind=k)
-        except Exception as e:
-            print(f"[parser] early-childhood routing failed: {e}")
+        # NOTE: early-childhood routing (color-room/nursery -> the single
+        # nursery kid) runs inside apply_attribution_rules below, so it covers
+        # all four item kinds here and the /admin/reattribute retroactive pass.
 
         # 3. User-name guard (parent's name must not be a child value)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
