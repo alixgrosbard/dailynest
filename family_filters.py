@@ -80,6 +80,14 @@ _PKG_PICKUP_CORROB_RE = re.compile(
     r'|\bconcierge\b',
     re.IGNORECASE)
 
+def is_package_pickup_noise(text: str) -> bool:
+    """A building/mailroom package-pickup notice (retrieve-verb next to
+    package/parcel AND a delivery corroborator). High-precision; 'Camp Vega
+    luggage pickup' / 'welcome packet' / 'pick up Addie from camp' don't match."""
+    t = text or ''
+    return bool(_PKG_PICKUP_VERB_RE.search(t) and _PKG_PICKUP_CORROB_RE.search(t))
+
+
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
@@ -140,7 +148,7 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     # 4c. Building/mailroom package-pickup notice → drop (retrieve-verb adjacent
     #     to package AND a delivery corroborator both required → high precision,
     #     recoverable via the Hidden footer). Runs after the age/all-school keeps.
-    if _PKG_PICKUP_VERB_RE.search(title) and _PKG_PICKUP_CORROB_RE.search(title):
+    if is_package_pickup_noise(title):
         return 'drop'
     at = str(item.get('activity_type') or '').strip().lower()
     if at in _KID_KEEP_ACTIVITY_TYPES:

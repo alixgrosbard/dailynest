@@ -4788,6 +4788,10 @@ class DigestSender:
         _, end_of_week_dt = self._v2_compute_week_boundary(today, is_sunday_week_ahead)
         end_of_week = end_of_week_dt.strftime('%Y-%m-%d')
 
+        try:
+            from family_filters import is_package_pickup_noise as _is_pkg_noise
+        except Exception:
+            _is_pkg_noise = lambda _t: False
         actions = []
         for a in parsed_data.get('action_items', []) or []:
             if not (a.get('task') or '').strip():
@@ -4796,6 +4800,12 @@ class DigestSender:
             # The date filter alone keeps "submit form by 3 PM today"
             # in the 7 PM digest — useless to the parent at that point.
             if _has_passed_today(a.get('deadline')):
+                continue
+            # Building/mailroom package-pickup notice (BuildingLink) — household
+            # logistics, not a kid to-do. Drop at render so already-committed
+            # ones disappear too (the family-noise guard only hides them on a
+            # fresh parse). High-precision: see is_package_pickup_noise.
+            if _is_pkg_noise(a.get('task') or ''):
                 continue
             actions.append(dict(a))
         for b in parsed_data.get('items_to_bring', []) or []:
