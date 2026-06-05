@@ -1600,11 +1600,19 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # scheduler's own default (scheduler.py) — rather than server UTC.
         user_tz = (user.get('timezone') or 'America/New_York')
 
+        # Account-holder email. Bound UNCONDITIONALLY here: it's read later by the
+        # consolidation gate, the pre-send instrumentation, and logging — all of
+        # which run regardless of how recipients were resolved. Previously it was
+        # only assigned inside the `if not recipient_emails` branch, so any caller
+        # that PASSED recipient_emails (paired-household path, admin ?self/?to sends)
+        # left it unbound and tripped UnboundLocalError at the consolidation gate,
+        # failing the whole digest. (Regression introduced with event-consolidation.)
+        user_email = user.get('email')
+
         # Build recipient list
         if not recipient_emails:
             recipients = db.get_user_recipients(user_id)
             recipient_emails = [r['email'] for r in recipients]
-            user_email = user.get('email')
             if user_email and user_email not in recipient_emails:
                 recipient_emails.insert(0, user_email)
 
