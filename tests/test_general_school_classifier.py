@@ -37,6 +37,15 @@ def test_collapses_schoolwide_family_items_even_when_mis_tagged():
     assert g._v2_is_general_school(_item('Current semester wraps up', act='other'))
 
 
+def test_explicit_schoolwide_collapses_even_when_tagged_to_kids():
+    # 'All School Shabbat Dinner' / 'Community Conversation' are school-wide no
+    # matter which kids they resolve to (live: both stored Family but resolved to
+    # Emmie+Myla, so they were rendering as full cards). Explicit markers collapse.
+    g = _gs()
+    assert g._v2_is_general_school(_item('All School Shabbat Dinner', child='Emmie'))
+    assert g._v2_is_general_school(_item('Community Conversation about AI', child='Myla', act='camp'))
+
+
 def test_keeps_kid_items_alerts_and_non_school():
     g = _gs()
     # resolves to a specific kid -> KEEP (Friday Play Club rendered with kid pills)

@@ -8609,11 +8609,19 @@ class DigestSender:
             if nm and _re.search(r'\b' + _re.escape(nm) + r'\b', title, _re.I):
                 return False
         at = (item.get('activity_type') or '').strip().lower()
+        explicit_schoolwide = bool(self._GS_SCHOOLWIDE_RE.search(title))
         school_signal = (at in ('school', 'religious')
                          or is_all_school_title(title)
-                         or bool(self._GS_SCHOOLWIDE_RE.search(title)))
+                         or explicit_schoolwide)
         if not school_signal:
             return False
+        # An EXPLICIT school-wide marker (all-school / community conversation / PA /
+        # enrichment fair / shabbat ...) is school-wide no matter which kids it
+        # resolves to — e.g. 'All School Shabbat Dinner' tagged to BOTH same-school
+        # siblings. (The weaker is_all_school_title / activity_type signals still
+        # defer to the sole-enrollee guard below to keep a real kid item on the kid.)
+        if explicit_schoolwide:
+            return True
         eff = (self._v2_effective_kid(item) or '').strip().lower()
         if eff in ('family', 'unknown', 'both', ''):
             return True
