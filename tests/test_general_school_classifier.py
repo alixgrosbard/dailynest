@@ -37,6 +37,24 @@ def test_collapses_schoolwide_family_items_even_when_mis_tagged():
     assert g._v2_is_general_school(_item('Current semester wraps up', act='other'))
 
 
+def test_collapses_samantha_ecfs_dalton_schoolwide_items():
+    # The fuller list from Samantha's review (2026-06-05): ECFS + Dalton schoolwide
+    # info/program items should collapse into General School.
+    g = _gs()
+    for title in [
+        'Greek Festival Performance Recording Available',
+        'BennyK-5 Girls Chess Friendly',
+        '2026-27 Peer Tutoring and Peer Leadership Applications Due',
+        'Clean Out Gym Lockers Deadline',
+        'End-of-Year Breakout Space and Extended Afternoon (June 8)',
+        'Annual Fund Gift Deadline (Arch Day)',
+        'First Program Human Rights Club Begins',
+        'Last Week to Visit the Little Dalton Post Office! ends',
+        'Sign-up deadline for Fun House/Kids Club drop-in service on June 8 and/or 9',
+    ]:
+        assert g._v2_is_general_school(_item(title, child='Benny', act='other')), title
+
+
 def test_collapses_teacher_appreciation_but_keeps_named_kid_program():
     # From Samantha's ECFS digest (2026-06-05): the whole-school Teacher
     # Appreciation Gift Drive collapses, but "EC Link Family Program" names Addie

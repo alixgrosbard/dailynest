@@ -8638,7 +8638,12 @@ class DigestSender:
         r'|\bpride\s+march\b|\bcommunity\s+group\b|\bshabbat\b|\bpa:\s'
         r'|\bparent\s+association\b|\bsemester\s+wraps\b'
         r'|p\s*\+\s*t\b|\blost\s*(?:&|and)\s*found\b'
-        r'|\bteacher\s+appreciation\b', re.IGNORECASE)
+        r'|\bteacher\s+appreciation\b'
+        # ECFS + Dalton schoolwide info/program items (Samantha review 2026-06-05)
+        r'|\bpeer\s+(?:tutoring|leadership)\b|\bgym\s+lockers?\b|\bannual\s+fund\b'
+        r'|\barch\s+day\b|\bhuman\s+rights\b|\bgreek\s+festival\b|\bpost\s+office\b'
+        r'|\bbreakout\s+space\b|\bextended\s+afternoon\b|\bchess\s+friendly\b'
+        r'|\bdrop[\s-]?in\s+(?:service|sign|session)', re.IGNORECASE)
 
     def _v2_is_general_school(self, item) -> bool:
         """True when an item is a school-WIDE notice not tied to a kid's own
@@ -8701,12 +8706,68 @@ class DigestSender:
             cleaned.append(keep)
         return (*cleaned, general)
 
+    def _v2_school_short_label(self, school: str) -> str:
+        """A short, recognizable section label from a full school name:
+        'The Dalton School' -> 'Dalton'; 'Ethical Culture Fieldston School' ->
+        'Fieldston' (the distinctive last word before 'School')."""
+        import re as _re
+        s = _re.sub(r'\bschool\b', '', school or '', flags=_re.I).strip()
+        s = _re.sub(r'^the\s+', '', s, flags=_re.I).strip()
+        words = s.split()
+        return words[-1] if words else (school or '')
+
+    def _v2_general_school_for_item(self, item) -> str:
+        """Which school a General School item belongs to (full school name) or ''.
+        Resolved via the item's kid -> that kid's school; for a Family/ambiguous
+        item, inferred from a school's short label appearing in the title."""
+        children = self._general_school_children() or []
+        by_kid = {}
+        for c in children:
+            n = (c.get('name') or '').strip()
+            s = (c.get('school') or '').strip()
+            if n and s:
+                by_kid[n.lower()] = s
+                by_kid[n.split()[0].lower()] = s
+        eff = (self._v2_effective_kid(item) or '').strip().lower()
+        if eff in by_kid:
+            return by_kid[eff]
+        if eff and eff.split() and eff.split()[0] in by_kid:
+            return by_kid[eff.split()[0]]
+        title = ((item.get('title') or item.get('task') or '') or '').lower()
+        for c in children:
+            s = (c.get('school') or '').strip()
+            if not s:
+                continue
+            short = self._v2_school_short_label(s).lower()
+            if short and short in title:
+                return s
+        return ''
+
     def _v2_render_general_school_block(self, items) -> str:
-        """Compact, SMALL-FONT "General School" section (2026-06-05): school-wide
-        items not tied to a kid render as one-line "Title · date · time" entries
-        instead of full event cards. Collapsing them small is what declutters the
-        digest AND shrinks it under Gmail's ~102KB clip on heavy accounts. Read-
-        only (never mutates source dicts). Empty -> ''. Sorted by date."""
+        """Compact, SMALL-FONT "General School" section (2026-06-05). School-wide
+        items not tied to a kid's own schedule render as one-line "Title · date ·
+        time" entries instead of full cards -- declutter + shrink under the clip.
+        For a MULTI-school household, splits into one labeled section per school
+        (founder 2026-06-05: Dalton vs Fieldston as TWO sections). Read-only."""
+        if not items:
+            return ''
+        from collections import OrderedDict as _OD
+        groups = _OD()
+        for it in items:
+            groups.setdefault(self._v2_general_school_for_item(it), []).append(it)
+        known = [s for s in groups if s]
+        if len(known) > 1:
+            out = []
+            for sch, its in groups.items():
+                label = self._v2_school_short_label(sch) if sch else None
+                out.append(self._v2_render_one_gs_block(its, label))
+            return ''.join(o for o in out if o)
+        return self._v2_render_one_gs_block(items, None)
+
+    def _v2_render_one_gs_block(self, items, school_label) -> str:
+        """Render a single General School block (one school, or the whole pile when
+        not split). `school_label` None -> generic 'General School' + intro line;
+        a label -> 'General School · <label>' eyebrow, intro omitted."""
         if not items:
             return ''
         import re as _re
@@ -8731,11 +8792,13 @@ class DigestSender:
                 f'line-height:1.7;color:#6a6a73;margin:0;">{" &middot; ".join(parts)}</div>')
         if not lines:
             return ''
-        intro = (
+        eyebrow = ('General School' if not school_label
+                   else f'General School · {school_label}')
+        intro = '' if school_label else (
             '<p style="font-family:Nunito,sans-serif;font-size:12px;line-height:1.5;'
             'color:#8a8a93;margin:0 0 8px 0;">Happening at the school, not tied to '
             'one of your kids.</p>')
-        return self._v2_eyebrow('General School') + intro + ''.join(lines)
+        return self._v2_eyebrow(eyebrow) + intro + ''.join(lines)
 
     def _v2_partition_schoolwide(self, events, bulk_senders):
         """Split events into (schoolwide, regular). Schoolwide = a GENERAL
