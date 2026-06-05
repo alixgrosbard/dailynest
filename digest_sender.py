@@ -9688,10 +9688,13 @@ class DigestSender:
         class_life = parsed_data.get('class_life') or []
         if not class_life:
             try:
-                # Short lookback so a Mon-newsletter recap can surface in
-                # Tue or Wed's digest, but goes stale by Thu so the same
-                # material doesn't keep re-running all week.
-                hist = self.db.get_class_life_for_week(self.user_id, days=3)
+                # Lookback window for the weekly recap. Widened 3 -> 7 (2026-06-05,
+                # founder): a 3-day window meant a newsletter from earlier in the
+                # week silently dropped out of later digests (Samantha's Field Days
+                # recap vanished). A full week ensures the recap reliably surfaces
+                # at least once. (If it reads as repetitive across the week, the next
+                # tuning is to stamp "last shown" per narrative and show it once.)
+                hist = self.db.get_class_life_for_week(self.user_id, days=7)
                 class_life = hist or []
             except Exception as e:
                 print(f"[recap] class_life history hydration failed: {e}")
