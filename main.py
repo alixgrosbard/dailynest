@@ -2826,48 +2826,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as e:
             print(f"[canonical] assembly skipped (non-fatal): {e}")
 
-        # Sender-cluster grouping — runs AFTER every drop (noise filter,
-        # cultural-collapse, canonical collapse) so it clusters ONLY what
-        # SURVIVED. Founder 2026-06-01: "drop everything we decided to drop and
-        # cluster anything that's left — don't bring anything back." When ONE
-        # sender still has >=4 Family (non-all-school) survivors dated beyond
-        # tomorrow, keep the soonest as the visible row (tagged _group_more_count
-        # -> renders "+N more like this -> See all") and drop the rest from THIS
-        # digest; the rest stay normal pending_events on the dashboard/timeline,
-        # where "See all" points. Today/Tomorrow events are never grouped (the
-        # > tomorrow date gate). Anything the noise filter dropped is already
-        # gone and never reaches here, so grouping can't resurrect it.
-        try:
-            from attribution_rules import is_all_school_title as _gis_all_school
-            from datetime import datetime as _g_dt, timedelta as _g_td
-            _g_tom = (_g_dt.now() + _g_td(days=1)).strftime('%Y-%m-%d')
-            _g_cu = parsed_data.get('coming_up')
-            if isinstance(_g_cu, list) and _g_cu:
-                _g_by_sender = {}
-                for _e in _g_cu:
-                    _snd = (_e.get('source_sender') or '').strip().lower()
-                    _ch = (_e.get('child_name') or _e.get('child') or '').strip().lower()
-                    _d = (_e.get('start_time') or _e.get('date') or '')[:10]
-                    if (_snd and _d and _d > _g_tom
-                            and _ch in ('', 'family', 'both', 'unknown')
-                            and not _gis_all_school(_e.get('title') or '')):
-                        _g_by_sender.setdefault(_snd, []).append(_e)
-                _g_drop_ids = set()
-                _g_clusters = 0
-                for _snd, _evs in _g_by_sender.items():
-                    if len(_evs) < 4:
-                        continue
-                    _g_clusters += 1
-                    _srt = sorted(_evs, key=lambda e: (e.get('start_time') or e.get('date') or ''))
-                    _srt[0]['_group_more_count'] = len(_srt) - 1
-                    for _e in _srt[1:]:
-                        _g_drop_ids.add(id(_e))
-                if _g_drop_ids:
-                    parsed_data['coming_up'] = [_e for _e in _g_cu if id(_e) not in _g_drop_ids]
-                    print(f"[Digest] sender-grouped {len(_g_drop_ids)} surviving event(s) "
-                          f"into {_g_clusters} cluster row(s) for {user.get('email')}")
-        except Exception as _ge:
-            print(f"[Digest] sender-grouping skipped: {_ge}")
+        # Sender-cluster grouping RETIRED 2026-06-05 (founder: "No one will click
+        # on [the See-all link], we need to retire it. If we need to clip, then we
+        # should clip items based on how far out in time they are"). The pass used
+        # to keep one survivor per >=4-event sender cluster and hide the rest behind
+        # a "+N more like this -> See all" link. We now SHOW those events instead;
+        # digest size is bounded by time-distance clipping (the caps + byte-cap in
+        # the renderer, which trim the furthest-future items first), not by hiding a
+        # run behind a dead link. The render-side "+N more like this" line is also
+        # gone (digest_sender._v2_render_event_row).
 
         # Synthesis "why" pass — runs LAST (after every pass that can drop /
         # re-attribute / re-date / cluster an item), so it annotates the exact

@@ -3904,6 +3904,12 @@ class DigestSender:
             + '</table>'
         )
 
+    def _v2_overflow_link(self, count: int) -> str:
+        """Retired 2026-06-05 (founder: "No one will click on that"). Always ''.
+        Kept as a method so the call sites stay intact and the retire is testable;
+        time-distance clipping (caps + byte-cap) still bounds the digest size."""
+        return ''
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         kid = event_dict.get('child') or 'Family'
         # Strip a redundant kid-name prefix from the title at render
@@ -4238,23 +4244,12 @@ class DigestSender:
         # a <td> is not consistently honored by table-rendering
         # engines). Trade-off accepted: minor desktop-aesthetic loss
         # for full mobile-render reliability across clients.
-        # Sender-cluster group survivor: this row stands in for a run of similar
-        # non-imminent events (e.g. a chess circuit's tournaments) that were
-        # collapsed upstream. Render a quiet "+N more like this -> See all" line;
-        # the others remain on the dashboard/timeline (where See all points).
-        _gmc = event_dict.get('_group_more_count') or 0
+        # Sender-cluster grouping retired 2026-06-05 (founder: "No one will click
+        # on that, we need to retire it"). The "+N more like this -> See all" line
+        # is gone; the upstream grouping pass in main.py that set _group_more_count
+        # and DROPPED the run is also removed, so those events now just show (bounded
+        # by time-distance clipping). Always '' even if a stale tag survives.
         group_more_html = ''
-        try:
-            if int(_gmc) > 0:
-                group_more_html = (
-                    f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
-                    f'font-weight:600;color:#8a8a94;margin:6px 0 0 0;">'
-                    f'+{int(_gmc)} more like this '
-                    f'<a href="{self.base_url}/dashboard" style="color:#4A7AE5;'
-                    f'text-decoration:none;">See all &rarr;</a></div>'
-                )
-        except Exception:
-            group_more_html = ''
         return (
             f'<tr>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
@@ -9023,16 +9018,12 @@ class DigestSender:
         # events into the kept set, then display chronologically.
         coming_up_capped = self._v2_promote_near_term_kids(coming_up, COMING_UP_CAP)
 
-        def _overflow_link(count: int) -> str:
-            if count <= 0:
-                return ''
-            return (
-                f'<div style="padding:14px 0 6px 0;">'
-                f'<a href="{self.base_url}/history" '
-                f'style="font-family:Nunito,sans-serif;font-size:12px;font-weight:700;'
-                f'color:#4A7AE5;text-decoration:none;">'
-                f'+ {count} more on your family timeline &rarr;</a></div>'
-            )
+        # Retired 2026-06-05 (founder: "No one will click on that"). The "+N more
+        # on your family timeline" overflow link is gone; items are either shown or
+        # clipped by time-distance (caps + byte-cap, furthest-future first). The
+        # caps still run so the digest stays bounded -- we just don't render a dead
+        # link for the trimmed tail. Delegates to the method so it's unit-testable.
+        _overflow_link = self._v2_overflow_link
 
         # Section: today (sorted by time, action+event interleaved).
         # Section flag suppresses the redundant "Today" prefix on
