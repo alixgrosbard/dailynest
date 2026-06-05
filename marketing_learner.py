@@ -95,6 +95,109 @@ def compute_marketing_candidates(
     return out
 
 
+def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
+    """Build per-sender-domain stats across ALL users for the candidate filter.
+    DB-backed (raw SQL). Marketing leaks as EVENTS, so domains come from
+    pending_events.source_sender. Enriched with the interlock signals:
+      - named_kid_events  (a kid tie -> never a candidate)
+      - has_school_binding (learned_senders 'school:%' -> a school)
+      - has_enrolled_tie   (a kid's camp/activity token matches the domain)
+      - skip_user_count / dismiss_count / max_events_per_email (corroborators)
+    """
+    import re
+    from collections import defaultdict
+    from datetime import datetime, timedelta
+    from attribution_rules import _domain_of
+
+    cutoff = (datetime.now() - timedelta(days=window_days)).strftime('%Y-%m-%d %H:%M:%S')
+
+    def _compress(s):
+        return re.sub(r'[^a-z0-9]', '', (s or '').lower())
+
+    stats = {}
+
+    def _slot(dom):
+        return stats.setdefault(dom, {
+            'family_events': 0, 'named_kid_events': 0, 'users': set(),
+            'has_school_binding': False, 'has_enrolled_tie': False,
+            'skip_user_count': 0, 'dismiss_count': 0,
+            'emails': defaultdict(int), 'subjects': [],
+        })
+
+    import sqlite3 as _sq
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        # 1. Events -> per-domain Family/named split + samples + per-email counts.
+        for r in conn.execute(
+            """SELECT source_sender, child_name, source_email_id, title, source_subject, user_id
+               FROM pending_events
+               WHERE dismissed_at IS NULL AND created_at >= ?""", (cutoff,)):
+            dom = _domain_of(r['source_sender'])
+            if not dom:
+                continue
+            s = _slot(dom)
+            kid = (r['child_name'] or '').strip().lower()
+            if kid in ('', 'family', 'both', 'unknown'):
+                s['family_events'] += 1
+            else:
+                s['named_kid_events'] += 1
+            if r['user_id']:
+                s['users'].add(r['user_id'])
+            if r['source_email_id']:
+                s['emails'][r['source_email_id']] += 1
+            t = (r['title'] or r['source_subject'] or '').strip()
+            if t and len(s['subjects']) < 12 and t not in s['subjects']:
+                s['subjects'].append(t[:60])
+
+        # 2. learned_senders -> school binding + 'skip' corroborator.
+        for r in conn.execute("SELECT domain, classification FROM learned_senders"):
+            dom = (r['domain'] or '').lower()
+            if dom not in stats:
+                continue
+            cls = (r['classification'] or '')
+            if cls.startswith('school:'):
+                stats[dom]['has_school_binding'] = True
+            elif cls == 'skip':
+                stats[dom]['skip_user_count'] += 1
+
+        # 3. dismiss_signals -> dismiss corroborator (table carries the domain).
+        for r in conn.execute(
+            "SELECT sender_domain, COUNT(*) c FROM dismiss_signals GROUP BY sender_domain"):
+            dom = (r['sender_domain'] or '').lower()
+            if dom in stats:
+                stats[dom]['dismiss_count'] = r['c']
+
+        # 4. enrolled tie via camp/activity tokens (safe direction: over-marking a
+        #    tie just keeps a sender out of suppression). A registered token that
+        #    is a substring of the compressed domain => the family is enrolled there.
+        tokens = set()
+        for r in conn.execute("SELECT camp FROM children WHERE camp IS NOT NULL AND camp != ''"):
+            c = _compress(r['camp'])
+            if len(c) >= 5:
+                tokens.add(c)
+        if tokens:
+            for dom, s in stats.items():
+                cdom = _compress(dom)
+                if any(tok in cdom for tok in tokens):
+                    s['has_enrolled_tie'] = True
+
+    out = []
+    for dom, s in stats.items():
+        out.append({
+            'domain': dom,
+            'family_events': s['family_events'],
+            'named_kid_events': s['named_kid_events'],
+            'user_count': len(s['users']),
+            'has_school_binding': s['has_school_binding'],
+            'has_enrolled_tie': s['has_enrolled_tie'],
+            'skip_user_count': s['skip_user_count'],
+            'dismiss_count': s['dismiss_count'],
+            'max_events_per_email': max(s['emails'].values()) if s['emails'] else 1,
+            'sample_subjects': s['subjects'],
+        })
+    return out
+
+
 _AI_PROMPT = (
     "You are auditing an email SENDER for a kids'/school digest. Decide if this "
     "sender is a MARKETING / public-programming / editorial newsletter blast "

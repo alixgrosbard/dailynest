@@ -15413,6 +15413,136 @@ def admin_marketing_audit():
     )
 
 
+@app.route('/admin/marketing-learn/run')
+def admin_marketing_learn_run():
+    """Nightly learner: aggregate senders across all users -> interlock ->
+    candidate pre-filter -> AI double-check -> write learned_marketing_senders.
+    Background-threaded (AI loop is slow; single-worker caveat).
+      GET ?key=...&dry=1   -> preview candidates + AI verdicts, no writes
+      GET ?key=...&execute=1 -> apply + email founder the newly-dropped
+      GET ?key=...&poll=1   -> result
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    store = getattr(app, '_marketing_learn_result', None)
+    if store is None:
+        store = {}
+        app._marketing_learn_result = store
+    if request.args.get('poll'):
+        return store.get('last') or {'status': 'computing or not started'}
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    dry = not execute  # default to dry-run
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                import json as _json
+                from marketing_learner import (aggregate_sender_stats,
+                                               compute_marketing_candidates,
+                                               ai_confirm_marketing)
+                from attribution_rules import _MARKETING_DOMAINS
+                _db = Database()
+                stats = aggregate_sender_stats(_db)
+                listed = {d.lower() for d in _MARKETING_DOMAINS}
+                cleared = _db.get_cleared_marketing_domains()
+                cands = compute_marketing_candidates(
+                    stats, already_listed=listed, cleared=cleared)
+                newly_active, kept = [], []
+                for c in cands:
+                    verdict, reason = ai_confirm_marketing(c, display_name=c['domain'])
+                    rec = {'domain': c['domain'], 'reason': reason,
+                           'family_events': c['family_events'],
+                           'user_count': c['user_count'],
+                           'samples': c['sample_subjects'][:5]}
+                    if verdict == 'drop':
+                        newly_active.append(rec)
+                        if execute:
+                            _db.upsert_learned_marketing_sender(
+                                c['domain'], status='active', score=c['score'],
+                                reason=reason,
+                                sample_subjects=_json.dumps(c['sample_subjects']),
+                                user_count=c['user_count'],
+                                family_events=c['family_events'])
+                    else:
+                        kept.append(rec)
+                        if execute:
+                            _db.upsert_learned_marketing_sender(
+                                c['domain'], status='cleared', reason=reason,
+                                sample_subjects=_json.dumps(c['sample_subjects']),
+                                user_count=c['user_count'],
+                                family_events=c['family_events'])
+                if execute and newly_active:
+                    try:
+                        _notify_founder_marketing(newly_active)
+                    except Exception as _ne:
+                        print(f"[marketing-learn] founder notify failed: {_ne}")
+                store['last'] = {
+                    'status': 'done', 'mode': 'execute' if execute else 'dry-run',
+                    'candidates': len(cands),
+                    'newly_active': newly_active, 'kept': kept,
+                }
+            except Exception as e:
+                import traceback
+                store['last'] = {'status': 'error', 'error': str(e),
+                                 'traceback': traceback.format_exc()}
+
+    store.pop('last', None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'mode': 'execute' if execute else 'dry-run',
+            'poll': 'GET this URL again with &poll=1'}
+
+
+def _notify_founder_marketing(newly_active):
+    """Email the founder the senders the learner just started dropping (scan-drop
+    is invisible — this is the awareness backstop). Reuses the Resend wrapper."""
+    try:
+        from email_service import send_email
+    except Exception:
+        return
+    to = os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
+    rows = ''.join(
+        f"<li><b>{r['domain']}</b> — {r['reason']} "
+        f"({r['family_events']} events, {r['user_count']} users)<br>"
+        f"<span style='color:#666;font-size:12px'>{'; '.join(r['samples'])}</span></li>"
+        for r in newly_active)
+    html = (f"<p>The learned-marketing job started dropping "
+            f"{len(newly_active)} new sender(s). Reply or use "
+            f"<code>/admin/marketing-learn/clear?domain=…</code> to undo any.</p>"
+            f"<ul>{rows}</ul>")
+    send_email(to, f"DailyNest: {len(newly_active)} new marketing sender(s) auto-dropped", html)
+
+
+@app.route('/admin/marketing-learn')
+def admin_marketing_learn_view():
+    """Audit view of the learned_marketing_senders table."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    return {'rows': db.list_learned_marketing_senders(),
+            'enabled': os.environ.get('LEARNED_MARKETING_ENABLED', '')}
+
+
+@app.route('/admin/marketing-learn/clear')
+def admin_marketing_learn_clear():
+    """Exonerate a domain (sticky): stop dropping it, never re-flag."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    domain = (request.args.get('domain') or '').strip().lower()
+    if not domain:
+        return {'error': 'missing ?domain='}, 400
+    db = Database()
+    n = db.clear_marketing_sender(domain, reason=request.args.get('reason', 'manual'))
+    return {'cleared': domain, 'rows': n}
+
+
 @app.route('/admin/household/schedule-drift')
 def admin_household_schedule_drift():
     """Read-only audit: households whose digest schedule (timezone / time /

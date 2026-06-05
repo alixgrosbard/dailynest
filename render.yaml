@@ -188,6 +188,25 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
+  # Learned marketing senders — nightly. Aggregates senders across all users,
+  # applies the enrolled-program interlock + an AI double-check, and writes
+  # confirmed marketing senders to learned_marketing_senders. The scanner only
+  # consults that table when LEARNED_MARKETING_ENABLED is set on the WEB service
+  # (ships dark). Create this service manually after the push (CLAUDE.md caveat).
+  - type: cron
+    name: dailynest-marketing-learn
+    runtime: python
+    schedule: "0 4 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_marketing_learn.py
+    envVars:
+      - key: MARKETING_LEARN_TRIGGER_URL
+        value: https://dailynest.io/admin/marketing-learn/run
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
   # Watchdog — fires the stale-digest sweep every 10 minutes from a
   # separate process. The web service ALSO runs the same sweep
   # in-process via APScheduler; this cron is the belt-and-suspenders
