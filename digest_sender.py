@@ -8698,6 +8698,22 @@ class DigestSender:
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
+        # Render-layer early-childhood correction: a color-room / nursery item
+        # on a STORED row goes to the single nursery kid (fixes a wrong-sibling
+        # tag like "Moving Up Day (Red Room)" -> Julian, not Mason) across every
+        # section, not just on the next scan. No-op unless exactly one nursery
+        # kid. Safe/idempotent — same guarded function used at parse time.
+        try:
+            from attribution_rules import route_early_childhood as _route_ec
+            _ec_kids = [c for c in (self.db.get_user_children(self.user_id) or [])
+                        if c.get('name')] if (self.db and self.user_id) else []
+            if _ec_kids:
+                _route_ec(this_week, _ec_kids, item_kind='event')
+                _route_ec(coming_up, _ec_kids, item_kind='event')
+                _route_ec(actions, _ec_kids, item_kind='action')
+        except Exception as _e:
+            print(f"[v2] early-childhood render routing skipped: {_e}")
+
         # Stash the bucket on self so _generate_subject_v2 can reuse it
         # without re-running the bucketing pipeline.
         self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
