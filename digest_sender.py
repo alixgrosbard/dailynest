@@ -818,6 +818,16 @@ COMPACT_SCHOOLWIDE_ALLOWLIST = frozenset({
     'samanthasrappaport@gmail.com',
 })
 
+# A "Schoolwide at X" group must come from an actual SCHOOL, never a person. A
+# consumer-domain sender (or the user's own address, i.e. a reply thread where
+# the user forwarded school events to a friend) must not seed a schoolwide pile
+# — that's how "Schoolwide at Alix Anfang" appeared after the user replied to a
+# personal contact with Dalton events.
+_PERSONAL_EMAIL_DOMAINS = frozenset({
+    'gmail.com', 'googlemail.com', 'me.com', 'icloud.com', 'yahoo.com',
+    'outlook.com', 'hotmail.com', 'aol.com', 'live.com', 'msn.com', 'comcast.net',
+})
+
 # Visible "General School" section (founder test, gated). School-wide items that
 # name no specific kid — either tagged 'Family', or tagged to the SOLE enrollee
 # at their school by single_kid_school_keep (claude_parser _KID_KEEP_ALL_USERS)
@@ -8490,7 +8500,18 @@ class DigestSender:
                 _combined = list(this_week or []) + list(coming_up or [])
                 _sc = _SWCtr((e.get('source_sender') or '').strip().lower()
                              for e in _combined if (e.get('source_sender') or '').strip())
-                _bulk = {s for s, c in _sc.items() if c >= 6}
+                _self_email = (self._cached_user_email or '').strip().lower()
+
+                def _is_person_sender(sender_l):
+                    # consumer-domain or the user's own address (a reply thread) ->
+                    # not a school; never seed a "Schoolwide at X" pile.
+                    _m = re.search(r'@([\w.-]+)', sender_l)
+                    _dom = (_m.group(1).strip('>').strip() if _m else '')
+                    if _dom in _PERSONAL_EMAIL_DOMAINS:
+                        return True
+                    return bool(_self_email) and _self_email in sender_l
+
+                _bulk = {s for s, c in _sc.items() if c >= 6 and not _is_person_sender(s)}
                 if _bulk:
                     _sw_tw, _reg_tw = self._v2_partition_schoolwide(this_week, _bulk)
                     _sw_cu, _reg_cu = self._v2_partition_schoolwide(coming_up, _bulk)

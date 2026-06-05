@@ -65,6 +65,21 @@ _PROMO_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Building / mailroom PACKAGE-PICKUP notices (BuildingLink-style): "Pick up
+# FedEx/Amazon packages from building lobby ... (Tracking: O0000056158)". Pure
+# household logistics, not a kid/school/camp event. Require BOTH a retrieve-verb
+# adjacent to 'package/parcel' AND a delivery corroborator (carrier / tracking /
+# lobby / front desk / mailroom), so 'Camp Vega luggage pickup', 'Cupcake
+# pickup', 'welcome package from the front office' all fail one test and survive.
+_PKG_PICKUP_VERB_RE = re.compile(
+    r'(?:pick[\s-]?up|pickup|retrieve|collect)\b[^.?!\n]{0,80}?\b(?:package|parcel)s?\b',
+    re.IGNORECASE)
+_PKG_PICKUP_CORROB_RE = re.compile(
+    r'\b(?:fedex|usps|ups|dhl|ontrac|amazon|laundry)\b|\btracking\b|\b[A-Za-z]\d{8,}\b'
+    r'|\b(?:building\s+)?lobby\b|\bfront\s+desk\b|\bmail\s?room\b|\bpackage\s+room\b'
+    r'|\bconcierge\b',
+    re.IGNORECASE)
+
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
@@ -121,6 +136,11 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #     'kid_party' still drops). A real party CONFIRM has no promo tokens →
     #     it falls through and survives.
     if _PROMO_TITLE_RE.search(title):
+        return 'drop'
+    # 4c. Building/mailroom package-pickup notice → drop (retrieve-verb adjacent
+    #     to package AND a delivery corroborator both required → high precision,
+    #     recoverable via the Hidden footer). Runs after the age/all-school keeps.
+    if _PKG_PICKUP_VERB_RE.search(title) and _PKG_PICKUP_CORROB_RE.search(title):
         return 'drop'
     at = str(item.get('activity_type') or '').strip().lower()
     if at in _KID_KEEP_ACTIVITY_TYPES:
