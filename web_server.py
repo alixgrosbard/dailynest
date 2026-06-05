@@ -16481,7 +16481,8 @@ def admin_list_pending_events(email):
         cur = conn.cursor()
         cur.execute(
             """SELECT event_id, title, child_name, start_time, source_subject,
-                      source_sender, created_at
+                      source_sender, created_at, activity_type, memory_type,
+                      hidden_at, dismissed_at
                FROM pending_events
                WHERE user_id = ?
                AND start_time >= date('now', '-2 days')
