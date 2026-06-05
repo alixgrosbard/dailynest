@@ -6044,6 +6044,47 @@ class DigestSender:
             out.append(synthetic)
         return out
 
+    def _v2_dedup_exact_datetime(self, events: list) -> list:
+        """Collapse events that are the SAME kid + SAME date + SAME time (or both
+        all-day on the same date) -- the same real event captured several times with
+        different titles (e.g. an orthodontist's scheduling thread: one good title,
+        one vague). Keeps the richest title, drops the rest. Order-preserving.
+        High-confidence: a kid can't be in two places at the same minute. Dateless
+        events and singletons are never merged; a timed event never merges with an
+        all-day one (different buckets)."""
+        if not events:
+            return events
+        import re as _re
+        from collections import OrderedDict as _OD
+
+        def _kid(e):
+            return (e.get('child') or e.get('child_name') or 'family').strip().lower()
+
+        def _bucket(e):
+            s = (e.get('date') or e.get('start_time') or '')
+            date = s[:10]
+            m = _re.search(r'\b(\d{1,2}):(\d{2})', s)
+            return (date, f'{m.group(1)}:{m.group(2)}' if m else 'allday')
+
+        def _score(e):
+            t = (e.get('title') or '').strip()
+            sc = len(t)
+            if t.lower().startswith('appointment'):
+                sc -= 40   # a bare "Appointment ..." title is the vague one
+            return sc
+
+        groups = _OD()
+        for e in events:
+            groups.setdefault((_kid(e), _bucket(e)), []).append(e)
+        survivors = set()
+        for (kid, bucket), g in groups.items():
+            if len(g) == 1 or not bucket[0]:   # singleton, or no date -> keep all
+                for e in g:
+                    survivors.add(id(e))
+            else:
+                survivors.add(id(max(g, key=_score)))
+        return [e for e in events if id(e) in survivors]
+
     def _v2_dedup_actions(self, actions: list) -> list:
         """Drop later actions whose word-set overlaps ≥60% with an earlier
         action for the same kid. Order-preserving: action_items come first,
@@ -9416,6 +9457,11 @@ class DigestSender:
                 rest_this_week, coming_up_capped = _rf['events'], _rf['coming_up']
             except Exception as _ce2:
                 print(f"[v2 final event-consolidation] skipped (non-fatal): {_ce2}")
+            # Collapse same-kid + same-datetime duplicates (a scheduling thread that
+            # produced several rows for one appointment, one good title + vague ones).
+            today_events = self._v2_dedup_exact_datetime(today_events)
+            rest_this_week = self._v2_dedup_exact_datetime(rest_this_week)
+            coming_up_capped = self._v2_dedup_exact_datetime(coming_up_capped)
             self._v2_active_section_label = 'today'
             today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
             self._v2_active_section_label = None
