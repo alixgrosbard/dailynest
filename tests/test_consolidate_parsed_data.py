@@ -67,6 +67,32 @@ def test_unrelated_events_untouched():
     assert len(pd['coming_up']) == 1
 
 
+def test_cross_list_date_vs_start_time_merges():
+    # Real prod shape (the Ramapo bug): the freshly-parsed 'events' row stores the
+    # date in `date` (no start_time); the DB 'coming_up' row uses `start_time` (no
+    # date). Same camp + same day must STILL merge across the two lists.
+    pd = {'events': [
+        {'title': 'Camp bus 13', 'child': 'Jack', 'date': '2026-06-29',
+         'source_sender': 'Ramapo Country Day Camp <office@ramapocamp.com>',
+         'activity_type': 'camp', 'description': 'Bus 13: pick-up 8:00 AM at 79th St.'},
+    ], 'coming_up': [
+        {'title': 'Lucie -- Ramapo Camp starts', 'child_name': 'Lucie',
+         'start_time': '2026-06-29',
+         'source_sender': 'Ramapo Camp Office <office@ramapocamp.com>',
+         'activity_type': 'camp',
+         'description': 'Ramapo Country Day Camp summer session for Jack and Lucie.'},
+    ]}
+    removed = consolidate_event_lists(pd)
+    assert removed == 1
+    assert len(pd['events']) + len(pd['coming_up']) == 1
+    surv = (pd['events'] + pd['coming_up'])[0]
+    assert surv['child'] == 'Family'
+    # survivor carries the date in BOTH fields so either render path reads it
+    assert (surv.get('date') or '')[:10] == '2026-06-29'
+    assert (surv.get('start_time') or '')[:10] == '2026-06-29'
+    assert 'Bus 13' in surv['description']
+
+
 def test_returns_count_of_rows_removed():
     pd = {'coming_up': [
         _ev("Russell's Party", date='2026-06-04', sender='invites@paperlesspost.com',

@@ -58,7 +58,7 @@ def resolve_event_date(rows):
     if reschedules:
         # The most recently extracted reschedule is the latest word on the date.
         latest = max(reschedules, key=lambda r: r.get('created_at') or '')
-        return (latest.get('start_time') or '')[:10] or None
+        return _get_date(latest)[:10] or None
 
     # No reschedule signal: trust the FIRST extraction. The earliest-created row
     # is closest to the source; later re-scans of reminder emails drift the parsed
@@ -66,8 +66,8 @@ def resolve_event_date(rows):
     # Tie-break on date so this stays deterministic (and picks the earliest date)
     # when created_at is missing on real rows.
     first_seen = min(rows, key=lambda r: (r.get('created_at') or '',
-                                          (r.get('start_time') or '')[:10]))
-    return (first_seen.get('start_time') or '')[:10] or None
+                                          _get_date(r)[:10]))
+    return _get_date(first_seen)[:10] or None
 
 
 # --- Step 2: grouping + survivor selection -------------------------------------
@@ -98,6 +98,13 @@ def _get_sender(row):
 def _get_child(row):
     """Kid label, tolerant of the parsed_data field name (`child_name`)."""
     return row.get('child') or row.get('child_name') or ''
+
+
+def _get_date(row):
+    """Event date, tolerant of the field name. Freshly-parsed `events` rows store
+    it in `date`; DB `coming_up` rows use `start_time`. Reading only one of them
+    made same-day cross-list camp rows look like different dates and never merge."""
+    return row.get('start_time') or row.get('date') or ''
 
 
 def _is_camp(row):
@@ -156,7 +163,7 @@ def _same_event(a, b):
         # camp rows are theme days / sessions / closures and must stay separate.
         if _camp_identity(a) != _camp_identity(b):
             return False
-        return (a.get('start_time') or '')[:10] == (b.get('start_time') or '')[:10]
+        return _get_date(a)[:10] == _get_date(b)[:10]
 
     # Neither camp: same sender (when both known) AND a high title overlap. Dates
     # may differ -- a re-scanned invite drifts; resolve_event_date sorts it out.
@@ -242,7 +249,12 @@ def select_survivor(group):
                 _t = _t[_m.end():].strip()
                 break
     survivor['title'] = _t or survivor.get('title')
-    survivor['start_time'] = resolve_event_date(group)
+    _resolved = resolve_event_date(group)
+    # Write the resolved date into BOTH field names so whichever the survivor's
+    # render path reads ('events' rows read `date`, 'coming_up' rows read
+    # `start_time`) gets the right day.
+    survivor['start_time'] = _resolved
+    survivor['date'] = _resolved
     if any(_is_camp(r) for r in group):
         survivor['activity_type'] = 'camp'
     folded = [r for r in group if r is not base]
