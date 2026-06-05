@@ -178,6 +178,14 @@ def enrich_camp_title(title: Optional[str], sender: Optional[str]) -> Optional[s
     label = camp_label_from_sender(sender)
     if not label:
         return title
+    # Camp-identity / season row: the title IS the camp's own name (the parser
+    # extracts the camp itself, dated to its start). Label it so the date reads as
+    # the first day (2026-06-05 founder: "First day of camp").
+    _disp = re.split(r'<', sender or '', 1)[0].strip().strip('"').strip()
+    _disp = re.split(r'\s+via\s+', _disp, 1)[0].strip()
+    _norm = lambda s: re.sub(r'[^a-z0-9]', '', (s or '').lower())
+    if _disp and _norm(t) == _norm(_disp):
+        return f'First day of {t.strip()}'
     distinctive = next((w for w in re.findall(r'[A-Za-z]+', label)
                         if w.lower() not in _CAMP_LABEL_GENERIC), '')
     if distinctive and re.search(r'\b' + re.escape(distinctive) + r'\b', t, re.IGNORECASE):
