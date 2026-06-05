@@ -4389,11 +4389,71 @@ class Database:
                     f"exc_type={type(e).__name__} exc={e!r}"
                 )
 
+        date_part = (start_time or '')[:10]
+
+        # Re-scan drift dedup (2026-06-05): the SAME email re-parsed in a LATER
+        # scan can drift the parsed date, which escapes the same-DATE check below
+        # and manufactures a duplicate (the Ramapo "Jun 22 / duplicate bus" bug).
+        # If this email already produced a SIMILAR-titled event on a DIFFERENT day
+        # in an EARLIER scan run, treat the new copy as drift: keep the first-seen
+        # row (closest to source = correct date), enrich it if the new copy is
+        # richer, and drop the drifted duplicate. Scoped to ONE source_email_id so
+        # a genuine reschedule (which arrives as a NEW email) is untouched; gated
+        # on an earlier created_at (> 5 min) so same-run multi-date events (one
+        # email listing recurring dates, emitted in a single parse) both survive.
+        if user_id and source_email_id and date_part:
+            normalized_new = _normalize_event_title(title)
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT event_id, title, description, start_time,
+                              source_subject, source_sender
+                       FROM pending_events
+                       WHERE user_id = ? AND source_email_id = ?
+                         AND substr(start_time, 1, 10) != ?
+                         AND created_at < datetime('now', '-5 minutes')
+                       ORDER BY created_at ASC""",
+                    (user_id, source_email_id, date_part),
+                )
+                for row in cursor.fetchall():
+                    if _events_are_similar(
+                        _normalize_event_title(row['title']),
+                        normalized_new,
+                        raw_a=row['title'] or '',
+                        raw_b=title or '',
+                    ):
+                        updates = {}
+                        if len(description or '') > len(row['description'] or ''):
+                            updates['description'] = description
+                        if len(title or '') > len(row['title'] or ''):
+                            updates['title'] = title
+                        try:
+                            if source_subject and not row['source_subject']:
+                                updates['source_subject'] = source_subject
+                            if source_sender and not row['source_sender']:
+                                updates['source_sender'] = source_sender
+                        except (KeyError, IndexError):
+                            pass
+                        if updates:
+                            set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+                            cursor.execute(
+                                f"UPDATE pending_events SET {set_clause} WHERE event_id = ?",
+                                list(updates.values()) + [row['event_id']],
+                            )
+                            conn.commit()
+                        print(
+                            f"[add_pending_event rescan-drift] kept first-seen "
+                            f"{(row['start_time'] or '')[:10]} title={row['title']!r}; "
+                            f"dropped drifted copy dated {date_part} "
+                            f"(email={source_email_id})"
+                        )
+                        return row['event_id']
+
         # Dedupe: check if this user already has a similar event on the same date.
         # Uses fuzzy similarity (substring match + 60% word overlap) instead of
         # strict equality, so "The Brownstone Annual Benefit and Auction" and
         # "Brownstone Annual Benefit and Auction" collapse to one row.
-        date_part = (start_time or '')[:10]
         if user_id and date_part:
             normalized_new = _normalize_event_title(title)
             with self._connection() as conn:
