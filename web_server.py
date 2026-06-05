@@ -16151,6 +16151,46 @@ def _admin_grade_to_fields(raw):
     return (None, s)
 
 
+@app.route('/admin/child-grades/<email>')
+def admin_child_grades(email):
+    """Read-only: dump each child's stored grade fields for a user, so we can
+    see exactly what the grade-mismatch guard reads — WITHOUT writing anything.
+
+    Diagnostic for the misattribution class of bug (e.g. a 1st-grader getting a
+    5th-grade event): tells us whether the grade is stored but the guard isn't
+    firing (current_grade present) vs. the guard has nothing to compare to
+    (current_grade + grade both empty). Pure SELECT; no side effects.
+
+    Usage: /admin/child-grades/alixgrosbard@gmail.com?key=$ADMIN_KEY
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    children = db.get_user_children(user['id']) or []
+    out = []
+    for c in children:
+        gint = c.get('grade')
+        out.append({
+            'name': c.get('name'),
+            # current_grade (TEXT) is what the guard reads FIRST.
+            'current_grade': c.get('current_grade'),
+            # grade (INTEGER) is the legacy fallback + the Settings display.
+            'grade_int': gint,
+            'grade_label': GRADE_LABEL_BY_INT.get(gint) if gint is not None else None,
+            'guard_can_compare': bool(
+                (c.get('current_grade') or '').strip() or gint is not None
+            ),
+            'school': c.get('school'),
+            'camp': c.get('camp'),
+        })
+    return {'email': email, 'user_id': user['id'], 'children': out}
+
+
 @app.route('/admin/set-child-grade/<email>')
 def admin_set_child_grade(email):
     """Set an existing child's current_grade on a customer's behalf.
