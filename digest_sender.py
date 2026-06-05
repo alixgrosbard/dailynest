@@ -8563,31 +8563,49 @@ class DigestSender:
         r'\b(closure|closed|cancel|postpon|emergenc|strike|snow\s*day|lockdown'
         r'|dismissal|early\s+release|evacuat|shelter|delay)\b', re.IGNORECASE)
 
+    # High-precision SCHOOL-WIDE / school-community title markers. Robust to the
+    # bidirectionally-corrupted activity_type column (live: 'Community Conversation
+    # about AI' stored 'camp', 'All School Shabbat Dinner' stored 'religious').
+    # Grounded in Rachel's real digest. Deliberately specific so a kid's own item
+    # never matches.
+    _GS_SCHOOLWIDE_RE = re.compile(
+        r'\ball[\s-]?school\b|\bschool[\s-]?wide\b|\bcommunity\s+conversation\b'
+        r'|\bto\s+school\s+for\b|\benrichment\s+fair\b|\bschool\s+assembly\b'
+        r'|\bclosing\s+(?:of\s+school|assembly)\b|\bclosing\s+assembly\b'
+        r'|\bsummer\s+(?:library|loan)\b|\blibrary\s+(?:closes?|loans?|books?)\b'
+        r'|\bpride\s+march\b|\bcommunity\s+group\b|\bshabbat\b|\bpa:\s'
+        r'|\bparent\s+association\b|\bsemester\s+wraps\b', re.IGNORECASE)
+
     def _v2_is_general_school(self, item) -> bool:
-        """True when an item is a school-wide notice naming no specific kid.
-        Requires activity_type=='school'; NOT grade-specific; NOT a closure/
-        safety alert; NOT word-boundary-matching a registered kid's first name;
-        AND EITHER the effective kid normalizes to Family/'' OR (it is an
-        all-school title AND the tagged kid is the SOLE enrollee at their school
-        — the single_kid_school_keep case). The sole-enrollee guard keeps a
-        per-kid item on the kid in a 2-kids-same-school household."""
+        """True when an item is a school-WIDE notice not tied to a kid's own
+        schedule. NOT grade-specific; NOT a closure/safety alert; NOT a 'Family
+        Friday/Night/...' kid-participation event; NOT naming a registered kid;
+        AND a school-wide SIGNAL is present (activity_type school/religious, an
+        all-school title, OR a high-precision school-community marker — robust to
+        the corrupt activity_type tag). Effective-kid Family/'' qualifies; a
+        specific resolved kid only qualifies for an all-school title where the kid
+        is the SOLE enrollee at their school. Compact-not-hidden: never a drop."""
         from grade_utils import title_explicit_grade
         from attribution_rules import is_all_school_title, _is_only_kid_at_their_school
         import re as _re
-        if (item.get('activity_type') or '').strip().lower() != 'school':
-            return False
         title = (item.get('title') or item.get('task') or '').strip()
         if not title or title_explicit_grade(title) or self._GS_ALERT_RE.search(title):
             return False
         # "Family Friday / Night / Day" etc. are kid-participation CLASS events
-        # (you attend WITH your child) — tied to a kid, not whole-school — even
-        # when the parser mis-tags them 'Family'. Keep them out of General School.
-        if _re.match(r'\s*family\s+(friday|night|day|event|breakfast|lunch|dinner|share)\b',
-                     title, _re.I):
+        # (you attend WITH your child), even when mis-tagged 'Family' and even when
+        # the title has a class prefix ("1C Family Friday"). SEARCH, not match.
+        if _re.search(r'\bfamily\s+(friday|night|day|event|breakfast|lunch|dinner|share)\b',
+                      title, _re.I):
             return False
         for nm in self._general_school_kid_names():
             if nm and _re.search(r'\b' + _re.escape(nm) + r'\b', title, _re.I):
                 return False
+        at = (item.get('activity_type') or '').strip().lower()
+        school_signal = (at in ('school', 'religious')
+                         or is_all_school_title(title)
+                         or bool(self._GS_SCHOOLWIDE_RE.search(title)))
+        if not school_signal:
+            return False
         eff = (self._v2_effective_kid(item) or '').strip().lower()
         if eff in ('family', 'unknown', 'both', ''):
             return True
@@ -8612,30 +8630,40 @@ class DigestSender:
         return (*cleaned, general)
 
     def _v2_render_general_school_block(self, items) -> str:
-        """OPEN (un-boxed) coral-eyebrow section: full event rows for school-
-        wide items, forced to the Family pill (on a COPY — never mutates the
-        source dict). Empty -> ''. Sorted by date."""
+        """Compact, SMALL-FONT "General School" section (2026-06-05): school-wide
+        items not tied to a kid render as one-line "Title · date · time" entries
+        instead of full event cards. Collapsing them small is what declutters the
+        digest AND shrinks it under Gmail's ~102KB clip on heavy accounts. Read-
+        only (never mutates source dicts). Empty -> ''. Sorted by date."""
         if not items:
             return ''
-        forced = []
-        for it in items:
-            c = dict(it)
-            c['child'] = 'Family'
-            c['child_name'] = 'Family'
-            forced.append(c)
-        forced.sort(key=lambda x: (x.get('date') or x.get('start_time') or ''))
-        rows = ''.join(self._v2_render_event_row(e) for e in forced)
-        if not rows:
+        import re as _re
+        ordered = sorted(items, key=lambda x: (x.get('date') or x.get('start_time') or ''))
+        lines = []
+        for it in ordered:
+            t = self._v2_sanitize_title((it.get('title') or it.get('task') or '').strip())[:90]
+            if not t:
+                continue
+            d = (it.get('date') or it.get('start_time') or '')
+            when = self._v2_format_date(d) if d else ''
+            tm = ''
+            mt = _re.search(r'\b(\d{1,2}):(\d{2})', d or '')
+            if mt:
+                h = int(mt.group(1)); mm = mt.group(2)
+                ap = 'pm' if h >= 12 else 'am'
+                h = h - 12 if h > 12 else (12 if h == 0 else h)
+                tm = f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}"
+            parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
+            lines.append(
+                f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                f'line-height:1.7;color:#6a6a73;margin:0;">{" &middot; ".join(parts)}</div>')
+        if not lines:
             return ''
         intro = (
-            '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
-            'line-height:1.55;color:#4A4A52;margin:0 0 10px 0;">'
-            'Happening at the school, but not tied to one of your kids. '
-            'Worth a glance if you want to be in the loop.</p>')
-        return (
-            self._v2_eyebrow('General School') + intro
-            + f'<table role="presentation" cellpadding="0" cellspacing="0" '
-              f'border="0" style="width:100%;border-collapse:collapse;">{rows}</table>')
+            '<p style="font-family:Nunito,sans-serif;font-size:12px;line-height:1.5;'
+            'color:#8a8a93;margin:0 0 8px 0;">Happening at the school, not tied to '
+            'one of your kids.</p>')
+        return self._v2_eyebrow('General School') + intro + ''.join(lines)
 
     def _v2_partition_schoolwide(self, events, bulk_senders):
         """Split events into (schoolwide, regular). Schoolwide = a GENERAL
@@ -9215,8 +9243,12 @@ class DigestSender:
         # users. FAIL-OPEN: only strip if the block actually renders.
         general_school_html = ''
         _gs_email = (self._cached_user_email or '')
-        if (_gs_email in GENERAL_SCHOOL_ALLOWLIST
-                and _gs_email not in COMPACT_SCHOOLWIDE_ALLOWLIST):
+        # Ramped to ALL users 2026-06-05: the compact General School section
+        # declutters AND shrinks heavy digests under Gmail's clip. GENERAL_SCHOOL_
+        # ALLOWLIST is now dead-but-parked (one-line rollback: re-add the
+        # `_gs_email in GENERAL_SCHOOL_ALLOWLIST and` guard). COMPACT_SCHOOLWIDE
+        # users keep their own compact path — never double-partition.
+        if _gs_email not in COMPACT_SCHOOLWIDE_ALLOWLIST:
             try:
                 _gs_ra, _gs_tw, _gs_cu, _gs_items = self._v2_partition_general_school(
                     rest_actions, rest_this_week, coming_up_capped)

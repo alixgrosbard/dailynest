@@ -68,9 +68,20 @@ def test_substring_name_near_miss_still_grabs():
     assert s._v2_is_general_school(_ev('Bennett Hall Open House', child='Family'))
 
 
-def test_does_not_grab_non_school_activity():
+def test_grabs_allschool_even_when_religious_or_camp_tagged():
+    # 2026-06-05 (founder): an ALL-SCHOOL / school-community event is school-wide
+    # regardless of the (corrupt) activity_type tag. Live: 'All School Shabbat
+    # Dinner' was stored 'religious'/'camp'; 'Community Conversation about AI' was
+    # stored 'camp'. All belong in the compact General School section.
     s = _ds({'benny'}, SOLO)
-    assert not s._v2_is_general_school(_ev('All School Shabbat', child='Family', at='religious'))
+    assert s._v2_is_general_school(_ev('All School Shabbat Dinner', child='Family', at='religious'))
+    assert s._v2_is_general_school(_ev('Community Conversation about AI', child='Family', at='camp'))
+
+
+def test_does_not_grab_non_schoolwide_family_item():
+    # a Family item with NO school-wide signal stays a normal row (not collapsed)
+    s = _ds({'benny'}, SOLO)
+    assert not s._v2_is_general_school(_ev('Dentist appointment', child='Family', at='other'))
 
 
 def test_does_not_grab_family_friday_class_event():
@@ -104,14 +115,17 @@ def test_partition_empty_leaves_lists_untouched():
 
 # ---- render ----
 
-def test_render_eyebrow_intro_family_pill_no_mutation():
+def test_render_compact_small_font_no_mutation():
+    # 2026-06-05: compact small-font one-liners (not full cards), to shrink the
+    # digest. Read-only.
     s = _ds({'benny'}, SOLO)
     src = _ev('Open House', child='Benny', date='2026-06-20')
     html = s._v2_render_general_school_block([src])
-    assert 'General School' in html
-    assert 'Worth a glance if you want to be in the loop.' in html
-    assert '>Family<' in html  # forced Family pill
-    assert src['child'] == 'Benny'  # source dict NOT mutated (rendered a copy)
+    assert 'General School' in html       # eyebrow
+    assert 'Open House' in html           # title present
+    assert 'font-size:13px' in html       # compact small-font line
+    assert '<table' not in html           # NOT full event-row cards
+    assert src['child'] == 'Benny'        # source dict NOT mutated
 
 
 def test_render_empty_state():
