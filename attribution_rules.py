@@ -220,10 +220,18 @@ _MARKETING_DOMAINS = (
     'pottery-barn-kids.com',
     'email.crateandbarrel.com',
     # Public-attraction marketing newsletters — mass "what's on" blasts (Pride
-    # month kickoff, Juneteenth, sing-alongs) that get over-extracted into a
-    # flood of Family events. Confirmed marketing senders, NOT a kid's enrolled
-    # program. (Spot-check: brooklynkids.org → 6+ generic events in one digest.)
-    'brooklynkids.org',
+    # month kickoff, Juneteenth, sing-alongs, garden tours) that get over-
+    # extracted into a flood of Family events. Confirmed marketing senders, NOT
+    # a kid's enrolled program (cross-base audit 2026-06-04). Cultural venues +
+    # an editorial family-events newsletter; each verified to carry only generic
+    # programming, not logistics for an enrolled class/camp.
+    # NOTE: guggenheim.org is deliberately NOT listed — the Guggenheim runs a
+    # day camp, so a wholesale drop would kill a real camper's logistics.
+    'brooklynkids.org',          # Brooklyn Children's Museum
+    'cmom.org',                  # Children's Museum of Manhattan
+    'nybg.org',                  # NY Botanical Garden (tours / exhibitions)
+    'licm.ccsend.com',           # Long Island Children's Museum (gala blast)
+    'newyorkfamily.com',         # editorial "what's on for families" roundup
     # Sports / media
     'news.mlb.com',
     'mail.nfl.com',

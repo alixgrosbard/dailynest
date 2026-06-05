@@ -41,3 +41,25 @@ def test_museum_marketing_sender_is_marketing():
 
 def test_real_school_sender_not_marketing():
     assert not is_marketing_domain_strict('PS 267 NEWS <notify@membershiptoolkit.com>')
+
+
+def test_cultural_venue_marketing_domains_suppressed():
+    # Cross-base audit 2026-06-04: pure public-programming blasts.
+    for s in ('"NYBG" <noreply@nybg.org>',
+              '"CMOM" <hello@cmom.org>',
+              '"LICM" <info@licm.ccsend.com>',
+              '"New York Family" <hello@newyorkfamily.com>'):
+        assert is_marketing_domain_strict(s), s
+
+
+def test_guggenheim_not_blanket_dropped_daycamp():
+    # Guggenheim runs a day camp -> must NOT be wholesale-suppressed.
+    assert not is_marketing_domain_strict('"Guggenheim" <member@emails.guggenheim.org>')
+
+
+def test_school_and_club_platforms_not_marketing():
+    # These carry REAL school/club content; must NOT be suppressed.
+    for s in ('"PS 267 NEWS" <notify@membershiptoolkit.com>',
+              '"ParentSquare" <no-reply@parentsquare.com>',
+              '"Soccer Club" <info@oronowestonkasoccerclub.ccsend.com>'):
+        assert not is_marketing_domain_strict(s), s
