@@ -1,7 +1,7 @@
 # Tier B — Semantic reconciliation pass (digest consolidation)
 
 **Date:** 2026-06-06
-**Status:** Design, pending senior review
+**Status:** Design, revised after independent senior review
 **Author:** Claude (with Alix)
 **Rollout:** allowlist = `alixgrosbard@gmail.com` only; live-application behind an env flag (default OFF / shadow); dry-run preview first.
 
@@ -13,79 +13,94 @@ the shipped deterministic passes cannot safely handle:
 1. **Scattered to-dos** — Benny's birthday party renders as four rows: the party,
    "order cupcakes," "order food and drinks" (undated), "pay venue $1,400." They
    are one party with a checklist. The to-dos arrive in *different emails* than the
-   event, so the per-email parser never linked them (`related_event_title` stays
-   empty), and they share few/no words with the event title, so deterministic
-   word-overlap can't link them either.
+   event, so the per-email parser never linked them (`related_event_title` empty),
+   and they share few/no words with the event title, so deterministic word-overlap
+   can't link them either.
 2. **Timed-vs-timed duplicate events** — an orthodontist scheduling thread leaves a
    vague "Appointment at Upper East Side office" beside "Dr. Goldman, retainer, 1pm."
    Tier A folds the *all-day*-vs-timed shape via thread_id, but two rows with
    *different explicit times* (12:45 vs 1pm) need semantic judgment.
 
 This is **event entity-resolution across emails** — the per-email parser is the
-wrong layer (it sees one email at a time). See `memory/parser_consolidation_tiers.md`.
+wrong layer. See `memory/parser_consolidation_tiers.md`.
 
 ## Non-goals (this version)
 
 - Schoolwide-orphan cleanup (#3) — deferred.
-- Persisted links / schema migration — deferred (see "Stability" below).
+- Persisted links / schema migration — deferred (see "Stability").
 - A separate deterministic nesting tier — dropped from MVP (one grouping authority).
 
-## Principles (the bars this must not cross)
+## Principles (bars this must not cross)
 
 - **Never delete.** Nesting only *links* a to-do to an event; merging uses the
-  existing keep-richest survivor. Both are reversible (recomputed each send).
-- **Never add clutter.** Surface-via-nesting (below): a loose to-do that doesn't
-  confidently attach stays exactly as hidden/visible as it is today.
-- **Precision over recall.** When unsure, leave ungrouped.
-- **Fail-open.** Any error/timeout/bad-JSON → the digest renders exactly as it would
-  without this pass.
-- **The AI proposes groupings only.** It never rewrites titles, dates, or kid
-  attribution, and never selects survivors. Worst case of a bad AI response is a
-  proposed grouping, which the deterministic guardrails filter and which is
-  reversible.
+  existing keep-richest survivor. Both reversible (recomputed each send).
+- **Never add clutter.** Surface-via-nesting (below).
+- **Precision over recall.** Unsure → leave ungrouped.
+- **Fail-open.** Any error/timeout/bad-JSON → digest renders as if the pass didn't run.
+- **The AI proposes groupings only.** Never rewrites titles/dates/kid, never selects
+  survivors. Worst case of a bad response is a proposed grouping, which the guardrails
+  filter and which is reversible.
 
 ## Architecture
 
-New pure module **`semantic_reconciliation.py`** (mirrors `event_consolidation.py`:
-small, unit-tested, fail-open). Invoked from `run_digest_for_user` at the
-`main.py:2450` seam, immediately **after** `consolidate_event_lists` (so the cheap
-deterministic merges already happened and the AI only sees the residual).
+New pure module **`semantic_reconciliation.py`** (mirrors `event_consolidation.py`).
+Invoked from `run_digest_for_user` at the `main.py:2450` seam, immediately **after**
+`consolidate_event_lists`. `user_email` is already bound at the seam (main.py:1610) —
+no UnboundLocalError.
 
 ```
-parsed_data (complete open set: events + action_items + items_to_bring)
+parsed_data (events + coming_up + action_items + items_to_bring)
    │
-   ├─ consolidate_event_lists()                 # deterministic, shipped
+   ├─ consolidate_event_lists()                 # deterministic, shipped (runs first)
    │
-   ├─ reconcile_semantically(parsed_data, db, user_id)   # NEW, gated, fail-open
-   │     0. gate: allowlist ∧ live-flag ∧ ≥2 events ∧ ≥1 candidate to-do → else no-op
+   ├─ reconcile_semantically(parsed_data, db, user_id, user_email)  # NEW, gated, fail-open
+   │     0. gate: allowlist ∧ live-flag ∧ (≥2 events across events+coming_up) ∧ (≥1 candidate to-do)
    │     1. gather candidates:
-   │          - events already in parsed_data (rendering this digest)
+   │          - events from BOTH parsed_data['events'] AND parsed_data['coming_up']
+   │            (a future party lives in coming_up, set at main.py:2429)
    │          - durable open to-dos via db.get_open_action_items (READ-ONLY)
-   │     2. build compact input (ids only: id, kind, title/task, date, kid)
-   │     3. ONE Claude call (sonnet, temperature 0, hard timeout) → {nest, merge}
-   │     4. invariant guardrails filter the groups
-   │     5. apply:
-   │          - nest:  move the to-do under its parent (attach by id; remove any
-   │                   standalone copy so it never double-renders)
-   │          - merge: event_consolidation.apply_groups(parsed_data, groups)
+   │     2. compact input (ids only: id, kind, title/task, date, kid via _get_child)
+   │     3. ONE Claude call (sonnet, temperature 0, dedicated 30s-timeout client) → {nest, merge}
+   │     4. invariant guardrails filter groups
+   │     5. apply, IN THIS ORDER:
+   │          a. NEST first (attach to current event objects, by id); each nested
+   │             to-do dict carries task/deadline/child so the downstream safety-net
+   │             _key computes correctly (see "today-safety-net" below)
+   │          b. MERGE second (apply_groups) — survivor inherits folded members'
+   │             _attached_actions so a nested to-do follows its parent into the merge
    │     6. any error/empty → parsed_data untouched
    │
    └─ render (existing _v2_attach_linked_actions_to_events nests "To do:" subtitle)
 ```
 
-### Surface-via-nesting (the noise control)
+### Surface-via-nesting + the today-safety-net interaction (CORRECTED)
 
-Durable open to-dos are pulled in as **candidates only**. A durable to-do becomes
-*visible* only if the AI confidently nests it under an event that is already
-rendering. Unattached durable to-dos **stay suppressed, exactly as today** — this is
-not a new "drop" (they're already not shown), it only *adds* visibility for the ones
-that nest. This decouples the feature from the noisy `TODO_LIST_ENABLED` full-list
-flag entirely: the feature can only tidy, never flood.
+Durable open to-dos are pulled in as **candidates only**. Two cases, because the
+render's today-safety-net (`digest_sender.py:8592`, gated by `TODAY_SAFETY_NET`,
+**default ON**) *already* force-adds every **today-deadline** durable to-do as a
+standalone Today row, independent of `TODO_LIST_ENABLED`:
 
-**Double-render guard:** if a candidate to-do is *already* present in
-`parsed_data['action_items']` (e.g. `TODO_LIST_ENABLED` happens to be on), nesting
-**moves** it — removes the standalone copy, attaches the nested one — never adds a
-second copy.
+- **Future / undated durable to-do:** suppressed today (only shows if
+  `TODO_LIST_ENABLED`). Nesting *adds* visibility for the ones that attach;
+  unattached ones stay suppressed → net additive, no flood.
+- **Today-deadline durable to-do:** already renders via the safety net. Nesting
+  *relocates* it (standalone Today row → nested under its event). To avoid
+  **double-render**, extend `_v2_today_safety_net` so that when it builds its `seen`
+  set from `rendered_lists` (digest_sender.py:8611-8617), it **also walks each item's
+  `_attached_actions` and adds their `_key`**. The key is computed by the safety net's
+  *own* existing `_key(it)` = `(self._v2_effective_kid(it), self._v2_normalize_text(t),
+  date[:10])` (digest_sender.py:8605-8609) — one source of truth, no key passed across
+  modules. A nested durable to-do therefore lands in `seen` and the safety net skips
+  re-adding it. (The nested to-do dict must carry `task`/`deadline`/`child` for `_key`
+  to compute identically to the standalone candidate — guaranteed because we attach the
+  `get_open_action_items` row itself, which has all three.)
+
+**Seam-level move-not-duplicate (separate from the safety net):** if a candidate to-do
+is *already* a standalone entry in `parsed_data['action_items']` at the seam (e.g.
+`TODO_LIST_ENABLED` on), nesting removes that standalone copy. Match on **normalized
+collapsed task text** `' '.join((task or '').lower().split())` (the key used by
+`_merge_durable_open_actions` at main.py:427 and `get_open_action_items` at
+database.py:5195), corroborated by `item_id` when both sides have it.
 
 ## The AI contract
 
@@ -100,6 +115,8 @@ second copy.
   {"id":"e_003","kind":"event","title":"Dr. Goldman retainer, 1pm","date":"2026-06-06 13:00","kid":"Samantha"}
 ]}
 ```
+`id` is an opaque handle the pass assigns (e.g. `e_<n>`/`a_<n>`) and maps back to the
+exact dict object — the AI never sees DB ids.
 
 **Output** (strict JSON, ids only):
 ```json
@@ -110,108 +127,148 @@ second copy.
 ```
 
 **Prompt rules:** group only when confident it's the same real-world event (nest) or
-the same single event captured twice (merge); otherwise stay silent (default =
-ungrouped). Never group across different children. Output ids only; never restate
-content. Provide `confidence` (0–1) and a one-line `reason` (logging only).
+the same single event captured twice (merge); else stay silent (default = ungrouped).
+Never group across different children. Output ids only; never restate content.
+`confidence` (0–1) and one-line `reason` (logging only).
 
-Model: `claude-sonnet-4-20250514` (house default), `max_tokens` ~1500, temperature 0,
-frozen prompt. Usage logged via `claude_usage.log` (house pattern).
+Model `claude-sonnet-4-20250514`, `max_tokens` ~1500, temperature 0, frozen prompt,
+**dedicated client with `timeout=30.0`** (don't inherit the house 120s). Usage logged
+via `claude_usage.log`.
 
 ## Guardrails (deterministic, on AI output)
 
-Applied to every proposed group; a group failing any check is dropped whole and logged.
+Each proposed group passes through these; a group failing any check is dropped whole
+and logged with the reason.
 
 **Both nest and merge:**
-- **Ids exist** — every id resolves to a real item in this run; else drop (kills hallucinations).
+- **Ids exist** — every id resolves to a real item this run; else drop (kills hallucinations).
 - **Confidence ≥ 0.85.**
-- **Same child or Family** — all members same kid, or Family.
-- **Date proximity, date-aware** — *only checked when an item has a date.* Undated
-  to-dos are allowed to nest (no date to check) on same-kid + confidence. When dates
-  exist: child to-dos within ~30 days of the parent event; merge events within ~3
-  days of each other.
+- **Same child or Family** — all members same kid (normalized via `_get_child`, which
+  reads both `child` and `child_name`) or Family.
+- **Date proximity, date-aware** — checked **only when an item has a date.** Undated
+  to-dos may nest on same-kid + confidence. With dates: child to-dos within ~30 days
+  of the parent; merge events within ~3 days of each other.
 
 **Merge only:**
 - **No two distinct explicit times** — if both events carry different clock times,
-  never merge (the Tier A discriminator). The orthodontist passes because one side
-  is all-day/vague.
-- Survivor = existing `event_consolidation` keep-richest logic; never a delete.
+  never merge (Tier A discriminator). Orthodontist passes (one side all-day/vague).
+- Survivor = existing keep-richest logic; never a delete.
 
 **Nest only:**
 - A to-do attaches to **at most one** parent (highest confidence wins).
 - Parent must be an event **actually rendering** this digest.
 
-NOTE: the deterministic *title heuristics* inside `_same_event` (distinctive-token
-disjointness) are **NOT** re-applied to AI merges — they would veto the orthodontist
-(disjoint titles), which is the exact case the AI exists to handle. The guardrails
-above are invariants, not title heuristics.
+NOTE: the `_same_event` *title heuristics* (distinctive-token disjointness) are **NOT**
+re-applied to AI merges — they would veto the orthodontist (disjoint titles), the exact
+case the AI exists for. The guardrails above are invariants, not title heuristics.
 
-## How results feed the render
+## event_consolidation refactor — grouping vs apply (CORRECTED)
 
-- **Nest:** set `action['related_event_id'] = parent_event_id`; attach the
-  (normalized) to-do dict into the parent event's `_attached_actions` by id; remove
-  any standalone copy. Extend `_v2_attach_linked_actions_to_events` to match
-  `related_event_id` → `event['event_id']` first, falling back to today's title
-  match. Renders as the existing "To do:" subtitle. **No new render component.**
-  Injected durable candidates are normalized to the field shape the attached-action
-  render expects (`task`, `deadline`, `child`, `_action_id`/`item_id`, `gmail_id`/
-  `source_email_id`).
-- **Merge:** refactor `event_consolidation` to split **grouping**
-  (`group_events`/`_same_event`) from **apply** — extract
-  `apply_groups(parsed_data, groups)` that does the anchor→survivor→rebuild splice.
-  The deterministic path and the AI path both call `apply_groups`; one splice, one
-  survivor rule.
+Extract from `consolidate_event_lists` a reusable:
 
-## Dry-run preview (verification, no side effects)
+```
+apply_groups(parsed_data, groups, list_keys=('events','coming_up')) -> removed_count
+```
+
+- `groups` is a list of lists of **the actual dict objects** in `parsed_data`'s lists
+  (not string ids). The AI path resolves its `e_<n>` handles back to the exact objects
+  before calling — the splice keys on `id(obj)` exactly as today.
+- The splice spans **both** `events` and `coming_up` (a group's anchor can be in one
+  list and a member in the other), reusing today's rebuild loop.
+- `select_survivor` is reused unchanged for the keep-richest + date/time-preservation
+  behavior, with TWO additions so a second (AI) merge over already-merged survivors
+  doesn't lose data:
+  - **union `_folded` / `_folded_lines`** from any member that already carries them
+    (a prior consolidate survivor), instead of recomputing only from the base;
+  - **union `_attached_actions`** from all members, so a to-do nested under a folded
+    event follows its parent into the survivor.
+- Known limitation (accepted for MVP): for an AI merge of two *specifically*-titled
+  events (neither a placeholder), `select_survivor` falls back to longest
+  description/title, which may not be the "best" canonical title. The dominant real
+  case (orthodontist) has one placeholder side, which `select_survivor` already
+  resolves correctly. Revisit only if a bad-title case appears.
+
+`consolidate_event_lists` keeps its public signature; internally it becomes
+`apply_groups(parsed_data, group_events(...))`. Existing tests must stay green.
+
+## How nest results feed the render
+
+- Set `action['related_event_id'] = parent['event_id']`; attach the to-do dict into
+  the parent event's `_attached_actions` by id; record its dedup key in
+  `_nested_action_keys`.
+- Extend `_v2_attach_linked_actions_to_events` (digest_sender.py:5754) to match
+  `related_event_id` → `event['event_id']` **first**, then fall back to today's
+  case-insensitive title match. Renders as the existing "To do:" subtitle — no new
+  render component.
+- **Minimal normalization:** the attached-action render reads only `task` and
+  `deadline` (digest_sender.py:4119-4147). `get_open_action_items` rows already carry
+  both natively, so a candidate row renders as-is; we only ensure `task`/`deadline`
+  exist and carry `item_id` for the dedup key. (`action_items` has no `gmail_id`
+  column — earlier "normalize gmail_id" was a phantom; dropped.)
+- **event_id availability:** `pending_events.event_id` is PK; `get_week_ahead_events`
+  (`SELECT *`) carries it on `coming_up`; freshly-parsed events get `event_id` at
+  main.py:1975. If a parent event lacks `event_id` (persist failure path,
+  main.py:1948-1997 `continue`s), it is **skipped as a nest parent** (title fallback
+  still applies) — never a crash.
+- **Ordering:** nest is applied **before** AI merges, against the post-consolidate
+  event set; then merges run and the survivor inherits `_attached_actions` (above), so
+  a nested parent that gets folded keeps its checklist.
+
+## Dry-run preview (verification, no side effects) — OFF-WORKER
 
 `GET /admin/reconcile-preview?key=…&user=…` runs the full pass on a user's real open
-set and returns JSON: the compact input, the raw AI groups, which groups passed/failed
-each guardrail (with reasons), and the final render delta ("these 3 to-dos would nest
-under Benny's party; these 2 events would merge; these N durable to-dos stay hidden").
-It **does not send or alter** anything. This is how Alix inspects noise and tunes the
-threshold before live-application is enabled, and the faithful prod-verification path.
-Synchronous, bounded by the same hard timeout; run off-peak (single-worker caveat).
+set and returns JSON: the compact input, the raw AI groups, per-group
+pass/fail+reason against each guardrail, and the final render delta ("3 to-dos would
+nest under Benny's party; 2 events would merge; N durable to-dos stay hidden"). It
+**sends/alters nothing.** Because it makes a live sonnet call and the app runs a
+single gunicorn worker, it executes **off-worker in a background thread with a poll
+token** (the established pattern used by the LUP aggregator and the deploy checks this
+session) — NOT synchronously on the request worker, which could 502 the live site.
+This is the faithful prod-verification path and the threshold-tuning tool.
 
 ## Cost, latency, failure
 
-- One sonnet call per eligible digest; negligible at allowlist=1. Compact input keeps
-  tokens low.
-- **Hard timeout** on the Anthropic call (e.g. 30s). The digest run is already
-  threaded (`scheduler_resilience_pattern`), so a hung call cannot wedge the
-  scheduler; on timeout/exception/parse-failure the pass returns `parsed_data`
+- One sonnet call per eligible digest; negligible at allowlist=1. Compact input.
+- Dedicated 30s-timeout client; the digest run is already threaded
+  (`scheduler_resilience_pattern` / scheduler.py:274), so a hung call can't wedge the
+  scheduler; on any timeout/exception/parse-failure the pass returns `parsed_data`
   unchanged.
 - **Stability:** temperature 0 + frozen prompt. Residual day-to-day grouping flicker
-  is accepted for the small-allowlist MVP; persistence (Approach B) is the later fix
-  if flicker proves real.
+  accepted for the small-allowlist MVP; persistence (Approach B) is the later fix.
 
 ## Gating
 
 - `SEMANTIC_RECONCILE_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})`.
-- `SEMANTIC_RECONCILE_ENABLED` env flag gates **live application**; default OFF →
-  the pass runs in shadow only via the preview endpoint until explicitly enabled.
-- Min-items threshold (≥2 events ∧ ≥1 candidate to-do) skips the AI call for trivial
-  digests.
-- Gate function fails closed (any lookup error → disabled), mirroring
-  `_v2_clustering_enabled`.
+- `SEMANTIC_RECONCILE_ENABLED` env flag gates **live application**; default OFF → the
+  pass affects no live digest; only the preview endpoint runs it until enabled.
+- Min-items gate: ≥2 events counted across `events`+`coming_up`, ∧ ≥1 candidate to-do.
+- Gate fails closed (any lookup error → disabled), mirroring `_v2_clustering_enabled`
+  (digest_sender.py:5819-5836).
 
 ## Testing (TDD)
 
 Unit tests inject a **stubbed AI response** (never the live model):
-- nest application (Benny: 3 to-dos, incl. the undated one, nest under the party);
+- nest application (Benny: 3 to-dos incl. the **undated** one, nest under the party);
+- **candidate party lives in `coming_up`, not `events`** (must still be a valid parent);
 - merge application via `apply_groups` (orthodontist timed-vs-timed folds, keeps richest + 1pm);
+- **merge of two prior consolidate survivors** unions `_folded`/`_folded_lines` (no lost facets);
+- **nested to-do whose parent then gets merged** follows into the survivor (`_attached_actions` union);
+- **today-deadline nest candidate** does NOT double-render (safety net's `seen` includes `_attached_actions` keys via its own `_key`);
 - each guardrail: ids-exist, confidence floor, same-kid (Benny to-do never attaches to Samantha event), date-proximity with **null-date handling**, distinct-times-no-merge, one-parent, parent-must-render;
 - **move-not-duplicate** (a candidate already standalone renders once, nested);
 - fail-open on timeout/exception/bad-JSON → parsed_data unchanged;
 - gate off → exact no-op.
-- `event_consolidation` refactor: existing tests stay green; new `apply_groups` tested directly.
+- `event_consolidation` refactor: full existing suite stays green; `apply_groups` tested directly.
 - render extension: `related_event_id` match + title fallback both covered.
-- preview endpoint: returns structured delta, mutates/sends nothing.
+- preview endpoint: returns structured delta off-worker, mutates/sends nothing.
 
-Zero new failures against the ~20-test pre-existing baseline.
+Confirm the actual pre-existing failure baseline before claiming "zero new failures"
+(currently 20 in test_web.py/test_digest.py).
 
 ## Rollout sequence
 
 1. Land code with `SEMANTIC_RECONCILE_ENABLED` OFF (shadow). Allowlist = Alix.
 2. Run `/admin/reconcile-preview` on Alix's account; review the delta + noise.
-3. Tune threshold if needed. When the preview looks right, flip the env flag ON for
-   Alix's live digest. Reversible by flipping it back.
+3. Tune threshold if needed. When the preview looks right, flip the flag ON for Alix's
+   live digest. Reversible by flipping it back.
 4. Production Log entry at each shipped step.
