@@ -106,6 +106,26 @@ def _distinctive_tokens(title):
             if t not in _GENERIC_EVENT_TOKENS and not _ORDINAL_RE.match(t)}
 
 
+# A "placeholder" title names no specific event -- it's the under-specified twin a
+# back-and-forth scheduling thread leaves behind ("Appointment at Upper East Side
+# office", "Reminder", "Confirmation"). Anchored at the start of the title.
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r'^\s*(appointment|appt|reminder|confirmation|confirmed|rsvp|update'
+    r'|follow[\s-]?up|booking|visit)\b', re.I)
+
+
+def _is_placeholder_title(title):
+    """True iff the title is a generic appointment/reminder placeholder, not a
+    specifically-named event. Used only to fold a vague twin into its specific
+    sibling WITHIN one Gmail thread on one day -- never on its own."""
+    return bool(_PLACEHOLDER_TITLE_RE.match(title or ''))
+
+
+def _thread_id(row):
+    """Gmail conversation id, tolerant of the field name."""
+    return (row.get('thread_id') or row.get('threadId') or '').strip()
+
+
 def _sender_domain(sender):
     """Full domain after @ (lowercased), or '' -- 'ramapo.campminder.com'."""
     m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
@@ -187,6 +207,19 @@ def _same_event(a, b):
             return False
         return _get_date(a)[:10] == _get_date(b)[:10]
 
+    # Same Gmail thread + same calendar day + one side is a vague placeholder = the
+    # SAME event. A scheduling back-and-forth ("here are times" -> "confirmed 1pm")
+    # leaves an under-specified twin ("Appointment at the office") beside its real
+    # row ("Dr. Goldman, 1pm"); they share a thread and a day but barely a title.
+    # GATES that keep this safe: the SAME-DAY gate keeps a subject-threaded
+    # newsletter from collapsing distinct days (and keeps 3 appts in one thread as
+    # 3 rows); the PLACEHOLDER gate keeps two *specific* same-day events in one
+    # threaded email (Field Day + PTA) apart -- only a generic placeholder folds.
+    ta_id, tb_id = _thread_id(a), _thread_id(b)
+    if ta_id and ta_id == tb_id and _get_date(a)[:10] and _get_date(a)[:10] == _get_date(b)[:10]:
+        if _is_placeholder_title(a.get('title')) or _is_placeholder_title(b.get('title')):
+            return True
+
     # Neither camp: same sender (when both known) AND a high title overlap. Dates
     # may differ -- a re-scanned invite drifts; resolve_event_date sorts it out.
     da, db = _sender_domain(_get_sender(a)), _sender_domain(_get_sender(b))
@@ -259,7 +292,11 @@ def select_survivor(group):
     """
     if not group:
         return None
-    base = max(group, key=lambda r: (len(r.get('description') or ''),
+    # Prefer a SPECIFIC title over a placeholder ("Dr. Goldman, 1pm" beats
+    # "Appointment at the office"), then the richest row. With no placeholders this
+    # is identical to the old richest-row pick (all rows score 1 on the first key).
+    base = max(group, key=lambda r: (0 if _is_placeholder_title(r.get('title')) else 1,
+                                     len(r.get('description') or ''),
                                      len(r.get('title') or '')))
     survivor = dict(base)
     merged_kid = _merge_kids(group)
@@ -280,6 +317,16 @@ def select_survivor(group):
                 break
     survivor['title'] = _t or survivor.get('title')
     _resolved = resolve_event_date(group)
+    # resolve_event_date returns a DAY ('YYYY-MM-DD'). If a row in the group carries
+    # an explicit clock time on that same day, keep the fuller timestamp -- folding a
+    # vague all-day twin into a timed row must not drop the time (orthodontist: the
+    # all-day "Appointment" + the 1pm row -> keep 1pm).
+    if _resolved:
+        for r in group:
+            rd = _get_date(r)
+            if rd[:10] == _resolved and re.search(r'\d{1,2}:\d{2}', rd):
+                _resolved = rd
+                break
     # Write the resolved date into BOTH field names so whichever the survivor's
     # render path reads ('events' rows read `date`, 'coming_up' rows read
     # `start_time`) gets the right day.
