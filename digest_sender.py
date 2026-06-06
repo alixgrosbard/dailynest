@@ -8869,9 +8869,23 @@ class DigestSender:
                 h = h - 12 if h > 12 else (12 if h == 0 else h)
                 tm = f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}"
             parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
+            # Inline "Details" link (founder 2026-06-06): opens the source email,
+            # same as the "See email" affordance everywhere else (the #1 click).
+            # Read-only, so the compact block stays compact. Omitted when no source
+            # email was captured for the row.
+            details_html = ''
+            gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+            if gid and self.user_id:
+                durl = signed_email_url(self.base_url, self.user_id, gid)
+                if durl:
+                    details_html = (
+                        f' &middot; <a href="{_esc(durl)}" '
+                        f'style="color:#4A7AE5;font-weight:700;'
+                        f'text-decoration:none;">Details</a>')
             lines.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
-                f'line-height:1.7;color:#6a6a73;margin:0;">{" &middot; ".join(parts)}</div>')
+                f'line-height:1.7;color:#6a6a73;margin:0;">'
+                f'{" &middot; ".join(parts)}{details_html}</div>')
         if not lines:
             return ''
         eyebrow = ('General School' if not school_label
