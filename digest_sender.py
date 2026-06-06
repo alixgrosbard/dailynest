@@ -6045,13 +6045,19 @@ class DigestSender:
         return out
 
     def _v2_dedup_exact_datetime(self, events: list) -> list:
-        """Collapse events that are the SAME kid + SAME date + SAME time (or both
-        all-day on the same date) -- the same real event captured several times with
-        different titles (e.g. an orthodontist's scheduling thread: one good title,
-        one vague). Keeps the richest title, drops the rest. Order-preserving.
-        High-confidence: a kid can't be in two places at the same minute. Dateless
-        events and singletons are never merged; a timed event never merges with an
-        all-day one (different buckets)."""
+        """Collapse events that are the SAME kid + SAME date + SAME explicit TIME --
+        the same real event captured several times with different titles (e.g. an
+        orthodontist's scheduling thread: one good title, one vague). Keeps the
+        richest title, drops the rest. Order-preserving. High-confidence: a kid
+        can't be in two places at the same minute.
+
+        ALL-DAY rows are NOT merged here. Without a shared clock time two same-day
+        same-kid rows could be two genuinely different events (two birthday parties,
+        two field trips) -- merging them silently drops one (Allison Rothbart P0,
+        2026-06-06). Same-event all-day rows are handled upstream by
+        event_consolidation, which is sender- and title-aware. Dateless events and
+        singletons are never merged; a timed event never merges with an all-day one
+        (different buckets)."""
         if not events:
             return events
         import re as _re
@@ -6078,7 +6084,9 @@ class DigestSender:
             groups.setdefault((_kid(e), _bucket(e)), []).append(e)
         survivors = set()
         for (kid, bucket), g in groups.items():
-            if len(g) == 1 or not bucket[0]:   # singleton, or no date -> keep all
+            # Keep all when: singleton, no date, OR all-day (no explicit clock time
+            # -> can't be confident it's the same event; never silently drop one).
+            if len(g) == 1 or not bucket[0] or bucket[1] == 'allday':
                 for e in g:
                     survivors.add(id(e))
             else:

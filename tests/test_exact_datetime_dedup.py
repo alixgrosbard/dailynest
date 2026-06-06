@@ -44,13 +44,17 @@ def test_different_kids_not_merged():
     assert len(s._v2_dedup_exact_datetime(evs)) == 2
 
 
-def test_all_day_same_date_merge_keeps_richest():
+def test_all_day_same_date_NOT_merged():
+    # Two ALL-DAY events on the same date for the same kid are NOT necessarily the
+    # same event -- they could be two different parties / field trips. Without a
+    # shared time we can't be confident they collide, so we never merge all-day
+    # rows here (Allison Rothbart P0, 2026-06-06: two all-day birthday parties must
+    # both survive). Same-event all-day rows are caught upstream by
+    # event_consolidation (sender + title), which is title-aware.
     s = _s()
-    evs = [_e('Appointment with Dr. Goldman (coming weds)', 'Addie', '2026-09-09'),
-           _e('Appointment with Dr. D', 'Addie', '2026-09-09')]
-    out = s._v2_dedup_exact_datetime(evs)
-    assert len(out) == 1
-    assert 'Dr. Goldman' in out[0]['title']
+    evs = [_e("Celina's 4th Birthday Party", 'Daniel', '2026-06-12'),
+           _e("Charlie's 4th Birthday Party", 'Daniel', '2026-06-12')]
+    assert len(s._v2_dedup_exact_datetime(evs)) == 2
 
 
 def test_dateless_events_never_merged():

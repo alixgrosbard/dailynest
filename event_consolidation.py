@@ -83,6 +83,28 @@ _TITLE_STOPWORDS = frozenset({
 
 _TITLE_OVERLAP_MIN = 0.6
 
+# Generic event words that carry NO identity on their own. Two titles that share
+# only these (e.g. "Celina's 4th Birthday Party" vs "Charlie's 4th Birthday Party")
+# describe DIFFERENT events -- the identity lives in the distinctive tokens (the
+# kid's name). Dropped when computing the distinctive-token disjointness guard.
+_GENERIC_EVENT_TOKENS = frozenset({
+    'birthday', 'party', 'celebration', 'celebrate', 'bday', 'bash',
+    'event', 'gathering', 'get', 'together', 'playdate', 'play', 'date',
+    'school', 'day', 'night', 'morning', 'afternoon', 'evening', 'weekend',
+    'meeting', 'class', 'session', 'practice', 'game', 'concert', 'show',
+    'annual', 'spring', 'summer', 'fall', 'winter',
+})
+
+# An ordinal token like "4th" / "7th" / "1st" -- a generic age/sequence marker, not
+# an identity. "4th Birthday" and "4th Birthday" matching means nothing.
+_ORDINAL_RE = re.compile(r'^\d+(?:st|nd|rd|th)$')
+
+
+def _distinctive_tokens(title):
+    """Identity-bearing tokens: title tokens minus generic event words + ordinals."""
+    return {t for t in _title_tokens(title)
+            if t not in _GENERIC_EVENT_TOKENS and not _ORDINAL_RE.match(t)}
+
 
 def _sender_domain(sender):
     """Full domain after @ (lowercased), or '' -- 'ramapo.campminder.com'."""
@@ -169,6 +191,14 @@ def _same_event(a, b):
     # may differ -- a re-scanned invite drifts; resolve_event_date sorts it out.
     da, db = _sender_domain(_get_sender(a)), _sender_domain(_get_sender(b))
     if da and db and da != db:
+        return False
+    # Distinctive-token guard: if BOTH titles carry identity-bearing tokens (after
+    # dropping generic event words + ordinals) and those sets are DISJOINT, they are
+    # different events -- even if the generic words give a high overlap. This is what
+    # keeps "Celina's 4th Birthday Party" from swallowing "Charlie's 4th Birthday
+    # Party" (Allison Rothbart P0, 2026-06-06). Mirrors _v2_dedup_actions' guard.
+    dist_a, dist_b = _distinctive_tokens(a.get('title')), _distinctive_tokens(b.get('title'))
+    if dist_a and dist_b and not (dist_a & dist_b):
         return False
     return _title_overlap(a.get('title'), b.get('title')) >= _TITLE_OVERLAP_MIN
 

@@ -84,6 +84,33 @@ def test_survivor_keeps_single_kid():
     assert 'richer description' in survivor['description']
 
 
+def test_two_kids_birthday_parties_same_invite_sender_stay_separate():
+    # Allison Rothbart P0 (2026-06-06): two DIFFERENT kids' parties from the same
+    # invitation sender extracted as "Celina's 4th Birthday Party" and "Charlie's
+    # 4th Birthday Party". The generic words ("4th Birthday Party") gave a >=60%
+    # title overlap, so they wrongly merged and Charlie's party disappeared. The
+    # distinctive names (Celina vs Charlie) are DISJOINT -> never merge.
+    pp = 'invites@paperlesspost.com'
+    rows = [
+        _e("Celina's 4th Birthday Party", child='Daniel', date='2026-06-12', sender=pp),
+        _e("Charlie's 4th Birthday Party", child='Daniel', date='2026-06-12', sender=pp),
+    ]
+    assert len(group_events(rows)) == 2
+
+
+def test_same_party_reminder_still_merges_after_guard():
+    # The guard must NOT break the real same-event case: an invite + its reminder
+    # for the SAME party share the distinctive name (Russell) -> still one group.
+    pp = 'invites@paperlesspost.com'
+    rows = [
+        _e("Russell's 7th Birthday Party", date='2026-06-04', sender=pp,
+           created='2026-06-04 04:15:59'),
+        _e("Russell's 7th Birthday Party Reminder", date='2026-06-06', sender=pp,
+           created='2026-06-04 15:59:06'),
+    ]
+    assert len(group_events(rows)) == 1
+
+
 def test_different_senders_do_not_merge():
     rows = [
         _e('Ramapo Country Day Camp', sender=RAMAPO),
