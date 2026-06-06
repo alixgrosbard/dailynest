@@ -5787,21 +5787,32 @@ class DigestSender:
         if not events:
             return list(actions), events
 
-        # Build title -> first event index map (case-insensitive)
+        # Build title -> first event index map (case-insensitive) and an
+        # event_id -> index map (the stable Tier B link, preferred over title).
         title_to_event_idx: dict = {}
+        id_to_event_idx: dict = {}
         for idx, e in enumerate(events):
             title = (e.get('title') or '').strip().lower()
-            if not title:
-                continue
-            title_to_event_idx.setdefault(title, idx)
+            if title:
+                title_to_event_idx.setdefault(title, idx)
+            eid = (e.get('event_id') or '').strip()
+            if eid:
+                id_to_event_idx.setdefault(eid, idx)
 
         remaining_actions: list = []
         for a in actions:
-            linked_title = (a.get('related_event_title') or '').strip().lower()
-            if not linked_title:
-                remaining_actions.append(a)
-                continue
-            ev_idx = title_to_event_idx.get(linked_title)
+            # Tier B stable link first: related_event_id -> event_id. Falls back to
+            # the original related_event_title string match when no id link is set.
+            ev_idx = None
+            linked_id = (a.get('related_event_id') or '').strip()
+            if linked_id:
+                ev_idx = id_to_event_idx.get(linked_id)
+            if ev_idx is None:
+                linked_title = (a.get('related_event_title') or '').strip().lower()
+                if not linked_title:
+                    remaining_actions.append(a)
+                    continue
+                ev_idx = title_to_event_idx.get(linked_title)
             if ev_idx is None:
                 remaining_actions.append(a)
                 continue
@@ -8615,6 +8626,16 @@ class DigestSender:
                         seen.add(_key(it))
                     except Exception:
                         pass
+                    # Tier B: a to-do nested under an event (in _attached_actions)
+                    # is already rendering under that event. Add its key so the
+                    # safety net below doesn't re-add it as a standalone Today row
+                    # (double-render). Same _key fn -> one source of truth.
+                    if isinstance(it, dict):
+                        for _att in (it.get('_attached_actions') or []):
+                            try:
+                                seen.add(_key(_att))
+                            except Exception:
+                                pass
 
             ev = [e for e in (self.db.get_week_ahead_events(self.user_id) or [])
                   if (e.get('start_time') or '')[:10] == today_str]

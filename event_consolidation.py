@@ -335,12 +335,34 @@ def select_survivor(group):
     if any(_is_camp(r) for r in group):
         survivor['activity_type'] = 'camp'
     folded = [r for r in group if r is not base]
-    survivor['_folded'] = folded
+    # Union folded rows: the non-base members PLUS any rows already folded inside a
+    # member that was itself a prior survivor (a SECOND merge over merged survivors
+    # must not lose the first pass's folded members).
+    all_folded = list(folded)
+    for r in group:
+        for fr in (r.get('_folded') or []):
+            if fr is not base and all(fr is not x for x in all_folded):
+                all_folded.append(fr)
+    survivor['_folded'] = all_folded
     # Folded facets (bus / packing) go ONLY into _folded_lines, which the renderer
     # shows as a discrete visible sub-line. We deliberately do NOT append them to
     # `description`: the why-subtitle renders one "actionable" sentence and would
     # pull a "Bring: ..." facet, double-rendering it. description stays the base's.
-    survivor['_folded_lines'] = _folded_facet_lines(base.get('description') or '', folded)
+    lines = list(_folded_facet_lines(base.get('description') or '', folded))
+    for r in group:
+        for ln in (r.get('_folded_lines') or []):
+            if ln and ln not in lines:
+                lines.append(ln)
+    survivor['_folded_lines'] = lines
+    # Attached to-dos follow their parent into the survivor: a to-do nested under a
+    # member event (Tier B) must not vanish when that event folds into a merge.
+    attached = []
+    for r in group:
+        for a in (r.get('_attached_actions') or []):
+            if all(a is not x for x in attached):
+                attached.append(a)
+    if attached:
+        survivor['_attached_actions'] = attached
     return survivor
 
 
@@ -365,11 +387,27 @@ def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up')):
         return 0
 
     groups = group_events(rows)
+    return apply_groups(parsed_data, groups, list_keys)
+
+
+def apply_groups(parsed_data, groups, list_keys=('events', 'coming_up')):
+    """Apply already-decided ``groups`` (lists of the ACTUAL dict objects in
+    ``parsed_data``'s lists) to ``parsed_data`` in place: each multi-member group
+    collapses to ONE survivor in the anchor's (group[0]'s) slot; the other members
+    are removed. Splices on ``id(obj)`` and spans every list in ``list_keys`` (a
+    group's anchor can be in `events` while a member is in `coming_up`).
+
+    This is the shared apply step for BOTH the deterministic grouper
+    (consolidate_event_lists) and the Tier B semantic pass, which resolves its
+    AI-proposed string ids back to the real dict objects before calling here.
+
+    Returns the number of rows removed (folded duplicates).
+    """
     anchor_to_survivor = {}   # id(anchor row) -> survivor dict
     drop_ids = set()          # id() of folded (non-anchor) members
     removed = 0
     for g in groups:
-        if len(g) < 2:
+        if not g or len(g) < 2:
             continue
         anchor = g[0]
         anchor_to_survivor[id(anchor)] = select_survivor(g)
