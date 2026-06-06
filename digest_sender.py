@@ -8869,23 +8869,9 @@ class DigestSender:
                 h = h - 12 if h > 12 else (12 if h == 0 else h)
                 tm = f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}"
             parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
-            # Inline "Add" link (founder 2026-06-05): a school-wide event can
-            # go straight onto the calendar, parity with other event rows. Only
-            # for dated items — a calendar add with no date is meaningless.
-            add_html = ''
-            if d:
-                try:
-                    gcal = _gcal_url(t, d, description=(it.get('description') or None),
-                                     all_day=(':' not in (d or '')))
-                    add_html = (f' &middot; <a href="{_esc(gcal)}" '
-                                f'style="color:#4A7AE5;font-weight:700;'
-                                f'text-decoration:none;">Add</a>')
-                except Exception:
-                    add_html = ''
             lines.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
-                f'line-height:1.7;color:#6a6a73;margin:0;">'
-                f'{" &middot; ".join(parts)}{add_html}</div>')
+                f'line-height:1.7;color:#6a6a73;margin:0;">{" &middot; ".join(parts)}</div>')
         if not lines:
             return ''
         eyebrow = ('General School' if not school_label
