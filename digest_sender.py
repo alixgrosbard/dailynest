@@ -5006,6 +5006,10 @@ class DigestSender:
             row['change'] = change_text
             schedule_changes.append(row)
         schedule_changes.sort(key=lambda s: (s.get('date') or ''))
+        # Collapse EXACT-duplicate changes (issue #4: DOE bus rows where two shared
+        # one event_id). Only exact dupes — a schedule change is the highest-stakes
+        # row in the digest, so distinct changes are never hidden.
+        schedule_changes = self._v2_dedup_schedule_changes(schedule_changes)
 
         all_events = list(parsed_data.get('events', []) or [])
 
@@ -6092,6 +6096,42 @@ class DigestSender:
             else:
                 survivors.add(id(max(g, key=_score)))
         return [e for e in events if id(e) in survivors]
+
+    def _v2_dedup_schedule_changes(self, schedule_changes: list) -> list:
+        """Collapse EXACT-duplicate schedule changes, nothing more. Issue #4: a
+        digest showed three DOE-bus rows where two were the same change (shared
+        event_id) re-rendered. A schedule change is the highest-stakes row in the
+        digest, so we ONLY merge true duplicates and NEVER hide a distinct change:
+          - same non-empty event_id  -> same persisted change, or
+          - identical change-text on the same date (catches dupes with no id).
+        When duplicates collide, the RICHER row wins (one carrying a new_time beats
+        one without). Order-preserving."""
+        if not schedule_changes:
+            return schedule_changes
+
+        def _norm(s):
+            return ' '.join((s or '').lower().split())
+
+        def _richness(r):
+            # Only a corrected new_time earns a swap; otherwise first-seen wins so
+            # a noisier "(reminder)" variant never displaces the clean original.
+            return 1 if (r.get('new_time') or '').strip() else 0
+
+        keep_by_key = {}   # dedup key -> index into `out`
+        out = []
+        for sc in schedule_changes:
+            eid = (sc.get('event_id') or '').strip()
+            date = (sc.get('date') or '')[:10]
+            key = ('id', eid) if eid else ('txt', date, _norm(sc.get('change')))
+            if key in keep_by_key:
+                idx = keep_by_key[key]
+                # Keep whichever row is richer (prefer the one with a new_time).
+                if _richness(sc) > _richness(out[idx]):
+                    out[idx] = sc
+                continue
+            keep_by_key[key] = len(out)
+            out.append(sc)
+        return out
 
     def _v2_dedup_actions(self, actions: list) -> list:
         """Drop later actions whose word-set overlaps ≥60% with an earlier
