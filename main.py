@@ -2455,6 +2455,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _ce:
             print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
 
+        # Tier B — semantic reconciliation (nest loose to-dos under their parent
+        # event; merge timed-vs-timed duplicate events the deterministic pass can't).
+        # GATED: allowlist + SEMANTIC_RECONCILE_ENABLED env flag (default OFF →
+        # shadow; the dry-run preview endpoint is how we inspect before enabling).
+        # Fail-open: any error leaves parsed_data untouched. Runs AFTER consolidate
+        # so the AI only sees the deterministic residual. Spec:
+        # docs/superpowers/specs/2026-06-06-tier-b-semantic-reconciliation-design.md
+        try:
+            import semantic_reconciliation as _sr
+            if _sr.live_enabled(user_email):
+                _ev_count = len(parsed_data.get('events') or []) + \
+                    len(parsed_data.get('coming_up') or [])
+                _todos = db.get_open_action_items(user_id) or []
+                if _ev_count >= 2 and _todos:
+                    _res = _sr.reconcile_semantically(
+                        parsed_data, _todos, _sr.build_llm_call(), apply=True)
+                    if _res.get('error'):
+                        print(f"[Digest] semantic-reconcile non-fatal: {_res['error']}")
+                    else:
+                        print(f"[Digest] semantic-reconcile nested="
+                              f"{_res['applied']['nested']} merged="
+                              f"{_res['applied']['merged']} for {user_email}")
+        except Exception as _sre:
+            print(f"[Digest] semantic-reconcile skipped (non-fatal): {_sre}")
+
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the
         # schedule-changes block as a "first time we've seen X — flag if

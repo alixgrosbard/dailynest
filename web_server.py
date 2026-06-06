@@ -5116,6 +5116,52 @@ DISMISS_CONFIRM_TEMPLATE = """
 """
 
 
+# The "Add" button on the digest footer + /digest/hidden review page lands
+# here. It must NOT reuse DISMISS_CONFIRM_TEMPLATE — that screen says
+# "Dismissed. You won't see this again." with a strikethrough, which made a
+# successful Add look like a Dismiss (founder-reported 2026-06-05).
+ADDED_CONFIRM_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Added — DailyNest</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+               text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
+        .container { background: white; max-width: 440px; margin: 0 auto; padding: 44px 32px;
+                     border-radius: 14px; border: 1px solid #E4DCD0; }
+        h1 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px;
+             line-height: 1.2; color: #1a1a1f; margin: 0 0 14px 0; letter-spacing: -0.4px; }
+        h1 em { font-style: italic; color: #4A7AE5; font-weight: 400; }
+        p { color: #4a4a52; font-size: 15px; line-height: 1.6;
+            font-family: 'Fraunces', Georgia, serif; margin: 0 0 22px 0; }
+        .item { background: #FDF8F3; border-left: 3px solid #4A7AE5; padding: 12px 16px;
+                margin: 0 0 22px 0; border-radius: 0 6px 6px 0; text-align: left;
+                font-family: 'Fraunces', Georgia, serif; font-size: 14px; color: #1a1a1f; }
+        a.cta { display: inline-block; background: #4A7AE5; color: white;
+                font-family: -apple-system, sans-serif; font-size: 14px; font-weight: 700;
+                padding: 12px 28px; border-radius: 100px; text-decoration: none;
+                letter-spacing: 0.2px; }
+        .meta { font-family: -apple-system, sans-serif; font-size: 11px; font-weight: 700;
+                color: #8a8a94; letter-spacing: 1.6px; text-transform: uppercase;
+                margin-top: 28px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Added back. <em>It's in your digest now.</em></h1>
+        <p>We'll keep showing items like this one going forward.</p>
+        {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
+        <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
+        <div class="meta">DailyNest</div>
+    </div>
+</body>
+</html>
+"""
+
+
 def _resolve_item_for_assign(db, user_id: str, item_kind: str, item_id: str):
     """Look up the item being assigned. Returns (item_dict, label_string)
     or (None, None) if item doesn't exist for this user."""
@@ -6352,13 +6398,12 @@ def unhide_item_route(item_kind, item_id):
         ok = db.unhide_action(user_id, item_id)
 
     # Always render a confirmation, even if the row was already unhidden
-    # (idempotency — repeated clicks shouldn't 404). The success
-    # template borrows DISMISS_CONFIRM_TEMPLATE's shape but with
-    # "Added" copy.
+    # (idempotency — repeated clicks shouldn't 404). Uses the dedicated
+    # ADDED_CONFIRM_TEMPLATE so a successful Add never shows the "Dismissed"
+    # screen (founder-reported 2026-06-05).
     return render_template_string(
-        DISMISS_CONFIRM_TEMPLATE,
-        item_text='Added back to your digest.',
-        undo_url=None,
+        ADDED_CONFIRM_TEMPLATE,
+        item_text=None,
     )
 
 
@@ -14872,6 +14917,83 @@ def admin_email_body(email):
     except Exception as e:
         import traceback
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
+
+
+_RECONCILE_PREVIEW_JOBS = {}   # token -> {status, result}
+
+
+@app.route('/admin/reconcile-preview')
+def admin_reconcile_preview():
+    """Dry-run of the Tier B semantic reconciliation pass on a user's real open
+    set — shows what would nest/merge WITHOUT sending or altering anything. Runs
+    OFF-WORKER (background thread + poll token) because it makes a live Claude call
+    and the app has a single gunicorn worker (a synchronous call would 502 the live
+    site). Usage:
+      start:  /admin/reconcile-preview?key=...&user=<email-or-id>   -> {token}
+      poll:   /admin/reconcile-preview?key=...&token=<token>        -> status/result
+    Scoped to the SEMANTIC_RECONCILE_ALLOWLIST (founder only) for now.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    token = (request.args.get('token') or '').strip()
+    if token:
+        job = _RECONCILE_PREVIEW_JOBS.get(token)
+        if not job:
+            return {'error': 'unknown token'}, 404
+        return jsonify(job)
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+
+    import semantic_reconciliation as _sr
+    db = Database()
+    user_id = user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+    if not _sr.user_in_allowlist(user_email):
+        return {'error': f'{user_email} not in SEMANTIC_RECONCILE_ALLOWLIST'}, 400
+
+    job_token = secrets.token_urlsafe(8)
+    _RECONCILE_PREVIEW_JOBS[job_token] = {'status': 'running', 'user': user_email}
+
+    def _run(uid, uemail, tok):
+        try:
+            jdb = Database()
+            events = jdb.get_week_ahead_events(uid) or []
+            todos = jdb.get_open_action_items(uid) or []
+            pd = {'events': [], 'coming_up': list(events), 'action_items': []}
+            res = _sr.reconcile_semantically(
+                pd, todos, _sr.build_llm_call(), apply=False)
+            _RECONCILE_PREVIEW_JOBS[tok] = {
+                'status': 'done', 'user': uemail,
+                'n_events': len(events), 'n_todos': len(todos),
+                'would_nest': res['applied']['nested'],
+                'would_merge': res['applied']['merged'],
+                'nest_decisions': res['nest_decisions'],
+                'merge_decisions': res['merge_decisions'],
+                'error': res['error'],
+            }
+        except Exception as _e:
+            _RECONCILE_PREVIEW_JOBS[tok] = {'status': 'error', 'user': uemail,
+                                            'error': str(_e)}
+
+    threading.Thread(target=_run, args=(user_id, user_email, job_token),
+                     daemon=True).start()
+    return jsonify({'token': job_token, 'status': 'running',
+                    'poll': f'/admin/reconcile-preview?key=...&token={job_token}'})
 
 
 @app.route('/admin/digest-audit')

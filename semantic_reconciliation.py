@@ -11,11 +11,17 @@ proposes groupings (never rewrites content or picks survivors); fail-open (any
 error leaves parsed_data untouched). The LLM call is injected so this module is
 pure and unit-testable without the live model.
 """
+import os
 import re
 import json
 from datetime import datetime
 
 from event_consolidation import apply_groups, _get_child, _get_date
+
+# Live-application gate. Allowlist = founder only for the MVP; the env flag gates
+# LIVE mutation (default OFF → shadow: the pass affects no real digest, only the
+# dry-run preview runs it). Dead-but-parked rollback shape mirrors other gates.
+SEMANTIC_RECONCILE_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 CONFIDENCE_MIN = 0.85
 NEST_WINDOW_DAYS = 30      # a dated to-do must fall within N days of its parent event
@@ -283,3 +289,68 @@ def reconcile_semantically(parsed_data, todos, llm_call, *, apply=True,
     except Exception as e:
         result['error'] = str(e)
         return result
+
+
+# --- gating + production LLM call ------------------------------------------
+
+def user_in_allowlist(user_email):
+    return (user_email or '').lower().strip() in SEMANTIC_RECONCILE_ALLOWLIST
+
+
+def live_enabled(user_email):
+    """True only when the env flag is ON AND the user is allowlisted. Gates LIVE
+    mutation in the digest pipeline. Fails closed. The preview ignores the env flag
+    (it never mutates) but still checks the allowlist."""
+    v = (os.environ.get('SEMANTIC_RECONCILE_ENABLED') or '').strip().lower()
+    if v not in ('1', 'true', 'yes', 'on'):
+        return False
+    return user_in_allowlist(user_email)
+
+
+_PROMPT = """You help tidy a parent's daily digest by grouping items that describe \
+the SAME real-world event.
+
+You are given a JSON list of items, each with an opaque id, a kind ("event" or \
+"todo"), a title, a date (or null), and a kid. Return STRICT JSON with two arrays:
+
+{
+  "nest":  [{"parent": "<event id>", "children": ["<todo id>", ...], "confidence": 0-1, "reason": "..."}],
+  "merge": [{"events": ["<event id>", "<event id>", ...], "confidence": 0-1, "reason": "..."}]
+}
+
+Rules:
+- "nest": attach to-dos to the ONE event they are preparation/logistics for (e.g. \
+"order cupcakes", "pay venue balance" belong to a birthday party).
+- "merge": list events that are the SAME single real event captured more than once \
+(e.g. a vague "Appointment at the office" and the specific "Dr. Goldman 1pm").
+- Group ONLY when you are confident. When unsure, leave items out (default = ungrouped).
+- NEVER group across different kids.
+- Output ids ONLY. Do not restate or change any title, date, or kid.
+- Every group needs a "confidence" (0-1) and a one-line "reason".
+- If nothing should be grouped, return {"nest": [], "merge": []}.
+
+Items:
+"""
+
+
+def build_llm_call(model='claude-sonnet-4-20250514', timeout=30.0):
+    """Return an llm_call(compact)->text for production. Dedicated short-timeout
+    client (don't inherit the house 120s). Usage logged best-effort. The module's
+    _parse_raw handles the returned text."""
+    import anthropic
+    client = anthropic.Anthropic(timeout=timeout)
+
+    def _call(compact):
+        prompt = _PROMPT + json.dumps(compact.get('items') or [], ensure_ascii=False)
+        resp = client.messages.create(
+            model=model, max_tokens=1500, temperature=0,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        try:
+            from claude_usage import log as _ulog
+            _ulog(resp, caller='semantic_reconciliation', model=model)
+        except Exception:
+            pass
+        return resp.content[0].text
+
+    return _call
