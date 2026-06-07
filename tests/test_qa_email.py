@@ -1,0 +1,108 @@
+"""
+Tests for build_qa_report — the plain-text founder email.
+
+Design constraints (busy, non-technical reader):
+- NEW/unrecognized findings sit ABOVE known ones ("look here first").
+- Camp coverage is its own block; "no camp on file" is a single aggregate count.
+- Findings are severity-ordered and volume-capped so it stays scannable.
+- Clean days produce a one-line "all clear" subject (no wall of text).
+- A cost line is always present; the engineer-facing promotion note is separate.
+"""
+
+from digest_qa_checks import Finding
+from digest_qa import build_qa_report
+
+
+def _rev(user, item_count, findings):
+    return {"user": user, "item_count": item_count, "findings": findings}
+
+
+def _f(message, severity="medium", bucket="known", layer="review", user="u@e.com"):
+    return Finding(check_id="x", layer=layer, severity=severity,
+                   message=message, user=user, bucket=bucket)
+
+
+USAGE = {"input_tokens": 40000, "output_tokens": 6000}
+
+
+class TestBuildQaReport:
+    def test_all_clear_day_is_a_one_liner(self):
+        subject, body = build_qa_report(
+            "2026-06-06", reviewed=[_rev("a@e.com", 5, []), _rev("b@e.com", 3, [])],
+            coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
+        assert "all clear" in subject.lower()
+        assert "2 " in subject or "(2" in subject  # N read shown
+        assert len(body.splitlines()) <= 6  # genuinely short
+
+    def test_novel_section_appears_above_known(self):
+        reviewed = [_rev("becky@e.com", 9, [
+            _f("Wednesday row is blank in Spirit Week", "high", bucket="novel"),
+            _f("Ramapo brings have no camp label", "high", bucket="known"),
+        ])]
+        subject, body = build_qa_report(
+            "2026-06-06", reviewed, coverage_findings=[],
+            kids_without_camp_count=0, token_usage=USAGE)
+        assert "Wednesday row is blank" in body
+        assert "Ramapo brings" in body
+        assert body.index("Wednesday row is blank") < body.index("Ramapo brings")
+
+    def test_camp_coverage_block_and_no_camp_count(self):
+        cov = [Finding("camp_coverage_missing", "coverage", "high",
+                       "Jack is signed up for \"Ramapo\" but no emails came through",
+                       user="alix@e.com")]
+        subject, body = build_qa_report(
+            "2026-06-06", reviewed=[_rev("alix@e.com", 4, [])],
+            coverage_findings=cov, kids_without_camp_count=3, token_usage=USAGE)
+        assert "camp" in body.lower()
+        assert "Jack" in body
+        assert "3" in body  # the aggregate no-camp count
+
+    def test_findings_are_severity_ordered(self):
+        reviewed = [_rev("u@e.com", 9, [
+            _f("low thing", "low", bucket="known"),
+            _f("high thing", "high", bucket="known"),
+        ])]
+        _, body = build_qa_report("2026-06-06", reviewed, [], 0, USAGE)
+        assert body.index("high thing") < body.index("low thing")
+
+    def test_volume_cap_collapses_overflow(self):
+        many = [_f(f"known issue number {i}", "low", bucket="known") for i in range(20)]
+        reviewed = [_rev("u@e.com", 30, many)]
+        _, body = build_qa_report("2026-06-06", reviewed, [], 0, USAGE)
+        assert "more" in body.lower()  # "+N more" signpost
+        assert body.count("known issue number") < 20  # not all 20 dumped
+
+    def test_footer_is_plain_no_engineer_jargon(self):
+        _, body = build_qa_report("2026-06-06",
+                                  reviewed=[_rev("u@e.com", 9, [_f("x", bucket="novel")])],
+                                  coverage_findings=[], kids_without_camp_count=0,
+                                  token_usage=USAGE)
+        assert "$" in body                       # friendly cost stays
+        assert "claude-sonnet-4-6" not in body   # model name is engineer noise
+        assert "k in" not in body and "tokens" not in body  # no token counts
+        assert "maintainer" not in body.lower()  # engineer note removed from her view
+
+    def test_leads_with_most_important_item(self):
+        reviewed = [_rev("becky@e.com", 9, [
+            _f("a low-severity nitpick", "low", bucket="known"),
+            _f("the digest is getting cut off", "high", bucket="known"),
+        ])]
+        _, body = build_qa_report("2026-06-06", reviewed, [], 0, USAGE)
+        assert "most important" in body.lower()
+        # The high-severity item leads, above the section lists.
+        assert body.lower().index("most important") < body.index("a low-severity nitpick")
+        assert "cut off" in body[:body.index("a low-severity nitpick")]
+
+    def test_scale_reassurance_line_present(self):
+        _, body = build_qa_report("2026-06-06",
+                                  reviewed=[_rev("u@e.com", 9, [_f("x", bucket="novel")])],
+                                  coverage_findings=[], kids_without_camp_count=0,
+                                  token_usage=USAGE)
+        assert "week" in body.lower()  # "covered over about a week"
+
+    def test_findings_day_subject_is_not_all_clear(self):
+        subject, _ = build_qa_report(
+            "2026-06-06",
+            reviewed=[_rev("u@e.com", 9, [_f("a fresh problem", bucket="novel")])],
+            coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
+        assert "all clear" not in subject.lower()

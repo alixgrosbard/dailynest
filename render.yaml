@@ -228,3 +228,22 @@ services:
         sync: false
       - key: PYTHON_VERSION
         value: 3.11.6
+
+  # Daily Digest Spot-Check QA email (reporter only — never blocks a send).
+  # Samples ~8 sent digests, runs deterministic checks + a Claude review on
+  # each, plus a fleet-wide camp/summer coverage sweep, and emails the founder
+  # one plain-language summary. Runs at 13:00 UTC, after the morning digests.
+  # NEW service — create manually via "+ New service" (Render won't auto-add it).
+  - type: cron
+    name: dailynest-digest-qa
+    runtime: python
+    schedule: "0 13 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_digest_qa.py
+    envVars:
+      - key: DIGEST_QA_TRIGGER_URL
+        value: https://dailynest.io/admin/qa/spot-check
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6

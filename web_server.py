@@ -13119,6 +13119,79 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/qa/spot-check')
+def admin_qa_spot_check():
+    """Daily Digest Spot-Check (see digest_qa.py). Samples ~8 actually-sent
+    digests, runs the deterministic gate checks + a Claude review on each,
+    plus a fleet-wide camp/summer coverage sweep, then emails the founder one
+    plain-language QA summary. REPORTER ONLY — reads sent digests, never
+    touches the send pipeline.
+
+    Triggered daily by the dailynest-digest-qa Render cron. Runs in a
+    background thread by default so the lone gunicorn worker isn't tied up by
+    ~8 sequential model calls (see the single-worker caveat). Pass &sync=1 to
+    run inline and get the summary back (local/manual use).
+
+    Usage: /admin/qa/spot-check?key=...   (&sync=1 to block + return summary)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    from datetime import datetime as _dt
+    today_iso = _dt.utcnow().strftime('%Y-%m-%d')
+
+    def _build_client():
+        api_key = os.environ.get('ANTHROPIC_API_KEY')
+        if not api_key:
+            return None  # deterministic checks still run; AI review skipped
+        try:
+            import anthropic as _anthropic
+            return _anthropic.Anthropic(api_key=api_key, timeout=60.0)
+        except Exception as e:
+            print(f"[admin/qa] anthropic client init failed: {e}")
+            return None
+
+    def _send(subject, body):
+        from notifications import send_alert_email
+        send_alert_email(f"[DailyNest] {subject}", body)
+
+    def _regression_summary():
+        # Bundle the daily system self-checks into the SAME email, so the
+        # founder gets one QA message, not two. Best-effort: if Notion is down
+        # we just omit this section rather than fail the whole run.
+        try:
+            checks, total, failing = _run_all_regression_checks()
+            return {
+                'total': total,
+                'failing': failing,
+                'failing_titles': [c['title'] for c in checks if not c['healthy']],
+            }
+        except Exception as e:
+            print(f"[admin/qa] regression summary skipped: {e}")
+            return None
+
+    def _work():
+        from digest_qa import run_digest_qa
+        return run_digest_qa(Database(), _build_client(), _send, today_iso,
+                             regression_summary=_regression_summary())
+
+    if request.args.get('sync') in ('1', 'true', 'yes'):
+        try:
+            summary = _work()
+            return {'status': 'ok', **summary}, 200
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    # Default: run off-worker so we don't 502 the live site mid-run.
+    import threading
+    threading.Thread(target=_work, daemon=True, name='digest-qa').start()
+    return {'status': 'started', 'note': 'running in background; founder email on completion'}, 202
+
+
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan

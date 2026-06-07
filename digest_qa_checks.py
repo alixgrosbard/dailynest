@@ -1,0 +1,386 @@
+"""
+digest_qa_checks — deterministic (no-LLM) gate + coverage checks for the
+daily Digest Spot-Check QA email.
+
+Strict firewall: NOTHING in this module calls Anthropic. The determinism
+rule applies here. The AI review layer lives in digest_spotcheck.py and is
+kept separate on purpose.
+
+Every check is a pure function: it takes already-extracted structured input
+and returns a list of Finding. That shape is the "graduation seam" — a future
+pre-send hook can call the same functions, filter to
+`can_pre_send and severity == 'catastrophic'`, and fail open. For now every
+caller is the report-only QA email; nothing here blocks a send.
+"""
+
+import re
+from dataclasses import dataclass
+
+# Gmail clips the *sent message* over ~102KB. But email transfer-encoding
+# (quoted-printable / base64) inflates the HTML body by ~30% on the wire, so a
+# digest clips well before its raw HTML hits 102KB. We warn at ~78KB of HTML
+# (102KB / ~1.31) so we catch a clip the reader would actually experience.
+GMAIL_CLIP_BYTES = 102_400          # the real on-wire clip point
+CLIP_HTML_WARN_BYTES = 78_000       # HTML-byte budget after encoding inflation
+
+# One kid holding this share or more of the household's items, while a sibling
+# gets zero, is the mis-attribution signature.
+UNEVEN_DOMINANCE_SHARE = 0.8
+# With a baseline: a starved kid only counts if they NORMALLY get at least this
+# share of items. Filters "Leo just had a quiet day" from "Leo's mail went to Maya".
+UNEVEN_BASELINE_MIN_SHARE = 0.2
+# Without a baseline we can't tell variance from a bug, so only the extreme
+# single-snapshot case fires: a large digest where a sibling is completely empty.
+UNEVEN_STRONG_MIN_ITEMS = 8
+
+# Buckets that are not a real child and must never count toward kid skew.
+_NON_KID_BUCKETS = {"family", "unknown", "", "all", "everyone"}
+
+# Generic camp/program words that carry no identity — dropped before token
+# matching so "Sunshine Day Camp" isn't "covered" by sharing only "day"/"camp".
+_CAMP_STOPWORDS = {
+    "camp", "camps", "day", "summer", "the", "of", "at", "and", "kids", "kid",
+    "program", "programs", "session", "sessions", "week", "weeks", "country",
+    "for", "a", "an", "school", "academy", "center", "centre", "club",
+}
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One QA observation about one digest (or one household, for coverage).
+
+    layer:        'gate' (deterministic) | 'coverage' | 'review' (AI)
+    severity:     'low' | 'medium' | 'high' | 'catastrophic'
+    bucket:       'known' (matches a catalogued recurring issue) | 'novel'
+    can_pre_send: forward-looking — may this check graduate to a pre-send
+                  fail-open gate later? Report-only today regardless.
+    """
+    check_id: str
+    layer: str
+    severity: str
+    message: str
+    user: str = ""
+    bucket: str = "known"
+    can_pre_send: bool = False
+
+
+def check_clip_size(html, user=""):
+    """Flag a rendered digest that exceeds Gmail's ~102KB clip threshold.
+
+    Measures UTF-8 bytes (not characters) — that's what Gmail counts.
+    """
+    size = len((html or "").encode("utf-8"))
+    if size >= CLIP_HTML_WARN_BYTES:
+        return [Finding(
+            check_id="clip_size",
+            layer="gate",
+            severity="high",
+            message=("This digest is long enough that Gmail cuts off the bottom — "
+                     "the reader misses the last items unless they tap "
+                     "'View entire message'."),
+            user=user,
+            bucket="known",
+            can_pre_send=False,
+        )]
+    return []
+
+
+def _counts_by_registered_kid(item_counts, registered_kids):
+    """Map each registered kid to its count, matching keys case-insensitively
+    (the renderer's labels and the roster's names often differ in case)."""
+    lowered = {}
+    for k, v in (item_counts or {}).items():
+        lowered[(k or "").strip().lower()] = lowered.get((k or "").strip().lower(), 0) + int(v or 0)
+    return {kid: lowered.get(kid.strip().lower(), 0) for kid in registered_kids}
+
+
+def check_uneven_distribution(kid_item_counts, registered_kids, user="",
+                              baseline_counts=None):
+    """Flag a multi-kid household whose digest items pile onto one child while a
+    sibling gets none — the aggregate symptom of the multi-kid attribution bug
+    cluster that no single guard catches.
+
+    A single digest can't tell a real mis-attribution from a kid's quiet day,
+    so we lean on the household's own history when we have it:
+      - baseline_counts given: only flag a starved kid who NORMALLY gets a
+        meaningful share of items (>= UNEVEN_BASELINE_MIN_SHARE).
+      - no baseline: only the extreme case (a large digest, sibling at zero)
+        fires, so we don't cry wolf on normal variance.
+
+    kid_item_counts / baseline_counts: {kid_name: count}, matched to the roster
+    case-insensitively. baseline_counts is the per-kid total over recent digests.
+    """
+    kids = [k for k in (registered_kids or []) if (k or "").strip()]
+    if len(kids) < 2:
+        return []
+
+    counts = _counts_by_registered_kid(kid_item_counts, kids)
+    total = sum(counts.values())
+    if total < UNEVEN_STRONG_MIN_ITEMS and not baseline_counts:
+        return []  # too sparse, and no history to lean on
+    if total <= 0:
+        return []
+
+    top_kid, top_count = max(counts.items(), key=lambda kv: kv[1])
+    if top_count / total < UNEVEN_DOMINANCE_SHARE:
+        return []
+
+    starved = [k for k in kids if k != top_kid and counts[k] == 0]
+    if not starved:
+        return []  # dominance alone isn't enough; need a sibling at zero
+
+    if baseline_counts:
+        base = _counts_by_registered_kid(baseline_counts, kids)
+        base_total = sum(base.values())
+        if base_total <= 0:
+            return []
+        # Keep only starved kids who normally pull a real share of the mail.
+        starved = [k for k in starved
+                   if base[k] / base_total >= UNEVEN_BASELINE_MIN_SHARE]
+        if not starved:
+            return []
+    else:
+        # No history: require the strong-floor large digest.
+        if total < UNEVEN_STRONG_MIN_ITEMS:
+            return []
+
+    starved = sorted(starved)
+    share = round(100 * top_count / total)
+    return [Finding(
+        check_id="uneven_distribution",
+        layer="gate",
+        severity="medium",
+        message=(f"Almost everything in this digest ({share}%) went to {top_kid}, "
+                 f"and {', '.join(starved)} got nothing. Worth checking the emails "
+                 "were tagged to the right kid."),
+        user=user,
+        bucket="known",
+        can_pre_send=False,
+    )]
+
+
+# --- Known-issue catalogue -------------------------------------------------
+# Maps the recurring digest problems we've already fought to detector phrase
+# groups. An AI review finding is "known" when ANY group fully matches (every
+# substring in the group present, case-insensitive); else it's "novel" and gets
+# surfaced separately so a fresh problem jumps out. Extend as patterns recur —
+# the email *suggests* promotion, a human edits this list.
+KNOWN_ISSUE_CATALOG = [
+    ("camp_label_lost", "camp items lose their camp label",
+     [["camp", "label"], ["camp", "orphan"], ["bring", "no camp"]]),
+    ("marketing_leakage", "marketing/promo noise as a kid item",
+     [["promo"], ["marketing"], ["sale", "item"], ["package", "pickup"], ["% off"]]),
+    ("todo_overflow_cap", "to-do list capped with no '+N more'",
+     [["+n more"], ["+ n more"], ["to-do", "8"], ["more", "link"], ["overflow"]]),
+    ("wrong_kid", "item attributed to the wrong kid",
+     [["wrong kid"], ["wrong child"], ["mis-attribut"], ["misattribut"]]),
+    ("uneven_distribution", "lopsided kid distribution",
+     [["lopsided"], ["one kid", "all"], ["dominat", "kid"]]),
+    ("family_leakage", "adult/family-only item in the kid digest",
+     [["adult", "item"], ["family-only"], ["family only"]]),
+    ("clip_size", "digest clipped by Gmail",
+     [["clip"], ["over the gmail"], ["102kb"], ["100kb"], ["truncat", "gmail"]]),
+    ("undated_todo", "undated to-do renders nowhere",
+     [["undated"], ["no date", "rsvp"], ["dateless"]]),
+    ("missing_date", "event has a date but renders undated/past",
+     [["renders undated"], ["stamped", "past"], ["past-dated"]]),
+    ("garbled_title", "garbled/duplicated/empty title",
+     [["garbl"], ["raw template"], ["{{"], ["duplicate", "row"], ["empty title"]]),
+    ("wrong_section", "item in the wrong section/grouping",
+     [["wrong section"], ["mis-group"], ["misgroup"], ["this week", "coming up"],
+      ["person", "school"]]),
+    ("school_wide_grouping", "school-wide items mis-grouped",
+     [["school-wide"], ["general school"], ["schoolwide"]]),
+    ("subject_mismatch", "subject line doesn't match contents",
+     [["subject", "match"], ["subject line", "wrong"]]),
+    ("cross_wired_subtitle", "subtitle cross-wired from another kid",
+     [["cross-wired"], ["wrong subtitle"], ["subtitle", "different kid"]]),
+    ("dup_event", "duplicate event/row",
+     [["duplicate event"], ["same event twice"], ["appears twice"], ["duplicate", "row"],
+      ["shown twice"], ["listed twice"]]),
+    # --- recall / ingestion gaps ---
+    ("forwarded_stripped", "forwarded school content stripped as a reply quote",
+     [["forwarded", "stripped"], ["quoted", "removed"], ["forward", "lost"]]),
+    ("camp_under_extracted", "long camp guide under-extracted (theme days/packing missing)",
+     [["theme day", "missing"], ["packing list", "missing"], ["only one session"],
+      ["guide", "missing"]]),
+    ("multi_kid_camp", "only one of two registered kids extracted for a camp",
+     [["both kids", "camp"], ["only one kid", "camp"], ["second kid", "camp"]]),
+    ("reschedule_twin", "rescheduled event left a stale duplicate (old + new date)",
+     [["both dates"], ["old date", "new date"], ["reschedul", "duplicate"],
+      ["before and after"]]),
+    ("recurring_class_dup", "recurring weekly class duplicated",
+     [["recurring", "duplicate"], ["weekly class", "twice"], ["same class", "repeated"]]),
+    ("bare_title", "bare/generic title with no context",
+     [["generic title"], ["bare title"], ["no context", "title"], ["vague title"],
+      ["just says"]]),
+    ("kid_name_fragment", "kid's event dropped on a name mismatch",
+     [["name mismatch"], ["nickname", "match"], ["last name", "title"],
+      ["registered name"]]),
+    ("grade_guard", "kid's own event hidden by the grade filter",
+     [["grade", "hidden"], ["grade", "filter"], ["wrong grade"], ["grade mismatch"]]),
+    ("timezone_deadline", "deadline dropped due to timezone",
+     [["timezone"], ["time zone"], ["utc"], ["west coast", "deadline"]]),
+    ("deadline_not_resurfaced", "open deadline to-do stopped reappearing",
+     [["stopped showing"], ["no longer appears"], ["disappeared before", "due"],
+      ["only showed once"]]),
+    ("party_no_event", "party invite stored as a dateless to-do, not an event",
+     [["party", "no event"], ["invite", "no date"], ["rsvp", "no event"],
+      ["birthday", "dateless"]]),
+    ("events_far_future", "events past the horizon dropped with no signpost",
+     [["far future"], ["more than 30 days"], ["beyond the window"], ["no signpost"]]),
+    ("subject_thread", "constant subject collapsed digests into one Gmail thread",
+     [["same thread"], ["threaded together"], ["subject", "every day"]]),
+    ("empty_digest", "digest is empty when it shouldn't be",
+     [["empty digest"], ["nothing in the digest"], ["no items", "should"], ["blank digest"]]),
+]
+
+
+def classify_finding(message):
+    """Tag an AI review finding 'known' (matches the catalogue) or 'novel'.
+
+    Returns (bucket, issue_id). issue_id is the matched catalogue id, or None
+    for novel. Deterministic — no LLM. Empty/whitespace -> novel.
+    """
+    text = (message or "").lower().strip()
+    if not text:
+        return ("novel", None)
+    for issue_id, _label, groups in KNOWN_ISSUE_CATALOG:
+        for group in groups:
+            if all(token in text for token in group):
+                return ("known", issue_id)
+    return ("novel", None)
+
+
+def known_issue_label(issue_id):
+    """Human label for a catalogue id (for the '→ matches: ...' email line)."""
+    for iid, label, _ in KNOWN_ISSUE_CATALOG:
+        if iid == issue_id:
+            return label
+    return issue_id or ""
+
+
+def count_kids_without_camp(children):
+    """How many registered kids have no camp/summer program on file.
+
+    Aggregate signal for the QA email's one-liner ("N kids have no camp on
+    file") — replaces the per-kid spam that check_camp_coverage used to emit.
+    """
+    n = 0
+    for c in (children or []):
+        if not (c.get("name") or "").strip():
+            continue
+        if not str(c.get("camp") or "").strip():
+            n += 1
+    return n
+
+
+# Words in a title/sender that mark an event as plausibly about a camp. Used to
+# keep an UNRELATED event (e.g. "Central Park field trip") from falsely
+# "covering" a camp it merely shares a word with.
+CAMP_TITLE_HINTS = ("camp", "sleepaway", "counselor", "bunk", "theme day", "session")
+
+
+def is_camp_candidate_event(event, camp_sender_domains=None):
+    """Is this ingested event plausibly about a camp? True if its text carries a
+    camp hint or it comes from a known camp sender domain. The coverage check
+    only counts candidates, so a non-camp event can't mask a real gap."""
+    e = event or {}
+    blob = " ".join(str(e.get(k) or "") for k in
+                    ("camp_label", "title", "task", "source_subject")).lower()
+    if any(h in blob for h in CAMP_TITLE_HINTS):
+        return True
+    sender = str(e.get("source_sender") or "").lower()
+    dom = sender.split("@")[-1].strip("> ") if "@" in sender else ""
+    if dom and camp_sender_domains:
+        doms = {d.lower().strip() for d in camp_sender_domains}
+        if any(dom == d or dom.endswith("." + d) for d in doms):
+            return True
+    return False
+
+
+def _camp_tokens(name):
+    """Distinctive lowercase tokens of a camp/program name.
+
+    Drops generic words (camp/day/summer/...) and 1-2 char tokens so matching
+    keys on the proper noun ("ramapo", "packer", "vega", "jcc", "92y"), not
+    boilerplate. Threshold is 3 so short real names (JCC, 92Y) still match.
+    """
+    raw = re.split(r"[^a-z0-9]+", (name or "").lower())
+    return {t for t in raw if len(t) >= 3 and t not in _CAMP_STOPWORDS}
+
+
+def _event_haystack_tokens(event):
+    """All identity tokens an ingested camp-candidate event exposes."""
+    blob = " ".join(str(event.get(k) or "") for k in
+                    ("camp_label", "title", "task", "source_sender", "source_subject"))
+    raw = re.split(r"[^a-z0-9]+", blob.lower())
+    return {t for t in raw if len(t) >= 3 and t not in _CAMP_STOPWORDS}
+
+
+def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=None):
+    """Coverage check: for every kid with a camp on file, did we ingest
+    anything about that camp?
+
+    Robust by itself: it filters `ingested_events` down to camp-candidate items
+    internally (is_camp_candidate_event), so an unrelated event can't falsely
+    "cover" a camp it merely shares a word with — even if the caller passes the
+    household's whole event list. Matching keys on token overlap so word-order
+    variants match ("Camp Ramapo" vs "Ramapo Country Day Camp").
+
+    Emits camp_coverage_missing when a kid has a camp but nothing was ingested.
+    Kids with no camp on file are counted by count_kids_without_camp(), not
+    flagged per-kid here. Bias: when unsure, flag missing — a false "covered"
+    would defeat the point.
+    """
+    findings = []
+    events = [e for e in (ingested_events or [])
+              if is_camp_candidate_event(e, camp_sender_domains)]
+    # Pre-compute each event's tokens + which kid it's attributed to.
+    event_tokens = [(_event_haystack_tokens(e),
+                     (e.get("kid_name") or e.get("child") or "").strip())
+                    for e in events]
+
+    for c in (children or []):
+        name = (c.get("name") or "").strip()
+        if not name:
+            continue
+        camps = [s.strip() for s in str(c.get("camp") or "").split(",") if s.strip()]
+        if not camps:
+            # No camp on file -> we can't verify coverage, but emitting a
+            # finding per such kid fleet-wide is pure noise (most parents never
+            # fill this field). The email shows a single aggregate count instead
+            # via count_kids_without_camp().
+            continue
+
+        for camp in camps:
+            wanted = _camp_tokens(camp)
+            covered = False
+            for toks, kid in event_tokens:
+                kid_l = kid.lower()
+                # An event claimed by a DIFFERENT registered kid doesn't cover
+                # this one — that's the multi-kid camp bug (both kids on one
+                # guide, only one extracted). Generic/Family events still count.
+                if kid_l and kid_l not in _NON_KID_BUCKETS and kid_l != name.lower():
+                    continue
+                if wanted and (wanted & toks):
+                    covered = True
+                    break
+                # Fallback for camps with no distinctive token: trust an event
+                # explicitly attributed to this kid.
+                if not wanted and kid_l == name.lower():
+                    covered = True
+                    break
+            if not covered:
+                findings.append(Finding(
+                    check_id="camp_coverage_missing",
+                    layer="coverage",
+                    severity="high",
+                    message=(f"{name} is signed up for \"{camp}\", but no emails about "
+                             "it have come through — we may be missing that camp's "
+                             "messages."),
+                    user=user,
+                    bucket="known",
+                    can_pre_send=False,
+                ))
+    return findings

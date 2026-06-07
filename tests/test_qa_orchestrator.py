@@ -1,0 +1,151 @@
+"""
+Tests for run_digest_qa — the glue that samples sent digests, runs the
+deterministic checks + AI review + fleet-wide camp coverage, and sends ONE
+plain-text founder email. Reporter only; dependency-injected so it runs with
+a fake DB / fake client / captured sender (no network, no real DB).
+"""
+
+from digest_qa import run_digest_qa
+
+
+class _FakeMsg:
+    def __init__(self, text):
+        self.content = [type("B", (), {"text": text})()]
+        self.usage = type("U", (), {"input_tokens": 500, "output_tokens": 80})()
+
+
+class _FakeClient:
+    def __init__(self, text='{"findings": []}'):
+        self._text = text
+        self.messages = self
+        self.calls = 0
+
+    def create(self, **kwargs):
+        self.calls += 1
+        return _FakeMsg(self._text)
+
+
+class _FakeDB:
+    def __init__(self, users, digests, children, events, actions):
+        self._users = users          # list of user dicts
+        self._digests = digests      # {uid: [rows]}
+        self._children = children    # {uid: [child dicts]}
+        self._events = events        # {uid: [event dicts]}
+        self._actions = actions      # {uid: [action dicts]}
+
+    def get_active_users(self):
+        return self._users
+
+    def get_user_digest_history(self, uid, limit=10):
+        return self._digests.get(uid, [])[:limit]
+
+    def get_user_children(self, uid):
+        return self._children.get(uid, [])
+
+    def get_week_ahead_events(self, uid):
+        return self._events.get(uid, [])
+
+    def get_open_action_items(self, uid, horizon_days=61):
+        return self._actions.get(uid, [])
+
+
+def _make_db(**overrides):
+    users = [
+        {"id": "u1", "email": "alix@e.com", "created_at": "2025-01-01 00:00:00"},
+        {"id": "u2", "email": "becky@e.com", "created_at": "2025-02-01 00:00:00"},
+    ]
+    digests = {
+        "u1": [{"digest_content": "<html>Small clean digest</html>",
+                "sent_at": "2026-06-05 12:00:00", "items_extracted": 2}],
+        "u2": [{"digest_content": "<html>Small clean digest</html>",
+                "sent_at": "2026-06-05 12:00:00", "items_extracted": 2}],
+    }
+    children = {"u1": [{"name": "Jack", "camp": "Ramapo"}],
+                "u2": [{"name": "Mae", "camp": ""}]}
+    events = {"u1": [{"child": "Jack", "title": "Ramapo Camp starts",
+                      "camp_label": "Ramapo Camp", "source_sender": "info@ramapo.com"}],
+              "u2": []}
+    actions = {"u1": [], "u2": []}
+    return _FakeDB(users,
+                   overrides.get("digests", digests),
+                   overrides.get("children", children),
+                   overrides.get("events", events),
+                   overrides.get("actions", actions))
+
+
+class TestRunDigestQA:
+    def test_all_clean_does_not_send(self):
+        # A daily "nothing wrong" email trains a busy person to ignore the
+        # thread. Stay silent when there's nothing to report.
+        calls = []
+        def send_fn(subject, body):
+            calls.append(subject)
+        summary = run_digest_qa(_make_db(), _FakeClient(), send_fn,
+                                today_iso="2026-06-06")
+        assert calls == []            # nothing sent
+        assert summary["sent"] is False
+        assert summary["reviewed"] == 2
+
+    def test_regression_failure_forces_send_even_when_digests_clean(self):
+        calls = []
+        def send_fn(subject, body):
+            calls.append((subject, body))
+        summary = run_digest_qa(
+            _make_db(), _FakeClient(), send_fn, today_iso="2026-06-06",
+            regression_summary={"total": 5, "failing": 1,
+                                "failing_titles": ["dupe events check"]})
+        assert summary["sent"] is True
+        assert len(calls) == 1
+        assert "dupe events check" in calls[0][1]
+
+    def test_paired_household_coverage_not_double_counted(self):
+        # Two parents in one household share kids; coverage + no-camp count
+        # must be reckoned once per household, not once per parent.
+        db = _FakeDB(
+            users=[{"id": "p1", "email": "mom@e.com", "created_at": "2025-01-01",
+                    "household_id": "h1"},
+                   {"id": "p2", "email": "dad@e.com", "created_at": "2025-01-01",
+                    "household_id": "h1"}],
+            digests={"p1": [], "p2": []},
+            children={"p1": [{"name": "Jack", "camp": "Ramapo"}],
+                      "p2": [{"name": "Jack", "camp": "Ramapo"}]},
+            events={"p1": [], "p2": []}, actions={"p1": [], "p2": []})
+        calls = []
+        run_digest_qa(db, _FakeClient(), lambda s, b: calls.append(b),
+                      today_iso="2026-06-06")
+        summary = run_digest_qa(db, _FakeClient(), lambda s, b: None,
+                                today_iso="2026-06-06")
+        assert summary["coverage_gaps"] == 1   # Jack's Ramapo gap counted once
+
+    def test_clip_and_camp_gap_surface_in_email(self):
+        db = _make_db(
+            digests={"u1": [{"digest_content": "x" * 90_000,  # clips
+                             "sent_at": "2026-06-05", "items_extracted": 9}],
+                     "u2": [{"digest_content": "<html>ok</html>",
+                             "sent_at": "2026-06-05", "items_extracted": 1}]},
+            events={"u1": [], "u2": []},   # Jack's Ramapo -> no camp events ingested
+        )
+        sent = {}
+        def send_fn(subject, body):
+            sent["subject"], sent["body"] = subject, body
+        run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06")
+        assert "all clear" not in sent["subject"].lower()
+        assert "long" in sent["body"].lower()           # clip finding
+        assert "Jack" in sent["body"] and "Ramapo" in sent["body"]  # camp gap
+
+    def test_missing_digest_history_is_skipped_not_fatal(self):
+        db = _make_db(digests={"u1": [], "u2": [
+            {"digest_content": "<html>ok</html>", "sent_at": "2026-06-05",
+             "items_extracted": 1}]})
+        def send_fn(subject, body):
+            pass
+        # u1 had no sent digest to review; it's skipped, run still completes.
+        summary = run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06")
+        assert summary["reviewed"] <= 2
+
+    def test_runs_without_a_client(self):
+        # No API key -> client None -> deterministic checks still run, no crash.
+        def send_fn(subject, body):
+            pass
+        summary = run_digest_qa(_make_db(), None, send_fn, today_iso="2026-06-06")
+        assert summary["reviewed"] == 2
