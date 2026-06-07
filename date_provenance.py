@@ -1,0 +1,152 @@
+"""Date provenance guard.
+
+Enforce "never show a guessed date": an extracted event's date is only trusted
+when it's actually grounded in the source email — either an explicit date appears
+in the text, or a relative/weekday reference appears AND the event is close enough
+to the email's own date that such a reference could resolve to it (a relative term
+like "tomorrow"/"this Saturday" only reaches a few days out).
+
+Anchor failure (2026-06-06): a Ramapo "Transportation Information" email with NO
+date produced a fabricated June 22 (Lucie) / June 29 (Jack). Those dates are 18-25
+days from the email date, so stray "today"/"yesterday" can't explain them — they
+get stripped to undated rather than shown as guessed.
+
+Design bias: err toward NOT stripping. When we can't reason (no email date, no
+event date), return True so a legitimate date is never lost.
+"""
+import os
+import re
+from datetime import datetime
+
+PROXIMITY_DAYS = 10
+
+# Rollout gate: founder account first, behind an env flag (default OFF). Mirrors the
+# disciplined rollout used elsewhere; flips to all-users by widening the allowlist.
+DATE_PROVENANCE_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+_RELATIVE_TOKENS = (
+    'today', 'tonight', 'tomorrow', 'yesterday',
+    'this week', 'next week', 'this morning', 'this afternoon', 'this evening',
+)
+_WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday')
+
+
+def _parse(iso):
+    try:
+        return datetime.strptime((iso or '')[:10], '%Y-%m-%d').date()
+    except Exception:
+        return None
+
+
+def _explicit_date_present(d, text):
+    """Does an explicit representation of date `d` appear in lowercased `text`?"""
+    full = d.strftime('%B').lower()        # june
+    abbr = d.strftime('%b').lower()        # jun
+    day = d.day
+    m, dd, y4, y2 = d.month, d.day, d.year, d.year % 100
+    ordinal = r'(?:st|nd|rd|th)?'
+    pats = [
+        rf'\b{full}\s+0?{day}{ordinal}\b',
+        rf'\b{abbr}\.?\s+0?{day}{ordinal}\b',
+        rf'\b0?{day}{ordinal}\s+{full}\b',
+        rf'\b0?{day}{ordinal}\s+{abbr}\.?\b',
+        # numeric m/d with optional year, separators / - .
+        rf'\b0?{m}[/.\-]0?{dd}(?:[/.\-](?:{y4}|{y2}))?\b',
+        # iso
+        rf'\b{y4}-0?{m:02d}-0?{dd:02d}\b',
+        rf'\b{d.strftime("%Y-%m-%d")}\b',
+    ]
+    return any(re.search(p, text) for p in pats)
+
+
+def date_in_source(event_iso, email_iso, text, proximity_days=PROXIMITY_DAYS):
+    """True iff the event's date is plausibly grounded in the source email text.
+
+    Returns True (don't strip) when there's nothing to check or we can't reason —
+    legitimate dates are never lost; only clearly-fabricated dates return False.
+    """
+    ed = _parse(event_iso)
+    if ed is None:
+        return True                         # no date to validate
+    t = (text or '').lower()
+    if _explicit_date_present(ed, t):
+        return True
+    md = _parse(email_iso)
+    if md is None:
+        return True                         # can't gauge proximity -> don't strip
+    if abs((ed - md).days) <= proximity_days:
+        # A relative/weekday reference near the email date could resolve to it.
+        weekday = ed.strftime('%A').lower()
+        if re.search(r'\b' + weekday + r'\b', t):
+            return True
+        if any(tok in t for tok in _RELATIVE_TOKENS):
+            return True
+    return False
+
+
+def provenance_enabled(user_email):
+    """Gate: env flag ON (default OFF) AND user allowlisted. Fails closed."""
+    v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
+    if v not in ('1', 'true', 'yes', 'on'):
+        return False
+    return (user_email or '').lower().strip() in DATE_PROVENANCE_ALLOWLIST
+
+
+def _event_date(ev):
+    return ev.get('date') or ev.get('start_time') or ''
+
+
+def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
+    """Strip the date from any freshly-parsed event whose date isn't grounded in
+    its source email (per date_in_source). The event becomes undated rather than
+    showing a fabricated date. Mutates parsed_data in place; returns the count
+    stripped. Best-effort: a missing source email leaves the event untouched (we
+    only strip when we can prove the date is absent). Fail-safe on any error.
+    """
+    try:
+        by_id = {}
+        for em in (emails or []):
+            gid = em.get('id') or em.get('gmail_id') or em.get('source_email_id')
+            if gid:
+                by_id[gid] = em
+        stripped = 0
+        for key in list_keys:
+            for ev in (parsed_data.get(key) or []):
+                if not isinstance(ev, dict):
+                    continue
+                d = _event_date(ev)
+                if not d:
+                    continue
+                gid = ev.get('source_email_id') or ev.get('gmail_id')
+                em = by_id.get(gid)
+                if not em:
+                    continue   # no source text to check -> don't strip
+                body = em.get('body') or em.get('snippet') or ''
+                email_date = em.get('date') or ''
+                if not date_in_source(d, _email_iso(email_date), body):
+                    ev['date'] = ''
+                    ev['start_time'] = ''
+                    ev['all_day'] = True
+                    ev['_date_stripped'] = True   # breadcrumb for logging/debug
+                    stripped += 1
+        return stripped
+    except Exception:
+        return 0
+
+
+def _email_iso(raw):
+    """Best-effort RFC2822/Gmail date -> 'YYYY-MM-DD'. Empty on failure (which makes
+    date_in_source conservative — it won't strip without an email date)."""
+    if not raw:
+        return ''
+    raw = raw.strip()
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        if dt:
+            return dt.date().isoformat()
+    except Exception:
+        pass
+    m = re.search(r'(\d{4})-(\d{2})-(\d{2})', raw)
+    return f'{m.group(1)}-{m.group(2)}-{m.group(3)}' if m else ''

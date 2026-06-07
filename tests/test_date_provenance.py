@@ -1,0 +1,102 @@
+"""Date provenance guard (2026-06-06).
+
+The parser must never show a GUESSED date. A Ramapo "Transportation Information"
+email contained no date at all (pure bus logistics) yet the parser fabricated
+June 22 for Lucie and June 29 for Jack. `date_in_source` decides whether an
+event's date is plausibly grounded in its source email:
+  - an explicit date representation appears in the text, OR
+  - a weekday/relative reference appears AND the event is within a few days of the
+    email's own date (a relative term can only resolve to a NEARBY date).
+If neither holds, the date was guessed and should be stripped (event -> undated).
+We err toward NOT stripping (return True) when we can't reason, so legitimate
+dates are never lost.
+"""
+from date_provenance import date_in_source, strip_guessed_dates
+
+
+# real slice of the Ramapo transportation email (email dated 2026-06-04). It has
+# "yesterday"/"today"/"Thursday, June 4" but NO camp start date.
+RAMAPO = ("Hi Alix, Aussie Paul tried to give you a call yesterday. If you can give "
+          "him a call back today at 845-356-6440. Ramapo Country Day Camp. "
+          "Sent: Thursday, June 4, 2026 1:33 PM. Your Bus # is 13. Your Pick-Up "
+          "Location is 79th St. & Columbus. Drop-Off Time is 4:55 PM. Lucie will go "
+          "home on Mini-Day #1.")
+
+
+# ---- explicit dates are grounded ----
+
+def test_explicit_month_day_is_sourced():
+    assert date_in_source('2026-06-29', '2026-06-04', 'Camp starts June 29 this summer.')
+
+def test_explicit_numeric_is_sourced():
+    assert date_in_source('2026-06-29', '2026-06-04', 'First day 6/29, see you then.')
+    assert date_in_source('2026-06-29', '2026-06-04', 'Begins 06/29/2026.')
+
+def test_explicit_iso_is_sourced():
+    assert date_in_source('2026-06-29', '2026-06-04', 'start=2026-06-29')
+
+def test_day_before_month_is_sourced():
+    assert date_in_source('2026-06-29', '2026-06-04', 'on 29 June we begin')
+
+
+# ---- the Ramapo fabrication: far date, no explicit, stray relative words ----
+
+def test_ramapo_fabricated_june22_is_not_sourced():
+    # June 22 is 18 days from the email date; "today"/"yesterday" can't reach it.
+    assert not date_in_source('2026-06-22', '2026-06-04', RAMAPO)
+
+def test_ramapo_fabricated_june29_is_not_sourced():
+    assert not date_in_source('2026-06-29', '2026-06-04', RAMAPO)
+
+
+# ---- legitimate relative/weekday dates near the email date are protected ----
+
+def test_relative_tomorrow_near_email_is_sourced():
+    # email 2026-06-04, "tomorrow" -> 06-05, within window
+    assert date_in_source('2026-06-05', '2026-06-04', 'Field trip is tomorrow, pack a lunch.')
+
+def test_this_saturday_near_email_is_sourced():
+    # 2026-06-06 is a Saturday, 2 days from the email
+    assert date_in_source('2026-06-06', '2026-06-04', 'See you this Saturday!')
+
+def test_weekday_mismatch_far_is_not_sourced():
+    # event is a Monday far away; text only says "Friday" -> not grounded
+    assert not date_in_source('2026-06-29', '2026-06-04', 'Reminder for Friday pickup.')
+
+
+# ---- safety: never strip when we cannot reason ----
+
+def test_no_email_date_does_not_strip():
+    assert date_in_source('2026-06-22', '', RAMAPO)
+
+def test_no_event_date_is_trivially_sourced():
+    assert date_in_source('', '2026-06-04', RAMAPO)
+
+
+# ---- strip_guessed_dates (the apply layer) ----
+
+def test_strip_removes_fabricated_keeps_grounded():
+    parsed = {'events': [
+        {'title': 'Ramapo Country Day Camp — Lucie', 'date': '2026-06-22',
+         'source_email_id': 'gA'},
+        {'title': 'Ramapo Camp starts', 'date': '2026-06-29',
+         'source_email_id': 'gB'},
+    ]}
+    emails = [
+        {'id': 'gA', 'date': 'Thu, 4 Jun 2026 12:08:00 -0400', 'body': RAMAPO},
+        {'id': 'gB', 'date': 'Thu, 4 Jun 2026 09:00:00 -0400',
+         'body': 'Camp officially starts June 29. Welcome to the summer!'},
+    ]
+    n = strip_guessed_dates(parsed, emails)
+    assert n == 1
+    lucie = parsed['events'][0]
+    start = parsed['events'][1]
+    assert lucie['date'] == '' and lucie.get('all_day') is True   # fabricated -> undated
+    assert start['date'] == '2026-06-29'                          # grounded -> untouched
+
+
+def test_strip_leaves_event_untouched_when_source_email_missing():
+    parsed = {'events': [{'title': 'X', 'date': '2026-06-22', 'source_email_id': 'gZ'}]}
+    n = strip_guessed_dates(parsed, emails=[])   # no source text to check
+    assert n == 0
+    assert parsed['events'][0]['date'] == '2026-06-22'

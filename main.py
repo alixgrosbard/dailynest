@@ -1719,6 +1719,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] Verifier pass error (continuing without): {e}")
 
+            # Date provenance guard: never show a GUESSED date. If a freshly-parsed
+            # event's date isn't grounded in its source email (no explicit date, and
+            # no nearby relative/weekday reference that could resolve to it), strip
+            # the date -> undated, rather than render a fabricated day. Anchor: a
+            # Ramapo transportation email (no dates at all) fabricated a June 22 camp
+            # row. GATED (allowlist + DATE_PROVENANCE_ENABLED, default OFF). Fail-open.
+            try:
+                import date_provenance as _dp
+                if _dp.provenance_enabled(user_email):
+                    _n = _dp.strip_guessed_dates(parsed_data, emails)
+                    if _n:
+                        print(f"[Digest] date-provenance stripped {_n} guessed "
+                              f"date(s) for {user_email}")
+            except Exception as e:
+                print(f"[Digest] date-provenance skipped (non-fatal): {e}")
+
         # Auto-discovery, three paths. Each path is wrapped in its own
         # try/except so a failure in one does NOT prevent the others from
         # running. Path 3 reads the database, so it runs unconditionally
