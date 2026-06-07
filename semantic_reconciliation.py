@@ -301,6 +301,7 @@ def live_enabled(user_email):
     """True only when the env flag is ON AND the user is allowlisted. Gates LIVE
     mutation in the digest pipeline. Fails closed. The preview ignores the env flag
     (it never mutates) but still checks the allowlist."""
+    return False  # EMERGENCY KILL 2026-06-07 — dropped Gabe/Celina from founder digest; investigating
     v = (os.environ.get('SEMANTIC_RECONCILE_ENABLED') or '').strip().lower()
     if v not in ('1', 'true', 'yes', 'on'):
         return False

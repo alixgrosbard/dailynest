@@ -87,6 +87,7 @@ def date_in_source(event_iso, email_iso, text, proximity_days=PROXIMITY_DAYS):
 
 def provenance_enabled(user_email):
     """Gate: env flag ON (default OFF) AND user allowlisted. Fails closed."""
+    return False  # EMERGENCY KILL 2026-06-07 — investigating dropped events on founder digest
     v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
     if v not in ('1', 'true', 'yes', 'on'):
         return False
