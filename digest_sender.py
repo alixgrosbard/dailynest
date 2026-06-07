@@ -6874,7 +6874,29 @@ class DigestSender:
         shared = today_words & past_words
         shorter = min(len(today_words), len(past_words))
         threshold = max(2, int(shorter * 0.4))
-        return len(shared) >= threshold
+        if len(shared) < threshold:
+            return False
+        # Distinctive-token guard (P0 2026-06-07: Gabe/Celina vanished). Two events
+        # that share only GENERIC event words (birthday/party/celebration + ordinals)
+        # but have DISJOINT distinctive tokens (the host's name) are DIFFERENT events
+        # — a recent past "Russell's 7th Birthday Party" must NOT shadow today's
+        # "Celina's 4th Birthday Party". Mirrors event_consolidation._same_event.
+        import re as _re_stale
+        _GENERIC = {
+            'birthday', 'party', 'celebration', 'celebrate', 'bday', 'bash',
+            'event', 'gathering', 'playdate', 'get', 'together', 'drop', 'off',
+            'pick', 'up', 'dropoff', 'pickup', 'rsvp', 'invite', 'invitation',
+            'day', 'night', 'morning', 'afternoon', 'evening',
+        }
+        _ord = _re_stale.compile(r'^\d+(?:st|nd|rd|th)$')
+
+        def _distinct(words):
+            return {w for w in words
+                    if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
+        t_distinct, p_distinct = _distinct(today_words), _distinct(past_words)
+        if t_distinct and p_distinct and not (t_distinct & p_distinct):
+            return False
+        return True
 
     def _v2_hero_overlaps_shadowed_title(self, hero_text: str) -> bool:
         """True if a parser-supplied hero coral text overlaps with any
