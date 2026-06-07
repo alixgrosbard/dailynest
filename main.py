@@ -3144,6 +3144,124 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     )
 
 
+def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) -> dict:
+    """Targeted re-parse of SPECIFIC emails (by gmail_id) to correct stored data with
+    the fixed parser — WITHOUT the whole-window re-fetch that 502s the single gunicorn
+    worker. Per email: hard-delete its un-protected outputs (so add_pending_event's
+    drift-dedup can't keep the OLD wrong date), fetch JUST that one message, re-parse
+    it, re-persist. Tiny per-message bursts + a sleep between keep the lone worker
+    responsive. Returns counts. Reusable for any "re-process these emails" need."""
+    import time as _time
+    import uuid as _uuid
+    from auth import get_user_credentials
+    from googleapiclient.discovery import build as _build
+    import google_auth_httplib2 as _ga, httplib2 as _h2
+
+    config = load_config()
+    db = Database()
+    counts = {'emails': 0, 'events_deleted': 0, 'actions_deleted': 0,
+              'events_persisted': 0, 'actions_persisted': 0, 'errors': 0,
+              'skipped_gids': [], 'error': None}
+    user = db.get_user(user_id)
+    if not user:
+        counts['error'] = 'user not found'
+        return counts
+    user_tz = user.get('timezone') or 'America/New_York'
+    creds = get_user_credentials(user_id)
+    if not creds:
+        counts['error'] = 'no OAuth credentials'
+        return counts
+
+    gmail_client = GmailClient.__new__(GmailClient)
+    gmail_client.credentials_dir = None
+    gmail_client.creds = creds
+    http = _ga.AuthorizedHttp(creds, http=_h2.Http(timeout=60))
+    gmail_client.service = _build('gmail', 'v1', http=http)
+
+    user_name = user.get('display_name', '').split()[0] if user.get('display_name') else None
+    prefs = db.get_user_priorities(user_id)
+    known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
+    parser = ClaudeParser(
+        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+        user_name=user_name, priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'), skip_topics=prefs.get('skip_topics'),
+        known_children=known_children, user_id=user_id, db=db, timezone=user_tz)
+    today_str = today_iso(user_tz)
+
+    for gid in (gmail_ids or []):
+        if not gid:
+            continue
+        try:
+            # Fetch FIRST — only delete the old (wrong) rows once we actually hold
+            # the replacement email. A failed fetch then leaves the existing row
+            # untouched and re-runnable instead of losing the item entirely.
+            email = gmail_client._get_email_details(gid)
+            if not email:
+                # Deleted message / transient Gmail error. Old rows are still
+                # intact (we hadn't deleted yet) — surface it so the operator
+                # can re-run, rather than silently leaving it half-done.
+                counts['skipped_gids'].append(gid)
+                print(f"[reparse] gid={gid} fetch returned no email — skipped (old rows left intact)")
+                continue
+            ev_d, ac_d = db.delete_reparse_targets(user_id, gid)
+            counts['events_deleted'] += ev_d
+            counts['actions_deleted'] += ac_d
+            counts['emails'] += 1
+            parsed = parser.parse_emails([email])
+            for event in parsed.get('events', []):
+                try:
+                    ed = (event.get('date') or '').strip()
+                    if not ed or ed[:10] < today_str:
+                        continue
+                    mt = (event.get('memory_type') or 'durable').strip().lower()
+                    if mt not in ('durable', 'milestone', 'transactional'):
+                        mt = 'durable'
+                    db.add_pending_event(
+                        event_id=str(_uuid.uuid4()),
+                        title=(event.get('title') or 'Event').strip(),
+                        start_time=ed, end_time=event.get('end_date'),
+                        description=event.get('description') or '',
+                        all_day=event.get('all_day', True), child_name=event.get('child'),
+                        source_email_id=event.get('gmail_id') or gid,
+                        source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                        source_sender=event.get('source_sender') or '', user_id=user_id,
+                        memory_type=mt,
+                        activity_type=_normalize_activity_type(event.get('activity_type')),
+                        priority=bool(event.get('priority')),
+                        thread_id=event.get('thread_id') or '',
+                        event_group_id=event.get('event_group_id'))
+                    counts['events_persisted'] += 1
+                except Exception as _pe:
+                    counts['errors'] += 1
+                    print(f"[reparse persist-fail event] gid={gid} "
+                          f"title={(event.get('title') or '')!r} exc={type(_pe).__name__}: {_pe}")
+            for item in parsed.get('action_items', []):
+                try:
+                    task = (item.get('task') or '').strip()
+                    if not task:
+                        continue
+                    db.add_action_item(
+                        item_id=str(_uuid.uuid4()), task=task, user_id=user_id,
+                        deadline=item.get('deadline'), urgency=item.get('urgency', 'low'),
+                        child_name=item.get('child'),
+                        source_email_id=item.get('gmail_id') or gid,
+                        source_subject=item.get('source_subject_full') or '', item_type='action',
+                        activity_type=_normalize_activity_type(item.get('activity_type')),
+                        priority=bool(item.get('priority')),
+                        thread_id=item.get('thread_id') or '',
+                        event_group_id=item.get('event_group_id'))
+                    counts['actions_persisted'] += 1
+                except Exception as _pa:
+                    counts['errors'] += 1
+                    print(f"[reparse persist-fail action] gid={gid} "
+                          f"task={(item.get('task') or '')!r} exc={type(_pa).__name__}: {_pa}")
+            _time.sleep(max(0.0, pace_seconds))   # pace: keep the single worker responsive
+        except Exception as e:
+            counts['errors'] += 1
+            print(f"[reparse] gid={gid} failed: {type(e).__name__}: {e}")
+    return counts
+
+
 def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str = None) -> dict:
     """
     One-time deep scan that backfills pending_events from the user's last

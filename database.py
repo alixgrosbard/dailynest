@@ -6206,6 +6206,40 @@ class Database:
     # Signals capture sender + item_kind so we can later auto-suppress
     # low-signal senders or rerank based on dismiss patterns.
 
+    def delete_reparse_targets(self, user_id: str, source_email_id: str):
+        """Hard-delete the UN-PROTECTED parser outputs for ONE email so a re-parse
+        can replace them cleanly. The re-scan-drift dedup (add_pending_event)
+        assumes "first-seen = correct date" and would otherwise KEEP the old
+        wrong-dated row and DROP the corrected one — so the backfill must delete
+        first. PROTECTS what the user acted on: confirmed / calendar-added events,
+        and done / dismissed items (never touch those). Scoped to one
+        (user_id, source_email_id). Returns (events_deleted, actions_deleted)."""
+        if not user_id or not source_email_id:
+            return (0, 0)
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """DELETE FROM pending_events
+                       WHERE user_id = ? AND source_email_id = ?
+                         AND (confirmed IS NULL OR confirmed = 0)
+                         AND (calendar_event_id IS NULL OR calendar_event_id = '')
+                         AND dismissed_at IS NULL""",
+                    (user_id, source_email_id))
+                ev = cur.rowcount
+                cur.execute(
+                    """DELETE FROM action_items
+                       WHERE user_id = ? AND source_email_id = ?
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL""",
+                    (user_id, source_email_id))
+                ac = cur.rowcount
+                conn.commit()
+                return (ev, ac)
+        except Exception as e:
+            print(f"[DB] delete_reparse_targets failed: {e}")
+            return (0, 0)
+
     def is_event_dismissed(self, event_id: str) -> bool:
         """True if the event has been dismissed (dismissed_at IS NOT NULL).
         Symmetric with is_action_dismissed. main.py uses this after

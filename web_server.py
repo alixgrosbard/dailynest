@@ -14992,6 +14992,85 @@ def admin_email_body(email):
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
 
 
+_CAMP_REPARSE_JOBS = {}   # token -> {status, result}
+
+
+@app.route('/admin/camp-reparse')
+def admin_camp_reparse():
+    """Targeted re-parse of a user's CAMP emails to correct stored data with the
+    fixed parser, WITHOUT the whole-window re-fetch that 502s the single worker.
+    Per email: delete its un-protected outputs, fetch just that message, re-parse,
+    re-persist (paced). Runs OFF the request return in a background thread + poll
+    token. Selects targets from pending_events (NOT processed_emails.sender, which
+    is NULL for some camp .docx emails).
+      start: /admin/camp-reparse?key=...&user=<email>[&gmail_ids=a,b]
+      poll:  /admin/camp-reparse?key=...&token=<token>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    token = (request.args.get('token') or '').strip()
+    if token:
+        job = _CAMP_REPARSE_JOBS.get(token)
+        if not job:
+            return {'error': 'unknown token'}, 404
+        return jsonify(job)
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+    explicit = [g.strip() for g in (request.args.get('gmail_ids') or '').split(',') if g.strip()]
+
+    db = Database()
+    user = db.get_user_by_email(user_arg)
+    if not user:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+    uid = user['id']
+
+    if explicit:
+        gids = explicit
+    else:
+        import sqlite3 as _sq
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT DISTINCT source_email_id FROM pending_events
+                   WHERE user_id = ? AND source_email_id IS NOT NULL AND source_email_id != ''
+                     AND (lower(activity_type) = 'camp'
+                          OR lower(source_sender) LIKE '%camp%'
+                          OR lower(source_subject) LIKE '%camp%')""",
+                (uid,))
+            gids = [r[0] for r in cur.fetchall()]
+    if not gids:
+        return {'error': 'no camp source emails found for user'}, 404
+
+    # Bound the in-memory job registry: admin-only + tiny entries + per-deploy
+    # restart make this mostly cosmetic, but cap it so repeated triggers can't
+    # grow it without limit. Dicts preserve insertion order — drop the oldest.
+    while len(_CAMP_REPARSE_JOBS) > 50:
+        _CAMP_REPARSE_JOBS.pop(next(iter(_CAMP_REPARSE_JOBS)), None)
+
+    job_token = secrets.token_urlsafe(16)
+    _CAMP_REPARSE_JOBS[job_token] = {'status': 'running', 'user': user_arg, 'targets': len(gids)}
+
+    def _run(tok, _uid, _gids):
+        try:
+            from main import reparse_emails_for_user
+            res = reparse_emails_for_user(_uid, _gids, pace_seconds=2.0)
+            _CAMP_REPARSE_JOBS[tok] = {'status': 'done', 'user': user_arg, 'result': res}
+        except Exception as _e:
+            import traceback
+            _CAMP_REPARSE_JOBS[tok] = {'status': 'error', 'error': str(_e),
+                                       'traceback': traceback.format_exc()[-1500:]}
+
+    threading.Thread(target=_run, args=(job_token, uid, gids), daemon=True).start()
+    return jsonify({'token': job_token, 'status': 'running', 'targets': len(gids),
+                    'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
+
+
 _STALE_AUDIT_JOBS = {}   # token -> {status, result}
 
 
