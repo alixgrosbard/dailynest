@@ -232,6 +232,23 @@ _MARKETING_DOMAINS = (
     'nybg.org',                  # NY Botanical Garden (tours / exhibitions)
     'licm.ccsend.com',           # Long Island Children's Museum (gala blast)
     'newyorkfamily.com',         # editorial "what's on for families" roundup
+    # Founder spot-check 2026-06-07 (leak report, class 1): pure third-party
+    # "what's-on" roundups, a far-away museum blast, a municipal newsletter, and
+    # a promo-blast tennis center. No school division for this audience -> same
+    # conditional venue treatment as the cultural venues above.
+    'mommypoppins.com',          # editorial NYC family-itinerary roundup (+ sponsored ads)
+    'macaronikid.com',           # weekly family-fun roundup, every locale (NYC UES, Hamptons, ...)
+    'pjlibrary.org',             # free-book program promo blasts (scavenger hunt, microgrants)
+    'ccmnh.ccsend.com',          # Cape Cod Museum of Natural History — EXACT subdomain only;
+                                 # NEVER bare ccsend.com (shared Constant Contact ESP root).
+    'centralparktenniscenter.com',  # offers@ promo blast ("Summer Camp" advert, "sign up now")
+    'meatpacking-district.com',  # neighborhood "what's-on" roundup ("Meatpacking Playbook")
+    'thefashionclass.com',       # kids' fashion studio that mass-blasts promo. Founder-directed
+                                 # block; conditional, so an ENROLLED family still gets it.
+    'civicplus.com',             # municipal newsletter platform (Village of Scarsdale, et al.).
+                                 # Founder-accepted base-wide block (2026-06-07) despite the
+                                 # parks-and-rec collision risk; conditional guard keeps an
+                                 # enrolled-token rec email.
     # Sports / media
     'news.mlb.com',
     'mail.nfl.com',
@@ -274,6 +291,11 @@ _CAMP_PLATFORM_ROOTS = frozenset({
 _VENUE_DOMAINS = frozenset({
     'brooklynkids.org', 'cmom.org', 'nybg.org', 'licm.ccsend.com',
     'newyorkfamily.com',
+    # Founder spot-check 2026-06-07 (leak report, class 1) — conditional so they
+    # un-blind the moment a kid actually enrolls (matching enrolled token in body).
+    'mommypoppins.com', 'macaronikid.com', 'pjlibrary.org',
+    'ccmnh.ccsend.com', 'centralparktenniscenter.com', 'civicplus.com',
+    'meatpacking-district.com', 'thefashionclass.com',
 })
 
 # Populated at runtime from the learned_marketing_senders table (base-wide,
