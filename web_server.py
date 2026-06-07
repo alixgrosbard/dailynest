@@ -16683,6 +16683,56 @@ def admin_family_noise_preview(email):
     }
 
 
+@app.route('/admin/membership-org-preview/<email>')
+def admin_membership_org_preview(email):
+    """DRY-RUN: what the membership-org content filter WOULD hide for a user's
+    current week-ahead events + open to-dos, and what it KEEPS from those same
+    affiliation-org senders. No mutation, no send. The on-demand review instrument
+    before flipping MEMBERSHIP_ORG_FILTER_ENABLED live.
+    Usage: /admin/membership-org-preview/<email>?key=..."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    import membership_org_filter as _mof
+    try:
+        kid_names = [c.get('name') for c in (db.get_user_children(user['id']) or [])
+                     if c.get('name')]
+    except Exception:
+        kid_names = []
+
+    def _t(it):
+        s = str(it.get('source_sender') or it.get('sender') or '')[:55]
+        kid = it.get('child') or it.get('child_name') or 'Family'
+        title = (it.get('title') or it.get('task') or it.get('item') or '')[:80]
+        return f"{title}  [{kid}]  ⟨{s}⟩"
+
+    try:
+        events = db.get_week_ahead_events(user['id']) or []
+    except Exception:
+        events = []
+    try:
+        todos = db.get_open_action_items(user['id']) or []
+    except Exception:
+        todos = []
+
+    out = {'email': email, 'kid_names': kid_names,
+           'live_enabled': _mof.live_enabled(email),
+           'would_hide_count': 0, 'would_hide': {}, 'member_org_kept': {}}
+    for key, items in (('events', events), ('todos', todos)):
+        kept, would = _mof.evaluate(list(items), kid_names)
+        member_kept = [k for k in kept if _mof.is_membership_org_sender(
+            k.get('source_sender') or k.get('sender') or '')]
+        out['would_hide'][key] = [_t(w) for w in would]
+        out['member_org_kept'][key] = [_t(k) for k in member_kept][:50]
+        out['would_hide_count'] += len(would)
+    return out
+
+
 @app.route('/admin/filter-debug/<email>')
 def admin_filter_debug(email):
     """GROUND-TRUTH diagnostic: for a user's week-ahead events, report exactly
