@@ -86,8 +86,15 @@ def date_in_source(event_iso, email_iso, text, proximity_days=PROXIMITY_DAYS):
 
 
 def provenance_enabled(user_email):
-    """Gate: env flag ON (default OFF) AND user allowlisted. Fails closed."""
-    return False  # EMERGENCY KILL 2026-06-07 — investigating dropped events on founder digest
+    """Gate: env flag ON (default OFF) AND user allowlisted. Fails closed.
+
+    STILL DISABLED (2026-06-07). The kill was originally a panic move (it was NOT
+    the Gabe/Celina cause). BUT re-enabling it now is unsafe for a different reason:
+    `strip_guessed_dates` nulls a guessed date, and the v3 render has NO undated-item
+    bucket (today/tomorrow/later only) — so a date-stripped event currently VANISHES.
+    PREREQUISITE before re-enabling: render undated items visibly ("date unconfirmed
+    — see email"). Until then this guard would itself cause a silent disappearance."""
+    return False  # see docstring: needs undated-item visibility first
     v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
     if v not in ('1', 'true', 'yes', 'on'):
         return False
