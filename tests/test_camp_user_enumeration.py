@@ -57,3 +57,35 @@ def test_subject_camp_match():
         assert {u[1] for u in db.list_camp_users()} == {'s@x.com'}
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_zero_event_camp_emails_are_included():
+    """The key fix: a camp email that produced NO event (only in
+    processed_emails) — e.g. a 'CampSpot Order Confirmation' — must still be
+    selected for re-parse. The old pending_events-only selection skipped it."""
+    db, d = _db()
+    try:
+        uid = db.create_user('z@x.com', 'g-z', 'Z')
+        # produced an event -> in pending_events
+        db.add_pending_event(event_id='e1', title='First day', start_time='2026-07-01',
+                             user_id=uid, source_email_id='m-evt', activity_type='camp')
+        # produced NOTHING -> only in processed_emails (camp sender + subject)
+        db.mark_email_processed('m-reg', 'CampSpot Order Confirmation',
+                                'orders@thecampspot.com', uid)
+        # a non-camp scanned email -> excluded
+        db.mark_email_processed('m-dentist', 'Cleaning reminder',
+                                'office@dentalcare.com', uid)
+
+        gids = set(db.list_camp_email_ids(uid))
+        assert 'm-evt' in gids          # event-producing camp email (old behavior)
+        assert 'm-reg' in gids          # zero-event camp email (the fix)
+        assert 'm-dentist' not in gids  # non-camp stays out
+
+        # and a user with ONLY a zero-event camp email still shows up fleet-wide
+        u2 = db.create_user('z2@x.com', 'g-z2', 'Z2')
+        db.mark_email_processed('m2-reg', 'Future Stars registration',
+                                'orders@thecampspot.com', u2)
+        emails = {u[1] for u in db.list_camp_users()}
+        assert 'z2@x.com' in emails
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

@@ -6227,36 +6227,50 @@ class Database:
         "     OR lower(source_sender) LIKE '%camp%' "
         "     OR lower(source_subject) LIKE '%camp%')")
 
+    # A user's camp emails = the UNION of (a) emails that produced a camp event
+    # and (b) SCANNED emails from a camp-ish sender/subject that produced NOTHING
+    # (registration/order confirmations, forms — the worst misses). The old
+    # pending_events-only selection skipped (b) entirely (Heather Soffer's Future
+    # Stars CampSpot confirmation, 2026-06-07). Marketing items are filtered by
+    # the parser post-extraction, so re-parsing a camp promo adds no digest noise.
+    _CAMP_PROCESSED_WHERE = (
+        "email_id IS NOT NULL AND email_id != '' "
+        "AND (lower(sender) LIKE '%camp%' OR lower(subject) LIKE '%camp%')")
+
     def list_camp_email_ids(self, user_id: str):
-        """Distinct source_email_ids of a user's camp emails (camp activity_type
-        or a camp-ish sender/subject)."""
+        """Distinct gmail_ids of a user's camp emails — event-producing AND
+        zero-event (scanned-only) ones."""
         if not user_id:
             return []
         try:
             with self._connection() as conn:
                 rows = conn.execute(
                     f"SELECT DISTINCT source_email_id FROM pending_events "
-                    f"WHERE user_id = ? AND {self._CAMP_EMAIL_WHERE}",
-                    (user_id,)).fetchall()
+                    f"WHERE user_id = ? AND {self._CAMP_EMAIL_WHERE} "
+                    f"UNION "
+                    f"SELECT DISTINCT email_id FROM processed_emails "
+                    f"WHERE user_id = ? AND {self._CAMP_PROCESSED_WHERE}",
+                    (user_id, user_id)).fetchall()
                 return [r[0] for r in rows]
         except Exception as e:
             print(f"[DB] list_camp_email_ids failed: {e}")
             return []
 
     def list_camp_users(self):
-        """Every user with at least one camp email. Returns
-        [(user_id, email, camp_email_count)], busiest first."""
+        """Every user with at least one camp email (event-producing OR scanned-
+        only). Returns [(user_id, email, camp_email_count)], busiest first."""
         try:
             with self._connection() as conn:
                 rows = conn.execute(
-                    "SELECT pe.user_id, u.email, "
-                    "COUNT(DISTINCT pe.source_email_id) AS n "
-                    "FROM pending_events pe JOIN users u ON u.id = pe.user_id "
-                    "WHERE pe.source_email_id IS NOT NULL AND pe.source_email_id != '' "
-                    "  AND (lower(pe.activity_type) = 'camp' "
-                    "       OR lower(pe.source_sender) LIKE '%camp%' "
-                    "       OR lower(pe.source_subject) LIKE '%camp%') "
-                    "GROUP BY pe.user_id, u.email ORDER BY n DESC").fetchall()
+                    "SELECT u.id, u.email, COUNT(DISTINCT c.gid) AS n "
+                    "FROM users u JOIN ("
+                    "  SELECT user_id, source_email_id AS gid FROM pending_events "
+                    f"   WHERE {self._CAMP_EMAIL_WHERE} "
+                    "  UNION "
+                    "  SELECT user_id, email_id AS gid FROM processed_emails "
+                    f"   WHERE {self._CAMP_PROCESSED_WHERE} "
+                    ") c ON c.user_id = u.id "
+                    "GROUP BY u.id, u.email ORDER BY n DESC").fetchall()
                 return [(r[0], r[1], r[2]) for r in rows]
         except Exception as e:
             print(f"[DB] list_camp_users failed: {e}")
