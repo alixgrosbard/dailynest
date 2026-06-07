@@ -106,14 +106,16 @@ def has_child_specific_hook(item, kid_names=()):
     tl = t.lower()
     _registered = {(n or '').strip().lower() for n in (kid_names or ())
                    if (n or '').strip()}
-    # 0. ATTRIBUTED to a registered kid → keep, unconditionally. A row the parser
-    #    routed to a real kid is never dropped on a thin title (a school-binding
-    #    mis-route is far less harmful than dropping a real kid row — the Gabe/
-    #    Celina failure class). General newsletters route to Family, not a kid.
-    _attr = str(item.get('child') or item.get('child_name') or '').strip().lower()
-    if _attr in _registered and _attr not in ('', 'family', 'both', 'unknown'):
-        return True
-    # 1. names a registered kid IN THE CONTENT (not just the attribution).
+    # NOTE (2026-06-07): we deliberately do NOT treat the row's ATTRIBUTION (its
+    # child_name) as a keep signal here. The whole-base audit proved attribution
+    # is corrupt for exactly these senders — a school-binding stamps an entire
+    # synagogue/JCC feed onto one enrolled kid (every CRS email -> "Cody"), so
+    # trusting it kept the org's adult content ("Daytime Mah Jongg", "Judaism
+    # 101") forever. We judge by CONTENT instead. A real kid event is still kept
+    # by the hooks below (kid NAMED IN THE TITLE, age/grade, kid activity_type,
+    # all-school, or enrolled-program/religious/scouting vocab), and any miss is
+    # recoverable via the Hidden footer.
+    # 1. names a registered kid IN THE CONTENT (the reliable signal).
     for n in _registered:
         if len(n) >= 2 and re.search(r'\b' + re.escape(n) + r'\b', tl):
             return True
@@ -156,15 +158,21 @@ def user_in_allowlist(email):
 
 
 def live_enabled(email):
-    """ENFORCE (actually hide) only when the env flag is ON and the user is
-    allowlisted. Default OFF → shadow. Fails closed. (Conservative by design —
-    see the module docstring / the 2026-06-07 semantic-reconcile incident.)"""
+    """ENFORCE (actually hide) for ALL users when the env master-switch is ON.
+    Default OFF → shadow. Fails closed.
+
+    Ramped from founder-only to all-users 2026-06-07 after the whole-base audit
+    (/admin/membership-org-audit, 47 users) confirmed the would-hide list is clean
+    — every flagged row is a general org offering/promo, no real on-schedule kid
+    row. MEMBERSHIP_ORG_ALLOWLIST is kept (dead-but-parked) for one-line rollback;
+    the env var stays the master kill-switch. Every drop is recoverable (Hidden
+    footer), so a future mis-flag self-corrects on one tap."""
     v = (os.environ.get('MEMBERSHIP_ORG_FILTER_ENABLED') or '').strip().lower()
-    if v not in ('1', 'true', 'yes', 'on'):
-        return False
-    return user_in_allowlist(email)
+    return v in ('1', 'true', 'yes', 'on')
 
 
 def shadow_enabled(email):
-    """Log-only evaluation (drops nothing). Allowlisted users only."""
-    return user_in_allowlist(email)
+    """Whether the per-event pass runs at all (logs in shadow / enforces when
+    live). All users as of the 2026-06-07 ramp; the pass drops nothing unless
+    live_enabled. Lightweight: one children fetch + pure regex, no AI."""
+    return True

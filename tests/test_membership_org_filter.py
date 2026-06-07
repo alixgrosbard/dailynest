@@ -97,28 +97,37 @@ def test_live_enabled_defaults_off(monkeypatch):
     assert mof.live_enabled('alixgrosbard@gmail.com') is False
 
 
-def test_live_enabled_requires_env_and_allowlist(monkeypatch):
+def test_live_enabled_is_env_master_switch_for_all_users(monkeypatch):
+    # Ramped to all users 2026-06-07 — env flag is the master switch, no allowlist.
     monkeypatch.setenv('MEMBERSHIP_ORG_FILTER_ENABLED', '1')
     assert mof.live_enabled('alixgrosbard@gmail.com') is True
-    assert mof.live_enabled('someone@else.com') is False  # not allowlisted
+    assert mof.live_enabled('any-customer@example.com') is True
+    monkeypatch.setenv('MEMBERSHIP_ORG_FILTER_ENABLED', '0')
+    assert mof.live_enabled('any-customer@example.com') is False
 
 
-def test_shadow_is_allowlist_only():
+def test_shadow_runs_for_all_users():
+    # The pass runs for everyone (drops nothing unless live_enabled).
     assert mof.shadow_enabled('alixgrosbard@gmail.com') is True
-    assert mof.shadow_enabled('someone@else.com') is False
+    assert mof.shadow_enabled('any-customer@example.com') is True
 
 
 # ---------- review hardening: B4 kid-attribution keep-fence ----------
 
-def test_registered_kid_attribution_is_never_dropped():
-    # A row ATTRIBUTED to a registered kid is kept even if its bare title has no
-    # text hook — protects against a school-binding mis-route dropping a real kid
-    # row. (The Gabe/Celina failure class.)
-    item = _ev('Quarterly update', 'gsnorcal@email.girlscouts.org', child='Celina')
-    assert mof.has_child_specific_hook(item, kid_names=('Celina', 'Gabe'))
-    # but the same general row attributed to Family IS judged.
-    fam = _ev('Quarterly update', 'gsnorcal@email.girlscouts.org', child='Family')
-    assert not mof.has_child_specific_hook(fam, kid_names=('Celina',))
+def test_attribution_alone_does_not_keep_general_org_content():
+    # CRS/JCC mis-route a whole feed to ONE enrolled kid (every CRS email -> 'Cody').
+    # So the row's child_name is NOT a trustworthy keep signal for these senders —
+    # a general adult row attributed to a registered kid is still judged by content.
+    item = _ev('Daytime Mah Jongg', 'crs@crsnyc.org', child='Cody')
+    assert not mof.has_child_specific_hook(item, kid_names=('Cody',))
+    item2 = _ev('Judaism 101 with Rabbi Goldberg', 'crs@crsnyc.org', child='Cody')
+    assert not mof.has_child_specific_hook(item2, kid_names=('Cody',))
+
+
+def test_kid_named_in_the_title_is_kept():
+    # The kid named IN THE CONTENT is the reliable signal -> keep.
+    item = _ev('Cody update from the troop', 'crs@crsnyc.org', child='Family')
+    assert mof.has_child_specific_hook(item, kid_names=('Cody',))
 
 
 # ---------- review hardening: A4 bare-title kid-ceremony recall ----------
