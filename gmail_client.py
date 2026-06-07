@@ -172,7 +172,8 @@ class GmailClient:
             # Extract body and any PDF / .ics attachments
             payload = message.get('payload', {})
             body = self._extract_body(payload)
-            pdf_text = self._extract_pdf_attachments(payload, message_id)
+            pdf_status = self._extract_pdf_text_with_status(payload, message_id)
+            pdf_text = pdf_status['text']
             ics_text = self._extract_ics_attachments(payload, message_id)
 
             # If the email had a PDF, append its text so the parser sees it
@@ -259,31 +260,77 @@ class GmailClient:
                 'has_docx': bool(docx_text),
                 'has_xlsx': bool(xlsx_text),
                 'has_image': bool(image_text),
+                # A PDF part existed but we couldn't fetch/read it (after
+                # retries). Surfaced so the scan can retry on a later run
+                # instead of burying a newsletter whose substance is the PDF.
+                'pdf_extraction_failed': bool(pdf_status['errored']),
+                # PDF returned bytes but no text (image-only — would need OCR).
+                'pdf_no_text': bool(pdf_status['empty']),
             }
 
         except HttpError as error:
             print(f"Error fetching email {message_id}: {error}")
             return None
 
-    def _extract_pdf_attachments(self, payload: Dict, message_id: str) -> str:
-        """Walk MIME parts and pull text out of any PDF attachments.
+    # Large attachments (school newsletter PDFs are routinely 1-5 MB) aren't
+    # inlined with format=full and need an explicit fetch — historically the
+    # fragile step that, when it hiccupped, silently lost the whole newsletter.
+    _PDF_FETCH_MAX_ATTEMPTS = 3
 
-        Returns the concatenated text of all PDFs in the message. Empty
-        string if no PDFs or all extractions failed. Fails open — a bad
-        PDF doesn't drop the email.
+    def _pdf_fetch_sleep(self, seconds):
+        """Backoff between attachment-fetch retries. Isolated as a method so
+        tests can stub it out (no real sleeping)."""
+        import time
+        time.sleep(seconds)
+
+    def _fetch_attachment_data(self, message_id: str, attachment_id: str):
+        """Fetch one attachment's base64 data, retrying transient errors.
+        Raises the last exception if every attempt fails (the caller counts
+        that as an errored part rather than swallowing it silently)."""
+        last_exc = None
+        for attempt in range(self._PDF_FETCH_MAX_ATTEMPTS):
+            try:
+                att = self.service.users().messages().attachments().get(
+                    userId='me',
+                    messageId=message_id,
+                    id=attachment_id,
+                ).execute()
+                return att.get('data')
+            except Exception as e:
+                last_exc = e
+                if attempt < self._PDF_FETCH_MAX_ATTEMPTS - 1:
+                    self._pdf_fetch_sleep(0.5 * (attempt + 1))
+        raise last_exc
+
+    def _extract_pdf_text_with_status(self, payload: Dict, message_id: str) -> Dict:
+        """Walk MIME parts, pull text from PDFs, and report what happened.
+
+        Returns {'text': str, 'parts': int, 'errored': int, 'empty': int}:
+          parts   — number of PDF parts found
+          errored — parts whose fetch/parse threw (after retries) or returned
+                    no bytes; RETRYABLE (usually a transient fetch error)
+          empty   — parts that returned bytes but no extractable text (an
+                    image-only PDF that needs OCR; not retryable)
+
+        Still fails open on `text` (a bad PDF never drops the email), but the
+        counts let the caller distinguish "no PDF" from "a PDF we failed to
+        read" — the distinction that was missing when school newsletters
+        silently vanished (Sarah Shugar 1S Update, 2026-06-07).
         """
+        result = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0}
         try:
             from pypdf import PdfReader
         except ImportError:
             print("[Gmail] pypdf not available — skipping PDF attachment extraction")
-            return ''
+            return result
 
         import io
 
         pdf_parts = []
         self._collect_pdf_parts(payload, pdf_parts)
+        result['parts'] = len(pdf_parts)
         if not pdf_parts:
-            return ''
+            return result
 
         chunks = []
         for part in pdf_parts:
@@ -292,15 +339,9 @@ class GmailClient:
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
-                    # Inline body data wasn't included with format=full when
-                    # the attachment is large; fetch it explicitly.
-                    att = self.service.users().messages().attachments().get(
-                        userId='me',
-                        messageId=message_id,
-                        id=attachment_id,
-                    ).execute()
-                    data = att.get('data')
+                    data = self._fetch_attachment_data(message_id, attachment_id)
                 if not data:
+                    result['errored'] += 1
                     continue
                 pdf_bytes = base64.urlsafe_b64decode(data)
                 reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -315,27 +356,35 @@ class GmailClient:
                 if pages_text:
                     filename = part.get('filename') or 'attachment.pdf'
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
+                else:
+                    result['empty'] += 1
             except Exception as e:
                 print(f"[Gmail] PDF extraction failed for one part: {e}")
+                result['errored'] += 1
                 continue
 
-        if not chunks:
-            return ''
-        combined = '\n\n'.join(chunks)
-        # Normalize whitespace. pypdf often returns text with a newline
-        # between every word (because it's reconstructing positioned text
-        # runs into a stream). Collapse all whitespace to single spaces so
-        # the parser sees readable prose. Section headings like "Reading:"
-        # remain anchors that Claude can detect for class-life extraction.
-        # Preserve hard paragraph breaks (already double-newline) by
-        # inserting a sentinel before collapsing.
-        import re
-        SENTINEL = '\x1f'  # ASCII unit-separator — never appears in text
-        combined = combined.replace('\f', '\n\n')
-        combined = re.sub(r'\n{2,}', SENTINEL, combined)
-        combined = re.sub(r'\s+', ' ', combined)
-        combined = combined.replace(SENTINEL, '\n\n')
-        return combined.strip()
+        if chunks:
+            combined = '\n\n'.join(chunks)
+            # Normalize whitespace. pypdf often returns text with a newline
+            # between every word (because it's reconstructing positioned text
+            # runs into a stream). Collapse all whitespace to single spaces so
+            # the parser sees readable prose. Section headings like "Reading:"
+            # remain anchors that Claude can detect for class-life extraction.
+            # Preserve hard paragraph breaks (already double-newline) by
+            # inserting a sentinel before collapsing.
+            import re
+            SENTINEL = '\x1f'  # ASCII unit-separator — never appears in text
+            combined = combined.replace('\f', '\n\n')
+            combined = re.sub(r'\n{2,}', SENTINEL, combined)
+            combined = re.sub(r'\s+', ' ', combined)
+            combined = combined.replace(SENTINEL, '\n\n')
+            result['text'] = combined.strip()
+        return result
+
+    def _extract_pdf_attachments(self, payload: Dict, message_id: str) -> str:
+        """Back-compat thin wrapper — just the concatenated PDF text. Prefer
+        _extract_pdf_text_with_status when you need the failure signal."""
+        return self._extract_pdf_text_with_status(payload, message_id)['text']
 
     def _collect_pdf_parts(self, payload: Dict, out: List[Dict]):
         """Recursively walk MIME parts collecting any application/pdf.
