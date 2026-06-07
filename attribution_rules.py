@@ -962,3 +962,98 @@ def camp_milestone_title(title, camp_name):
             or ('reserve' in t and 'call' in t)):
         return f"Reserve Phone Calls, {camp}"
     return title
+
+
+# ===================== school -> kid attribution =======================
+# Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
+# tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the
+# camp router: route a school-named item to the kid whose school it distinctively
+# names — but ONLY when unambiguous. Siblings at one school in different
+# divisions (Fieldston Lower vs Middle) disambiguate on the division token; if it
+# can't be resolved, leave it Family. Generic words ("School", "Academy") are
+# dropped so they can't carry a false match; division words are kept.
+
+_SCHOOL_GENERIC_TOKENS = frozenset({
+    'school', 'schools', 'the', 'of', 'and', 'for', 'a', 'an', 'day',
+    'academy', 'prep', 'preparatory', 'country', 'college', 'institute',
+    'center', 'centre', 'campus',
+})
+
+
+def _school_tokens(name):
+    """Distinctive tokens of a school name: drop generic words, keep the proper
+    name + division words (lower/middle/upper). Digits kept (e.g. PS 6 -> '6')."""
+    out = []
+    for t in re.findall(r'[a-z0-9]+', (name or '').lower()):
+        if t in _SCHOOL_GENERIC_TOKENS:
+            continue
+        if len(t) >= 3 or t.isdigit():
+            out.append(t)
+    return out
+
+
+def _match_school(children, sender='', subject='', body=''):
+    """Return (kid_or_comma_kids, matched_name) when an item distinctively names
+    a kid's school. A kid matches only when ALL their distinctive school tokens
+    appear in the text AND at least one is a real name token (len >= 4) — so a
+    sibling at a different division doesn't match, and a stray short/common token
+    can't false-match. Exactly one kid -> that name; several -> comma-joined;
+    none -> (None, None)."""
+    blob_tokens = set(re.findall(r'[a-z0-9]+', f"{sender} {subject} {body}".lower()))
+    if not blob_tokens:
+        return (None, None)
+    hits = []
+    for c in (children or []):
+        if not isinstance(c, dict):
+            continue
+        kt = _school_tokens(c.get('school') or '')
+        if not kt or not any(len(t) >= 4 for t in kt):
+            continue
+        if all(t in blob_tokens for t in kt):
+            name = (c.get('name') or '').strip()
+            if name:
+                hits.append(name)
+    kids = list(dict.fromkeys(hits))   # unique, order-preserving
+    if len(kids) == 1:
+        return (kids[0], kids[0])
+    if len(kids) > 1:
+        return (','.join(kids), ','.join(kids))
+    return (None, None)
+
+
+def match_school_kid(children, sender='', subject='', body=''):
+    """Public: the kid (or comma-joined kids) whose school is distinctively named
+    in the text, or None (ambiguous / no match -> stay Family)."""
+    return _match_school(children, sender, subject, body)[0]
+
+
+def apply_school_routing(items, children):
+    """Post-extraction pass mirroring apply_camp_routing: for each item that
+    distinctively names exactly one kid's school (division-aware), route it to
+    that kid when currently Family/Unknown/''. NEVER clobbers a specific kid.
+    Events/actions use 'child_name'; schedule_changes use 'child'. Returns the
+    count re-routed."""
+    routed = 0
+    for it in (items or []):
+        # A genuinely school-WIDE item (P+T conferences, field day) stays Family
+        # even if it names the school — that's the all-school rule's job. Only
+        # route specific, non-all-school items to a kid.
+        title_text = it.get('title') or it.get('task') or it.get('change') or ''
+        if is_all_school_title(title_text):
+            continue
+        kid = _match_school(
+            children,
+            sender=it.get('source_sender') or '',
+            subject=it.get('source_subject') or '',
+            body=f"{it.get('title', '')} {it.get('task', '')} "
+                 f"{it.get('change', '')} {it.get('description', '')}",
+        )[0]
+        if not kid:
+            continue
+        field = 'child' if ('child' in it and 'child_name' not in it) else 'child_name'
+        cur = (it.get(field) or '').strip().lower()
+        if cur in ('', 'family', 'both', 'unknown', 'none'):
+            it[field] = kid
+            it['_routing_source'] = 'school_kid'
+            routed += 1
+    return routed

@@ -90,3 +90,19 @@ that are yours, not mine:
 
 Recommendation: let me take **S4** next autonomously (correctness, testable, low product-risk)
 while you steer S3 and S5 when you're back.
+
+## Post-checkpoint
+- 2026-06-07: **DEPLOYED S1a + S2 to production** (founder go-ahead). Rebased onto latest
+  main (a78142d), full suite clean (zero new failures), pushed -> live on 97f76b9, site
+  healthy, Production Log entry filed. The completeness pass + PDF-fetch retry are now on
+  for all users.
+- 2026-06-07: **S4a DONE** (kid promotion / school routing) — `apply_school_routing` mirrors
+  `apply_camp_routing`: routes a school-named item to the kid whose school it distinctively
+  names, division-aware ("Fieldston Middle" -> Eddie, not the Fieldston Lower sibling),
+  ALL-distinctive-tokens + len>=4 guards so it never false-matches, only overrides
+  Family/Unknown (never clobbers a correct kid), and skips genuinely school-wide titles
+  (is_all_school_title). 12 TDD tests; senior-reviewed — NO blockers, all mis-attribution
+  vectors checked safe. Wired in the parser chain next to camp routing. On the branch (not
+  yet deployed). Non-blocking follow-ups from review: (a) document "store the division in
+  the school name"; (b) add school+camp routing to /admin/reattribute for retroactive fixes.
+- S4b (event-vs-todo typing) still open — the other half of S4.
