@@ -291,6 +291,91 @@ def _camp_guide_content(body):
     return body.split(_CAMP_GUIDE_MARKER, 1)[1].strip()[:24000]
 
 
+# Markers gmail_client appends for attachment-extracted text (camp guides are
+# routinely delivered as a .docx/.pdf, not a link).
+_DOCX_MARKER = '--- DOCX ATTACHMENT ---'
+_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
+
+
+def _camp_guide_content_any(body, sender='', subject=''):
+    """Guide text for the camp-guide recovery pass — from a link OR an attachment.
+
+    Prefers the link-fetched `--- LINKED CAMP CONTENT` block (unchanged behavior).
+    ALSO treats a .docx/.pdf attachment block as guide content WHEN the email is
+    clearly camp-related (_looks_like_camp on sender/subject/body) — so a camp guide
+    delivered as a Word doc / PDF reaches the SAME reliable, pairing-guarded
+    extractor as a linked one (Allison's camp .docx fell through and the sampler
+    swapped First/Last day). Gated so a non-camp attachment (a permission form) is
+    never swept in. '' when none apply."""
+    if not body:
+        return ''
+    linked = _camp_guide_content(body)
+    if linked:
+        return linked
+    if _DOCX_MARKER in body or _PDF_MARKER in body:
+        try:
+            from link_fetcher import _looks_like_camp
+            if _looks_like_camp(sender, subject, body):
+                idx = len(body)
+                for mk in (_DOCX_MARKER, _PDF_MARKER):
+                    p = body.find(mk)
+                    if p != -1:
+                        idx = min(idx, p + len(mk))
+                return body[idx:].strip()[:24000]
+        except Exception:
+            pass
+    return ''
+
+
+_FL_MONTHS = {
+    'january': 1, 'february': 2, 'march': 3, 'april': 4, 'may': 5, 'june': 6,
+    'july': 7, 'august': 8, 'september': 9, 'october': 10, 'november': 11,
+    'december': 12, 'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'jun': 6, 'jul': 7,
+    'aug': 8, 'sep': 9, 'sept': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
+_FL_MONTH_DAY_RE = re.compile(
+    r'\b(' + '|'.join(sorted(_FL_MONTHS, key=len, reverse=True)) +
+    r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b', re.IGNORECASE)
+_FL_MILESTONE_RE = re.compile(r'\b(first|last)\s+day\s+of\s+camp\b', re.IGNORECASE)
+
+
+def _extract_camp_first_last_day(content, year=None):
+    """Deterministically read 'First/Last Day of Camp' from a camp guide, binding
+    each to the date on its OWN line (label THEN date). These milestones have no
+    distinctive title tokens, so the LLM pairing guard can't validate them and the
+    sampler swaps them. Line-local binding makes a swap impossible. Emits nothing
+    for a line with no parseable month-day (never a guess). Returns
+    [{'title','date'}] (deduped on title)."""
+    if not content:
+        return []
+    from datetime import date as _date
+    if year is None:
+        year = datetime.now().year
+    out, seen = [], set()
+    for line in content.splitlines():
+        # ALL milestones on the line (a line can carry both "first day ... June 29
+        # ... last day ... Aug 1"); each date is bound to the span AFTER its own
+        # label and BEFORE the next label, so first can't grab last's date.
+        ms = list(_FL_MILESTONE_RE.finditer(line))
+        for i, m in enumerate(ms):
+            which = m.group(1).lower()
+            stop = ms[i + 1].start() if i + 1 < len(ms) else len(line)
+            dm = _FL_MONTH_DAY_RE.search(line, m.end(), stop)
+            if not dm:
+                continue
+            mon = _FL_MONTHS[dm.group(1).lower()]
+            try:
+                iso = _date(year, mon, int(dm.group(2))).isoformat()
+            except ValueError:
+                continue
+            title = 'First Day of Camp' if which == 'first' else 'Last Day of Camp'
+            if which in seen:
+                continue
+            seen.add(which)
+            out.append({'title': title, 'date': iso, 'which': which})
+    return out
+
+
 def _norm_guide_text(content):
     """Normalise guide text for matching: lowercase, drop periods + zero-width
     chars, collapse whitespace."""
@@ -475,11 +560,13 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
     added = []
     for email in emails:
         body = email.get('body') or ''
-        content = _camp_guide_content(body)
-        if not content:
-            continue
         sender = email.get('sender') or email.get('from') or ''
         subject = email.get('subject') or ''
+        # Guide content from a link OR a camp .docx/.pdf attachment (the latter is
+        # how Allison's camp guide arrived; the link-only gate skipped it).
+        content = _camp_guide_content_any(body, sender, subject)
+        if not content:
+            continue
         gid = email.get('id')
         kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
         child = kid or 'Family'
@@ -507,6 +594,39 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                 e['_recovered_from'] = 'camp_guide'  # validated -> bypass grounding
             kept.append(e)  # 'paired' or 'unknown' -> keep
         events[:] = kept
+
+        # 1b. Deterministic FIRST/LAST Day of Camp. These generic titles defeat the
+        #     pairing guard (no distinctive tokens), so the sampler swaps them
+        #     ("First Day of Camp" stamped on the LAST day). Read each from its own
+        #     source line (label THEN date) and REPLACE this email's first/last-day
+        #     events with the line-bound truth. Never guesses (no parseable date on
+        #     the line -> nothing emitted).
+        fl = [sp for sp in _extract_camp_first_last_day(content) if _date_ok(sp['date'])]
+        if fl:
+            # SYMMETRIC remove: only strip the side(s) we are actually re-adding, so
+            # a guide that yields ONLY 'first' never deletes the LLM's real 'last'
+            # (those generic titles can't be re-validated -> would be a silent drop).
+            present = {sp['which'] for sp in fl}
+
+            def _fl_side(title):
+                mm = _FL_MILESTONE_RE.search(title or '')
+                return mm.group(1).lower() if mm else None
+            events[:] = [
+                e for e in events
+                if not ((e.get('source_email_id') or e.get('gmail_id')) == gid
+                        and _fl_side(e.get('title')) in present)]
+            for sp in fl:
+                ev = {
+                    'title': sp['title'], 'date': sp['date'],
+                    'child': child, 'child_name': child,
+                    'source_email_id': gid, 'gmail_id': gid,
+                    'source_subject': subject, 'source_sender': sender,
+                    'all_day': True, 'activity_type': 'camp',
+                    'memory_type': 'durable', '_recovered_from': 'camp_guide',
+                }
+                events.append(ev)
+                added.append(ev)
+
         seen = {((e.get('date') or e.get('start_time') or '')[:10], _norm(e.get('title')))
                 for e in events}
 

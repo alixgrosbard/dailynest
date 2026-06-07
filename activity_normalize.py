@@ -36,7 +36,11 @@ _AMBIGUOUS = {'', 'other', 'admin', 'commerce', 'other_social', 'fundraising',
 # 'session' alternative) is what keeps adult/promo rows out: "Pilates session 2",
 # "Final session of our masterclass", "Visiting Day spa package", "Summer camp
 # guide 2026", "Summer camp enrollment now open" all FAIL (no camp+milestone).
-_CAMP_WORD = re.compile(r'\bcamps?\b', re.IGNORECASE)
+# Matches camp/camps AND camper/campers ("New Camper Orientation" was silently
+# dropped because \bcamps?\b stops at "camp"). Safe because is_camp_title still
+# requires a _CAMP_MILESTONE (or week-num) alongside it and excludes _CAMP_PROMO_NEG
+# first, so "Camper gear sale" / "Camper sign-ups now open" stay out.
+_CAMP_WORD = re.compile(r'\bcamp(?:er)?s?\b', re.IGNORECASE)
 # Operational milestones ONLY. Deliberately EXCLUDES bare 'open'/'enrollment'/
 # 'register'/'reserve'/'guide' (marketing CTA language) so a camp marketing blast
 # is not rescued; "Camp Opens" still matches via 'opens'.

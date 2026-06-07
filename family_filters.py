@@ -182,7 +182,10 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     try:
         from link_fetcher import _looks_like_camp
         from activity_normalize import is_camp_title
-        if _looks_like_camp(sender, '', '') or is_camp_title(title):
+        # Pass the item TITLE (not '') so camp language in the title ("New Camper
+        # Orientation") is seen — _looks_like_camp's _CAMP_RE matches camper(s).
+        # Previously '' discarded it and the orientation was dropped as adult noise.
+        if _looks_like_camp(sender, title, '') or is_camp_title(title):
             return 'keep'
     except Exception:
         pass
