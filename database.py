@@ -426,6 +426,23 @@ class Database:
                 )
             """)
 
+            # Resumable fleet camp backfill work queue. Built once from all camp
+            # users' camp emails, then drained in small chunks so a deploy/restart
+            # just resumes from the remaining 'pending' rows.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS camp_backfill_queue (
+                    user_id TEXT,
+                    gmail_id TEXT,
+                    status TEXT DEFAULT 'pending',
+                    attempts INTEGER DEFAULT 0,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, gmail_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_camp_backfill_status "
+                "ON camp_backfill_queue(status, attempts)")
+
             # Table for pending calendar events (awaiting user confirmation)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS pending_events (
@@ -6275,6 +6292,113 @@ class Database:
         except Exception as e:
             print(f"[DB] list_camp_users failed: {e}")
             return []
+
+    def list_camp_emails_with_meta(self, user_id: str):
+        """(gmail_id, sender, subject) for a user's camp emails (both sources),
+        deduped by gmail_id. Used to skip marketing junk when building the
+        backfill queue."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT source_email_id AS gid, COALESCE(source_sender,'') AS snd, "
+                    "       COALESCE(source_subject,'') AS subj "
+                    f"FROM pending_events WHERE user_id = ? AND {self._CAMP_EMAIL_WHERE} "
+                    "UNION "
+                    "SELECT email_id AS gid, COALESCE(sender,'') AS snd, "
+                    "       COALESCE(subject,'') AS subj "
+                    f"FROM processed_emails WHERE user_id = ? AND {self._CAMP_PROCESSED_WHERE}",
+                    (user_id, user_id)).fetchall()
+            seen, out = set(), []
+            for gid, snd, subj in rows:
+                if gid in seen:
+                    continue
+                seen.add(gid)
+                out.append((gid, snd, subj))
+            return out
+        except Exception as e:
+            print(f"[DB] list_camp_emails_with_meta failed: {e}")
+            return []
+
+    # --- resumable camp-backfill work queue ---
+    _CAMP_BACKFILL_MAX_ATTEMPTS = 3
+
+    def enqueue_camp_backfill(self, user_id: str, gmail_id: str):
+        """Add one (user, email) to the backfill queue. Idempotent."""
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO camp_backfill_queue (user_id, gmail_id) "
+                    "VALUES (?, ?)", (user_id, gmail_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] enqueue_camp_backfill failed: {e}")
+
+    def claim_camp_backfill_batch(self, limit: int = 12):
+        """Return up to `limit` pending items (attempts under the cap) and bump
+        their attempt count, so a chunk that's killed before mark can't loop
+        forever. Returns [(user_id, gmail_id)]."""
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT user_id, gmail_id FROM camp_backfill_queue "
+                    "WHERE status = 'pending' AND attempts < ? "
+                    "ORDER BY updated_at LIMIT ?",
+                    (self._CAMP_BACKFILL_MAX_ATTEMPTS, int(limit))).fetchall()
+                for uid, gid in rows:
+                    conn.execute(
+                        "UPDATE camp_backfill_queue SET attempts = attempts + 1, "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE user_id = ? AND gmail_id = ?", (uid, gid))
+                conn.commit()
+                return [(r[0], r[1]) for r in rows]
+        except Exception as e:
+            print(f"[DB] claim_camp_backfill_batch failed: {e}")
+            return []
+
+    def mark_camp_backfill(self, user_id: str, gmail_id: str, status: str):
+        """Set an item's terminal status ('done' or 'error')."""
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE camp_backfill_queue SET status = ?, "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE user_id = ? AND gmail_id = ?", (status, user_id, gmail_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] mark_camp_backfill failed: {e}")
+
+    def camp_backfill_counts(self):
+        """Progress snapshot: {pending, done, error, stalled, total}. 'stalled' =
+        pending rows that hit the attempt cap (claimed but never finished)."""
+        out = {'pending': 0, 'done': 0, 'error': 0, 'stalled': 0, 'total': 0}
+        try:
+            with self._connection() as conn:
+                for status, n in conn.execute(
+                        "SELECT status, COUNT(*) FROM camp_backfill_queue GROUP BY status"):
+                    out['total'] += n
+                    if status in out:
+                        out[status] += n
+                out['stalled'] = conn.execute(
+                    "SELECT COUNT(*) FROM camp_backfill_queue "
+                    "WHERE status = 'pending' AND attempts >= ?",
+                    (self._CAMP_BACKFILL_MAX_ATTEMPTS,)).fetchone()[0]
+                out['pending'] = max(0, out['pending'] - out['stalled'])
+        except Exception as e:
+            print(f"[DB] camp_backfill_counts failed: {e}")
+        return out
+
+    def reset_camp_backfill(self):
+        """Clear the queue (for a fresh build)."""
+        try:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM camp_backfill_queue")
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] reset_camp_backfill failed: {e}")
 
     def enqueue_pdf_retry(self, user_id: str, gmail_id: str):
         """Record an email whose PDF failed to extract, for re-fetch on a later

@@ -15121,6 +15121,111 @@ def admin_camp_reparse():
                     'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
 
 
+# ===== Resumable fleet camp backfill (Option A) =========================
+# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
+# deploy restarts. build -> drain in chunks -> resume after any kill.
+_CAMP_BACKFILL_RUNNING = {'active': False}
+_CAMP_BACKFILL_LOCK = threading.Lock()
+
+
+def _camp_backfill_admin_ok():
+    expected = os.environ.get('ADMIN_KEY', '')
+    return bool(expected) and request.args.get('key', '') == expected
+
+
+@app.route('/admin/camp-backfill/build')
+def admin_camp_backfill_build():
+    """Populate the backfill queue from every camp user's camp emails, skipping
+    obvious marketing senders. &reset=1 clears the queue first."""
+    if not _camp_backfill_admin_ok():
+        return {'error': 'not found'}, 404
+    db = Database()
+    if request.args.get('reset'):
+        db.reset_camp_backfill()
+    try:
+        from attribution_rules import is_marketing_sender
+    except Exception:
+        is_marketing_sender = lambda s: False
+    enqueued = skipped = users = 0
+    for (uid, _email, _n) in db.list_camp_users():
+        users += 1
+        for (gid, snd, _subj) in db.list_camp_emails_with_meta(uid):
+            if not gid:
+                continue
+            if snd and is_marketing_sender(snd):
+                skipped += 1
+                continue
+            db.enqueue_camp_backfill(uid, gid)
+            enqueued += 1
+    return jsonify({'enqueued': enqueued, 'skipped_marketing': skipped,
+                    'users': users, 'counts': db.camp_backfill_counts()})
+
+
+@app.route('/admin/camp-backfill/status')
+def admin_camp_backfill_status():
+    if not _camp_backfill_admin_ok():
+        return {'error': 'not found'}, 404
+    c = Database().camp_backfill_counts()
+    c['running'] = _CAMP_BACKFILL_RUNNING['active']
+    return jsonify(c)
+
+
+@app.route('/admin/camp-backfill/run')
+def admin_camp_backfill_run():
+    """Drain the queue in the BACKGROUND (never blocks the worker), up to
+    &budget=N emails this invocation (default 120). Each item is marked done/
+    error as it finishes, so a deploy/restart just resumes from 'pending'.
+    Flag-guarded against overlap; call repeatedly until status shows pending 0."""
+    if not _camp_backfill_admin_ok():
+        return {'error': 'not found'}, 404
+    budget = max(1, min(400, int(request.args.get('budget', 120) or 120)))
+    db = Database()
+    if db.camp_backfill_counts()['pending'] == 0:
+        return jsonify({'status': 'empty', 'counts': db.camp_backfill_counts()})
+
+    # Atomic claim of the singleton runner slot (the check-then-set must not race).
+    with _CAMP_BACKFILL_LOCK:
+        if _CAMP_BACKFILL_RUNNING['active']:
+            return jsonify({'status': 'busy', 'counts': db.camp_backfill_counts()})
+        _CAMP_BACKFILL_RUNNING['active'] = True
+
+    def _drain(_budget):
+        processed = 0
+        try:
+            from main import reparse_emails_for_user
+            from collections import defaultdict
+            while processed < _budget:
+                batch = db.claim_camp_backfill_batch(limit=min(12, _budget - processed))
+                if not batch:
+                    break
+                by_user = defaultdict(list)
+                for uid, gid in batch:
+                    by_user[uid].append(gid)
+                for uid, gids in by_user.items():
+                    skipped = set()
+                    user_failed = False
+                    try:
+                        res = reparse_emails_for_user(uid, gids, pace_seconds=1.0)
+                        user_failed = bool(res.get('error'))   # user-level (e.g. no creds)
+                        skipped = set(res.get('skipped_gids') or [])  # fetch failed for these
+                    except Exception as _e:
+                        user_failed = True
+                        print(f"[camp-backfill] user {uid} failed: {_e}")
+                    for gid in gids:
+                        # surface failures as 'error' (visible, retryable on a re-build)
+                        # rather than silently marking a fetch-failed email 'done'.
+                        bad = user_failed or (gid in skipped)
+                        db.mark_camp_backfill(uid, gid, 'error' if bad else 'done')
+                    processed += len(gids)
+        finally:
+            _CAMP_BACKFILL_RUNNING['active'] = False
+            print(f"[camp-backfill] drain finished — processed {processed} this run")
+
+    threading.Thread(target=_drain, args=(budget,), daemon=True).start()
+    return jsonify({'status': 'running', 'budget': budget,
+                    'counts': db.camp_backfill_counts()})
+
+
 _STALE_AUDIT_JOBS = {}   # token -> {status, result}
 
 
