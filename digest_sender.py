@@ -2711,6 +2711,47 @@ class DigestSender:
             f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
         )
 
+    def _v2_render_undated_block(self, parsed_data: Dict) -> str:
+        """S5: the date-provenance guard strips a GUESSED date (_date_stripped)
+        rather than show a fabricated day. This renders those items in a visible
+        'Date to confirm' section so they never silently vanish. Returns '' when
+        there are none — dormant unless the guard is active (founder-gated)."""
+        try:
+            items = [e for e in (parsed_data.get('events') or [])
+                     if isinstance(e, dict) and e.get('_date_stripped')
+                     and not e.get('dismissed_at') and not e.get('hidden_at')]
+            if not items:
+                return ''
+            rows = []
+            for e in items:
+                title = self._v2_sanitize_title(
+                    self._v2_strip_trailing_date(e.get('title') or 'Event')) or 'Event'
+                kid = (e.get('child') or e.get('child_name') or '').strip()
+                kid_tag = ''
+                if kid and kid.lower() not in ('family', 'both', 'unknown'):
+                    kid_tag = (f' <span style="color:#8E8E93;font-size:12px;">· '
+                               f'{_esc(kid)}</span>')
+                gid = e.get('source_email_id') or e.get('gmail_id') or ''
+                link = ''
+                if gid and getattr(self, 'user_id', None):
+                    url = signed_email_url(self.base_url, self.user_id, gid)
+                    link = (f' &nbsp;<a href="{url}" style="color:#AEAEB2;font-size:11px;'
+                            f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
+                rows.append(
+                    '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
+                    'Helvetica,Arial,sans-serif;font-size:14px;color:#3A3A3C;'
+                    'line-height:1.5;padding:7px 0;border-bottom:1px solid #E4DCD0;">'
+                    f'{_esc(title)}{kid_tag}{link}</div>')
+            intro = (
+                '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
+                'Helvetica,Arial,sans-serif;font-size:13px;color:#8E8E93;'
+                'margin:0 0 8px 0;">We couldn\'t confirm a date for these from the '
+                'email, so we didn\'t guess one. Open the email to check.</div>')
+            return self._v2_eyebrow('Date to confirm') + intro + ''.join(rows)
+        except Exception as exc:
+            print(f"[v2] undated block skipped (non-fatal): {exc}")
+            return ''
+
     def _v2_section_label(self, which: str) -> str:
         """Section eyebrow label. The founder's taxonomy ('This Week' /
         'Coming Up') is the default for everyone as of 2026-06-01; only the
@@ -9909,6 +9950,17 @@ class DigestSender:
                 sections.append(flagged_html)
         except Exception as e:
             print(f"[v2 flagged render] failed: {e}")
+
+        # S5: events whose GUESSED date was stripped by the date-provenance guard
+        # surface here ("Date to confirm") instead of vanishing — the prerequisite
+        # that lets the guard be re-enabled. Dormant (renders nothing) unless the
+        # guard is active for this user, so it's harmless fleet-wide.
+        try:
+            undated_html = self._v2_render_undated_block(parsed_data)
+            if undated_html:
+                sections.append(undated_html)
+        except Exception as e:
+            print(f"[v2 undated render] failed: {e}")
 
         # VISIBLE "General School" section (founder-gated) — sits just ABOVE the
         # Hidden box. Items were already removed from the week lists upstream

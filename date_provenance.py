@@ -86,18 +86,16 @@ def date_in_source(event_iso, email_iso, text, proximity_days=PROXIMITY_DAYS):
 
 
 def provenance_enabled(user_email):
-    """Gate: env flag ON (default OFF) AND user allowlisted. Fails closed.
+    """Gate: ON for allowlisted users (the founder), with `DATE_PROVENANCE_ENABLED`
+    as an explicit kill switch. Fails closed for non-allowlisted users.
 
-    STILL DISABLED (2026-06-07). The kill was originally a panic move (it was NOT
-    the Gabe/Celina cause). BUT re-enabling it now is unsafe for a different reason:
-    `strip_guessed_dates` nulls a guessed date, and the v3 render has NO undated-item
-    bucket (today/tomorrow/later only) — so a date-stripped event currently VANISHES.
-    PREREQUISITE before re-enabling: render undated items visibly ("date unconfirmed
-    — see email"). Until then this guard would itself cause a silent disappearance."""
-    return False  # see docstring: needs undated-item visibility first
+    Re-enabled 2026-06-07 (S5) now that the prerequisite is built: a date-stripped
+    event no longer vanishes — the digest renders it in a visible "Date to confirm"
+    section (_v2_render_undated_block). Set DATE_PROVENANCE_ENABLED=off in Render to
+    kill it instantly without a deploy."""
     v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
-    if v not in ('1', 'true', 'yes', 'on'):
-        return False
+    if v in ('0', 'false', 'no', 'off'):
+        return False                            # explicit kill switch
     return (user_email or '').lower().strip() in DATE_PROVENANCE_ALLOWLIST
 
 
@@ -122,6 +120,14 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
         for key in list_keys:
             for ev in (parsed_data.get(key) or []):
                 if not isinstance(ev, dict):
+                    continue
+                # Skip events that carry their OWN provenance: the completeness /
+                # newsletter pass RESOLVES relative dates ("Monday" -> 2026-06-08)
+                # that aren't literally in the body, and a to-do promoted to an
+                # event takes its date from a real deadline. Those are trusted;
+                # the guard only polices the main parser's fabrication risk.
+                if ev.get('_extracted_via') in ('completeness_pass', 'newsletter_pass') \
+                        or ev.get('_promoted_from_todo'):
                     continue
                 d = _event_date(ev)
                 if not d:

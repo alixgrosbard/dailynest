@@ -11,7 +11,8 @@ If neither holds, the date was guessed and should be stripped (event -> undated)
 We err toward NOT stripping (return True) when we can't reason, so legitimate
 dates are never lost.
 """
-from date_provenance import date_in_source, strip_guessed_dates
+from date_provenance import (
+    date_in_source, strip_guessed_dates, provenance_enabled)
 
 
 # real slice of the Ramapo transportation email (email dated 2026-06-04). It has
@@ -100,3 +101,53 @@ def test_strip_leaves_event_untouched_when_source_email_missing():
     n = strip_guessed_dates(parsed, emails=[])   # no source text to check
     assert n == 0
     assert parsed['events'][0]['date'] == '2026-06-22'
+
+
+# ---- the guard must NOT strip events that carry their own provenance ----
+# The completeness pass RESOLVES relative dates ("Monday" -> 2026-06-08) that are
+# not literally in the body; the verifier already trusts them. Stripping those
+# would wrongly send correct events to the undated section. So the guard skips
+# completeness/newsletter-pass + promoted-to-do events and only polices the main
+# parser's fabrication risk.
+
+def _far_ungrounded_event(via=None, promoted=False):
+    ev = {'title': 'Send a reusable bag', 'date': '2026-06-29', 'source_email_id': 'gC'}
+    if via:
+        ev['_extracted_via'] = via
+    if promoted:
+        ev['_promoted_from_todo'] = True
+    return ev
+
+
+def test_strip_skips_completeness_pass_event():
+    parsed = {'events': [_far_ungrounded_event(via='completeness_pass')]}
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-29'   # untouched
+
+
+def test_strip_skips_promoted_todo_event():
+    parsed = {'events': [_far_ungrounded_event(promoted=True)]}
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 0
+
+
+def test_strip_still_strips_main_pass_fabrication():
+    parsed = {'events': [_far_ungrounded_event()]}   # no _extracted_via = main pass
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 1
+    assert parsed['events'][0]['date'] == ''
+
+
+# ---- the gate: re-enabled, scoped to the founder, env kill-switch ----
+
+def test_provenance_enabled_founder_default_on(monkeypatch):
+    monkeypatch.delenv('DATE_PROVENANCE_ENABLED', raising=False)
+    assert provenance_enabled('alixgrosbard@gmail.com') is True
+    assert provenance_enabled('someone.else@gmail.com') is False
+    assert provenance_enabled('') is False
+
+
+def test_provenance_env_kill_switch(monkeypatch):
+    monkeypatch.setenv('DATE_PROVENANCE_ENABLED', 'off')
+    assert provenance_enabled('alixgrosbard@gmail.com') is False
