@@ -25,9 +25,46 @@ DEFAULT_MIN_FAMILY = 3        # at least this many Family-attributed events base
 DEFAULT_MIN_SKIP_USERS = 2    # 'skip'-classified by this many users (a corroborator)
 DEFAULT_MIN_EVENTS_PER_EMAIL = 3   # one email -> >=N events (the newsletter signature)
 
+# Shared bulk-ESP / school-CMS registrable roots: a SINGLE send-domain that mails
+# for MANY different orgs — including real schools/camps. Flagging the BARE root
+# would suppress every org on the platform base-wide (the Saltaire-on-Finalsite
+# near-miss that would have eaten every school's snow-day alert on
+# finalsiteconnect.com). A SPECIFIC subdomain (ccmnh.ccsend.com) is one org and may
+# still be flagged. Mirrors _CAMP_PLATFORM_ROOTS but guards the bare root itself.
+#   ccsend.com          Constant Contact
+#   finalsiteconnect.com Finalsite Connect (K-12 school mass-notify; noreply@…)
+#   myenotice.com       eNotice (school alerts)
+_SHARED_PLATFORM_ROOTS = frozenset({
+    'ccsend.com', 'finalsiteconnect.com', 'myenotice.com',
+})
+
 
 def _root(domain: str) -> str:
     return '.'.join((domain or '').split('.')[-2:])
+
+
+def route_status(candidate: Dict, verdict: str,
+                 current_active=frozenset()) -> str:
+    """Where an AI-confirmed candidate should be written. Pure policy.
+
+    keep  -> 'cleared'.
+    drop  -> 'active'  when a HUMAN corroborated it (users skip/dismiss — proven,
+             enforce now, same as before) OR the sender is already active (never
+             downgrade / un-suppress a sender we're already enforcing).
+          -> 'shadow'  otherwise: a NEW structure-only suspect. Logged + reviewable
+             but NOT consumed (only 'active' suppresses), so the predictive net
+             widens without risking a silent real-camp drop until it's reviewed.
+    """
+    dom = (candidate.get('domain') or '').lower().strip()
+    active = {(d or '').lower().strip() for d in (current_active or set())}
+    if verdict != 'drop':
+        # keep = exonerate -> 'cleared', EXCEPT never auto-un-suppress a sender
+        # we're already enforcing on one non-deterministic AI keep; leave it
+        # active (manual /clear is the explicit exoneration path).
+        return 'active' if dom in active else 'cleared'
+    if candidate.get('corroborator') == 'human' or dom in active:
+        return 'active'
+    return 'shadow'
 
 
 def compute_marketing_candidates(
@@ -66,6 +103,11 @@ def compute_marketing_candidates(
             continue
         if _root(dom) in _CAMP_PLATFORM_ROOTS:
             continue
+        # SHARED-PLATFORM GUARD — never flag the BARE shared ESP/CMS root (it mails
+        # for many orgs incl. real schools/camps). A specific subdomain is one org
+        # and falls through to the normal checks.
+        if dom in _SHARED_PLATFORM_ROOTS:
+            continue
         # INTERLOCK — any kid tie disqualifies the sender entirely.
         if (s.get('named_kid_events', 0) > 0
                 or s.get('has_school_binding')
@@ -84,12 +126,22 @@ def compute_marketing_candidates(
                  + s.get('dismiss_count', 0)
                  + max(0, s.get('max_events_per_email', 1) - 1)
                  + s.get('user_count', 1))
+        # Corroborator KIND drives routing (route_status): a HUMAN signal is
+        # proven -> enforce; a STRUCTURE-only signal (newsletter multi-listing) is
+        # a predictive suspect -> shadow first. "Human" requires >= min_skip_users
+        # DISTINCT users (skip OR dismiss) — one person dismissing one email must
+        # never auto-enforce base-wide. (dismiss_count is distinct users; see
+        # aggregate_sender_stats.)
+        human = (s.get('skip_user_count', 0) >= min_skip_users
+                 or s.get('dismiss_count', 0) >= min_skip_users)
         out.append({
             'domain': dom,
             'family_events': s.get('family_events', 0),
             'user_count': s.get('user_count', 1),
             'score': score,
             'sample_subjects': s.get('sample_subjects', []),
+            'max_events_per_email': s.get('max_events_per_email', 1),
+            'corroborator': 'human' if human else 'structure',
         })
     out.sort(key=lambda c: c['score'], reverse=True)
     return out
@@ -160,9 +212,13 @@ def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
             elif cls == 'skip':
                 stats[dom]['skip_user_count'] += 1
 
-        # 3. dismiss_signals -> dismiss corroborator (table carries the domain).
+        # 3. dismiss_signals -> dismiss corroborator. Count DISTINCT USERS, not
+        #    rows: one parent dismissing the same sender 5x is one corroborating
+        #    user, not five — otherwise a lone dismisser fakes multi-user consensus
+        #    and a structure-only suspect auto-enforces base-wide.
         for r in conn.execute(
-            "SELECT sender_domain, COUNT(*) c FROM dismiss_signals GROUP BY sender_domain"):
+            "SELECT sender_domain, COUNT(DISTINCT user_id) c "
+            "FROM dismiss_signals GROUP BY sender_domain"):
             dom = (r['sender_domain'] or '').lower()
             if dom in stats:
                 stats[dom]['dismiss_count'] = r['c']
@@ -201,16 +257,25 @@ def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
 _AI_PROMPT = (
     "You are auditing an email SENDER for a kids'/school digest. Decide if this "
     "sender is a MARKETING / public-programming / editorial newsletter blast "
-    "(a museum, cultural venue, retailer, or 'what's on for families' roundup) — "
-    "as opposed to a SCHOOL, CAMP, sports CLUB, studio, or any program a child is "
-    "actually enrolled in.\n\n"
+    "(a museum, cultural venue, retailer, library, municipality, or 'what's on for "
+    "families' roundup) — as opposed to a SCHOOL, CAMP, sports CLUB, studio, or any "
+    "program a child is actually ENROLLED in.\n\n"
     "Sender: {name} <{domain}>\n"
-    "Across the user base it produced {fam} events, ALL un-attributed to any "
-    "specific child. Sample subjects/titles:\n{samples}\n\n"
+    "Base-wide it produced {fam} events, ALL un-attributed to any specific child, "
+    "with up to {mpe} events from a SINGLE email. Sample subjects/titles:\n{samples}\n\n"
+    "Tells of a REAL ENROLLED program (=> keep): one program's recurring named "
+    "sessions/classes, rosters, 'your camper'/'your child', dismissal/pickup or "
+    "start/end-of-session logistics, registration for a specific class a family "
+    "signed up for.\n"
+    "Tells of MARKETING (=> drop): many DIFFERENT one-off public events in a single "
+    "blast, ticketed public attractions, 'what's on'/things-to-do lists, promos/"
+    "sales, general-audience programming open to anyone.\n\n"
     "Answer strictly as JSON: {{\"verdict\": \"drop\"|\"keep\", \"reason\": \"<8 words>\"}}.\n"
-    "verdict=drop ONLY if you are confident it is marketing/public-programming. "
-    "When unsure, answer keep — a wrongly dropped school/camp is far worse than "
-    "a little marketing slipping through."
+    "Do NOT keep a high-volume, all-unattributed, many-events-per-email roundup "
+    "merely because it is kid-themed — that is exactly the marketing to drop. Keep "
+    "ONLY when there is a concrete signal a child is ENROLLED with this sender. "
+    "(Senders any family has a kid/school/camp tie to were already removed before "
+    "you — so a borderline survivor with no enrollment tell is marketing.)"
 )
 
 
@@ -230,6 +295,7 @@ def ai_confirm_marketing(
         name=display_name or candidate.get('domain', ''),
         domain=candidate.get('domain', ''),
         fam=candidate.get('family_events', 0),
+        mpe=candidate.get('max_events_per_email', 1),
         samples=samples,
     )
     try:

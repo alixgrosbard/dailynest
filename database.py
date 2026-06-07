@@ -3716,6 +3716,29 @@ class Database:
             conn.commit()
             return n
 
+    def activate_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
+        """Promote a reviewed SHADOW suspect to enforced status='active' WITHOUT
+        clobbering its accrued stats (score/samples/counts). Returns rows touched.
+        Only updates an existing NON-cleared row — a domain must have been surfaced
+        (shadow) first; never invents an active row from nothing, and NEVER
+        resurrects a 'cleared' (exonerated, sticky) sender — a stray activate link
+        or typo must not un-clear a deliberately-kept school/foundation sender."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE learned_marketing_senders
+                       SET status = 'active', reason = ?,
+                           last_evaluated_at = CURRENT_TIMESTAMP
+                   WHERE domain = ? AND status != 'cleared'""",
+                (f'activated: {reason}'[:80], domain),
+            )
+            n = cur.rowcount
+            conn.commit()
+            return n
+
     def list_learned_marketing_senders(self) -> List[Dict]:
         """All rows for the audit endpoint."""
         with self._connection() as conn:

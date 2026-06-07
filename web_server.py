@@ -15768,47 +15768,53 @@ def admin_marketing_learn_run():
                 import json as _json
                 from marketing_learner import (aggregate_sender_stats,
                                                compute_marketing_candidates,
-                                               ai_confirm_marketing)
+                                               ai_confirm_marketing, route_status)
                 from attribution_rules import _MARKETING_DOMAINS
                 _db = Database()
                 stats = aggregate_sender_stats(_db)
                 listed = {d.lower() for d in _MARKETING_DOMAINS}
                 cleared = _db.get_cleared_marketing_domains()
+                current_active = _db.get_active_marketing_domains()
+                current_active_l = {d.lower() for d in current_active}
                 cands = compute_marketing_candidates(
                     stats, already_listed=listed, cleared=cleared)
-                newly_active, kept = [], []
+                # Phase 2 routing: human-corroborated (or already-active) drops
+                # ENFORCE ('active'); new structure-only drops go to 'shadow'
+                # (visible + reviewable, but never consumed — only 'active'
+                # suppresses) so the predictive net widens without a silent drop.
+                newly_active, shadowed, kept = [], [], []
                 for c in cands:
                     verdict, reason = ai_confirm_marketing(c, display_name=c['domain'])
+                    status = route_status(c, verdict, current_active=current_active)
                     rec = {'domain': c['domain'], 'reason': reason,
                            'family_events': c['family_events'],
                            'user_count': c['user_count'],
+                           'corroborator': c.get('corroborator'),
+                           'max_events_per_email': c.get('max_events_per_email'),
                            'samples': c['sample_subjects'][:5]}
-                    if verdict == 'drop':
-                        newly_active.append(rec)
-                        if execute:
-                            _db.upsert_learned_marketing_sender(
-                                c['domain'], status='active', score=c['score'],
-                                reason=reason,
-                                sample_subjects=_json.dumps(c['sample_subjects']),
-                                user_count=c['user_count'],
-                                family_events=c['family_events'])
+                    if execute:
+                        _db.upsert_learned_marketing_sender(
+                            c['domain'], status=status, score=c['score'],
+                            reason=reason,
+                            sample_subjects=_json.dumps(c['sample_subjects']),
+                            user_count=c['user_count'],
+                            family_events=c['family_events'])
+                    if status == 'active':
+                        if c['domain'].lower() not in current_active_l:
+                            newly_active.append(rec)  # genuinely new enforcement
+                    elif status == 'shadow':
+                        shadowed.append(rec)
                     else:
                         kept.append(rec)
-                        if execute:
-                            _db.upsert_learned_marketing_sender(
-                                c['domain'], status='cleared', reason=reason,
-                                sample_subjects=_json.dumps(c['sample_subjects']),
-                                user_count=c['user_count'],
-                                family_events=c['family_events'])
-                if execute and newly_active:
+                if execute and (newly_active or shadowed):
                     try:
-                        _notify_founder_marketing(newly_active)
+                        _notify_founder_marketing(newly_active, shadowed)
                     except Exception as _ne:
                         print(f"[marketing-learn] founder notify failed: {_ne}")
                 store['last'] = {
                     'status': 'done', 'mode': 'execute' if execute else 'dry-run',
                     'candidates': len(cands),
-                    'newly_active': newly_active, 'kept': kept,
+                    'newly_active': newly_active, 'shadowed': shadowed, 'kept': kept,
                 }
             except Exception as e:
                 import traceback
@@ -15821,24 +15827,40 @@ def admin_marketing_learn_run():
             'poll': 'GET this URL again with &poll=1'}
 
 
-def _notify_founder_marketing(newly_active):
+def _notify_founder_marketing(newly_active, shadowed=None):
     """Email the founder the senders the learner just started dropping (scan-drop
-    is invisible — this is the awareness backstop). Reuses the Resend wrapper."""
+    is invisible — this is the awareness backstop), plus the SHADOW suspects it
+    would drop but isn't yet (structure-only, awaiting review). Reuses Resend."""
     try:
         from email_service import send_email
     except Exception:
         return
+    shadowed = shadowed or []
     to = os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
-    rows = ''.join(
-        f"<li><b>{r['domain']}</b> — {r['reason']} "
-        f"({r['family_events']} events, {r['user_count']} users)<br>"
-        f"<span style='color:#666;font-size:12px'>{'; '.join(r['samples'])}</span></li>"
-        for r in newly_active)
-    html = (f"<p>The learned-marketing job started dropping "
-            f"{len(newly_active)} new sender(s). Reply or use "
-            f"<code>/admin/marketing-learn/clear?domain=…</code> to undo any.</p>"
-            f"<ul>{rows}</ul>")
-    send_email(to, f"DailyNest: {len(newly_active)} new marketing sender(s) auto-dropped", html)
+
+    def _rows(items):
+        return ''.join(
+            f"<li><b>{r['domain']}</b> — {r['reason']} "
+            f"({r['family_events']} events, {r['user_count']} users)<br>"
+            f"<span style='color:#666;font-size:12px'>{'; '.join(r['samples'])}</span></li>"
+            for r in items)
+
+    html = ''
+    if newly_active:
+        html += (f"<p><b>{len(newly_active)} sender(s) now auto-dropped</b> "
+                 f"(enforced). Use <code>/admin/marketing-learn/clear?domain=…</code> "
+                 f"to undo any.</p><ul>{_rows(newly_active)}</ul>")
+    if shadowed:
+        html += (f"<p><b>{len(shadowed)} SHADOW suspect(s)</b> — the learner thinks "
+                 f"these are marketing but is NOT dropping them yet. Review, then "
+                 f"<code>/admin/marketing-learn/activate?domain=…</code> to enforce "
+                 f"or <code>/clear</code> to dismiss.</p><ul>{_rows(shadowed)}</ul>")
+    if not html:
+        return
+    n = len(newly_active)
+    subj = (f"DailyNest: {n} marketing sender(s) auto-dropped"
+            + (f", {len(shadowed)} in shadow" if shadowed else ''))
+    send_email(to, subj, html)
 
 
 @app.route('/admin/marketing-learn')
@@ -15866,6 +15888,27 @@ def admin_marketing_learn_clear():
     db = Database()
     n = db.clear_marketing_sender(domain, reason=request.args.get('reason', 'manual'))
     return {'cleared': domain, 'rows': n}
+
+
+@app.route('/admin/marketing-learn/activate')
+def admin_marketing_learn_activate():
+    """Promote a reviewed SHADOW suspect to enforced 'active' (start dropping it).
+    The other half of shadow-mode: the founder reviews the shadow list, then
+    activates the ones that are really marketing."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    domain = (request.args.get('domain') or '').strip().lower()
+    if not domain:
+        return {'error': 'missing ?domain='}, 400
+    db = Database()
+    n = db.activate_marketing_sender(
+        domain, reason=request.args.get('reason', 'from shadow'))
+    if not n:
+        return {'error': f'{domain} not found in learned_marketing_senders '
+                         '(must be surfaced as shadow first)'}, 404
+    return {'activated': domain, 'rows': n}
 
 
 @app.route('/admin/household/schedule-drift')
