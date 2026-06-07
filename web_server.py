@@ -16733,6 +16733,66 @@ def admin_membership_org_preview(email):
     return out
 
 
+@app.route('/admin/membership-org-audit')
+def admin_membership_org_audit():
+    """WHOLE-BASE dry-run: scan every active user's week-ahead events + open
+    to-dos and report what the membership-org content filter WOULD hide across
+    the fleet, plus what it KEEPS from those same affiliation-org senders — the
+    review gate before ramping enforcement to all customers. Read-only, no AI
+    (pure regex eval), no mutation, no send. /admin/membership-org-audit?key=..."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    import membership_org_filter as _mof
+
+    def _t(it):
+        s = str(it.get('source_sender') or it.get('sender') or '')[:55]
+        kid = it.get('child') or it.get('child_name') or 'Family'
+        title = (it.get('title') or it.get('task') or it.get('item') or '')[:80]
+        return f"{title}  [{kid}]  ⟨{s}⟩"
+
+    would_hide, member_kept = [], []
+    users_scanned = 0
+    users_affected = 0
+    try:
+        users = db.get_active_users() or []
+    except Exception as e:
+        return {'error': f'user list failed: {e}'}, 500
+    for u in users:
+        uid, uemail = u.get('id'), (u.get('email') or '')
+        if not uid:
+            continue
+        users_scanned += 1
+        try:
+            kid_names = [c.get('name') for c in (db.get_user_children(uid) or [])
+                         if c.get('name')]
+        except Exception:
+            kid_names = []
+        try:
+            items = (db.get_week_ahead_events(uid) or []) + (db.get_open_action_items(uid) or [])
+        except Exception:
+            items = []
+        kept, would = _mof.evaluate(list(items), kid_names)
+        if would:
+            users_affected += 1
+            for w in would:
+                would_hide.append(f"{uemail}: {_t(w)}")
+        for k in kept:
+            if _mof.is_membership_org_sender(k.get('source_sender') or k.get('sender') or ''):
+                member_kept.append(f"{uemail}: {_t(k)}")
+
+    return {
+        'users_scanned': users_scanned,
+        'users_with_would_hide': users_affected,
+        'would_hide_count': len(would_hide),
+        'would_hide': would_hide,                    # the junk it would catch
+        'member_org_kept_count': len(member_kept),
+        'member_org_kept': member_kept[:200],        # real kid rows it keeps (verify!)
+    }
+
+
 @app.route('/admin/filter-debug/<email>')
 def admin_filter_debug(email):
     """GROUND-TRUTH diagnostic: for a user's week-ahead events, report exactly
