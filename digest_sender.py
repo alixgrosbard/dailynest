@@ -5241,8 +5241,18 @@ class DigestSender:
             else:
                 coming_up_events.append(ev)
 
-        this_week_events.sort(key=lambda e: (e.get('date') or ''))
-        coming_up_events.sort(key=lambda e: (e.get('date') or ''))
+        # S3: chronological by DAY, then important-first within the day, then by
+        # time. Days never reorder; we just lead each day with the priority /
+        # must-do item and sink generic placeholder-titled rows. Fail-safe to a
+        # plain date sort if the quality module is unavailable.
+        try:
+            from item_quality import day_importance_sort_key
+            this_week_events.sort(key=day_importance_sort_key)
+            coming_up_events.sort(key=day_importance_sort_key)
+        except Exception as _iq_e:
+            print(f"[v2] importance sort skipped (non-fatal): {_iq_e}")
+            this_week_events.sort(key=lambda e: (e.get('date') or ''))
+            coming_up_events.sort(key=lambda e: (e.get('date') or ''))
 
         # DAY-CAMP FLOOD CONTROL: a day camp's many far-future theme days get
         # capped per camp (nearest few shown, the rest DEFERRED to the
