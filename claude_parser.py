@@ -789,17 +789,33 @@ def _build_camp_anchors(known_children, candidate_events):
             continue
         cur = anchors.get(dom)
         if not cur or date < cur['date']:  # earliest opener per camp domain
-            anchors[dom] = {'date': date, 'source_subject': ev.get('source_subject') or ''}
+            anchors[dom] = {'date': date, 'source_subject': ev.get('source_subject') or '',
+                            'source': 'opener'}
     # Verified known-camp first days are AUTHORITATIVE — applied last so they win
     # over any (possibly mispaired) extracted opener, and so a family with no
-    # opener event still gets a correct anchor.
+    # opener event still gets a correct anchor. `source='known'` lets the fleet path
+    # accept ONLY these (an arbitrary extracted opener can mis-date a bus).
     for _dom, _d in _KNOWN_CAMP_FIRST_DAY.items():
-        anchors[_dom] = {'date': _d, 'source_subject': 'verified known-camp first day'}
+        anchors[_dom] = {'date': _d, 'source_subject': 'verified known-camp first day',
+                         'source': 'known'}
     return anchors
 
 
+def _date_corroborated_in_body(date_iso, body):
+    """True iff the event's month-day actually appears in the email body — used to
+    tell a parser-HALLUCINATED transport date (not in the body) from a legit dated
+    line (orientation/deadline) that happens to share the email."""
+    try:
+        from datetime import date as _d
+        from date_provenance import _explicit_date_present
+        dd = _d.fromisoformat((date_iso or '')[:10])
+    except Exception:
+        return False
+    return _explicit_date_present(dd, (body or '').lower())
+
+
 def recover_camp_transportation_events(all_results, emails, known_children=None,
-                                       camp_anchors=None):
+                                       camp_anchors=None, authoritative_only=False):
     """Deterministic backstop: a camp TRANSPORTATION email (bus #, pickup
     location + time) carries recurring logistics + a relative date ('Mini-Day
     #1') with NO calendar date, so the parser drops it as 'not actionable'.
@@ -850,6 +866,8 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
         anchor = camp_anchors.get(_camp_sender_domain(sender))
         if not anchor or not anchor.get('date'):
             continue  # no first-day date known -> skip (recovers when it is)
+        if authoritative_only and anchor.get('source') != 'known':
+            continue  # fleet path: only a VERIFIED first day anchors a bus reminder
         bus_m = _BUS_NUM_RE.search(body)
         loc_m = _PICKUP_LOC_RE.search(body)
         mini_m = _MINIDAY_RE.search(body)
@@ -868,12 +886,16 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
         desc = f"{lead}pick-up {time_s}" + (f" at {loc}" if loc else "") + " (camp transportation)."
         if mini_m:  # preserve the relative-date note as context (no separate dated event)
             desc += f" Note: {mini_m.group(1).strip().rstrip('.')}."
-        # Replace, don't duplicate: drop any OTHER in-batch event extracted from
-        # this same transport email (the general parser's hallucinated guess),
-        # then add the one clean anchored reminder. A transport email carries no
-        # other legitimate dated event, so this is safe.
-        events[:] = [e for e in events
-                     if (e.get('source_email_id') or e.get('gmail_id')) != gid]
+        # Replace, don't duplicate: drop the parser's HALLUCINATED same-email event
+        # (a guessed date NOT in the body), then add the one clean anchored reminder.
+        # NARROWED (fleet-safety): keep a same-email event whose date IS corroborated
+        # in the body — a combined "Transportation & Orientation" email can carry a
+        # legit dated line we must not silently drop.
+        events[:] = [
+            e for e in events
+            if (e.get('source_email_id') or e.get('gmail_id')) != gid
+            or _date_corroborated_in_body(
+                (e.get('date') or e.get('start_time') or '')[:10], body)]
         ev = {
             'title': title, 'date': anchor['date'], 'all_day': True,
             'child': kid, 'child_name': kid,
@@ -1502,7 +1524,11 @@ class ClaudeParser:
                     _tx_email = ((self.db.get_user(self.user_id) or {}).get('email') or '').lower().strip()
                 except Exception:
                     _tx_email = ''
-            if _tx_email in CAMP_TRANSPORT_ALLOWLIST:
+            import os as _os_fleet
+            _in_allow = _tx_email in CAMP_TRANSPORT_ALLOWLIST
+            _fleet = (_os_fleet.environ.get('CAMP_TRANSPORT_FLEET', '') or '').strip().lower() \
+                in ('1', 'true', 'yes', 'on')
+            if _in_allow or _fleet:
                 _cands = list(all_results.get('events') or [])
                 if getattr(self, 'db', None) and getattr(self, 'user_id', None):
                     try:
@@ -1510,10 +1536,14 @@ class ClaudeParser:
                     except Exception:
                         pass
                 _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
+                # Fleet (non-allowlisted) users: ONLY a VERIFIED first-day anchors a
+                # bus reminder (authoritative_only) — an arbitrary extracted opener
+                # could mis-date it. Allowlisted accounts keep full behavior.
                 ct = recover_camp_transportation_events(
                     all_results, emails,
                     known_children=getattr(self, 'known_children', None),
-                    camp_anchors=_anchors)
+                    camp_anchors=_anchors,
+                    authoritative_only=(_fleet and not _in_allow))
                 if ct:
                     print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
         except Exception as e:
