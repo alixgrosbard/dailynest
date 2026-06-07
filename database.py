@@ -6220,6 +6220,48 @@ class Database:
     # Signals capture sender + item_kind so we can later auto-suppress
     # low-signal senders or rerank based on dismiss patterns.
 
+    # Camp-email selection — shared by the single-user and fleet camp re-parse.
+    _CAMP_EMAIL_WHERE = (
+        "source_email_id IS NOT NULL AND source_email_id != '' "
+        "AND (lower(activity_type) = 'camp' "
+        "     OR lower(source_sender) LIKE '%camp%' "
+        "     OR lower(source_subject) LIKE '%camp%')")
+
+    def list_camp_email_ids(self, user_id: str):
+        """Distinct source_email_ids of a user's camp emails (camp activity_type
+        or a camp-ish sender/subject)."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    f"SELECT DISTINCT source_email_id FROM pending_events "
+                    f"WHERE user_id = ? AND {self._CAMP_EMAIL_WHERE}",
+                    (user_id,)).fetchall()
+                return [r[0] for r in rows]
+        except Exception as e:
+            print(f"[DB] list_camp_email_ids failed: {e}")
+            return []
+
+    def list_camp_users(self):
+        """Every user with at least one camp email. Returns
+        [(user_id, email, camp_email_count)], busiest first."""
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT pe.user_id, u.email, "
+                    "COUNT(DISTINCT pe.source_email_id) AS n "
+                    "FROM pending_events pe JOIN users u ON u.id = pe.user_id "
+                    "WHERE pe.source_email_id IS NOT NULL AND pe.source_email_id != '' "
+                    "  AND (lower(pe.activity_type) = 'camp' "
+                    "       OR lower(pe.source_sender) LIKE '%camp%' "
+                    "       OR lower(pe.source_subject) LIKE '%camp%') "
+                    "GROUP BY pe.user_id, u.email ORDER BY n DESC").fetchall()
+                return [(r[0], r[1], r[2]) for r in rows]
+        except Exception as e:
+            print(f"[DB] list_camp_users failed: {e}")
+            return []
+
     def enqueue_pdf_retry(self, user_id: str, gmail_id: str):
         """Record an email whose PDF failed to extract, for re-fetch on a later
         scan. Idempotent — re-enqueuing an existing row does NOT reset attempts

@@ -15003,8 +15003,10 @@ def admin_camp_reparse():
     re-persist (paced). Runs OFF the request return in a background thread + poll
     token. Selects targets from pending_events (NOT processed_emails.sender, which
     is NULL for some camp .docx emails).
-      start: /admin/camp-reparse?key=...&user=<email>[&gmail_ids=a,b]
-      poll:  /admin/camp-reparse?key=...&token=<token>
+      start (one user): /admin/camp-reparse?key=...&user=<email>[&gmail_ids=a,b]
+      fleet dry-run:    /admin/camp-reparse?key=...&user=all          (counts, no mutation)
+      fleet execute:    /admin/camp-reparse?key=...&user=all&execute=1 (sequential, paced)
+      poll:             /admin/camp-reparse?key=...&token=<token>
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -15024,26 +15026,74 @@ def admin_camp_reparse():
     explicit = [g.strip() for g in (request.args.get('gmail_ids') or '').split(',') if g.strip()]
 
     db = Database()
+
+    # ---- FLEET MODE: all camp users, all camps ----
+    if user_arg.lower() == 'all':
+        camp_users = db.list_camp_users()           # [(uid, email, n_emails)] busiest first
+        total_emails = sum(u[2] for u in camp_users)
+        if not request.args.get('execute'):
+            # Dry-run is the DEFAULT — show scope, mutate nothing.
+            return jsonify({
+                'mode': 'dry-run',
+                'camp_users': len(camp_users),
+                'total_camp_emails': total_emails,
+                'note': 'add &execute=1 to run the fleet re-parse',
+                'users': [{'email': e, 'camp_emails': n} for (_u, e, n) in camp_users[:300]],
+            })
+
+        while len(_CAMP_REPARSE_JOBS) > 50:
+            _CAMP_REPARSE_JOBS.pop(next(iter(_CAMP_REPARSE_JOBS)), None)
+        job_token = secrets.token_urlsafe(16)
+        _CAMP_REPARSE_JOBS[job_token] = {
+            'status': 'running', 'mode': 'fleet',
+            'total_users': len(camp_users), 'done_users': 0,
+            'totals': {'emails': 0, 'events_deleted': 0, 'events_persisted': 0,
+                       'actions_deleted': 0, 'actions_persisted': 0, 'errors': 0},
+            'failed_users': []}
+
+        def _run_fleet(tok, users):
+            # Sequential (one user at a time in this single thread) + paced inside
+            # reparse_emails_for_user, so the lone worker stays responsive.
+            from main import reparse_emails_for_user
+            for (uid_, email_, _n) in users:
+                try:
+                    gids_ = db.list_camp_email_ids(uid_)
+                    if gids_:
+                        res = reparse_emails_for_user(uid_, gids_, pace_seconds=2.0)
+                    else:
+                        res = {}
+                    job = _CAMP_REPARSE_JOBS.get(tok) or {}
+                    t = job.get('totals', {})
+                    for k in t:
+                        t[k] = t.get(k, 0) + (res.get(k) or 0)
+                    if res.get('error'):
+                        job.setdefault('failed_users', []).append(
+                            {'email': email_, 'error': res['error']})
+                    job['totals'] = t
+                    job['done_users'] = job.get('done_users', 0) + 1
+                    _CAMP_REPARSE_JOBS[tok] = job
+                except Exception as _e:
+                    job = _CAMP_REPARSE_JOBS.get(tok) or {}
+                    job.setdefault('failed_users', []).append(
+                        {'email': email_, 'error': str(_e)})
+                    job['done_users'] = job.get('done_users', 0) + 1
+                    _CAMP_REPARSE_JOBS[tok] = job
+            job = _CAMP_REPARSE_JOBS.get(tok) or {}
+            job['status'] = 'done'
+            _CAMP_REPARSE_JOBS[tok] = job
+
+        threading.Thread(target=_run_fleet, args=(job_token, camp_users), daemon=True).start()
+        return jsonify({'token': job_token, 'status': 'running', 'mode': 'fleet',
+                        'total_users': len(camp_users), 'total_camp_emails': total_emails,
+                        'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
+
+    # ---- single user ----
     user = db.get_user_by_email(user_arg)
     if not user:
         return {'error': f'user not found: {user_arg!r}'}, 404
     uid = user['id']
 
-    if explicit:
-        gids = explicit
-    else:
-        import sqlite3 as _sq
-        with db._connection() as conn:
-            conn.row_factory = _sq.Row
-            cur = conn.cursor()
-            cur.execute(
-                """SELECT DISTINCT source_email_id FROM pending_events
-                   WHERE user_id = ? AND source_email_id IS NOT NULL AND source_email_id != ''
-                     AND (lower(activity_type) = 'camp'
-                          OR lower(source_sender) LIKE '%camp%'
-                          OR lower(source_subject) LIKE '%camp%')""",
-                (uid,))
-            gids = [r[0] for r in cur.fetchall()]
+    gids = explicit if explicit else db.list_camp_email_ids(uid)
     if not gids:
         return {'error': 'no camp source emails found for user'}, 404
 
