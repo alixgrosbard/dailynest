@@ -1831,6 +1831,19 @@ class ClaudeParser:
             except Exception as _school_e:
                 print(f"[parser] school routing skipped (non-fatal): {_school_e}")
 
+            # S4b: surface important dated to-dos AS events. The v2 digest shows
+            # events, not to-dos, so a dated, non-trivial action ("Return the
+            # folder by Monday") would be invisible — promote it to an event on
+            # its deadline so it shows. Runs AFTER attribution so the new event
+            # inherits the to-do's routed kid. Fail-safe.
+            try:
+                from todo_promotion import promote_dated_todos_to_events
+                promoted = promote_dated_todos_to_events(all_results)
+                if promoted:
+                    print(f"[parser] to-do promotion: {promoted} dated to-do(s) surfaced as events")
+            except Exception as _promo_e:
+                print(f"[parser] to-do promotion skipped (non-fatal): {_promo_e}")
+
             # Marketing-flagged items move to the hidden sidecars so they
             # render in the 'We hid the following items...' footer with an
             # Add button (transparency mechanism + parent can recover).
@@ -5385,10 +5398,11 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 # drop nearly every recovered item — defeating the whole pass.
                 # Keep the cheap, full-body proper-noun guard against
                 # hallucinated kid names, but skip the truncated LLM date check.
-                if item.get('_extracted_via') in ('newsletter_pass', 'completeness_pass'):
+                if (item.get('_extracted_via') in ('newsletter_pass', 'completeness_pass')
+                        or item.get('_promoted_from_todo')):
                     nl_title = (item.get(label_field) or item.get('title') or '').strip()
                     if source and nl_title and not self._check_proper_noun_grounding(nl_title, source):
-                        print(f"[verifier] dropping {item.get('_extracted_via')} {label_field} — leading possessor not in source: {nl_title!r}")
+                        print(f"[verifier] dropping {item.get('_extracted_via') or 'promoted'} {label_field} — leading possessor not in source: {nl_title!r}")
                         continue
                     kept.append(item)
                     continue

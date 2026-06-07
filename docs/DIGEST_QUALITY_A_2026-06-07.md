@@ -105,4 +105,16 @@ while you steer S3 and S5 when you're back.
   vectors checked safe. Wired in the parser chain next to camp routing. On the branch (not
   yet deployed). Non-blocking follow-ups from review: (a) document "store the division in
   the school name"; (b) add school+camp routing to /admin/reattribute for retroactive fixes.
-- S4b (event-vs-todo typing) still open — the other half of S4.
+- 2026-06-07: **S4b DONE** (to-do -> event promotion). Founder direction: "we don't
+  currently show to-dos, I want to prioritize important things as events" — confirmed the
+  v2 digest renders events, not action items (NEEDS_YOU disabled), so extracted to-dos are
+  invisible. New `todo_promotion.py`: an important (medium/high urgency) DATED to-do is
+  surfaced as an event on its deadline date, deduped against existing events, carrying kid
+  attribution + verifier-skip provenance. Wired after attribution routing; verifier
+  protects `_promoted_from_todo` events (their resolved deadline isn't verbatim in the
+  body). Senior-reviewed — no blockers; tightened the bar from "not low" to "medium/high"
+  per the review to avoid flooding events with routine form to-dos. 9 TDD tests.
+  **This makes the S2-recovered Monday to-dos (reusable bag, return the folder) actually
+  appear** — they were being extracted but never shown. On the branch (not deployed).
+  Knob to tune with founder: the medium/high importance bar (surface-more vs clutter-less).
+- **S4 COMPLETE** (S4a kid-promotion + S4b to-do->event). Awaiting founder review/deploy.
