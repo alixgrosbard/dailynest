@@ -54,11 +54,11 @@ def test_low_urgency_dated_todo_not_promoted():
     assert d['events'] == []
 
 
-def test_unspecified_urgency_dated_todo_not_promoted():
-    """"Prioritize IMPORTANT things" — require an affirmative medium/high signal,
-    so an unlabeled to-do doesn't quietly flood events with routine tasks."""
+def test_unspecified_urgency_dated_todo_is_promoted():
+    """Surface-broadly choice: a dated to-do with no explicit urgency still
+    promotes (only an explicit 'low' is held back)."""
     d = _data([{'task': 'Send the permission slip', 'deadline': '2026-06-09'}])
-    assert promote_dated_todos_to_events(d) == 0
+    assert promote_dated_todos_to_events(d) == 1
 
 
 def test_medium_and_high_promote():

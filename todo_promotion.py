@@ -39,11 +39,11 @@ def promote_dated_todos_to_events(parsed_data):
         if not deadline:
             continue                                   # nowhere to place it
         urgency = (a.get('urgency') or '').strip().lower()
-        # "Prioritize IMPORTANT things as events" — require an affirmative
-        # importance signal. The completeness/main prompts mark real asks
-        # medium/high and optional ones low; treating unspecified as non-
-        # important too keeps routine/form-spam to-dos out of the events list.
-        if urgency not in ('medium', 'high'):
+        # Surface broadly (founder choice 2026-06-07): a DATED to-do is worth
+        # showing unless it's explicitly optional (urgency=low). The
+        # completeness/main prompts mark optional items low, so this keeps the
+        # truly-skippable ones out while surfacing everything else with a date.
+        if urgency == 'low':
             continue
         task = (a.get('task') or '').strip()
         if not task:
