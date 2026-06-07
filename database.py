@@ -412,6 +412,20 @@ class Database:
                 )
             """)
 
+            # S1b: emails whose PDF attachment failed to fetch/read after the
+            # in-call retries. Re-fetched on later scans (beyond the 24h window)
+            # until the PDF succeeds (dequeued) or `attempts` hits the cap.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pdf_retry_queue (
+                    user_id TEXT REFERENCES users(id),
+                    gmail_id TEXT,
+                    attempts INTEGER DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_attempt_at TIMESTAMP,
+                    PRIMARY KEY (user_id, gmail_id)
+                )
+            """)
+
             # Table for pending calendar events (awaiting user confirmation)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS pending_events (
@@ -6205,6 +6219,63 @@ class Database:
     # learning loop. Dismissals are reversible (clear dismissed_at).
     # Signals capture sender + item_kind so we can later auto-suppress
     # low-signal senders or rerank based on dismiss patterns.
+
+    def enqueue_pdf_retry(self, user_id: str, gmail_id: str):
+        """Record an email whose PDF failed to extract, for re-fetch on a later
+        scan. Idempotent — re-enqueuing an existing row does NOT reset attempts
+        (INSERT OR IGNORE)."""
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO pdf_retry_queue (user_id, gmail_id) "
+                    "VALUES (?, ?)", (user_id, gmail_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] enqueue_pdf_retry failed: {e}")
+
+    def list_pdf_retry(self, user_id: str, max_attempts: int = 3):
+        """gmail_ids still under the attempt cap for this user."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT gmail_id FROM pdf_retry_queue "
+                    "WHERE user_id = ? AND attempts < ? ORDER BY created_at",
+                    (user_id, max_attempts)).fetchall()
+                return [r[0] for r in rows]
+        except Exception as e:
+            print(f"[DB] list_pdf_retry failed: {e}")
+            return []
+
+    def bump_pdf_retry(self, user_id: str, gmail_id: str):
+        """Record one more failed attempt (still failing on re-fetch)."""
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE pdf_retry_queue SET attempts = attempts + 1, "
+                    "last_attempt_at = CURRENT_TIMESTAMP "
+                    "WHERE user_id = ? AND gmail_id = ?", (user_id, gmail_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] bump_pdf_retry failed: {e}")
+
+    def dequeue_pdf_retry(self, user_id: str, gmail_id: str):
+        """Remove an email from the queue (PDF succeeded, or hit the cap)."""
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "DELETE FROM pdf_retry_queue WHERE user_id = ? AND gmail_id = ?",
+                    (user_id, gmail_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] dequeue_pdf_retry failed: {e}")
 
     def delete_reparse_targets(self, user_id: str, source_email_id: str):
         """Hard-delete the UN-PROTECTED parser outputs for ONE email so a re-parse

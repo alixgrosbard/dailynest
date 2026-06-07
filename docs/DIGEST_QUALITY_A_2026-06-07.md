@@ -117,4 +117,17 @@ while you steer S3 and S5 when you're back.
   **This makes the S2-recovered Monday to-dos (reusable bag, return the folder) actually
   appear** — they were being extracted but never shown. On the branch (not deployed).
   Knob to tune with founder: the medium/high importance bar (surface-more vs clutter-less).
-- **S4 COMPLETE** (S4a kid-promotion + S4b to-do->event). Awaiting founder review/deploy.
+- **S4 COMPLETE** (S4a kid-promotion + S4b to-do->event). DEPLOYED to prod (c6774a1).
+
+## CHECKPOINT 2 (2026-06-07) — founder: "S4b, S3, S1b"
+- **S4b tune** — loosened the promotion bar to surface broadly (promote dated to-dos unless
+  explicitly low-urgency). Founder choice: surface-more.
+- **S3 DONE** — within-day importance ordering (item_quality.py): days stay chronological,
+  but within a day priority/must-do items lead and generic placeholder titles sink.
+  Senior-reviewed, no blockers. 6 tests.
+- **S1b DONE** — cross-window PDF-retry queue (pdf_retry_queue table + scanner hook). A
+  newsletter whose PDF fails the whole scan is re-fetched on later scans (beyond the 24h
+  window) until it succeeds (recovered + parsed, class_life restored) or hits a 3-attempt
+  cap. Bounded (20 fetches/scan), idempotent, runs in the digest's background thread.
+  Senior-reviewed, no blockers. 9 tests.
+- S5 (undated render + date guard) remains — wants founder steer on the undated surface.

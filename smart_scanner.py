@@ -201,6 +201,17 @@ class SmartScanner:
         kid_emails = self._fetch_full_emails(all_ids)
         print(f"  Total: {len(kid_emails)} kid-related emails")
 
+        # S1b: re-attempt emails whose PDF failed to extract on an earlier scan,
+        # even if they've since aged out of the 24h window. A school newsletter's
+        # substance is its PDF; without this a one-day fetch outage would lose it
+        # forever. Adds recovered emails to the parse set; bounded by an attempt
+        # cap. Fail-safe.
+        if self.user_id and self.db:
+            try:
+                self._retry_failed_pdfs(kid_emails)
+            except Exception as e:
+                print(f"[SmartScanner] pdf retry pass failed (non-fatal): {e}")
+
         # Persist each classified kid-related email to processed_emails.
         # The table is the data source for /settings/senders (the
         # auto-detected list that powers the Remove pill) and for
@@ -1783,6 +1794,51 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                 continue
 
         return emails
+
+    _PDF_RETRY_MAX_ATTEMPTS = 3
+    _PDF_RETRY_FETCH_CAP = 20   # bound the extra fetches per scan
+
+    def _retry_failed_pdfs(self, kid_emails: List[Dict]):
+        """S1b: keep newsletters whose PDF failed from being lost when they age
+        out of the scan window. (1) For this scan's emails: enqueue the ones
+        whose PDF failed, and clear any that now succeeded. (2) Re-fetch queued
+        emails not already in this batch; a now-successful fetch is added to the
+        parse set and dequeued, a still-failing one bumps its attempt count
+        (dropped once it hits the cap). Mutates kid_emails in place."""
+        in_batch = {e.get('id') for e in kid_emails if e.get('id')}
+
+        # (1) reconcile this scan's emails against the queue
+        for e in kid_emails:
+            gid = e.get('id')
+            if not gid:
+                continue
+            if e.get('pdf_extraction_failed'):
+                self.db.enqueue_pdf_retry(self.user_id, gid)
+            else:
+                # succeeded (or no PDF) — drop from queue if it was waiting
+                self.db.dequeue_pdf_retry(self.user_id, gid)
+
+        # (2) re-fetch queued emails that aren't already in this batch
+        queued = [g for g in self.db.list_pdf_retry(
+            self.user_id, max_attempts=self._PDF_RETRY_MAX_ATTEMPTS)
+            if g and g not in in_batch][:self._PDF_RETRY_FETCH_CAP]
+        recovered = 0
+        for gid in queued:
+            try:
+                email = self.gmail._get_email_details(gid)
+            except Exception:
+                email = None
+            if not email:
+                self.db.bump_pdf_retry(self.user_id, gid)
+                continue
+            if email.get('pdf_extraction_failed'):
+                self.db.bump_pdf_retry(self.user_id, gid)      # still failing
+            else:
+                kid_emails.append(email)                       # recovered — parse it
+                self.db.dequeue_pdf_retry(self.user_id, gid)
+                recovered += 1
+        if recovered:
+            print(f"  [pdf-retry] recovered {recovered} previously-failed newsletter PDF(s)")
 
     def _format_for_classification(self, emails: List[Dict]) -> str:
         """Format emails for the classification prompt."""
