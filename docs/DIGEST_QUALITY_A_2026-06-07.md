@@ -67,3 +67,26 @@ Two independent failures, fully diagnosed (see session notes):
   /`_extract_dates_from_chunk` (still referenced by two tests incl. a baseline one).
 - 2026-06-07: next — **S3** (prioritization/quality bar) so the recovered items lead and
   vague/optional ones compress.
+
+## CHECKPOINT 1 (2026-06-07) — Sarah Shugar fully addressed
+Both halves of the Sarah Shugar miss are fixed on this branch (S1a + S2), each TDD'd
+and senior-reviewed, **zero new test failures, nothing deployed**. Branch pushed to
+`origin/feature/digest-quality-A`.
+
+S3–S5 remain. They each need a product/visual decision before I build, because they
+trade off against the "never silently drop" bar and the digest's look — exactly the calls
+that are yours, not mine:
+- **S3 (quality bar):** the safe version is REORDER + COMPRESS (lead with dated+imperative,
+  shrink vague/optional like "find a safe place for the math packet") — never drop. But
+  "what counts as low-value" and how compressed it should look is a visual/product call.
+  Decision needed: aggressiveness + whether compression is acceptable vs. just reordering.
+- **S4 (event-vs-todo typing + attribution):** concrete correctness (e.g. "Fieldston Middle"
+  tagged to all kids should be one kid). Lower product-risk; needs real fixtures. Good
+  autonomous candidate if you want me to just go.
+- **S5 (undated render + date guard):** build an undated-items surface in the v3 digest so a
+  date-stripped item is visible (not dropped via the 3 droppers), THEN turn on the
+  never-show-a-guessed-date guard. High value but touches the renderer (visual review) +
+  persistence/query path.
+
+Recommendation: let me take **S4** next autonomously (correctness, testable, low product-risk)
+while you steer S3 and S5 when you're back.
