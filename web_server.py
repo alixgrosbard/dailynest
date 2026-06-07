@@ -14992,6 +14992,121 @@ def admin_email_body(email):
         return {'error': str(e), 'traceback': traceback.format_exc()}, 500
 
 
+_STALE_AUDIT_JOBS = {}   # token -> {status, result}
+
+
+@app.route('/admin/stale-today-audit')
+def admin_stale_today_audit():
+    """Forensic: who else lost a today-event to the stale-today over-match bug
+    (fixed in a3dc0fb). Replays the OLD filter (overlap-only) vs the NEW filter
+    (overlap + distinctive-token guard) across EVERY user's today-dated events vs
+    their past-7-day events. An event the OLD filter would drop but the NEW one
+    keeps = a wrongly-dropped item. Read-only; off-worker (background + poll).
+      start: /admin/stale-today-audit?key=...        -> {token}
+      poll:  /admin/stale-today-audit?key=...&token=<token>
+    Uses America/New_York as the reference 'today' (most users are ET; an edge
+    user a day off is possible — this is an estimate of this-window impact).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    token = (request.args.get('token') or '').strip()
+    if token:
+        job = _STALE_AUDIT_JOBS.get(token)
+        if not job:
+            return {'error': 'unknown token'}, 404
+        return jsonify(job)
+
+    job_token = secrets.token_urlsafe(8)
+    _STALE_AUDIT_JOBS[job_token] = {'status': 'running'}
+
+    def _run(tok):
+        try:
+            from digest_sender import DigestSender
+            s = DigestSender.__new__(DigestSender)
+            _STOP = {
+                'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of', 'in',
+                'is', 'on', 'at', 'be', 'this', 'that', 'family', 'jack', 'lucie',
+            }
+
+            def _old_stale(today_ev, anchor):
+                tk = s._v2_effective_kid(today_ev)
+                pk = s._v2_effective_kid({'child': anchor.get('child_name'),
+                                          'title': anchor.get('title')})
+                gen = ('family', 'unknown', 'both', '')
+                if not (tk == pk or tk in gen or pk in gen):
+                    return False
+                tw = set(s._v2_normalize_text(today_ev.get('title') or '').split()) - _STOP
+                pw = set(s._v2_normalize_text(anchor.get('title') or '').split()) - _STOP
+                if not tw or not pw:
+                    return False
+                shared = tw & pw
+                shorter = min(len(tw), len(pw))
+                return len(shared) >= max(2, int(shorter * 0.4))
+
+            ny = pytz.timezone('America/New_York')
+            today_str = datetime.now(ny).strftime('%Y-%m-%d')
+            cutoff = (datetime.now(ny) - timedelta(days=7)).strftime('%Y-%m-%d')
+
+            db = Database()
+            import sqlite3 as _sq
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT u.email AS email, e.user_id AS uid, e.title AS title,
+                              e.child_name AS child_name, e.start_time AS start_time
+                       FROM pending_events e JOIN users u ON u.id = e.user_id
+                       WHERE substr(e.start_time,1,10) = ?
+                         AND e.dismissed_at IS NULL AND e.hidden_at IS NULL""",
+                    (today_str,))
+                today_rows = [dict(r) for r in cur.fetchall()]
+                cur.execute(
+                    """SELECT user_id AS uid, title, child_name, start_time
+                       FROM pending_events
+                       WHERE substr(start_time,1,10) >= ? AND substr(start_time,1,10) < ?
+                         AND dismissed_at IS NULL""",
+                    (cutoff, today_str))
+                past_rows = [dict(r) for r in cur.fetchall()]
+
+            from collections import defaultdict
+            past_by = defaultdict(list)
+            for r in past_rows:
+                past_by[r['uid']].append(r)
+
+            affected = []
+            for r in today_rows:
+                ev = {'title': r['title'], 'child': r['child_name'],
+                      'child_name': r['child_name']}
+                for anchor in past_by.get(r['uid'], []):
+                    if _old_stale(ev, anchor) and not s._v2_today_event_is_stale(ev, anchor):
+                        affected.append({
+                            'email': r['email'], 'title': r['title'],
+                            'date': r['start_time'], 'shadowed_by': anchor['title']})
+                        break
+
+            by_user = defaultdict(list)
+            for a in affected:
+                by_user[a['email']].append(
+                    {'title': a['title'], 'date': a['date'], 'shadowed_by': a['shadowed_by']})
+            _STALE_AUDIT_JOBS[tok] = {
+                'status': 'done', 'today': today_str,
+                'users_affected': len(by_user),
+                'events_affected': len(affected),
+                'detail': by_user,
+            }
+        except Exception as _e:
+            import traceback
+            _STALE_AUDIT_JOBS[tok] = {'status': 'error', 'error': str(_e),
+                                      'traceback': traceback.format_exc()}
+
+    threading.Thread(target=_run, args=(job_token,), daemon=True).start()
+    return jsonify({'token': job_token, 'status': 'running',
+                    'poll': f'/admin/stale-today-audit?key=...&token={job_token}'})
+
+
 _RECONCILE_PREVIEW_JOBS = {}   # token -> {status, result}
 
 
