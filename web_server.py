@@ -17498,11 +17498,14 @@ def admin_send_digest(email):
     if variant not in ('prod', 'new', 'old'):
         variant = 'prod'
 
+    # One-off exact subject override (e.g. a correction re-send).
+    subject_override = (request.args.get('subject') or '').strip() or None
+
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -17514,7 +17517,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()

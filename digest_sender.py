@@ -1200,6 +1200,13 @@ class DigestSender:
             if _ab_prefix:
                 subject_to_send = _ab_prefix + subject_to_send
 
+            # One-off exact subject override (e.g. a correction re-send). Applied
+            # LAST and bypasses the thread-unique date stamp so the recipient sees
+            # the precise wording. Founder-triggered only.
+            _subj_override = getattr(self, '_subject_override', None)
+            if _subj_override:
+                subject_to_send = _subj_override
+
             # Idempotency key: deterministic hash of user + day + recipient
             # + trigger_source + BODY HASH. The body hash is critical —
             # without it, two concurrent paths (e.g. billing_success'
