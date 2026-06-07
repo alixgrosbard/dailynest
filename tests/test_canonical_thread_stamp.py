@@ -21,7 +21,13 @@ def test_parse_emails_stamps_thread_id(monkeypatch):
         }
 
     monkeypatch.setattr(ClaudeParser, "_parse_batch", _fake_batch)
-    # Neutralize any second model pass so the test never makes a live call.
+    # Neutralize the second (completeness) model pass so the test never makes a
+    # live call. parse_emails now runs _extract_completeness_items (which
+    # supersedes the old _extract_newsletter_dates wiring); stub both.
+    monkeypatch.setattr(
+        ClaudeParser, "_extract_completeness_items",
+        lambda self, *a, **k: {"events": [], "action_items": []}, raising=False,
+    )
     monkeypatch.setattr(
         ClaudeParser, "_extract_newsletter_dates",
         lambda self, *a, **k: [], raising=False,

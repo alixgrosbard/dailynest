@@ -30,3 +30,40 @@ Two independent failures, fully diagnosed (see session notes):
 
 ## Status log
 - 2026-06-07: branch created off 4d542e9; plan written; starting S1.
+- 2026-06-07: **S1a DONE** (commit f3b02d7) — PDF-fetch retry (3 attempts/backoff) +
+  structured status {text,parts,errored,empty} + `pdf_extraction_failed`/`pdf_no_text`
+  flags on the email dict + the existing "[Gmail] PDF extraction failed" log line for
+  observability. 10 TDD tests, senior-reviewed (no blockers). This is the core fix for
+  the recap silent-loss: transient large-attachment fetch failures no longer silently
+  lose a newsletter, and when one does fail we now have a signal + a log.
+  - **Honest caveat:** whether Sarah's 6/5 failure was transient (retry now fixes it) or
+    a deeper consistent issue is unverified without prod logs. Evidence favors fetch-
+    failure (the parser emitted ZERO PDF-derived content, not even partial), so the retry
+    should catch it; the new log line will confirm on the next occurrence.
+- 2026-06-07: **S1b DEFERRED** (new task) — a bounded cross-window retry queue for
+  pdf-failed emails. Rationale for deferring: the scan has NO is_email_processed skip
+  gate, so it already re-fetches every in-window email on every scan — a same-day
+  transient failure is already retried. The only residual gap is a failure that persists
+  the entire day until the email ages out of the 24h window. Narrow; lower priority than
+  S2. Design noted in the S1b task.
+- 2026-06-07: starting **S2** (general completeness pass) — the higher-leverage fix the
+  founder emphasized ("can it be more general").
+- 2026-06-07: **S2 DONE** (committed below) — generalized the events-only newsletter
+  second-pass into a completeness pass that recovers EVERY dated event AND every
+  actionable instruction, with relative-date resolution ("Monday" -> 2026-06-08), gated
+  on a broadened `_looks_like_multi_item` (date-dense OR instruction-dense). Replaces the
+  Sarah-Shugar-class miss (dropped the two Monday to-dos). Senior-reviewed; applied 3
+  fixes from the review:
+  * **Critical:** the verifier (`verify_extractions`) re-checks resolved dates against
+    `body[:6000]` and would have dropped nearly every recovered item (the resolved date
+    isn't verbatim in the body). Added `completeness_pass` to the same skip-the-truncated-
+    -date-check path as `newsletter_pass` (keeps the proper-noun anti-hallucination guard).
+  * **Precision:** require a concrete actionable verb (`_COMPLETENESS_STRONG_RE`) so chatty
+    "please/remember" notes with nothing to do don't burn a Claude call.
+  * **Dedup:** drop an action whose normalized task exactly equals an event title (the
+    same thing emitted as both), conservatively.
+  14 TDD tests; full suite 20 failed (baseline only) / 1815 passed — zero new failures.
+  Deferred (non-blocking, from review): remove the now-superseded `_extract_newsletter_dates`
+  /`_extract_dates_from_chunk` (still referenced by two tests incl. a baseline one).
+- 2026-06-07: next — **S3** (prioritization/quality bar) so the recovered items lead and
+  vague/optional ones compress.

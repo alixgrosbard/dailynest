@@ -1454,26 +1454,37 @@ class ClaudeParser:
                 na_by_url[key] = na
         all_results['notable_announcements'] = list(na_by_url.values())
 
-        # ============ NEWSLETTER MODE — exhaustive second-pass ============
-        # Long school newsletters with 5+ dated bullets sometimes have
-        # the regular parse pass sample a subset (rule-7a failure mode).
-        # For each newsletter-y email, run a focused Claude call that
-        # extracts EVERY dated bullet, then merge into events. Existing
-        # validator + dedup pipeline below catches duplicates with rows
-        # the main pass already produced.
+        # ============ COMPLETENESS — exhaustive second-pass ============
+        # Multi-item emails (teacher "this week" updates, camp emails, long
+        # newsletters) make the regular parse pass SAMPLE — it grabs one
+        # representative item and drops the rest (rule-7a failure mode). For
+        # each multi-item email, run a focused Claude call that exhaustively
+        # recovers EVERY dated event AND every actionable instruction
+        # (resolving relative dates like "Monday" -> the date), then merge.
+        # The validator + dedup pipeline below removes anything the main pass
+        # already produced. Generalizes the old newsletter-dates pass (which
+        # was events-only and gated on 5+ Month-Day phrases) so a SHORT teacher
+        # email full of "send X by Monday" imperatives is covered too.
+        # Anchor: Sarah Shugar "1S Update 6/5" (2026-06-07).
         try:
-            newsletter_events = []
+            comp_events, comp_actions = [], []
             for email in emails:
-                if self._looks_like_newsletter(email):
-                    extra = self._extract_newsletter_dates(email)
-                    if extra:
-                        print(f"    [newsletter pass] +{len(extra)} dated items "
-                              f"from {email.get('subject', '')[:40]!r}")
-                        newsletter_events.extend(extra)
-            if newsletter_events:
-                all_results['events'].extend(newsletter_events)
+                if self._looks_like_multi_item(email):
+                    res = self._extract_completeness_items(email)
+                    ce = res.get('events') or []
+                    ca = res.get('action_items') or []
+                    if ce or ca:
+                        print(f"    [completeness pass] +{len(ce)} event(s) "
+                              f"+{len(ca)} action(s) from "
+                              f"{email.get('subject', '')[:40]!r}")
+                        comp_events.extend(ce)
+                        comp_actions.extend(ca)
+            if comp_events:
+                all_results['events'].extend(comp_events)
+            if comp_actions:
+                all_results['action_items'].extend(comp_actions)
         except Exception as e:
-            print(f"[parser] newsletter pass skipped: {e}")
+            print(f"[parser] completeness pass skipped: {e}")
 
         # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
         # See _enforce_user_name_guard's docstring for the full order
@@ -1964,22 +1975,9 @@ class ClaudeParser:
         top-of-issue recap (past) dates survived and the digest got 0 future
         events. Bounded to MAX_CHUNKS to respect the gunicorn worker timeout.
         """
-        body = email.get('body') or email.get('snippet') or ''
-        if not body:
+        chunks = self._chunk_body(email.get('body') or email.get('snippet') or '')
+        if not chunks:
             return []
-        body = self._compact_body(body)
-
-        chunk_size = self.max_body_length  # 12000
-        if len(body) <= chunk_size:
-            chunks = [body]
-        else:
-            MAX_CHUNKS = 4          # ~4 x 11K span ~= 45K, well past the longest
-            overlap = 1000          # observed blast (~23K); overlap keeps an item
-            chunks = []             # straddling a boundary whole in one chunk
-            start = 0
-            while start < len(body) and len(chunks) < MAX_CHUNKS:
-                chunks.append(body[start:start + chunk_size])
-                start += chunk_size - overlap
 
         all_events = []
         for chunk in chunks:
@@ -2075,6 +2073,192 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
         except Exception as e:
             print(f"  [newsletter pass] error: {e}")
             return []
+
+    # ===== General completeness second-pass ==============================
+    # Generalizes the newsletter-dates pass. Multi-item emails (teacher "this
+    # week" updates, camp emails, long newsletters) make the main pass SAMPLE:
+    # it grabs one representative item and drops the rest. The completeness
+    # pass exhaustively recovers EVERY dated event AND every actionable
+    # instruction, resolving relative dates ("Monday" -> the date). Anchor:
+    # Sarah Shugar "1S Update 6/5" (2026-06-07) — dropped "reusable bag Monday"
+    # + "Take-Home Folder back Monday" while keeping only an optional line.
+
+    # Instruction-density signals — imperative verbs + relative-day phrases.
+    _COMPLETENESS_INSTRUCTION_RE = re.compile(
+        r"\b(please|important|reminder|remember|don'?t forget|do not forget|"
+        r"bring|send|return|submit|sign|rsvp|due|deadline|wear|pack|"
+        r"drop[- ]?off|pick[- ]?up|complete|fill out|make sure|need to|must)\b",
+        re.IGNORECASE)
+    _COMPLETENESS_RELDAY_RE = re.compile(
+        r"\b(today|tonight|tomorrow|"
+        r"this (?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+        r"next (?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+        r"(?:by |on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",
+        re.IGNORECASE)
+    # "Strong" actionable verbs — a parent actually has to DO something. Required
+    # so the pass doesn't fire on chatty notes heavy on "please"/"remember" but
+    # with nothing to act on (precision guard from the S2 senior review).
+    _COMPLETENESS_STRONG_RE = re.compile(
+        r"\b(bring|send|return|submit|sign|rsvp|pack|wear|complete|fill out|"
+        r"drop[- ]?off|pick[- ]?up|due|deadline|register)\b",
+        re.IGNORECASE)
+
+    @staticmethod
+    def _looks_instruction_dense(email: Dict) -> bool:
+        """Multi-item instruction density: several asks (at least one time-
+        anchored) OR a lot of asks — AND at least one concrete actionable verb,
+        so a chatty 'please/remember' note with nothing to do doesn't fire.
+        Tuned to catch teacher "this week" emails and NOT a one-ask short note
+        (the first pass already handles those). A 400-char floor keeps the
+        second Claude call off trivial emails."""
+        body = (email.get('body') or email.get('snippet') or '')
+        if len(body) < 400:
+            return False
+        if not ClaudeParser._COMPLETENESS_STRONG_RE.search(body):
+            return False
+        n_instr = len(ClaudeParser._COMPLETENESS_INSTRUCTION_RE.findall(body))
+        n_relday = len(ClaudeParser._COMPLETENESS_RELDAY_RE.findall(body))
+        return (n_instr >= 3 and n_relday >= 1) or n_instr >= 5
+
+    @staticmethod
+    def _looks_like_multi_item(email: Dict) -> bool:
+        """Trigger for the completeness pass: the old date-dense newsletter
+        gate OR the new instruction-dense gate. Either signals an email the
+        main pass is at risk of sampling instead of fully enumerating."""
+        return (ClaudeParser._looks_like_newsletter(email)
+                or ClaudeParser._looks_instruction_dense(email))
+
+    def _chunk_body(self, body: str) -> List[str]:
+        """Compact then split a body into overlapping chunks bounded by
+        max_body_length, so a long body is covered end-to-end (not head-only).
+        Shared by the newsletter-dates pass and the completeness pass."""
+        body = self._compact_body(body or '')
+        if not body:
+            return []
+        chunk_size = self.max_body_length
+        if len(body) <= chunk_size:
+            return [body]
+        MAX_CHUNKS = 4          # ~4 x 11K span ~= 45K, past the longest blast
+        overlap = 1000          # keeps an item straddling a boundary whole
+        chunks = []
+        start = 0
+        while start < len(body) and len(chunks) < MAX_CHUNKS:
+            chunks.append(body[start:start + chunk_size])
+            start += chunk_size - overlap
+        return chunks
+
+    def _extract_completeness_items(self, email: Dict) -> Dict:
+        """Run the completeness extractor over every chunk of the body, merging
+        and deduping events (on title+date) and action items (on task+deadline).
+        Returns {'events': [...], 'action_items': [...]}."""
+        chunks = self._chunk_body(email.get('body') or email.get('snippet') or '')
+        if not chunks:
+            return {'events': [], 'action_items': []}
+        all_events, all_actions = [], []
+        for chunk in chunks:
+            res = self._extract_completeness_from_chunk(chunk, email) or {}
+            all_events.extend(res.get('events') or [])
+            all_actions.extend(res.get('action_items') or [])
+
+        def _dedup(items, keyfn):
+            seen, out = set(), []
+            for it in items:
+                k = keyfn(it)
+                if k in seen:
+                    continue
+                seen.add(k)
+                out.append(it)
+            return out
+
+        events = _dedup(all_events, lambda e: (
+            (e.get('title') or '').strip().lower(), (e.get('date') or '')[:10]))
+        actions = _dedup(all_actions, lambda a: (
+            (a.get('task') or '').strip().lower(), (a.get('deadline') or '')[:10]))
+        # Cross-list guard: if the model emitted the SAME thing as both an event
+        # and an action (despite the prompt telling it not to), keep only the
+        # action (more actionable). Conservative — exact normalized-title match
+        # only, so "Field trip Friday" (event) + "Pack a lunch" (action) both
+        # survive; only a literal "Return the folder" double-emit collapses.
+        event_titles = {(e.get('title') or '').strip().lower() for e in events}
+        actions = [a for a in actions
+                   if (a.get('task') or '').strip().lower() not in event_titles]
+        return {'events': events, 'action_items': actions}
+
+    def _extract_completeness_from_chunk(self, body: str, email: Dict) -> Dict:
+        """Exhaustively recover EVERY dated event AND every actionable
+        instruction from one chunk, resolving relative dates against the email
+        send date. Returns {'events': [...], 'action_items': [...]}."""
+        email_date = self._email_date_to_iso(email.get('date', ''))
+        prompt = f"""You are exhaustively extracting items from a multi-item school/activity email.
+
+EMAIL SEND DATE: {email_date or 'unknown'}
+TODAY'S DATE: {today_iso(self.timezone)}
+
+EMAIL BODY:
+{body}
+
+YOUR JOB: list EVERY actionable item in the body. Be exhaustive. Do NOT sample, summarize, or pick a representative item. Two kinds:
+
+1. EVENTS — something happening on a specific date the parent should know about (assemblies, parties, last day of school, field trips, performances).
+2. ACTION ITEMS — something the parent must DO (send something in, return a form/folder, pack or bring an item, sign up, RSVP, complete a task). These are imperative instructions, often with a relative date ("by Monday", "tomorrow", "this Friday").
+
+CRITICAL — resolve relative dates against the EMAIL SEND DATE. A weekday name means the NEXT occurrence of that weekday on/after the send date. Example: "send it back on Monday" in an email sent Friday 2026-06-05 -> deadline 2026-06-08.
+
+Return JSON:
+{{
+  "events": [{{"title": "<short title>", "date": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM", "all_day": true|false}}],
+  "action_items": [{{"task": "<imperative task, e.g. 'Send Jack to school with a reusable bag'>", "deadline": "YYYY-MM-DD" or null, "urgency": "low|medium|high"}}]
+}}
+
+RULES:
+- Include EVERY item, even minor or optional ones (mark optional ones urgency="low").
+- Classify by what the parent does: a purely informational date is an EVENT; something the parent must act on is an ACTION ITEM. Do NOT emit the same thing as both.
+- NEVER invent or guess a date. If an action has no stated date, deadline=null.
+- Past dates relative to TODAY are fine; the validator filters them.
+
+Return ONLY the JSON object. No commentary."""
+        try:
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=4000,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(response, caller='completeness_pass', model=self.model,
+                            user_id=getattr(self, 'user_id', None))
+            except Exception:
+                pass
+            text = response.content[0].text.strip()
+            if text.startswith('```'):
+                lines = text.split('\n')
+                end_idx = -1
+                for i, line in enumerate(lines[1:], 1):
+                    if line.strip() == '```':
+                        end_idx = i
+                        break
+                text = ('\n'.join(lines[1:end_idx]) if end_idx > 0
+                        else '\n'.join(lines[1:]))
+            data = json.loads(text)
+            events = data.get('events') or []
+            actions = data.get('action_items') or []
+
+            def _stamp(item):
+                item.setdefault('child', 'Family')
+                item['gmail_id'] = email.get('id', '')
+                item['source_subject'] = email.get('subject', '')
+                item['source_subject_full'] = email.get('subject', '')
+                item['source_sender'] = email.get('sender', '')
+                item['thread_id'] = email.get('threadId', '')
+                item['_extracted_via'] = 'completeness_pass'
+            for ev in events:
+                _stamp(ev)
+            for a in actions:
+                _stamp(a)
+            return {'events': events, 'action_items': actions}
+        except Exception as e:
+            print(f"  [completeness pass] error: {e}")
+            return {'events': [], 'action_items': []}
 
     def _parse_batch(self, emails: List[Dict]) -> Dict[str, Any]:
         """Parse a single batch of emails."""
@@ -5173,17 +5357,21 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                     continue
                 gmail_id = item.get('gmail_id', '')
                 source = email_by_id.get(gmail_id)
-                # Newsletter-pass events were extracted from the FULL body in
-                # chunks — including content past the 6000-char window the LLM
-                # date-check sees. Re-running that truncated check here only
-                # re-drops true positives buried deep in a long newsletter (the
-                # char-9000 "Last Day of School - June 10" class). Keep the
-                # cheap, full-body proper-noun guard against hallucinated kid
-                # names, but skip the truncated LLM date check.
-                if item.get('_extracted_via') == 'newsletter_pass':
+                # Newsletter / completeness second-pass items were extracted
+                # from the FULL body in chunks — including content past the
+                # 6000-char window the LLM date-check sees. Re-running that
+                # truncated check here only re-drops true positives buried deep
+                # in a long newsletter (the char-9000 "Last Day of School -
+                # June 10" class). Worse for the completeness pass: it RESOLVES
+                # relative dates ("Monday" -> 2026-06-08), so the resolved date
+                # never appears verbatim in the body and _verify_grounding would
+                # drop nearly every recovered item — defeating the whole pass.
+                # Keep the cheap, full-body proper-noun guard against
+                # hallucinated kid names, but skip the truncated LLM date check.
+                if item.get('_extracted_via') in ('newsletter_pass', 'completeness_pass'):
                     nl_title = (item.get(label_field) or item.get('title') or '').strip()
                     if source and nl_title and not self._check_proper_noun_grounding(nl_title, source):
-                        print(f"[verifier] dropping newsletter-pass {label_field} — leading possessor not in source: {nl_title!r}")
+                        print(f"[verifier] dropping {item.get('_extracted_via')} {label_field} — leading possessor not in source: {nl_title!r}")
                         continue
                     kept.append(item)
                     continue
