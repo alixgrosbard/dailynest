@@ -2828,6 +2828,69 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] family-noise guard skipped (non-fatal): {_e}")
 
+                # (B4) Membership-org content filter — SHADOW-FIRST. Affiliation
+                # orgs (JCC, synagogue, school education foundation, Girl Scouts
+                # council) mix GENERAL marketing (galas, council news, fundraisers,
+                # public celebrations) with REAL child logistics (troop meetings,
+                # enrolled camp/class sessions, ceremonies). A sender block would
+                # eat the real kid mail, so we judge PER EVENT: drop only the rows
+                # with NO child-specific hook, RECOVERABLY (reason 'family_noise' →
+                # the same Hidden footer). live_enabled defaults OFF → log-only.
+                # Deliberately conservative: a digest-dropping filter (semantic
+                # reconcile) ate real kid events on 2026-06-07; prove this shadow
+                # on real data before enforcing. Founder allowlist only. Fail-open.
+                try:
+                    import membership_org_filter as _mof
+                    _muser = (user.get('email') or '')
+                    if _mof.shadow_enabled(_muser):
+                        _mlive = _mof.live_enabled(_muser)
+                        try:
+                            _mkids = [c.get('name') for c in
+                                      (db.get_user_children(user_id) or []) if c.get('name')]
+                        except Exception:
+                            _mkids = []
+                        for _mkey, _m_is_event in (
+                            ('events', True), ('coming_up', True),
+                            ('action_items', False), ('items_to_bring', False),
+                        ):
+                            _mlst = parsed_data.get(_mkey)
+                            if not (isinstance(_mlst, list) and _mlst):
+                                continue
+                            _mkept, _mdrop = _mof.evaluate(_mlst, _mkids)
+                            if not _mdrop:
+                                continue
+                            _mt = '; '.join(
+                                (str(x.get('title') or x.get('task') or x.get('item') or '')[:50]
+                                 + f" [{x.get('child') or x.get('child_name') or 'Family'}]")
+                                for x in _mdrop)
+                            print(f"[membership-org] {'HIDE' if _mlive else 'SHADOW'} "
+                                  f"{len(_mdrop)} {_mkey} for {_muser}: {_mt}")
+                            if not _mlive:
+                                continue  # shadow: log only, drop nothing
+                            for _mit in _mdrop:
+                                _mpid = (_mit.get('event_id') or _mit.get('_action_id')
+                                         or _mit.get('item_id') or '')
+                                if not _mpid:
+                                    _mkept.append(_mit)  # no id → can't recover → keep
+                                    continue
+                                try:
+                                    if _m_is_event:
+                                        _ok = db.mark_event_hidden(user_id, _mpid, 'family_noise')
+                                    else:
+                                        _ok = db.mark_action_hidden(user_id, _mpid, 'family_noise')
+                                    # A False return (no row hidden — stale id, or a
+                                    # row the parent already RECOVERED via the footer)
+                                    # means we can't make it recoverable → keep it,
+                                    # never drop it from the render with no footer trail.
+                                    if not _ok:
+                                        _mkept.append(_mit)
+                                except Exception as _mh:
+                                    _mkept.append(_mit)  # mark failed → keep, never lose
+                                    print(f"[membership-org] mark_hidden failed {_mpid}: {_mh}")
+                            parsed_data[_mkey] = _mkept
+                except Exception as _e:
+                    print(f"[membership-org] filter skipped (non-fatal): {_e}")
+
                 # (C) Collapse duplicates + ladder source emails onto survivors
                 # (so the "why" can draw on EVERY email about the thing). Dismiss
                 # already applied in (A), so if this throws, suppression still
