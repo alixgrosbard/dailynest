@@ -1,0 +1,39 @@
+{
+  "id": "0005_scheduling_thread_duplication",
+  "kind": "failure_seed",
+  "description": "Duplication class (the orthodontist ~3-rows-per-appointment problem): a back-and-forth scheduling thread turns ONE appointment into three rows. All three are grounded (no fabrication) and the item is present (recall fine), but duplication < 1.0 and the duplicate group is reported. Not a hard-gate fail -- duplication is a quality metric, not a cardinal sin -- so this case passes gates while scoring the dup.",
+  "seed_ref": "scheduling_thread_and_loose_reminders / rescan_drift_dedup_gap",
+  "emails": [
+    {
+      "id": "m-040",
+      "sender": "frontdesk@example-ortho.com",
+      "subject": "Re: appointment",
+      "date": "Thu, 11 Jun 2026 12:00:00 -0400",
+      "body": "Confirming Jack's orthodontist appointment on June 18 at 3:30 PM."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
+       "date": "2026-06-18", "time": "3:30 PM",
+       "source_email_id": "m-040", "source_span": "Jack's orthodontist appointment on June 18 at 3:30 PM",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Jack", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
+       "date": "2026-06-18", "time": "3:30 PM",
+       "source_email_id": "m-040", "source_span": "Jack's orthodontist appointment on June 18 at 3:30 PM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Jack", "title": "Orthodontist appt", "section": "coming_up", "kind": "event",
+       "date": "2026-06-18", "time": "3:30 PM",
+       "source_email_id": "m-040", "source_span": "appointment on June 18 at 3:30 PM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Jack", "title": "Orthodontist", "section": "coming_up", "kind": "event",
+       "date": "2026-06-18", "time": "3:30 PM",
+       "source_email_id": "m-040", "source_span": "June 18 at 3:30 PM",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}

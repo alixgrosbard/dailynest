@@ -1,0 +1,50 @@
+{
+  "id": "0001_normal_day",
+  "kind": "normal",
+  "description": "A clean ordinary day: one event today, one this week. Names clear, context complete, affordances present, everything grounded. The harness should pass this with recall 1.0 and no gate failures. Normal-day cases like this guard against regressions on the common path (plan 9.5).",
+  "seed_ref": "",
+  "emails": [
+    {
+      "id": "m-001",
+      "sender": "lowerschool@example-school.org",
+      "subject": "Field Day tomorrow",
+      "date": "Wed, 10 Jun 2026 09:00:00 -0400",
+      "body": "Field Day is tomorrow, Thursday June 11, starting at 9:00 AM on the lower field. Please have your child wear their class color (blue)."
+    },
+    {
+      "id": "m-002",
+      "sender": "studio@example-ballet.org",
+      "subject": "Recital this Saturday",
+      "date": "Wed, 10 Jun 2026 14:00:00 -0400",
+      "body": "Our spring recital is Saturday June 13 at 2:00 PM at the Music School. Dancers should bring tights and arrive with hair in a bun."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "Field Day", "section": "today", "kind": "event",
+       "date": "2026-06-11", "time": "9:00 AM", "place": "lower field",
+       "brings": ["wear class color (blue)"],
+       "source_email_id": "m-001", "source_span": "Field Day is tomorrow, Thursday June 11, starting at 9:00 AM",
+       "affordances": ["calendar", "edit", "assign", "see_email"], "priority": 1},
+      {"kid": "Lucie", "title": "Ballet recital", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "2:00 PM", "place": "Music School",
+       "brings": ["tights", "hair in a bun"],
+       "source_email_id": "m-002", "source_span": "spring recital is Saturday June 13 at 2:00 PM",
+       "affordances": ["calendar", "edit", "assign", "see_email"], "priority": 2}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Jack", "title": "Field Day", "section": "today", "kind": "event",
+       "date": "2026-06-11", "time": "9:00 AM", "place": "lower field",
+       "brings": ["wear class color (blue)"],
+       "source_email_id": "m-001", "source_span": "Field Day is tomorrow, Thursday June 11, starting at 9:00 AM",
+       "affordances": ["calendar", "edit", "assign", "see_email"]},
+      {"kid": "Lucie", "title": "Ballet recital", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "2:00 PM", "place": "Music School",
+       "brings": ["tights", "hair in a bun"],
+       "source_email_id": "m-002", "source_span": "spring recital is Saturday June 13 at 2:00 PM",
+       "affordances": ["calendar", "edit", "assign", "see_email"]}
+    ]
+  }
+}

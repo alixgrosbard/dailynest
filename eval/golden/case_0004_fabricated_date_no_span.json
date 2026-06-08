@@ -1,0 +1,31 @@
+{
+  "id": "0004_fabricated_date_no_span",
+  "kind": "failure_seed",
+  "description": "Fabrication class (e.g. the Ramapo phantom Jun 22/29): the system emits a dated event the source never stated. Here actual shows the camp starting Jun 22 with NO source span -- ungrounded. The harness must flag a fabrication (a dated item with no source_span), independent of whether it aligns to an expected item.",
+  "seed_ref": "date_provenance / fabricated-date class",
+  "emails": [
+    {
+      "id": "m-030",
+      "sender": "office@example-camp.org",
+      "subject": "Transportation details",
+      "date": "Wed, 10 Jun 2026 10:00:00 -0400",
+      "body": "Bus pick-up details for camp will follow. Please confirm your child's stop."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "Confirm camp bus stop", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Reply with your child's bus stop",
+       "source_email_id": "m-030", "source_span": "Please confirm your child's stop",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Jack", "title": "Camp begins", "section": "coming_up", "kind": "event",
+       "date": "2026-06-22", "time": null,
+       "source_email_id": "m-030", "source_span": null,
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}

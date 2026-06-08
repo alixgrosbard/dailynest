@@ -1,0 +1,27 @@
+{
+  "id": "0002_camp_com_sender_dropped",
+  "kind": "failure_seed",
+  "description": "Recall-audit finding 1: the scanner drops a real camp email because it arrives from a .com mass-mail subdomain, before any kid/school check runs. Expected: the camp session event surfaces. Actual: nothing -- a SILENT DROP (not even in set_aside). The harness must flag recall 0 and a silent drop.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 1 (P0)",
+  "emails": [
+    {
+      "id": "m-010",
+      "sender": "hi@email.examplecamp.com",
+      "subject": "Session 2 starts soon",
+      "date": "Mon, 08 Jun 2026 11:00:00 -0400",
+      "body": "Session 2 starts June 23. Drop-off is 8:30am. Please pack a swimsuit and a lunch each day."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "Camp Session 2 begins", "section": "coming_up", "kind": "event",
+       "date": "2026-06-23", "time": "8:30 AM",
+       "brings": ["swimsuit", "lunch"],
+       "source_email_id": "m-010", "source_span": "Session 2 starts June 23. Drop-off is 8:30am",
+       "affordances": ["calendar", "edit", "see_email"], "priority": 1}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}
