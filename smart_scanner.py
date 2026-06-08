@@ -151,14 +151,24 @@ def _subject_looks_promo(subject: str) -> bool:
 # "is this an ACTIONABLE camp logistics email" signal.
 import re as _re_camp
 _CAMP_LOGISTICS_RE = _re_camp.compile(
-    r'\b(first\s+day|last\s+day|opening\s+day|arrival\s+day|'
-    r'drop[\s-]?off|pick[\s-]?up|dismissal|'
-    r'daily\s+schedule|camp\s+schedule|session\s+dates?|start\s+date|'
+    r'\b('
+    # day milestones
+    r'first\s+day|last\s+day|opening\s+day|arrival\s+day|visiting\s+day|rookie\s+day|'
+    # transport
+    r'drop[\s-]?off|pick[\s-]?up|dismissal|carpool|bus|transportation|travel|'
+    # schedule / dates / timing
+    r'daily\s+schedule|camp\s+schedule|session\s+dates?|start\s+date|new\s+dates?|dates?\s+added|'
+    r'begins?|starts?|kicks?\s+off|upcoming|countdown|in\s+\d+\s+(?:days?|weeks?)|'
+    r'\d+\s+(?:days?|weeks?)\s+(?:until|till|to)|weeks?\s+(?:until|till)|'
+    # what to bring
     r'what\s+to\s+bring|packing\s+list|packing|bring\s+to\s+camp|'
-    r'camper\s+forms?|health\s+forms?|medical\s+forms?|'
-    r'forms?\s+(?:due|available|required|overdue)|overdue\s+\w*\s*forms?|'
-    r'orientation|parent\s+handbook|bus|transportation|carpool|'
-    r'camp\s+(?:starts?|begins|opens?)|week\s*1)\b', _re_camp.I)
+    # forms / onboarding
+    r'camper\s+forms?|health\s+forms?|medical\s+forms?|required\s+forms?|'
+    r'forms?\s+(?:due|available|required|overdue|pending)|overdue\s+\w*\s*forms?|'
+    r'orientation|parent\s+handbook|parent\s+guide|welcome\s+(?:packet|information|info)|'
+    r'reminder|deadline|register\s+by|enroll\s+by|'
+    r'camp\s+(?:starts?|begins|opens?)|week\s*1'
+    r')\b', _re_camp.I)
 
 
 class SmartScanner:
@@ -1503,7 +1513,10 @@ Return ONLY the JSON, no other text."""
                 return True
         except Exception:
             pass
-        return bool(re.search(r'camp(?!aign|us)\w*\.', domain))
+        # 'camp' anywhere in the domain (campwalden-ny.com, ramapocamp.com,
+        # fscamps.com), excluding 'campaign'/'campus'. No trailing-dot anchor —
+        # that lost hyphenated/suffixed camp domains (campwalden-ny.com).
+        return bool(re.search(r'camp(?!aign|us)', domain))
 
     @staticmethod
     def _camp_recall_include(sender: str, subject: str, snippet: str,

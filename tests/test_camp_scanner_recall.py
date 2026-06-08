@@ -79,6 +79,48 @@ def test_camper_forms_email_included_via_logistics():
     assert inc and why == 'logistics'
 
 
+def test_is_camp_sender_handles_hyphenated_and_suffixed_camp_domains():
+    # Real fleet case: campwalden-ny.com was missed because the old regex needed
+    # a dot immediately after the camp-word; a hyphen broke it.
+    assert SmartScanner._is_camp_sender('info@campwalden-ny.com')
+    assert SmartScanner._is_camp_sender('hello@camp-riverbend.org')
+    assert SmartScanner._is_camp_sender('team@ramapocamp.com')
+    # still excludes the lookalikes
+    assert not SmartScanner._is_camp_sender('news@campaignmonitor.com')
+    assert not SmartScanner._is_camp_sender('safety@campus-police.edu')
+
+
+def test_logistics_catches_real_fleet_actionable_phrasings():
+    # These appeared in the live residual as NON-marketing actionable camp
+    # emails the tier was missing.
+    for subj in [
+        'AGDT Summer Camp 2026 begins 6/10!',
+        'New Camp Dates Added: June 8-12',
+        'You have an upcoming camp at Fastbreak Sports',
+        'Reminder: June Baseball Camps',
+        'Adventure Day Camp Moraga: 2026 Welcome Packet',
+        '2026 Preliminary Travel To Camp Confirmation for Charlie',
+        'Southampton Summer Soccer Camp 2026 - We Start in 2 Weeks!!!',
+        'Action Required: Camper Medical Form for Lily',
+    ]:
+        inc, why = _inc('info@someactivity.com', subj)
+        assert inc, f"should force-include actionable camp email: {subj!r}"
+
+
+def test_logistics_still_excludes_camp_marketing_hype():
+    # Pure marketing/hype must NOT be force-included via the logistics branch
+    # (a non-camp-domain sender). It still falls through to normal tiers.
+    for subj in [
+        'Summer Camp Spots Are Filling Fast!',
+        "Don't Miss Out On Camp!",
+        'We Love Camp!',
+        '50-65% Off ALL Swim, ALL Camp + So Much More',
+        '1 Spot Left in Select Camps',
+    ]:
+        inc, why = _inc('promo@someshop.com', subj)
+        assert not inc, f"marketing hype should not force-include: {subj!r}"
+
+
 def test_non_camp_email_not_included():
     inc, why = _inc('office@myschool.org', 'Picture Day order forms')
     assert not inc          # not a camp email at all
