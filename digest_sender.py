@@ -8856,6 +8856,18 @@ class DigestSender:
         title = (item.get('title') or item.get('task') or '').strip()
         if not title or title_explicit_grade(title) or self._GS_ALERT_RE.search(title):
             return False
+        # STRUCTURAL guard: a schedule disruption (early dismissal, early release,
+        # half day, delayed opening, no school, closure) is the most actionable
+        # item in the digest — NEVER demote it into the compact block, no matter how
+        # the school worded it. Checks the description too, so a bland "Closing
+        # Assembly" title with the dismissal time only in the body is still kept
+        # prominent. (Replaces the brittle dismiss-keyword-in-title approach.)
+        try:
+            from schedule_disruption import is_schedule_disruption
+            if is_schedule_disruption(title, item.get('description'), item.get('task')):
+                return False
+        except Exception:
+            pass
         # "Family Friday / Night / Day" etc. are kid-participation CLASS events
         # (you attend WITH your child), even when mis-tagged 'Family' and even when
         # the title has a class prefix ("1C Family Friday"). SEARCH, not match.

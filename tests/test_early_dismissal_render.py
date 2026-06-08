@@ -34,6 +34,26 @@ def test_early_dismissal_stays_prominent_not_general_school():
     assert s._v2_is_general_school(item) is False        # kept prominent + timed
 
 
+def test_dismissal_in_description_kept_prominent_structural():
+    """Structural fix: a BLAND title ('Closing Assembly') with the dismissal only
+    in the DESCRIPTION must still stay prominent. The keyword-in-title approach
+    would demote this (title has no 'dismiss' word and matches the schoolwide
+    'closing assembly' marker) — checking the description is what saves it."""
+    s = DigestSender.__new__(DigestSender)
+    item = {'title': 'Closing Assembly', 'date': '2026-06-09 10:30',
+            'description': 'All students dismissed at 11:30am after the assembly',
+            'child': 'Family'}
+    assert s._v2_is_general_school(item) is False
+
+
+def test_half_day_kept_prominent_no_dismiss_word():
+    """Another phrasing with no 'dismiss' word at all."""
+    s = DigestSender.__new__(DigestSender)
+    item = {'title': 'Half Day — School Ends at Noon', 'date': '2026-06-12 12:00',
+            'child': 'Family'}
+    assert s._v2_is_general_school(item) is False
+
+
 def test_real_schoolwide_item_still_demotes():
     """Regression: a genuine school-wide notice with NO dismissal is still
     eligible for the compact block (the schoolwide signal fires, the alert/
