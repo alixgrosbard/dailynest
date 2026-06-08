@@ -142,6 +142,25 @@ def _subject_looks_promo(subject: str) -> bool:
     return bool(_SUBJECT_PROMO_REGEX.search(subject))
 
 
+# Camp-recall tier (2026-06-07): high-value "important dates" camp vocabulary.
+# A camp's real logistics email (first day, schedule, drop-off, forms due,
+# packing, transportation) is the single thing we must never drop. Used by the
+# scanner's camp force-include tier to keep such emails out of the marketing /
+# promo / learned-skip drop paths. Kept distinct from link_fetcher._CAMP_RE
+# (which is a broad "is this camp-flavored at all" gate) — this is the narrower
+# "is this an ACTIONABLE camp logistics email" signal.
+import re as _re_camp
+_CAMP_LOGISTICS_RE = _re_camp.compile(
+    r'\b(first\s+day|last\s+day|opening\s+day|arrival\s+day|'
+    r'drop[\s-]?off|pick[\s-]?up|dismissal|'
+    r'daily\s+schedule|camp\s+schedule|session\s+dates?|start\s+date|'
+    r'what\s+to\s+bring|packing\s+list|packing|bring\s+to\s+camp|'
+    r'camper\s+forms?|health\s+forms?|medical\s+forms?|'
+    r'forms?\s+(?:due|available|required|overdue)|overdue\s+\w*\s*forms?|'
+    r'orientation|parent\s+handbook|bus|transportation|carpool|'
+    r'camp\s+(?:starts?|begins|opens?)|week\s*1)\b', _re_camp.I)
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -1050,15 +1069,27 @@ Return ONLY the JSON, no other text."""
             c = re.sub(r'[^a-z0-9]', '', (a or '').lower())
             if len(c) >= 5:
                 _enrolled_tokens.add(c)
+        # Compressed REGISTERED-camp name forms, for the camp-recall tier's
+        # 'registered' branch. children.camp may hold several comma/semicolon-
+        # separated camps ("Spring Lake Day Camp, Future Stars Southampton"), so
+        # split first and compress each piece (>=6 chars so a real camp name
+        # must match, not an incidental short token).
+        _camp_forms = set()
         if self.user_id and self.db:
             try:
                 for ch in (self.db.get_user_children(self.user_id) or []):
-                    c = re.sub(r'[^a-z0-9]', '', (ch.get('camp') or '').lower())
+                    raw_camp = (ch.get('camp') or '')
+                    c = re.sub(r'[^a-z0-9]', '', raw_camp.lower())
                     if len(c) >= 5:
                         _enrolled_tokens.add(c)
+                    for piece in re.split(r'[;,/]| and ', raw_camp):
+                        pc = re.sub(r'[^a-z0-9]', '', piece.lower())
+                        if len(pc) >= 6:
+                            _camp_forms.add(pc)
             except Exception:
                 pass
         self._enrolled_tokens = _enrolled_tokens
+        self._camp_compressed_forms = _camp_forms
 
         # Build a per-user lookup of learned sender bindings (one DB call).
         # We now also read last_seen so the TTL freshness check in Tier 5
@@ -1148,6 +1179,34 @@ Return ONLY the JSON, no other text."""
                         continue
                 except Exception as e:
                     print(f"[A1] dismiss-rule lookup failed (non-fatal): {e}")
+
+            # Tier 1.5 (camp-recall guarantee, 2026-06-07): a camp's real
+            # "first day / schedule / forms" message often arrives from a
+            # marketing subdomain or lands in CATEGORY_PROMOTIONS, where the
+            # drop tiers below (vendor denylist, marketing-strict, learned-skip,
+            # promo-suppress) would silently lose it. Placed AFTER the
+            # user-driven blocklist/dismiss tiers (those still win) but BEFORE
+            # every content-based drop tier. Fires only when the email is
+            # camp-related AND (sender is a camp domain / matches a REGISTERED
+            # camp / carries a camp-logistics signal). The parser stays the
+            # precision layer (emits nothing for pure marketing), so a camp
+            # marketing email reaching it costs only a few tokens — far cheaper
+            # than dropping the one email that carries the season's dates.
+            try:
+                _camp_inc, _camp_why = self._camp_recall_include(
+                    sender, email.get('subject', '') or '',
+                    email.get('snippet', '') or '',
+                    getattr(self, '_camp_compressed_forms', set()))
+                if _camp_inc:
+                    email['_appears_camp'] = True
+                    print(
+                        f"[Scanner] tier=camp_recall via={_camp_why} "
+                        f"user={(self.user_id or '')[:8]} sender={sender[:55]!r} "
+                        f"subject={(email.get('subject') or '')[:60]!r}")
+                    auto_include_ids.append(email['id'])
+                    continue
+            except Exception as _camp_e:
+                print(f"[Scanner] camp-recall check failed (non-fatal): {_camp_e}")
 
             # Tier 2: hardcoded vendor denylist. Promoted above the
             # learned-senders cache so an oddly-shaped binding can't
@@ -1426,6 +1485,56 @@ Return ONLY the JSON, no other text."""
             needs_classification.append(email)
 
         return auto_include_ids, needs_classification
+
+    @staticmethod
+    def _is_camp_sender(sender: str) -> bool:
+        """True when the SENDER itself is a camp identity — a known booking
+        platform root (campspot/campminder/...) or a domain containing 'camp'
+        (ramapocamp.com, campvega.com, fscamps.com). High precision: the camp
+        identity is in the address, not just a subject word. 'campaign'/'campus'
+        are excluded. Mirrors link_fetcher._looks_like_camp's sender test."""
+        m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+        if not m:
+            return False
+        domain = m.group(1).rstrip('.>')
+        try:
+            from attribution_rules import _CAMP_PLATFORM_ROOTS
+            if '.'.join(domain.split('.')[-2:]) in _CAMP_PLATFORM_ROOTS:
+                return True
+        except Exception:
+            pass
+        return bool(re.search(r'camp(?!aign|us)\w*\.', domain))
+
+    @staticmethod
+    def _camp_recall_include(sender: str, subject: str, snippet: str,
+                             camp_compressed_forms) -> tuple:
+        """Decide whether a camp email must be FORCE-INCLUDED (never dropped).
+
+        Returns (include: bool, reason: str). Pure + testable. Gated on
+        link_fetcher._looks_like_camp (camp context) so non-camp mail is
+        untouched, then fires when ANY of:
+          - 'sender'     : the sender is a camp domain/platform (_is_camp_sender)
+          - 'registered' : a child's REGISTERED camp name appears in the email
+          - 'logistics'  : an actionable camp-logistics signal (_CAMP_LOGISTICS_RE)
+        The parser remains the precision layer, so biasing the scanner toward
+        camp recall is safe."""
+        subject = subject or ''
+        snippet = snippet or ''
+        try:
+            from link_fetcher import _looks_like_camp
+        except Exception:
+            return (False, '')
+        if not _looks_like_camp(sender, subject, snippet):
+            return (False, '')
+        if SmartScanner._is_camp_sender(sender):
+            return (True, 'sender')
+        if camp_compressed_forms:
+            text = re.sub(r'[^a-z0-9]', '', f"{sender} {subject} {snippet}".lower())
+            if any(f in text for f in camp_compressed_forms):
+                return (True, 'registered')
+        if _CAMP_LOGISTICS_RE.search(f"{subject}\n{snippet}"):
+            return (True, 'logistics')
+        return (False, '')
 
     @staticmethod
     def _normalize_email(addr: str) -> str:
