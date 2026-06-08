@@ -1,0 +1,26 @@
+{
+  "id": "0006_undated_todo_renders_nowhere",
+  "kind": "failure_seed",
+  "description": "LIVE MISS 2026-06-08 (synthetic/scrubbed from Sarah Shugar '1S Update 6/5' -> Alix). A weekly class-teacher update email IS scanned and DOES extract an action item ('find a spot for the summer math packet sent home'), correctly attributed, active, not hidden. But its deadline is null (undated), and the digest only has dated buckets (Today/This Week/Coming Up) + no Ongoing/Needs-you section -> the to-do renders NOWHERE. The 2026-06-07 fix targeted extraction; this miss is render-side. Expected: the undated to-do appears (Ongoing). Actual (current behavior): absent -> silent drop, gate fails. This is recall-audit finding #2 (still-open P0).",
+  "seed_ref": "Production Log 2026-06-07 'Sarah Shugar 1S Update miss'; RECALL_HIDE_AUDIT finding 2",
+  "emails": [
+    {
+      "id": "m-060",
+      "sender": "Ms. Rivera <mrivera@oakwood-school.example.org>",
+      "subject": "Room 1 Update 6/5",
+      "date": "Thu, 05 Jun 2026 15:00:00 -0400",
+      "body": "Happy Thursday, Room 1 families! A few notes: the children's summer math packet and summer journal went home today in their folders, so please find a safe spot for them. Family Friday is tomorrow. Have a wonderful weekend!"
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Find a spot for Theo's summer math packet & journal (sent home)", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Store the math packet and journal that came home today",
+       "source_email_id": "m-060", "source_span": "summer math packet and summer journal went home today in their folders, so please find a safe spot",
+       "affordances": ["mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}
