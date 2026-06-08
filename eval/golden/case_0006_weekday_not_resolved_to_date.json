@@ -1,0 +1,26 @@
+{
+  "id": "0006_weekday_not_resolved_to_date",
+  "kind": "failure_seed",
+  "description": "LIVE MISS 2026-06-08 (synthetic/scrubbed from Sarah Shugar '1S Update' -> Alix; founder-corrected root cause). A weekly class-teacher update sent Thursday says 'On Monday, do XYZ'. Today IS that Monday (Jun 8). The instruction is DATED (Monday = Jun 8) — it is NOT inherently undated. The bug: the parser failed to resolve the weekday 'Monday' to its actual date anchored on the email's send date, so it stored the item with deadline=null, and it fell out of TODAY (the digest's dated buckets had nowhere to put a null-dated item). Correct behavior: resolve 'Monday' (in a Thu email) -> Jun 8 and render it in TODAY. Current behavior: stored undated -> absent from the digest = silent drop. NOT 'undated to-dos need a home' (that's a weaker backstop); the fix is relative-weekday date resolution.",
+  "seed_ref": "Production Log 2026-06-07 'Sarah Shugar 1S Update miss' (completeness pass claims Monday->date); founder correction 2026-06-08",
+  "emails": [
+    {
+      "id": "m-060",
+      "sender": "Ms. Rivera <mrivera@oakwood-school.example.org>",
+      "subject": "Room 1 Update",
+      "date": "Thu, 04 Jun 2026 15:00:00 -0400",
+      "body": "Happy Thursday, Room 1 families! A few reminders for next week: On Monday, please send your child in with their library books to return. Have a great weekend!"
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Return Theo's library books", "section": "today", "kind": "todo",
+       "date": "2026-06-08", "action": "Send library books in to return (the email's 'Monday' = today)",
+       "source_email_id": "m-060", "source_span": "On Monday, please send your child in with their library books to return",
+       "affordances": ["mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}
