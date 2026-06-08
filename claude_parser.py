@@ -945,6 +945,123 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
     return added
 
 
+# --- Deterministic camp date/deadline backstop ---------------------------------
+# A camp email must parse into DATED events / deadlines no matter the format. The
+# general LLM parser is non-deterministic on camp logistics (it dropped Heather
+# Soffer's 'first day is June 30' and ignored the subject-line deadline in
+# 'Camper Forms ... MUST BE COMPLETED BY 5/1/2026'). This pass reads dates from
+# subject+body with date_reader (which NEVER invents a date), then attaches them
+# to an event or a deadline only when a CAMP cue sits near the date — so we stay
+# grounded and don't fabricate from random numbers.
+_CAMP_EVENT_CUE_RE = re.compile(
+    r'\b(first\s+day|last\s+day|opening\s+day|arrival\s+day|visiting\s+day|theme\s+day|'
+    r'color\s+war|orientation|drop[\s-]?off|pick[\s-]?up|'
+    r'camp\s+(?:begins?|starts?|opens?|runs?)|session\b|week\s*\d|'
+    r'begins?|starts?|kicks?\s+off|opens?|runs?\b)\b', re.I)
+_CAMP_DEADLINE_CUE_RE = re.compile(
+    r'(must\s+be\s+(?:completed|submitted|returned|done|paid|received)\s+by|'
+    r'complete[d]?\s+by|due\s+(?:by|on|date|:|\b)|deadline|no\s+later\s+than|'
+    r'submit\s+by|return\s+by|register\s+by|enroll\s+by|rsvp\s+by|completed?\s+by)', re.I)
+# Commerce context near a date means it's a sale/promo date, not a camp event.
+_CAMP_COMMERCE_NEG_RE = re.compile(
+    r'(sale|%\s*off|\bdiscount|\bdeal\b|\bsave\b|enroll\s+now|register\s+now|'
+    r'spots?\s+(?:left|filling)|\bshop\b|order\s+now|early\s+bird)', re.I)
+
+
+def _camp_cue_near(text, hit, cue_re, neg_re=None, window=70):
+    """True iff `cue_re` matches within ±window chars of the date hit (and no
+    `neg_re` does). Mirrors the party backstop's cue proximity, but with a wider
+    window so a date and its cue can sit a clause apart."""
+    s = max(0, hit['start'] - window)
+    e = hit['start'] + len(hit['raw']) + window
+    ctx = text[s:e]
+    if neg_re and neg_re.search(ctx):
+        return False
+    return bool(cue_re.search(ctx))
+
+
+def _camp_event_title(subject, raw_date):
+    """A clean event title from the camp email subject: drop the matched date
+    token + trailing punctuation/marketing noise. Renderer sanitizes further."""
+    t = (subject or '').strip()
+    if raw_date:
+        t = t.replace(raw_date, '')
+    t = re.split(r'[—|]|\s-\s', t)[0]            # cut at em-dash / pipe
+    t = re.sub(r'[!?.]+\s*$', '', t).strip(' -–—:')
+    return t or 'Camp'
+
+
+def recover_camp_dates(all_results, emails, known_children=None):
+    """Deterministic camp date/deadline backstop. For each CAMP email
+    (_looks_like_camp), read dates from subject+body via date_reader and:
+      - assign a DEADLINE to the email's undated camp action item when a date
+        sits near a deadline cue (must be completed by / due by / deadline ...);
+      - synthesize a DATED EVENT when a date sits near a camp-event cue (first
+        day, session, drop-off, camp begins ...) and the email produced no
+        event; session ranges carry an end_date.
+    Never invents a date (date_reader only returns dates literally present);
+    commerce dates (sale / % off) are skipped. Idempotent per source email.
+    Bypasses the grounding verifier via _recovered_from. Returns added events."""
+    from link_fetcher import _looks_like_camp
+    import date_reader
+    events = all_results.setdefault('events', [])
+    actions = all_results.get('action_items', []) or []
+    have_event = {(e.get('gmail_id') or e.get('source_email_id'))
+                  for e in events if (e.get('gmail_id') or e.get('source_email_id'))}
+    added = []
+    for email in (emails or []):
+        sender = email.get('sender') or email.get('from') or ''
+        subject = email.get('subject') or ''
+        body = email.get('body') or email.get('snippet') or ''
+        if not _looks_like_camp(sender, subject, body):
+            continue
+        gid = email.get('id')
+        text = f"{subject}\n{body}"
+        anchor = _party_anchor(email)
+        hits = date_reader.find_dates(text, anchor=anchor)
+        if not hits:
+            continue
+
+        # --- DEADLINE: attach a deadline-cued date to this email's undated action
+        deadline_hit = next(
+            (h for h in hits if _camp_cue_near(text, h, _CAMP_DEADLINE_CUE_RE)), None)
+        if deadline_hit:
+            for a in actions:
+                if ((a.get('gmail_id') or a.get('source_email_id')) == gid
+                        and not (a.get('deadline') or '')):
+                    a['deadline'] = deadline_hit['date']
+
+        # --- EVENT: synthesize from an event-cued date (skip if already have one)
+        if gid in have_event:
+            continue
+        event_hit = next(
+            (h for h in hits
+             if _camp_cue_near(text, h, _CAMP_EVENT_CUE_RE, _CAMP_COMMERCE_NEG_RE)
+             and not _camp_cue_near(text, h, _CAMP_DEADLINE_CUE_RE)), None)
+        if not event_hit:
+            continue
+        date_val = (f"{event_hit['date']} {event_hit['time']}"
+                    if event_hit.get('time') else event_hit['date'])
+        kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
+        ev = {
+            'title': _camp_event_title(subject, event_hit.get('raw')),
+            'date': date_val,
+            'child': kid or 'Family', 'child_name': kid or 'Family',
+            'source_email_id': gid, 'gmail_id': gid,
+            'source_subject': subject, 'source_sender': sender,
+            'activity_type': 'camp', 'memory_type': 'durable',
+            '_recovered_from': 'camp_date',
+        }
+        # Session range -> carry an end_date (start must match the event date).
+        rng = date_reader.parse_range(text, anchor=anchor)
+        if rng and rng[0][:10] == event_hit['date'][:10] and rng[1][:10] != rng[0][:10]:
+            ev['end_date'] = rng[1][:10]
+        events.append(ev)
+        have_event.add(gid)
+        added.append(ev)
+    return added
+
+
 def _sender_match_key(sender_raw: str) -> Dict[str, str]:
     """Break a sender header into matchable parts.
 
@@ -1591,6 +1708,22 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
         except Exception as e:
             print(f"[parser] camp transportation recovery failed: {e}")
+
+        # 0d. Camp DATE/DEADLINE backstop (deterministic). The general parser is
+        #     non-deterministic on plain camp logistics — it drops 'first day is
+        #     June 30' and ignores a subject-line deadline ('MUST BE COMPLETED BY
+        #     5/1'). This pass reads dates from subject+body via date_reader
+        #     (never invents one), attaches a deadline to an undated camp action,
+        #     and synthesizes a dated event when a date sits near a camp-event
+        #     cue. Runs for ALL users (camp emails only); commerce dates skipped.
+        try:
+            cd = recover_camp_dates(
+                all_results, emails,
+                known_children=getattr(self, 'known_children', None))
+            if cd:
+                print(f"[parser] recovered {len(cd)} camp date event(s)")
+        except Exception as e:
+            print(f"[parser] camp date recovery failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
