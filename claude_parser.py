@@ -814,6 +814,34 @@ def _date_corroborated_in_body(date_iso, body):
     return _explicit_date_present(dd, (body or '').lower())
 
 
+def _strip_fabricated_transport_dates(events, gid, body):
+    """A camp TRANSPORTATION email carries no calendar date (only a relative
+    'Mini-Day #1'), so ANY date the general parser stamped on a same-email event
+    is FABRICATED — unless it is literally corroborated in the body (a real
+    orientation / deadline line in a combined email). When we have no trustworthy
+    first-day anchor to give the bus a correct date, we must never show the wrong
+    one: strip the date off each fabricated same-email event and mark it
+    `_date_stripped` so the digest renders it in the 'Date to confirm' section
+    instead of on a guessed day. Body-corroborated dates are left untouched.
+    Returns the count stripped. This is purely SAFE (wrong-date -> undated), so it
+    runs for every camp regardless of the synthesis gating below."""
+    n = 0
+    for e in events:
+        if (e.get('source_email_id') or e.get('gmail_id')) != gid:
+            continue
+        d = (e.get('date') or e.get('start_time') or '')[:10]
+        if not d or e.get('_date_stripped'):
+            continue  # already undated / already handled
+        if _date_corroborated_in_body(d, body):
+            continue  # legit dated line — keep it
+        e['date'] = ''
+        e['start_time'] = ''
+        e['all_day'] = True
+        e['_date_stripped'] = True
+        n += 1
+    return n
+
+
 def recover_camp_transportation_events(all_results, emails, known_children=None,
                                        camp_anchors=None, authoritative_only=False):
     """Deterministic backstop: a camp TRANSPORTATION email (bus #, pickup
@@ -865,9 +893,16 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
             continue
         anchor = camp_anchors.get(_camp_sender_domain(sender))
         if not anchor or not anchor.get('date'):
-            continue  # no first-day date known -> skip (recovers when it is)
+            # No first-day date known -> never leave the parser's fabricated date
+            # on this dateless transport email; strip it to "Date to confirm".
+            _strip_fabricated_transport_dates(events, gid, body)
+            continue
         if authoritative_only and anchor.get('source') != 'known':
-            continue  # fleet path: only a VERIFIED first day anchors a bus reminder
+            # Fleet path: only a VERIFIED first day may anchor a bus reminder (an
+            # arbitrary extracted opener could mis-date). With only an unverified
+            # anchor, don't risk a new wrong date — strip the fabricated one.
+            _strip_fabricated_transport_dates(events, gid, body)
+            continue
         bus_m = _BUS_NUM_RE.search(body)
         loc_m = _PICKUP_LOC_RE.search(body)
         mini_m = _MINIDAY_RE.search(body)
@@ -1521,13 +1556,17 @@ class ClaudeParser:
             print(f"[parser] camp-guide recovery failed: {e}")
 
         # 0c. Camp TRANSPORTATION reminder (deterministic backstop). A bus/pickup
-        #     email has no calendar date ('Mini-Day #1') -> synthesize ONE
-        #     reminder dated to the camp's first-day anchor (season-opener events,
-        #     committed + this batch's, keyed by sender domain). Replaces the
-        #     general parser's hallucinated same-email event. Bypasses grounding
-        #     via _recovered_from (date isn't in the body). Ramp-gated to
-        #     CAMP_TRANSPORT_ALLOWLIST by user email so there's zero fleet
-        #     exposure while we verify on real accounts.
+        #     email has no calendar date ('Mini-Day #1'), so the general parser
+        #     stamps a HALLUCINATED date on it. Runs for ALL users now because the
+        #     two behaviors split cleanly by safety:
+        #       - STRIP (always safe): when we can't anchor the bus to a trustworthy
+        #         first day, remove the fabricated date -> renders in "Date to
+        #         confirm" instead of a wrong day. Never wrong-date -> wrong-date.
+        #       - SYNTHESIZE a dated reminder: only from a VERIFIED known-camp anchor
+        #         on the fleet path (authoritative_only) so Ramapo -> correct June 29
+        #         for everyone, while an arbitrary extracted opener can't mis-date a
+        #         non-allowlisted user. Allowlisted accounts keep full opener-anchor
+        #         behavior. Global kill switch: CAMP_TRANSPORT_EXTRACT (in-function).
         try:
             _tx_email = ''
             if getattr(self, 'db', None) and getattr(self, 'user_id', None):
@@ -1535,28 +1574,21 @@ class ClaudeParser:
                     _tx_email = ((self.db.get_user(self.user_id) or {}).get('email') or '').lower().strip()
                 except Exception:
                     _tx_email = ''
-            import os as _os_fleet
             _in_allow = _tx_email in CAMP_TRANSPORT_ALLOWLIST
-            _fleet = (_os_fleet.environ.get('CAMP_TRANSPORT_FLEET', '') or '').strip().lower() \
-                in ('1', 'true', 'yes', 'on')
-            if _in_allow or _fleet:
-                _cands = list(all_results.get('events') or [])
-                if getattr(self, 'db', None) and getattr(self, 'user_id', None):
-                    try:
-                        _cands += (self.db.get_week_ahead_events(self.user_id) or [])
-                    except Exception:
-                        pass
-                _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
-                # Fleet (non-allowlisted) users: ONLY a VERIFIED first-day anchors a
-                # bus reminder (authoritative_only) — an arbitrary extracted opener
-                # could mis-date it. Allowlisted accounts keep full behavior.
-                ct = recover_camp_transportation_events(
-                    all_results, emails,
-                    known_children=getattr(self, 'known_children', None),
-                    camp_anchors=_anchors,
-                    authoritative_only=(_fleet and not _in_allow))
-                if ct:
-                    print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
+            _cands = list(all_results.get('events') or [])
+            if getattr(self, 'db', None) and getattr(self, 'user_id', None):
+                try:
+                    _cands += (self.db.get_week_ahead_events(self.user_id) or [])
+                except Exception:
+                    pass
+            _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
+            ct = recover_camp_transportation_events(
+                all_results, emails,
+                known_children=getattr(self, 'known_children', None),
+                camp_anchors=_anchors,
+                authoritative_only=(not _in_allow))
+            if ct:
+                print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
         except Exception as e:
             print(f"[parser] camp transportation recovery failed: {e}")
 
