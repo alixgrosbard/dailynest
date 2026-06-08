@@ -15184,9 +15184,15 @@ def admin_camp_backfill_run():
         return jsonify({'status': 'empty', 'counts': db.camp_backfill_counts()})
 
     # Atomic claim of the singleton runner slot (the check-then-set must not race).
+    # &force=1 clears a STALE flag: if a prior drain thread was hard-killed (deploy/
+    # restart) before its `finally` ran, the in-memory flag stays True and blocks
+    # every future run with "busy" until the worker restarts. force lets an operator
+    # reclaim the slot. Safe because the drain is idempotent (claims fresh batches).
+    _force = (request.args.get('force') or '').strip().lower() in ('1', 'true', 'yes', 'on')
     with _CAMP_BACKFILL_LOCK:
-        if _CAMP_BACKFILL_RUNNING['active']:
-            return jsonify({'status': 'busy', 'counts': db.camp_backfill_counts()})
+        if _CAMP_BACKFILL_RUNNING['active'] and not _force:
+            return jsonify({'status': 'busy', 'counts': db.camp_backfill_counts(),
+                            'hint': 'add &force=1 if the prior run was killed mid-flight'})
         _CAMP_BACKFILL_RUNNING['active'] = True
 
     def _drain(_budget):
