@@ -56,17 +56,52 @@ def _kid_overlap(k1: str, k2: str) -> bool:
     return any(a in p2 for a in p1) or any(b in p1 for b in p2)
 
 
-def _deterministic_same(x: dict, y: dict) -> bool:
-    # Rule A — same source email + similar task (cross-kid from one email)
-    if x.get("source_email_id") and x["source_email_id"] == y.get("source_email_id") \
-            and _sim(x.get("title", ""), y.get("title", "")) >= SIM_THRESHOLD:
+_NUM = re.compile(r"\d+")
+_START_WORDS = ("begin", "start", "first day", "opens", "kickoff")
+_END_WORDS = ("ends", "last day", "concludes", "closes", "final day")
+DET_SIM = 0.5   # strong-similarity bar for the same-task merge
+
+
+def _distinctive_conflict(a: str, b: str) -> bool:
+    """True when two titles carry markers implying DIFFERENT instances — different
+    week/session numbers, or one is a 'begins' and the other an 'ends'. This is the
+    guard that stops distinct camp theme days / weekly rows from one email merging
+    ("Week 1 Red White Blue" vs "Week 8 Green Out"; "Camp begins" vs "Camp ends")."""
+    a, b = (a or "").lower(), (b or "").lower()
+    na, nb = set(_NUM.findall(a)), set(_NUM.findall(b))
+    if na and nb and na != nb:
         return True
-    # Rule B — same slot + kid overlap + not distinctively different
-    if x.get("date") and x["date"] == y.get("date") and x.get("time") and x.get("time") == y.get("time"):
-        if _kid_overlap(x.get("kid"), y.get("kid")):
-            both_have_tokens = _toks(x.get("title", "")) and _toks(y.get("title", ""))
-            if _sim(x.get("title", ""), y.get("title", "")) >= SIM_THRESHOLD or not both_have_tokens:
-                return True
+    a_start = any(w in a for w in _START_WORDS); a_end = any(w in a for w in _END_WORDS)
+    b_start = any(w in b for w in _START_WORDS); b_end = any(w in b for w in _END_WORDS)
+    if (a_start and b_end and not b_start) or (a_end and b_start and not a_start):
+        return True
+    return False
+
+
+def _deterministic_same(x: dict, y: dict) -> bool:
+    """CONSERVATIVE — only rock-solid same-thing pairs. Same source email is NOT
+    enough on its own (one email holds many distinct events — that over-merge was
+    caught in the Rachel shadow). Two ways to merge, both kid-overlap + no
+    distinctive conflict:
+      1) exact same slot — same date AND same time (a kid can't be two places at one
+         minute: the orthodontist-thread case);
+      2) same task — strong title similarity, date-compatible (the reworded-to-do case).
+    Everything else (cross-kid, divergent titles, same-email-different-events) is left
+    to the semantic (LLM) pass."""
+    if not _kid_overlap(x.get("kid"), y.get("kid")):
+        return False
+    if _distinctive_conflict(x.get("title", ""), y.get("title", "")):
+        return False
+    dx, dy = x.get("date"), y.get("date")
+    tx, ty = x.get("time"), y.get("time")
+    if dx and dy and dx != dy:            # conflicting dates -> never the same
+        return False
+    # Rule 1 — exact same slot
+    if dx and dy and tx and ty and tx == ty:
+        return True
+    # Rule 2 — same task, strong title similarity, date-compatible
+    if _sim(x.get("title", ""), y.get("title", "")) >= DET_SIM:
+        return True
     return False
 
 
@@ -122,16 +157,24 @@ def resolve(mentions: list, semantic_merge=None) -> list:
     # the only ones the LLM is asked about.
     def grp_kids(g):
         return [mentions[i].get("kid") for i in g]
-    def grp_date(g):
-        ds = {mentions[i].get("date") for i in g if mentions[i].get("date")}
-        return next(iter(ds)) if len(ds) == 1 else None
+    def grp_dates(g):
+        return {mentions[i].get("date") for i in g if mentions[i].get("date")}
+    def grp_srcs(g):
+        return {mentions[i].get("source_email_id") for i in g if mentions[i].get("source_email_id")}
 
     gi_pairs = []
     for a in range(len(det_groups)):
         for b in range(a + 1, len(det_groups)):
-            da, db = grp_date(det_groups[a]), grp_date(det_groups[b])
-            if da and da == db and any(_kid_overlap(ka, kb) for ka in grp_kids(det_groups[a])
-                                       for kb in grp_kids(det_groups[b])):
+            ka, kb = grp_kids(det_groups[a]), grp_kids(det_groups[b])
+            kids_ov = any(_kid_overlap(x, y) for x in ka for y in kb)
+            da, db = grp_dates(det_groups[a]), grp_dates(det_groups[b])
+            date_compat = (not da and not db) or bool(da & db)
+            same_email = bool(grp_srcs(det_groups[a]) & grp_srcs(det_groups[b]))
+            same_slot = bool(da and db and (da & db)) and kids_ov
+            # Hand to the LLM when: items come from one email and don't conflict on
+            # date (catches cross-kid: "sign for Myla" + "sign for Emmie"), OR they
+            # share a date and a kid (two same-day events the LLM should judge).
+            if (same_email and date_compat) or same_slot:
                 gi_pairs.append((a, b))
     clusters = _union_find(len(det_groups), gi_pairs)
 
