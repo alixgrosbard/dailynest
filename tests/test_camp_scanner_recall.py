@@ -102,6 +102,7 @@ def test_logistics_catches_real_fleet_actionable_phrasings():
         '2026 Preliminary Travel To Camp Confirmation for Charlie',
         'Southampton Summer Soccer Camp 2026 - We Start in 2 Weeks!!!',
         'Action Required: Camper Medical Form for Lily',
+        'Camp Tomorrow & Friday! Manhattan Cup 6/14!',
     ]:
         inc, why = _inc('info@someactivity.com', subj)
         assert inc, f"should force-include actionable camp email: {subj!r}"

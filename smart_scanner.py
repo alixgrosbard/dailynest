@@ -158,7 +158,7 @@ _CAMP_LOGISTICS_RE = _re_camp.compile(
     r'drop[\s-]?off|pick[\s-]?up|dismissal|carpool|bus|transportation|travel|'
     # schedule / dates / timing
     r'daily\s+schedule|camp\s+schedule|session\s+dates?|start\s+date|new\s+dates?|dates?\s+added|'
-    r'begins?|starts?|kicks?\s+off|upcoming|countdown|in\s+\d+\s+(?:days?|weeks?)|'
+    r'begins?|starts?|kicks?\s+off|upcoming|countdown|tomorrow|today|in\s+\d+\s+(?:days?|weeks?)|'
     r'\d+\s+(?:days?|weeks?)\s+(?:until|till|to)|weeks?\s+(?:until|till)|'
     # what to bring
     r'what\s+to\s+bring|packing\s+list|packing|bring\s+to\s+camp|'
