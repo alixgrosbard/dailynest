@@ -166,6 +166,7 @@ _CAMP_LOGISTICS_RE = _re_camp.compile(
     r'camper\s+forms?|health\s+forms?|medical\s+forms?|required\s+forms?|'
     r'forms?\s+(?:due|available|required|overdue|pending)|overdue\s+\w*\s*forms?|'
     r'orientation|parent\s+handbook|parent\s+guide|welcome\s+(?:packet|information|info)|'
+    r'camp\s+(?:information|info|details)|information\b|details\b|'
     r'reminder|deadline|register\s+by|enroll\s+by|'
     r'camp\s+(?:starts?|begins|opens?)|week\s*1'
     r')\b', _re_camp.I)
