@@ -191,4 +191,10 @@ def score_case(case) -> CaseScore:
     # --- Unexpected extras (reported separately, plan 9.4) -----------------
     cs.unexpected_extras = [{"kid": a.kid, "title": a.title, "date": a.date} for a in alignment.extra]
 
+    # --- Title/context quality (the one subjective dim; offline judge) -----
+    from .judge import default_judge
+    j = default_judge()
+    quals = [j.judge_title(a.kid, a.title, a.action).score for a in act_items if not a.hidden]
+    cs.title_quality = round(sum(quals) / len(quals), 4) if quals else None
+
     return cs

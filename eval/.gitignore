@@ -1,0 +1,3 @@
+# Live-check cases reference real customers — never commit (PII).
+live_cases.local.json
+*.local.json
