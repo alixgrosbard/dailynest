@@ -17955,6 +17955,89 @@ def admin_camp_cohort():
     return {'camp_user_count': len(result), 'window_days': days, 'users': result}
 
 
+@app.route('/admin/camp-recall-audit')
+def admin_camp_recall_audit():
+    """Read-only: measure the camp-recall scanner tier against the REAL fleet.
+    For every stored camp email (sender+subject), run SmartScanner._camp_recall_include
+    with the user's registered-camp forms and tally how many the tier
+    FORCE-INCLUDES (guaranteed never dropped) and via which branch
+    (sender/registered/logistics). The residual (not force-included) is split by
+    is_marketing_sender so we can see how much is acceptable marketing vs a real
+    camp email still relying on the downstream tiers. No writes."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import re as _re_a
+    db = Database()
+    try:
+        from smart_scanner import SmartScanner
+        from attribution_rules import is_marketing_sender
+    except Exception as e:
+        return {'error': f'import failed: {e}'}, 500
+
+    def _forms_for(uid):
+        forms = set()
+        try:
+            for ch in (db.get_user_children(uid) or []):
+                for piece in _re_a.split(r'[;,/]| and ', (ch.get('camp') or '')):
+                    pc = _re_a.sub(r'[^a-z0-9]', '', piece.lower())
+                    if len(pc) >= 6:
+                        forms.add(pc)
+        except Exception:
+            pass
+        return forms
+
+    total = incl = 0
+    by_reason = {'sender': 0, 'registered': 0, 'logistics': 0}
+    residual_marketing = residual_real = 0
+    residual_real_samples = []
+    residual_domains = {}
+    per_user = []
+    for (uid, email, _n) in db.list_camp_users():
+        forms = _forms_for(uid)
+        u_total = u_incl = 0
+        for (gid, snd, subj) in db.list_camp_emails_with_meta(uid):
+            total += 1
+            u_total += 1
+            ok, why = SmartScanner._camp_recall_include(snd or '', subj or '', '', forms)
+            if ok:
+                incl += 1
+                u_incl += 1
+                by_reason[why] = by_reason.get(why, 0) + 1
+            else:
+                if snd and is_marketing_sender(snd):
+                    residual_marketing += 1
+                else:
+                    residual_real += 1
+                    dom = ''
+                    m = _re_a.search(r'@([\w.\-]+)', (snd or '').lower())
+                    if m:
+                        dom = m.group(1)
+                    residual_domains[dom] = residual_domains.get(dom, 0) + 1
+                    if len(residual_real_samples) < 40:
+                        residual_real_samples.append(
+                            {'sender': (snd or '')[:60], 'subject': (subj or '')[:80]})
+        per_user.append({'user': email, 'camp_emails': u_total,
+                         'force_included': u_incl})
+    per_user.sort(key=lambda x: -x['camp_emails'])
+    top_resid = sorted(residual_domains.items(), key=lambda kv: -kv[1])[:25]
+    return jsonify({
+        'camp_users': len(per_user),
+        'total_camp_emails': total,
+        'force_included': incl,
+        'force_include_pct': round(100.0 * incl / total, 1) if total else 0.0,
+        'by_reason': by_reason,
+        'residual_not_force_included': {
+            'marketing_ok_to_skip': residual_marketing,
+            'non_marketing_relies_on_downstream_tiers': residual_real,
+            'top_residual_domains': top_resid,
+            'samples': residual_real_samples,
+        },
+        'per_user': per_user,
+    })
+
+
 @app.route('/admin/clean-pending-event/<event_id>', methods=['POST', 'GET'])
 def admin_clean_pending_event(event_id):
     """Delete a single pending_events row by event_id. Used to clean up
