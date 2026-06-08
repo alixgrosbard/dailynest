@@ -8811,9 +8811,15 @@ class DigestSender:
         self._gs_kid_names_cache = names
         return names
 
+    # Items that must STAY prominent (full timed row), never demoted into the
+    # compact schoolwide block. Includes EARLY DISMISSAL in every form — a parent
+    # picking their kid up early is the single most actionable item in the digest.
+    # `dismiss\w*` covers dismiss / dismissal / dismissed / dismisses (the school
+    # writes "all students dismissed", which the old `dismissal`-only regex missed
+    # — Rachel Senio's Jun 9 dismissal got compacted and lost its 11:30/12pm time).
     _GS_ALERT_RE = re.compile(
         r'\b(closure|closed|cancel|postpon|emergenc|strike|snow\s*day|lockdown'
-        r'|dismissal|early\s+release|evacuat|shelter|delay)\b', re.IGNORECASE)
+        r'|dismiss\w*|early\s+release|evacuat|shelter|delay)\b', re.IGNORECASE)
 
     # High-precision SCHOOL-WIDE / school-community title markers. Robust to the
     # bidirectionally-corrupted activity_type column (live: 'Community Conversation
