@@ -16291,6 +16291,135 @@ def admin_last_digest(email):
     return html
 
 
+@app.route('/admin/gap-report')
+def admin_gap_report():
+    """READ-ONLY gap report: for a user + day window, list the inbox emails that
+    produced NO digest item (candidate silent drops), split into:
+      - processed_but_nothing: we scanned it and extracted zero events/to-dos
+        (the classic silent-drop class — a real camp/school email we ate).
+      - never_processed: arrived in-window but has no processed_emails row at all
+        (dropped at fetch/classify, e.g. a .com camp sender, or never scanned).
+    Plus last-digest stats (when it sent, item counts, byte size / Gmail-clip).
+
+    Backgrounded start/poll, because the Gmail metadata fetch is worker-bound and
+    a synchronous loop would 502 the live site (holistic-endpoint caveat). All
+    heavy imports are INSIDE the worker so this route can never break module load.
+    Read-only: it reads Gmail + the DB and writes/sends NOTHING.
+
+    Usage:
+      /admin/gap-report?key=...&user=<email>&days=14        -> start
+      /admin/gap-report?key=...&user=<email>&days=14&poll=1 -> result
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing required param: user'}, 400
+    try:
+        days = int(request.args.get('days', '14'))
+    except (TypeError, ValueError):
+        days = 14
+    days = max(1, min(days, 60))
+
+    store = getattr(app, '_gap_report_result', None)
+    if store is None:
+        store = {}
+        app._gap_report_result = store
+
+    if request.args.get('poll'):
+        res = store.get(email)
+        if not res:
+            return {'status': 'computing or not started'}
+        return res
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                import sqlite3 as _sqlite3
+                from auth import get_user_credentials
+                from main import _build_gmail_client_from_creds
+                from smart_scanner import SmartScanner
+
+                _db = Database()
+                user = _db.get_user_by_email(email)
+                if not user:
+                    store[email] = {'error': f'user not found: {email!r}'}
+                    return
+                uid = user['id']
+
+                creds = get_user_credentials(uid)
+                if not creds:
+                    store[email] = {'error': 'no OAuth credentials (user may need to re-authenticate)'}
+                    return
+                gmail = _build_gmail_client_from_creds(creds)
+                scanner = SmartScanner(gmail, user_id=uid, db=_db)
+                messages = scanner._fetch_email_metadata(hours_back=days * 24) or []
+
+                produced, processed_no_items, never_processed = [], [], []
+                with _db._connection() as conn:
+                    conn.row_factory = _sqlite3.Row
+                    cur = conn.cursor()
+                    for m in messages:
+                        gid = m.get('id')
+                        cur.execute("SELECT COUNT(*) FROM pending_events WHERE user_id=? AND source_email_id=?", (uid, gid))
+                        n_ev = cur.fetchone()[0]
+                        cur.execute("SELECT COUNT(*) FROM action_items WHERE user_id=? AND source_email_id=?", (uid, gid))
+                        n_ac = cur.fetchone()[0]
+                        cur.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id=? AND email_id=?", (uid, gid))
+                        is_proc = cur.fetchone()[0] > 0
+                        rec = {'subject': m.get('subject'), 'sender': m.get('sender'),
+                               'date': m.get('date'), 'events': n_ev, 'actions': n_ac,
+                               'labels': m.get('labelIds')}
+                        if n_ev or n_ac:
+                            produced.append(rec)
+                        elif is_proc:
+                            processed_no_items.append(rec)
+                        else:
+                            never_processed.append(rec)
+
+                hist = _db.get_user_digest_history(uid, limit=1) or []
+                last = None
+                if hist:
+                    h = hist[0]
+                    content = h.get('digest_content') or ''
+                    nbytes = len(content.encode('utf-8'))
+                    last = {'sent_at': h.get('sent_at'), 'email_count': h.get('email_count'),
+                            'items_extracted': h.get('items_extracted'),
+                            'bytes': nbytes, 'clips_gmail': nbytes > 102000}
+
+                store[email] = {
+                    'status': 'done',
+                    'user': email,
+                    'window_days': days,
+                    'inbox_messages_scanned': len(messages),
+                    'counts': {
+                        'produced_something': len(produced),
+                        'processed_but_nothing': len(processed_no_items),
+                        'never_processed': len(never_processed),
+                    },
+                    'candidate_misses_processed_but_nothing': processed_no_items,
+                    'candidate_misses_never_processed': never_processed,
+                    'produced_something_sample': produced[:40],
+                    'last_digest': last,
+                    'note': ('processed_but_nothing = scanned, produced no event/to-do '
+                             '(candidate silent drop). never_processed = arrived in-window '
+                             'but no processed_emails row (dropped at fetch/classify, or not '
+                             'yet scanned). NOT all candidates are real misses — marketing/'
+                             'noise legitimately produces nothing; eyeball the sender/subject. '
+                             'Inbox list is capped at the newest 400 messages in the window.'),
+                }
+            except Exception as e:
+                import traceback
+                store[email] = {'error': str(e), 'traceback': traceback.format_exc()}
+
+    store.pop(email, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
+
+
 @app.route('/admin/render-digest/<email>')
 def admin_render_digest(email):
     """DRY-RUN render: a user's CURRENT digest from STORED data — NO scan, NO
