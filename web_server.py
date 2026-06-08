@@ -16426,6 +16426,93 @@ def admin_gap_report():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
+@app.route('/admin/entity-resolver-shadow')
+def admin_entity_resolver_shadow():
+    """READ-ONLY shadow of redesign brick #1 (entity resolution). Runs the new
+    resolver on a user's CURRENT stored events + to-dos and shows what it WOULD
+    merge. Changes nothing, sends nothing, does not touch the digest. Deterministic
+    phase only here (the semantic/LLM pass is NOT invoked) — shows confident merges
+    plus the ambiguous same-day clusters it would hand to the AI.
+
+    All heavy imports inside the function so this route can't break module load.
+    Usage: /admin/entity-resolver-shadow?key=...&user=<email>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing required param: user'}, 400
+
+    try:
+        import sqlite3 as _sqlite3
+        from entity_resolution import resolve
+
+        db = Database()
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'user not found: {email!r}'}, 404
+        uid = user['id']
+
+        mentions = []
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id, title, start_time, child_name, source_email_id
+                   FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NULL AND hidden_at IS NULL
+                   ORDER BY start_time LIMIT 200""", (uid,))
+            for r in cur.fetchall():
+                st = (r['start_time'] or '').replace('T', ' ')
+                date = st.split(' ')[0] if st else None
+                time = None
+                parts = st.split(' ')
+                if len(parts) > 1 and parts[1]:
+                    time = parts[1]
+                mentions.append({'kid': r['child_name'], 'title': r['title'],
+                                 'date': date or None, 'time': time,
+                                 'source_email_id': r['source_email_id'],
+                                 '_ref': f"event:{r['event_id']}"})
+            cur.execute(
+                """SELECT item_id, task, deadline, child_name, source_email_id
+                   FROM action_items
+                   WHERE user_id = ? AND dismissed_at IS NULL AND hidden_at IS NULL
+                     AND (done IS NULL OR done = 0)
+                   ORDER BY deadline LIMIT 200""", (uid,))
+            for r in cur.fetchall():
+                mentions.append({'kid': r['child_name'], 'title': r['task'],
+                                 'date': r['deadline'] or None, 'time': None,
+                                 'source_email_id': r['source_email_id'],
+                                 '_ref': f"action:{r['item_id']}"})
+
+        ents = resolve(mentions)
+
+        def _members(e):
+            return [{'kid': mentions[i]['kid'], 'title': mentions[i]['title'],
+                     'date': mentions[i]['date'], 'ref': mentions[i]['_ref']}
+                    for i in e.members]
+
+        proposed_merges = [{'kids': e.kids, 'date': e.date, 'would_merge': _members(e)}
+                           for e in ents if e.confidence == 'deterministic' and e.size() > 1]
+        would_ask_ai = [{'kids': e.kids, 'date': e.date, 'members': _members(e)}
+                        for e in ents if e.confidence == 'needs_semantic']
+
+        return {
+            'user': email,
+            'stored_items': len(mentions),
+            'resulting_entities': len(ents),
+            'proposed_merges': proposed_merges,
+            'ambiguous_clusters_would_ask_ai': would_ask_ai,
+            'note': ('SHADOW / read-only. Deterministic merges shown; the AI pass is '
+                     'NOT invoked here. Nothing was changed or sent.'),
+        }
+    except Exception as e:
+        import traceback
+        return {'error': str(e), 'traceback': traceback.format_exc()}, 500
+
+
 @app.route('/admin/render-digest/<email>')
 def admin_render_digest(email):
     """DRY-RUN render: a user's CURRENT digest from STORED data — NO scan, NO
