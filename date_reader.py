@@ -142,6 +142,14 @@ def _parse_relative(s: str, anchor: datetime.date) -> Optional[datetime.date]:
         if which == 'next':
             days += 7
         return anchor + datetime.timedelta(days=days)
+    # Bare weekday name ("on Monday, send the form back") -> the NEXT occurrence on
+    # or after the anchor (the email's send date). This was the Sarah Shugar "1S
+    # Update" miss: a Thursday class email's "Monday" item resolved to no date and
+    # rendered nowhere. Same-day if the anchor itself is that weekday.
+    m = re.search(r'\b(' + _WEEKDAY_ALT + r')\b', sl)
+    if m:
+        wd = _WEEKDAYS[m.group(1)]
+        return anchor + datetime.timedelta(days=(wd - anchor.weekday()) % 7)
     return None
 
 
