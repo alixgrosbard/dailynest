@@ -21,7 +21,8 @@ import re
 # "<Name>'s [Nth] birthday/party/celebration/bar|bat mitzvah" -> the honoree name.
 _EVENT_PHRASE = re.compile(
     r"\b([A-Za-z][A-Za-z]+)(?:'s|s')\s+(?:\d+\w*\s+)?"
-    r"(?:birthday|bday|party|celebration|bar\s*mitzvah|bat\s*mitzvah)\b",
+    r"((?:birthday|bday)(?:\s+(?:party|bash|celebration))?"
+    r"|party|celebration|bar\s*mitzvah|bat\s*mitzvah)\b",
     re.I,
 )
 
