@@ -32,6 +32,29 @@ def event_key(title: str):
     return m.group(1).lower() if m else None
 
 
+def event_headline(title: str):
+    """The full event phrase to use as the folded row's headline, or None.
+    e.g. "Arrive at Benny's birthday party promptly..." -> "Benny's birthday party"."""
+    m = _EVENT_PHRASE.search(title or "")
+    if not m:
+        return None
+    phrase = m.group(0).strip()
+    return phrase[:1].upper() + phrase[1:]
+
+
+def clean_subline(task: str, headline: str) -> str:
+    """Strip the (redundant) event phrase + a leading preposition from a logistics
+    line so the fold reads cleanly: "Arrive at Benny's birthday party promptly at
+    10:30am" -> "Arrive promptly at 10:30am". Falls back to the original if the
+    strip would empty it."""
+    s = (task or "").strip()
+    if not headline:
+        return s
+    pat = re.compile(r"\s*\b(?:to|at|for|of)?\s*" + re.escape(headline) + r"\b", re.I)
+    stripped = re.sub(r"\s{2,}", " ", pat.sub(" ", s)).strip(" .,;:")
+    return stripped or s
+
+
 def group_logistics(items: list) -> list:
     """Cluster items that share (source_email_id, honoree). Returns a list of groups
     (each a list of the original items, in input order); ungroupable items are

@@ -3752,6 +3752,54 @@ class DigestSender:
             )
         return out
 
+    def _v2_fold_logistics(self, actions):
+        """Fold same-email/same-party logistics to-dos into ONE row + sub-lines.
+        Targets the "Benny's birthday party split into 4 rows" duplication. SAFE:
+        display grouping only — never drops an item (the headline row carries every
+        logistics line as a sub-bullet). Strict trigger (logistics_grouping: shared
+        source email AND same honoree) so it can't over-merge distinct events.
+        Env kill switch LOGISTICS_FOLD_DISABLED (read at call time)."""
+        import os as _os
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in ('1', 'true', 'yes', 'on'):
+            return actions
+        try:
+            import logistics_grouping as _lg
+            shaped = [{'_a': a, 'title': a.get('task') or '',
+                       'source_email_id': a.get('gmail_id') or a.get('source_email_id')}
+                      for a in (actions or [])]
+            out = []
+            for g in _lg.group_logistics(shaped):
+                if len(g) <= 1:
+                    out.append(g[0]['_a'])
+                    continue
+                members = [s['_a'] for s in g]
+                headline = _lg.event_headline(members[0].get('task') or '') or (members[0].get('task') or '')
+                deadlines = sorted(d for d in (m.get('deadline') for m in members) if d)
+                rep = dict(members[0])
+                rep['task'] = headline
+                if deadlines:
+                    rep['deadline'] = deadlines[0]
+                rep['_sublines'] = [_lg.clean_subline(m.get('task') or '', headline) for m in members]
+                out.append(rep)
+            return out
+        except Exception as _fe:
+            print(f"[Digest] logistics-fold skipped (non-fatal): {_fe}")
+            return actions
+
+    def _v2_sublines_html(self, action_dict: Dict) -> str:
+        """Muted bullet list of a folded row's logistics sub-lines (Benny grouping).
+        Display-only; empty string when the row isn't a fold."""
+        sublines = action_dict.get('_sublines') or []
+        if len(sublines) <= 1:
+            return ''
+        bullets = ''.join(
+            f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
+            f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
+            f'&middot;&nbsp;{_esc((s or "").strip())}</div>'
+            for s in sublines if (s or '').strip()
+        )
+        return f'<div style="margin-top:8px;">{bullets}</div>'
+
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         """Render an action item (RSVP, signup, permission slip, etc).
 
@@ -3876,6 +3924,7 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
+            f'{self._v2_sublines_html(action_dict)}'
             f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""))}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
@@ -5034,6 +5083,7 @@ class DigestSender:
         #   action_items: "Send Lucie to school with a dollar or two..."
         #   items_to_bring: "A dollar or two for bracelet purchase"
         actions = self._v2_dedup_actions(actions)
+        actions = self._v2_fold_logistics(actions)
 
         def action_sort_key(a):
             d = a.get('deadline') or ''
