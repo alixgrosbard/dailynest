@@ -3765,6 +3765,7 @@ class DigestSender:
         try:
             import logistics_grouping as _lg
             shaped = [{'_a': a, 'title': a.get('task') or '',
+                       'date': a.get('deadline') or '',
                        'source_email_id': a.get('gmail_id') or a.get('source_email_id')}
                       for a in (actions or [])]
             out = []

@@ -56,24 +56,41 @@ def clean_subline(task: str, headline: str) -> str:
     return stripped or s
 
 
+def _field(it, name):
+    return it.get(name) if isinstance(it, dict) else getattr(it, name, None)
+
+
 def group_logistics(items: list) -> list:
-    """Cluster items that share (source_email_id, honoree). Returns a list of groups
-    (each a list of the original items, in input order); ungroupable items are
-    singletons. Never drops. Only clusters of size >= 2 are real folds; the renderer
-    decides how to display them (headline + sub-lines)."""
-    buckets = {}      # (src, honoree) -> [items]
-    order = []        # preserve first-seen order, singletons inline
+    """Cluster logistics lines about the same party (same honoree), with a date
+    guard so two different same-honoree events on different dates don't fold.
+    Returns a list of groups (each a list of original items, input order);
+    ungroupable items are singletons. Never drops.
+
+    Keyed by HONOREE (not source email) so a party whose logistics span several
+    emails still folds into one row. Distinct parties (different honoree) and
+    camp/newsletter rows (no possessive-party phrase) are never grouped, so this
+    can't reproduce the 11-RSVP / camp-theme-day over-merges."""
+    buckets = {}      # honoree -> [items]
+    order = []
     singles = []
     for it in items:
-        key = event_key(it.get("title") if isinstance(it, dict) else getattr(it, "title", ""))
-        src = it.get("source_email_id") if isinstance(it, dict) else getattr(it, "source_email_id", None)
-        if key and src:
-            k = (src, key)
-            if k not in buckets:
-                buckets[k] = []
-                order.append(k)
-            buckets[k].append(it)
+        key = event_key(_field(it, "title"))
+        if key:
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(it)
         else:
             singles.append([it])
-    grouped = [buckets[k] for k in order]
-    return grouped + singles
+    groups = []
+    for k in order:
+        grp = buckets[k]
+        dates = {(_field(it, "date") or "")[:10] for it in grp if _field(it, "date")}
+        if len(dates) <= 1:
+            groups.append(grp)                     # one party (allow undated members)
+        else:
+            by_date = {}                            # conflicting dates -> split per date
+            for it in grp:
+                by_date.setdefault((_field(it, "date") or "")[:10] or "_undated", []).append(it)
+            groups.extend(by_date.values())
+    return groups + singles
