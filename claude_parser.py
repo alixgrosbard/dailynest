@@ -96,6 +96,29 @@ def _party_honoree(title: str) -> str:
     return m.group(1).lower() if m else ''
 
 
+# A title that IS the party vs a logistic ABOUT it. Party-event recovery must
+# still fire when the model emitted ONLY logistics for a party-platform email
+# ("Decide whether to use the drop-off option at Benny's party", "Arrive at
+# Benny's party at 10:30") and never the party event itself — those lead with an
+# action/decision verb, so they are not a clean party title even though they name
+# the honoree and sit on the party date (the 2026-06-09 Benny case).
+_LOGISTIC_LEAD_RE = re.compile(
+    r"^\s*(decide|choose|arrive|wear|bring|pack|drop[-\s]?off|pick[-\s]?up|rsvp|"
+    r"reply|respond|confirm|register|sign[\s-]?up|submit|pay|complete|order|buy|"
+    r"send|review|read|check|remember|note|do\s*not|don'?t|no\b)", re.I)
+
+
+def _is_clean_party_title(title: str) -> bool:
+    """True when a title IS the party itself (a named '<Honoree>'s [Nth]
+    Birthday/Party') rather than a logistic ABOUT it. Recovery skips an email only
+    when it already produced a CLEAN party event — so a party whose email yielded
+    only mis-classified logistics still gets its dated party event synthesized."""
+    t = (title or '').strip()
+    if not t or _LOGISTIC_LEAD_RE.match(t):
+        return False
+    return bool(_PARTY_NAME_RE.search(t))
+
+
 def _within_days(d1: str, d2: str, n: int) -> bool:
     from datetime import date as _d
     try:
@@ -196,13 +219,20 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
     skips any source email that already produced an event."""
     events = all_results.setdefault('events', [])
     actions = all_results.get('action_items', []) or []
+    # Only a CLEAN party event (the party itself, not a logistic about it)
+    # suppresses recovery for that email. An email that yielded only logistics
+    # ("Decide whether to use the drop-off option at Benny's party") still gets
+    # its real dated party event synthesized — the 2026-06-09 Benny gap.
     have_event, existing_sig = set(), []
     for e in events:
         gid = e.get('gmail_id') or e.get('source_email_id')
-        if gid:
+        if gid and _is_clean_party_title(e.get('title') or ''):
             have_event.add(gid)
+        # Cross-email dedup keys off CLEAN party events only — a logistic that
+        # merely names the honoree on the party date must not suppress the real
+        # party synthesis (Benny).
         d = (e.get('date') or '')[:10]
-        if d:
+        if d and _is_clean_party_title(e.get('title') or ''):
             existing_sig.append((_party_honoree(e.get('title') or ''), d))
     added = []
     for email in (emails or []):
