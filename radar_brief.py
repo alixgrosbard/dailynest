@@ -1,0 +1,560 @@
+"""Radar brief — Stage 4 (Brief) of the Radar rebuild (Task R2, fast route).
+
+A PURE projection renderer: radar items in -> branded HTML email out. This is
+the "new digest" half of the founder's morning side-by-side comparison, so it
+must look like a real DailyNest email (brand shell per static/brand/BRAND.md),
+not a debug dump.
+
+Design rules (spec: docs/superpowers/specs/2026-06-10-radar-architecture-design.md,
+plan: docs/superpowers/plans/2026-06-10-radar-rebuild.md Task R2):
+  * Sections in order: Today / Tomorrow / Rest of this week / Coming up /
+    On your plate / Hidden one-liner. Empty sections are omitted entirely.
+  * ONE row renderer for every kind (dated / deadline / dateless) — the
+    event-row vs action-row divergence is structurally impossible here.
+  * Facets render as nested, indented, blue-tinted sub-lines under the title.
+  * Only status='active' items render as rows. status='hidden' items are
+    counted into the one-line Hidden note and never rendered. dismissed/done
+    never appear anywhere.
+  * dated/deadline items with a malformed or missing date land in
+    On your plate (label WHENEVER) — an unfinished to-do is never silently
+    dropped. Deadline items whose date has passed land in On your plate with
+    an OVERDUE label. Past DATED events are history (not unfinished to-dos)
+    and are intentionally absent.
+  * Byte cap: if the HTML exceeds 70,000 bytes, trim from the END of
+    Coming up (furthest dates first) and signpost "+N more further out".
+    Today / Tomorrow / Rest of this week / On your plate are never trimmed.
+  * v1 is READ-ONLY: no Edit/Dismiss/Calendar affordances.
+  * Per-day unique subject ("NEW · Wednesday preview · Jun 11") — Gmail
+    threads by subject, a constant subject is forbidden.
+  * ABSOLUTELY no em-dashes in output (house rule; regression-tested).
+
+Pure: no Flask, no DB, no network, no clock — the caller passes `today`.
+Deterministic: same input -> same output.
+"""
+
+from __future__ import annotations
+
+import html as _htmlmod
+import re
+from datetime import date, datetime, timedelta
+
+BYTE_CAP = 70000
+DESC_LIMIT = 140
+
+# ---- brand tokens (BRAND.md / templates/base.html; emails need inline hex) --
+CREAM = '#FDF8F3'
+CREAM_DEEP = '#F8F0E6'
+PAPER = '#FFFFFF'
+LINE = '#E4DCD0'
+INK = '#1A1A1F'
+TEXT = '#2A2A33'
+TEXT_DIM = '#4A4A52'
+TEXT_MUTE = '#8A8A94'
+BLUE = '#4A7AE5'
+BLUE_DEEP = '#3565C7'
+BLUE_SOFT = '#DCE7FB'
+CORAL = '#E8726A'
+
+# Category pill table from static/brand/BRAND.md. `camp` has no row in the
+# brand table; it reuses the SPORTS tint pair rather than inventing a new
+# color (inventing category colors is a documented anti-pattern).
+CATEGORY_PILLS = {
+    'medical': ('MEDICAL', '#FBE6E1', '#C0392B'),
+    'school': ('SCHOOL', '#DCE7FB', '#3565C7'),
+    'social': ('SOCIAL', '#F4E6EE', '#8B4A6B'),
+    'sports': ('SPORTS', '#E6F1ED', '#2D6A4F'),
+    'dance': ('DANCE', '#F4EFDA', '#8A6914'),
+    'camp': ('CAMP', '#E6F1ED', '#2D6A4F'),
+}
+
+SECTIONS = (
+    ('today', 'Today'),
+    ('tomorrow', 'Tomorrow'),
+    ('rest_of_week', 'Rest of this week'),
+    ('coming_up', 'Coming up'),
+    ('on_your_plate', 'On your plate'),
+)
+
+NOTICE_COPY = ('This is the preview of the new DailyNest engine. '
+               'Your regular digest arrived separately. '
+               'Reply with anything that looks wrong.')
+
+
+# ============ small pure helpers ============
+
+def _esc(s) -> str:
+    return _htmlmod.escape(str(s), quote=False)
+
+
+def _coerce_day(value) -> date:
+    """`today` parameter -> datetime.date. Accepts date, datetime, or
+    'YYYY-MM-DD' string. Raises ValueError on garbage (caller bug)."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return datetime.strptime(str(value).strip()[:10], '%Y-%m-%d').date()
+
+
+def _parse_day(value):
+    """Item date string -> date, or None when missing/malformed."""
+    if not value:
+        return None
+    try:
+        return datetime.strptime(str(value).strip()[:10], '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _fmt_day_eyebrow(d: date) -> str:
+    """'WED JUN 11' (no leading zero on the day)."""
+    return f"{d.strftime('%a').upper()} {d.strftime('%b').upper()} {d.day}"
+
+
+def _fmt_day_short(d: date) -> str:
+    """'Jun 8'."""
+    return f"{d.strftime('%b')} {d.day}"
+
+
+def _format_time(raw):
+    """Normalize a stored time ('14:00', '2:00 PM', '9:30 am') to '2:00 PM'.
+    Unparseable but non-empty values pass through uppercased (never drop
+    information the parser captured). Returns None for empty."""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    m = re.match(r'^(\d{1,2}):(\d{2})', s)
+    if not m:
+        return s.upper()
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if hour > 23 or minute > 59:
+        return s.upper()
+    ampm_m = re.search(r'([AaPp])\.?\s*[Mm]', s)
+    if ampm_m:
+        ampm = 'AM' if ampm_m.group(1).lower() == 'a' else 'PM'
+        if hour == 0:
+            hour = 12
+        elif hour > 12:        # e.g. garbled "14:00 PM" — trust the 24h hour
+            hour -= 12
+            ampm = 'PM'
+    else:
+        ampm = 'AM' if hour < 12 else 'PM'
+        if hour == 0:
+            hour = 12
+        elif hour > 12:
+            hour -= 12
+    return f'{hour}:{minute:02d} {ampm}'
+
+
+def _time_sort_key(raw) -> str:
+    """Zero-padded 'HH:MM' for stable sorting; timeless rows sort last."""
+    if not raw:
+        return '99:99'
+    m = re.match(r'^(\d{1,2}):(\d{2})', str(raw).strip())
+    if not m:
+        return '99:99'
+    hour, minute = int(m.group(1)), int(m.group(2))
+    ampm = re.search(r'([AaPp])\.?\s*[Mm]', str(raw))
+    if ampm:
+        if ampm.group(1).lower() == 'p' and hour < 12:
+            hour += 12
+        elif ampm.group(1).lower() == 'a' and hour == 12:
+            hour = 0
+    if hour > 23 or minute > 59:
+        return '99:99'
+    return f'{hour:02d}:{minute:02d}'
+
+
+def _truncate(s: str, limit: int = DESC_LIMIT) -> str:
+    """One-line description, truncated at a word boundary around `limit`."""
+    s = ' '.join(str(s).split())
+    if len(s) <= limit:
+        return s
+    cut = s[:limit + 1]
+    sp = cut.rfind(' ')
+    if sp > 0:
+        cut = cut[:sp]
+    else:
+        cut = s[:limit]
+    return cut.rstrip(' ,;:.') + '...'
+
+
+def _facet_texts(item) -> list:
+    """Facet dicts -> their 'text' values; garbage entries skipped."""
+    out = []
+    for f in item.get('facets') or []:
+        if isinstance(f, dict):
+            text = str(f.get('text') or '').strip()
+            if text:
+                out.append(text)
+    return out
+
+
+def _kid_list(item, canon: dict) -> list:
+    """All kid names on the item (never just the first), canonicalized via
+    the optional kid_names roster (case-insensitive match)."""
+    out = []
+    for k in item.get('kids') or []:
+        if k is None:
+            continue
+        name = str(k).strip()
+        if not name:
+            continue
+        out.append(canon.get(name.lower(), name))
+    return out
+
+
+# ============ bucketing ============
+
+def _make_row(item, eyebrow, sort_key):
+    return {'item': item, 'eyebrow': eyebrow, 'sort': sort_key}
+
+
+def _bucket(radar_items, today: date):
+    """Split active items into sections; count hidden. Returns
+    (buckets dict, hidden_count)."""
+    tomorrow = today + timedelta(days=1)
+    week_end = today + timedelta(days=6 - today.weekday())   # Sunday
+    buckets = {key: [] for key, _ in SECTIONS}
+    hidden = 0
+
+    for item in radar_items or []:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get('status') or 'active').lower()
+        if status == 'hidden':
+            hidden += 1
+            continue
+        if status != 'active':
+            continue                      # dismissed/done never render
+
+        kind = str(item.get('kind') or '').lower()
+        title = str(item.get('title') or '').strip()
+        item_id = str(item.get('item_id') or '')
+        d = _parse_day(item.get('date'))
+
+        if kind == 'dateless' or d is None:
+            # Dateless to-dos AND dated/deadline items whose date is
+            # malformed/unparseable: permanent shelf, never silently dropped.
+            buckets['on_your_plate'].append(_make_row(
+                item, 'WHENEVER', ('1', '', '99:99', title.lower(), item_id)))
+            continue
+
+        if d < today:
+            if kind == 'deadline':
+                # Unfinished to-do whose deadline passed: keeps reappearing.
+                eyebrow = f'OVERDUE · was {_fmt_day_short(d)}'
+                buckets['on_your_plate'].append(_make_row(
+                    item, eyebrow,
+                    ('0', d.isoformat(), '99:99', title.lower(), item_id)))
+            # Past DATED events are history, not unfinished to-dos: absent.
+            continue
+
+        eyebrow = _fmt_day_eyebrow(d)
+        if kind == 'deadline':
+            eyebrow = 'DUE ' + eyebrow
+        t = _format_time(item.get('time'))
+        if t:
+            eyebrow += f' · {t}'
+
+        if d == today:
+            key = 'today'
+        elif d == tomorrow:
+            key = 'tomorrow'
+        elif d <= week_end:
+            key = 'rest_of_week'
+        else:
+            key = 'coming_up'
+        buckets[key].append(_make_row(
+            item, eyebrow,
+            (d.isoformat(), _time_sort_key(item.get('time')),
+             title.lower(), item_id)))
+
+    for rows in buckets.values():
+        rows.sort(key=lambda r: r['sort'])
+    return buckets, hidden
+
+
+# ============ HTML rendering ============
+
+def _pill_html(label, bg, fg) -> str:
+    return (f'<span style="display:inline-block;background:{bg};color:{fg};'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
+            f'padding:2px 9px;border-radius:100px;margin:0 6px 4px 0;">'
+            f'{_esc(label)}</span>')
+
+
+def _row_html(row, canon: dict, last: bool) -> str:
+    item = row['item']
+    border = '' if last else f'border-bottom:1px solid {CREAM_DEEP};'
+    parts = [f'<div style="margin:0 0 14px 0;padding-bottom:14px;{border}">']
+
+    parts.append(
+        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+        f'font-weight:800;color:{CORAL};letter-spacing:1.6px;'
+        f'text-transform:uppercase;margin:0 0 3px 0;">'
+        f'{_esc(row["eyebrow"])}</div>')
+
+    title = str(item.get('title') or '').strip() or 'Untitled item'
+    parts.append(
+        f'<div style="font-family:Nunito,sans-serif;font-size:15px;'
+        f'font-weight:700;color:{TEXT};line-height:1.4;margin:0 0 2px 0;">'
+        f'{_esc(title)}</div>')
+
+    desc = item.get('description')
+    if desc and str(desc).strip():
+        parts.append(
+            f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'color:{TEXT_MUTE};line-height:1.5;margin:0 0 4px 0;">'
+            f'{_esc(_truncate(desc))}</div>')
+
+    pills = []
+    for kid in _kid_list(item, canon):
+        pills.append(_pill_html(kid, CREAM_DEEP, TEXT_DIM))
+    cat = str(item.get('category') or '').strip().lower()
+    if cat in CATEGORY_PILLS:
+        label, bg, fg = CATEGORY_PILLS[cat]
+        pills.append(_pill_html(label, bg, fg))
+    if pills:
+        parts.append(f'<div style="margin:4px 0 0 0;">{"".join(pills)}</div>')
+
+    for text in _facet_texts(item):
+        parts.append(
+            f'<div style="margin:6px 0 0 14px;padding:5px 10px;'
+            f'background:{BLUE_SOFT};border-radius:8px;'
+            f'font-family:Nunito,sans-serif;font-size:13px;'
+            f'color:{BLUE_DEEP};line-height:1.45;">{_esc(text)}</div>')
+
+    parts.append('</div>')
+    return ''.join(parts)
+
+
+def _section_html(label: str, rows, canon: dict, more: int = 0) -> str:
+    """One section: uppercase coral eyebrow header + white card of rows.
+    `more` appends the Coming-up trim signpost line."""
+    header = (
+        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        f'font-weight:800;color:{CORAL};letter-spacing:2.4px;'
+        f'text-transform:uppercase;margin:26px 0 10px 2px;">'
+        f'{_esc(label.upper())}</div>')
+    body = ''.join(
+        _row_html(row, canon, last=(i == len(rows) - 1 and not more))
+        for i, row in enumerate(rows))
+    if more:
+        body += (
+            f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:600;color:{TEXT_MUTE};margin:0;">'
+            f'+{more} more further out</div>')
+    card = (f'<div style="background:{PAPER};border:1px solid {LINE};'
+            f'border-radius:14px;padding:18px 20px 6px 20px;">{body}</div>')
+    return header + card
+
+
+def _hidden_line_copy(n: int) -> str:
+    if n == 1:
+        return '1 item hidden. It stays recoverable.'
+    return f'{n} items hidden. They stay recoverable.'
+
+
+def _render_html(shown, hidden: int, more: int, today: date,
+                 first_name, canon: dict) -> str:
+    weekday = today.strftime('%A')
+    safe_first = _esc(str(first_name).strip()) if first_name and str(first_name).strip() else ''
+    greeting = f'Good morning{", " + safe_first if safe_first else ""}.'
+
+    sections_html = []
+    for key, label in SECTIONS:
+        rows = shown[key]
+        section_more = more if key == 'coming_up' else 0
+        if not rows and not section_more:
+            continue
+        sections_html.append(_section_html(label, rows, canon, more=section_more))
+
+    hidden_html = ''
+    if hidden:
+        hidden_html = (
+            f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'color:{TEXT_MUTE};margin:22px 2px 0 2px;">'
+            f'{_esc(_hidden_line_copy(hidden))}</div>')
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,300;0,400;0,500;1,400&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<title>DailyNest</title>
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 20px !important; padding-right: 20px !important; }}
+  }}
+</style>
+</head>
+<body style="margin:0;padding:0;background:{CREAM};font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{CREAM};">
+<tr><td align="center" style="padding:0 16px 40px 16px;">
+<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+
+<tr><td style="height:4px;background-color:{BLUE};border-radius:0 0 4px 4px;font-size:0;line-height:0;">&nbsp;</td></tr>
+<tr><td style="height:24px;font-size:0;">&nbsp;</td></tr>
+
+<tr><td class="dn-pad" style="padding:0 8px;">
+
+<div style="margin:0 0 22px 0;">
+  <span style="font-family:Nunito,sans-serif;font-size:22px;font-weight:800;"><span style="color:{BLUE};">Daily</span><span style="color:{CORAL};">Nest</span></span>
+</div>
+
+<div style="background:{CREAM_DEEP};border:1px solid {LINE};border-radius:12px;padding:14px 18px;margin:0 0 26px 0;">
+  <div style="font-family:Nunito,sans-serif;font-size:13px;line-height:1.55;color:{TEXT_DIM};">{NOTICE_COPY}</div>
+</div>
+
+<h1 style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:28px;line-height:1.2;color:{CORAL};margin:0 0 4px 0;letter-spacing:-0.4px;">
+  {greeting} <em style="font-style:italic;font-weight:400;color:{BLUE};">Here&rsquo;s {weekday} at a glance.</em>
+</h1>
+
+{''.join(sections_html)}
+{hidden_html}
+
+<div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 20px;">&nbsp;</div>
+<div style="font-family:Nunito,sans-serif;font-size:12px;color:{TEXT_MUTE};line-height:1.5;">
+  <a href="https://dailynest.io" style="color:{TEXT_MUTE};text-decoration:none;">dailynest.io</a>
+</div>
+
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>"""
+
+
+# ============ plain-text rendering ============
+
+def _render_text(shown, hidden: int, more: int, today: date,
+                 first_name, canon: dict) -> str:
+    weekday = today.strftime('%A')
+    first = str(first_name).strip() if first_name and str(first_name).strip() else ''
+    greeting = f'Good morning{", " + first if first else ""}. Here\'s {weekday} at a glance.'
+
+    lines = ['DailyNest · New engine preview', '', NOTICE_COPY, '', greeting, '']
+
+    for key, label in SECTIONS:
+        rows = shown[key]
+        section_more = more if key == 'coming_up' else 0
+        if not rows and not section_more:
+            continue
+        lines.append(label.upper())
+        for row in rows:
+            item = row['item']
+            title = str(item.get('title') or '').strip() or 'Untitled item'
+            lines.append(f"- {row['eyebrow']}")
+            lines.append(f"  {title}")
+            desc = item.get('description')
+            if desc and str(desc).strip():
+                lines.append(f"  {_truncate(desc)}")
+            meta = []
+            kids = _kid_list(item, canon)
+            if kids:
+                meta.append('Kids: ' + ', '.join(kids))
+            cat = str(item.get('category') or '').strip().lower()
+            if cat in CATEGORY_PILLS:
+                meta.append(CATEGORY_PILLS[cat][0])
+            if meta:
+                lines.append('  ' + ' · '.join(meta))
+            for text in _facet_texts(item):
+                lines.append(f'    * {text}')
+        if section_more:
+            lines.append(f'+{section_more} more further out')
+        lines.append('')
+
+    if hidden:
+        lines.append(_hidden_line_copy(hidden))
+        lines.append('')
+
+    lines.append('dailynest.io')
+    return '\n'.join(lines)
+
+
+# ============ public entry ============
+
+def build_brief(radar_items, today, user_first_name=None, kid_names=None) -> dict:
+    """Render the radar preview email.
+
+    Args:
+        radar_items: list of radar-item dicts in the deserialized DB shape
+            (kids/facets already lists, see database._deserialize_radar_item).
+        today: datetime.date / datetime / 'YYYY-MM-DD' string. Never read
+            from the clock here — the caller owns "today" (testability +
+            per-user timezones).
+        user_first_name: optional, used in the greeting.
+        kid_names: optional roster used to canonicalize kid-pill casing.
+
+    Returns dict:
+        subject: per-day unique 'NEW · {Weekday} preview · {Mon D}'
+        html: branded HTML body (byte-capped at 70,000)
+        text: plain-text mirror (sections, rows, facets indented)
+        section_counts: full per-section row counts BEFORE any byte-cap trim,
+            plus 'hidden'
+        bytes: len(html.encode('utf-8'))
+        trimmed: how many Coming-up rows the byte cap removed
+    """
+    today_d = _coerce_day(today)
+    canon = {str(k).strip().lower(): str(k).strip()
+             for k in (kid_names or []) if k and str(k).strip()}
+
+    buckets, hidden = _bucket(radar_items, today_d)
+    section_counts = {key: len(rows) for key, rows in buckets.items()}
+    section_counts['hidden'] = hidden
+
+    total_coming = len(buckets['coming_up'])
+
+    def render(keep: int):
+        shown = dict(buckets)
+        shown['coming_up'] = buckets['coming_up'][:keep]
+        more = total_coming - keep
+        return _render_html(shown, hidden, more, today_d,
+                            user_first_name, canon), shown, more
+
+    html_out, shown, more = render(total_coming)
+    trimmed = 0
+    if len(html_out.encode('utf-8')) > BYTE_CAP and total_coming:
+        # Binary search the largest keep-count under budget (size is
+        # monotonic in keep). Furthest dates trim first: coming_up is
+        # date-sorted and we cut from the end. Protected sections are
+        # never touched; if they alone exceed the cap we still send.
+        lo, hi, best = 0, total_coming - 1, 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate, _, _ = render(mid)
+            if len(candidate.encode('utf-8')) <= BYTE_CAP:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        html_out, shown, more = render(best)
+        trimmed = total_coming - best
+
+    text_out = _render_text(shown, hidden, more, today_d,
+                            user_first_name, canon)
+    subject = (f"NEW · {today_d.strftime('%A')} preview · "
+               f"{today_d.strftime('%b')} {today_d.day}")
+
+    return {
+        'subject': subject,
+        'html': html_out,
+        'text': text_out,
+        'section_counts': section_counts,
+        'bytes': len(html_out.encode('utf-8')),
+        'trimmed': trimmed,
+    }
