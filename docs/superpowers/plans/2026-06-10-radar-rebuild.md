@@ -39,6 +39,48 @@ What it means: build the filing cabinet and the comparison camera before touchin
 - [ ] Convert the top failure classes (RECALL_HIDE F1–F5, Gabe/Celina, Benny, stale-today P0, Ramapo phantom dates, scheduling-thread dup) into `eval/golden/` cases. Target: +15 cases this phase.
 - [ ] Commit.
 
+## FAST ROUTE (founder-approved 2026-06-10, supersedes the 1.x/2.x ordering below)
+
+Compress Phases 1+2 into a founder-only **side-by-side**: every morning Alix gets the
+production digest AND the radar-built one; iterate until the new beats the old ~a week
+straight, then cut her over, then friendlies, then fleet. Phases 3/4 follow after.
+
+### Task R1: `radar_resolver.py` — cross-run entity resolution, persisted
+Reuse, don't reinvent: within-run grouping is already done by `event_consolidation` +
+Tier B (`semantic_reconciliation` + `reconcile_guard`, live founder-only). The resolver's
+job is CROSS-RUN identity: today's re-extraction of a known thing attaches to its
+existing radar item instead of creating a new row.
+- For each final parsed item: write an `observation`; deterministic match against active
+  radar items (kid-overlap + same date + title-similar, OR honoree-key match for
+  reschedules via `logistics_grouping.event_key` + `event_consolidation` reschedule
+  signal); LLM pass (Tier B call shape, ID handles only) ONLY for ambiguous leftovers;
+  every attach/merge gated by `reconcile_guard.distinctive_conflict`; record `obs_links`.
+- Events → kind `dated`; actions with deadline → `deadline`; else `dateless`.
+  Tier B-nested to-dos / brings → `facets` on the parent item.
+- Date moves ONLY on reschedule signal; otherwise first-seen date wins (re-scan drift).
+- **Status sync:** each run, mark radar items dismissed/done/hidden when their source
+  legacy rows are (keeps the side-by-side honest with her verbs on the old digest).
+
+### Task R2: `radar_brief.py` — the new email, a pure projection
+Sections: Today / Tomorrow / Rest of this week / Coming up / On your plate (dateless +
+deadline shelf) / Hidden one-liner. ONE row renderer, facets as nested sub-lines.
+Brand per `static/brand/BRAND.md`; **no em-dashes in customer copy**; per-day dated
+subject prefixed `NEW ·` (never a constant subject — Gmail threading). Byte cap with
+"+N more". v1 is read-only (no Edit/Dismiss affordances; "See email" links only).
+
+### Task R3: side-by-side wiring + ship
+- `RADAR_PREVIEW_ALLOWLIST = {founder}` + env kill switch `RADAR_PREVIEW_ENABLED`
+  (default on for allowlist; set 0/off to silence without deploy).
+- In `run_digest_for_user`, after the send + snapshot hook: founder-only, non-fatal →
+  resolve observations → build brief → send ONLY to the founder (never recipients).
+- Admin trigger for QA via the background-thread pattern (single worker).
+- Ship gate: tests green, golden runner green, verified once via admin trigger on her
+  real account, then push to main on her standing "go".
+
+### Task R4: morning iteration loop
+Each flagged miss → golden case same day → fix → next morning re-check. Cutover when
+~a week clean; then friendlies; then fleet (each behind the same flag pattern).
+
 ## Phase 1 — Resolve (kills the duplicate/split/merge bug family)
 
 What it means: teach the system that four emails about Daniel's party are ONE thing, and remember that forever.
