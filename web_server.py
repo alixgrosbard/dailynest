@@ -18080,6 +18080,63 @@ def admin_radar_snapshot():
     }
 
 
+@app.route('/admin/radar/shadow-diff')
+def admin_radar_shadow_diff():
+    """Read-only: diff the Radar entity store's view against the latest
+    actually-shipped digest snapshot for one user (Task 0.4 shadow-diff).
+
+    Loads the user's latest radar_run_snapshot (what shipped) and their
+    ACTIVE radar_items (the candidate view), projects the radar rows into
+    the same snapshot shape, and runs radar_shadow.diff_digests. Returns
+    JSON {summary, missing, extra, date_mismatch, merged_differently}.
+
+    Pre-Phase-1, radar_items is empty for everyone — the diff then reports
+    everything as `missing` (correct: the radar would lose it all) and a
+    `note` field says the radar is unpopulated. No writes, light read.
+
+      /admin/radar/shadow-diff?key=...&email=<user email>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'email parameter required'}, 400
+    from radar_shadow import project_radar_items, diff_digests
+    db = Database()
+    snap = db.get_latest_radar_run_snapshot(email)
+    if not snap or not isinstance(snap.get('digest_json'), dict):
+        return {'error': f'no snapshot for {email}'}, 404
+    digest = snap['digest_json']
+    shipped_items = digest.get('items') or []
+    user_id = snap.get('user_id')
+    if not user_id:
+        user = db.get_user_by_email(email)
+        user_id = user['id'] if user else None
+    radar_rows = db.get_radar_items_for_user(user_id, status='active') if user_id else []
+    # Anchor section bucketing to the snapshot's run day so both sides are
+    # projected against the same "today".
+    today = (digest.get('meta') or {}).get('today')
+    radar_items = project_radar_items(radar_rows, today=today)
+    result = diff_digests(radar_items, shipped_items)
+    response = {
+        'user_email': snap.get('user_email'),
+        'snapshot_id': snap.get('snapshot_id'),
+        'snapshot_created_at': snap.get('created_at'),
+        'summary': result['summary'],
+        'missing': result['missing'],
+        'extra': result['extra'],
+        'date_mismatch': result['date_mismatch'],
+        'merged_differently': result['merged_differently'],
+    }
+    if not radar_rows:
+        response['note'] = ('radar_items is unpopulated for this user '
+                            '(expected pre-Phase-1) — every shipped item '
+                            'reports as missing.')
+    return response
+
+
 @app.route('/admin/camp-recall-audit')
 def admin_camp_recall_audit():
     """Read-only: measure the camp-recall scanner tier against the REAL fleet.
