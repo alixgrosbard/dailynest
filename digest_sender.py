@@ -3801,6 +3801,43 @@ class DigestSender:
         )
         return f'<div style="margin-top:8px;">{bullets}</div>'
 
+    def _v2_attached_actions_html(self, item_dict: Dict) -> str:
+        """Render nested to-dos (stored on an item's `_attached_actions` by the
+        semantic-reconcile NEST step or the parser's related_event linking) as a
+        tinted 'To do: …' line. Used by BOTH the event-row and action-row renderers
+        so a nested logistic is never hidden — the 2026-06-09 Benny regression, where
+        a to-do nested under an action-row parent vanished because only the event row
+        rendered these. Format: 'To do: <task> by <deadline> · <task> …'."""
+        attached_actions = item_dict.get('_attached_actions') or []
+        if not attached_actions:
+            return ''
+        action_phrases: list = []
+        seen_tasks: set = set()
+        for a in attached_actions:
+            task_text = self._v2_strip_trailing_date((a.get('task') or '').strip())
+            if not task_text:
+                continue
+            key = task_text.lower()
+            if key in seen_tasks:
+                continue
+            seen_tasks.add(key)
+            deadline = (a.get('deadline') or '').strip()
+            if deadline:
+                date_label = self._v2_format_date(deadline)
+                phrase = f'{task_text} by {date_label}' if date_label else task_text
+            else:
+                phrase = task_text
+            action_phrases.append(phrase)
+        if not action_phrases:
+            return ''
+        joined = ' &middot; '.join(_esc(p) for p in action_phrases)
+        return (
+            f'<div style="color:#4A7AE5;font-family:Nunito,sans-serif;'
+            f'font-size:12px;font-weight:700;margin-top:4px;">'
+            f'<span style="color:#8a8a94;font-weight:600;">To do:</span> '
+            f'{joined}</div>'
+        )
+
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         """Render an action item (RSVP, signup, permission slip, etc).
 
@@ -3926,6 +3963,7 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
             f'{self._v2_sublines_html(action_dict)}'
+            f'{self._v2_attached_actions_html(action_dict)}'
             f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""))}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
@@ -4213,36 +4251,7 @@ class DigestSender:
         # whose related_event_title matches this event's title. Render
         # them as a tinted subtitle row beneath the title (parallel to
         # the brings row). Format: "To do: <task> by <deadline>".
-        attached_actions_html = ''
-        attached_actions = event_dict.get('_attached_actions') or []
-        if attached_actions:
-            action_phrases: list = []
-            seen_tasks: set = set()
-            for a in attached_actions:
-                task_text = self._v2_strip_trailing_date(
-                    (a.get('task') or '').strip()
-                )
-                if not task_text:
-                    continue
-                key = task_text.lower()
-                if key in seen_tasks:
-                    continue
-                seen_tasks.add(key)
-                deadline = (a.get('deadline') or '').strip()
-                if deadline:
-                    date_label = self._v2_format_date(deadline)
-                    phrase = f'{task_text} by {date_label}' if date_label else task_text
-                else:
-                    phrase = task_text
-                action_phrases.append(phrase)
-            if action_phrases:
-                joined = ' &middot; '.join(_esc(p) for p in action_phrases)
-                attached_actions_html = (
-                    f'<div style="color:#4A7AE5;font-family:Nunito,sans-serif;'
-                    f'font-size:12px;font-weight:700;margin-top:4px;">'
-                    f'<span style="color:#8a8a94;font-weight:600;">To do:</span> '
-                    f'{joined}</div>'
-                )
+        attached_actions_html = self._v2_attached_actions_html(event_dict)
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
