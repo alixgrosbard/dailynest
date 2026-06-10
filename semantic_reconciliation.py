@@ -13,10 +13,12 @@ pure and unit-testable without the live model.
 """
 import os
 import re
+import copy
 import json
 from datetime import datetime
 
 from event_consolidation import apply_groups, _get_child, _get_date
+from reconcile_guard import safe_merge_group, dropped_honorees
 
 # Live-application gate. Allowlist = founder only for the MVP; the env flag gates
 # LIVE mutation (default OFF → shadow: the pass affects no real digest, only the
@@ -181,6 +183,11 @@ def _filter_merge(merge, id_map, confidence_min, window):
         times = [t for t in (_explicit_time(_get_date(e)) for e in evs) if t]
         if len(set(times)) >= 2:
             continue
+        # Never-drop guard: refuse a group that mixes distinct real-world events
+        # (different party honorees, week numbers, begins-vs-ends). This is the
+        # gate that stops the 2026-06-07 Gabe/Celina drop at the source.
+        if not safe_merge_group(evs):
+            continue
         out.append(evs)
     return out
 
@@ -259,7 +266,8 @@ def reconcile_semantically(parsed_data, todos, llm_call, *, apply=True,
     """
     result = {'input': None, 'raw': None,
               'applied': {'nested': 0, 'merged': 0},
-              'nest_decisions': [], 'merge_decisions': [], 'error': None}
+              'nest_decisions': [], 'merge_decisions': [], 'error': None,
+              'rolled_back': None}
     try:
         items, id_map = _gather(parsed_data, todos)
         compact = {'items': items}
@@ -281,10 +289,29 @@ def reconcile_semantically(parsed_data, todos, llm_call, *, apply=True,
             [e.get('title') or '' for e in evs] for evs in merge_groups]
 
         if apply:
+            # Snapshot the lists the pass mutates, and the set of named parties
+            # present going in, so a vanished event can be detected and undone.
+            before_events = [it for it in items if it.get('kind') == 'event']
+            snapshot = {k: copy.deepcopy(parsed_data.get(k))
+                        for k in ('events', 'coming_up', 'action_items')}
             # NEST first so a nested to-do follows its parent into any later merge
             # (select_survivor unions _attached_actions).
             _apply_nest(parsed_data, nest_groups)
             _apply_merge(parsed_data, merge_groups)
+            # Belt-and-suspenders never-drop check: if any named party that was in
+            # the input is gone from the output, the pass over-merged. Roll the
+            # WHOLE pass back to the pre-pass state (fail-open) rather than ship a
+            # digest missing a real event — the 2026-06-07 Gabe/Celina failure mode.
+            after_events = []
+            for key in ('events', 'coming_up'):
+                after_events.extend(e for e in (parsed_data.get(key) or [])
+                                    if isinstance(e, dict))
+            lost = dropped_honorees(before_events, after_events)
+            if lost:
+                for k, v in snapshot.items():
+                    parsed_data[k] = v
+                result['rolled_back'] = sorted(lost)
+                result['applied'] = {'nested': 0, 'merged': 0}
         return result
     except Exception as e:
         result['error'] = str(e)
