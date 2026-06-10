@@ -27,7 +27,11 @@ from __future__ import annotations
 import json
 import os
 
-PREVIEW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+PREVIEW_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',     # founder
+    'beckykatzdavis@gmail.com',   # friendly cohort, added 2026-06-10 on founder ask
+    'jpkafenbaum@gmail.com',      # friendly cohort, added 2026-06-10 on founder ask
+})
 
 # Same model constant as semantic_reconciliation.build_llm_call — the Tier B
 # call shape this resolver fallback mirrors. Migrated 2026-06-10 off the
