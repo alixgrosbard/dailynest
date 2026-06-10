@@ -57,6 +57,18 @@ class TestExportMapperSections:
         assert item['date'] == '2026-06-12'
         assert item['time'] == '18:30'
 
+    def test_event_exactly_today_plus_7_buckets_to_this_week(self):
+        snap = export_digest_snapshot(
+            {'events': [{'title': 'Week boundary', 'date': '2026-06-17'}]},
+            'parent@example.com', today=TODAY)
+        assert _items_by_title(snap)['Week boundary']['section'] == 'this_week'
+
+    def test_event_today_plus_8_buckets_to_coming_up(self):
+        snap = export_digest_snapshot(
+            {'events': [{'title': 'Beyond week', 'date': '2026-06-18'}]},
+            'parent@example.com', today=TODAY)
+        assert _items_by_title(snap)['Beyond week']['section'] == 'coming_up'
+
     def test_undated_event_buckets_to_ongoing(self):
         snap = export_digest_snapshot(
             {'events': [{'title': 'Mystery event'}]},

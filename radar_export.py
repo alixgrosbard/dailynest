@@ -184,7 +184,7 @@ def export_digest_snapshot(parsed_data, user_email, run_meta=None, today=None):
                     item, reason = _map_entry(
                         entry, kind, title_keys, date_keys, marker, run_day)
                 except Exception as e:           # noqa: BLE001 — never raise
-                    item, reason = None, f'error: {e}'
+                    item, reason = None, f'error: {type(e).__name__}: {e}'
                 if item is not None:
                     item['_source_key'] = source_key
                     items.append(item)
@@ -197,7 +197,7 @@ def export_digest_snapshot(parsed_data, user_email, run_meta=None, today=None):
         items.sort(key=lambda i: _SECTION_ORDER.index(i.get('section'))
                    if i.get('section') in _SECTION_ORDER else len(_SECTION_ORDER))
     except Exception as e:                       # noqa: BLE001 — never raise
-        unmapped.append({'reason': f'export_error: {e}'})
+        unmapped.append({'reason': f'export_error: {type(e).__name__}: {e}'})
 
     meta = {
         'export_version': EXPORT_VERSION,
