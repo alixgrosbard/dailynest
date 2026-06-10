@@ -28,9 +28,11 @@ import json
 import os
 
 PREVIEW_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',     # founder
-    'beckykatzdavis@gmail.com',   # friendly cohort, added 2026-06-10 on founder ask
-    'jpkafenbaum@gmail.com',      # friendly cohort, added 2026-06-10 on founder ask
+    'alixgrosbard@gmail.com',         # founder
+    'beckykatzdavis@gmail.com',       # friendly cohort, added 2026-06-10 on founder ask
+    'jpkafenbaum@gmail.com',          # friendly cohort, added 2026-06-10 on founder ask
+    'rachel.senio@gmail.com',         # friendly cohort, added 2026-06-10 on founder ask
+    'samanthasrappaport@gmail.com',   # friendly cohort, added 2026-06-10 on founder ask
 })
 
 # Same model constant as semantic_reconciliation.build_llm_call — the Tier B
