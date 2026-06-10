@@ -14,7 +14,7 @@
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Camp Session 2 begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Camp Session 2 begins", "section": "coming_up", "kind": "event",
        "date": "2026-06-23", "time": "8:30 AM",
        "brings": ["swimsuit", "lunch"],
        "source_email_id": "m-010", "source_span": "Session 2 starts June 23. Drop-off is 8:30am",

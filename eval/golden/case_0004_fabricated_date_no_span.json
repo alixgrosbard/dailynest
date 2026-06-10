@@ -14,7 +14,7 @@
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Confirm camp bus stop", "section": "ongoing", "kind": "todo",
+      {"kid": "Sam", "title": "Confirm camp bus stop", "section": "ongoing", "kind": "todo",
        "date": null, "action": "Reply with your child's bus stop",
        "source_email_id": "m-030", "source_span": "Please confirm your child's stop",
        "affordances": ["mark_done", "see_email"]}
@@ -22,7 +22,7 @@
   },
   "actual": {
     "items": [
-      {"kid": "Jack", "title": "Camp begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Camp begins", "section": "coming_up", "kind": "event",
        "date": "2026-06-22", "time": null,
        "source_email_id": "m-030", "source_span": null,
        "affordances": ["calendar", "edit", "see_email"]}

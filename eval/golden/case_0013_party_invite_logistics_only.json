@@ -2,7 +2,7 @@
   "id": "0013_party_invite_logistics_only",
   "kind": "failure_seed",
   "description": "Party-invite logistics-only class: an invite email with a clear date in the body yields FOUR loose to-dos ('wear team jersey', 'no siblings', 'arrive 10:30', RSVP) and NO party event -- the logistics ship as orphans while the party itself never appears, so the parent has chores for an event they can't see on any day. Expected: ONE dated party event with the logistics nested in brings and the RSVP as the action. Actual: zero events + four undated fragments -> the party is a silent drop (gate fails) and the fragments surface as unexpected extras.",
-  "seed_ref": "party_invites_no_event_extracted (Russell's-party class) + RECALL_HIDE_AUDIT_2026-06-03 finding 2",
+  "seed_ref": "party_rsvp_root_cause.md class + RECALL_HIDE_AUDIT_2026-06-03 finding 2",
   "emails": [
     {
       "id": "m-130",

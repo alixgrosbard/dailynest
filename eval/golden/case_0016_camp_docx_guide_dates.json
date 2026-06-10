@@ -14,12 +14,12 @@
   ],
   "expected": {
     "items": [
-      {"kid": "Lucie", "title": "First day of Cedar Camp", "section": "coming_up", "kind": "event",
+      {"kid": "Kit", "title": "First day of Cedar Camp", "section": "coming_up", "kind": "event",
        "date": "2026-06-29", "time": "8:45 AM",
        "brings": ["water bottle", "sunscreen", "swimsuit"],
        "source_email_id": "m-160", "source_span": "First Day of Camp: Monday, June 29",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Lucie", "title": "Last day of Cedar Camp", "section": "coming_up", "kind": "event",
+      {"kid": "Kit", "title": "Last day of Cedar Camp", "section": "coming_up", "kind": "event",
        "date": "2026-08-07",
        "source_email_id": "m-160", "source_span": "Last Day of Camp: Friday, August 7",
        "affordances": ["calendar", "edit", "see_email"]}

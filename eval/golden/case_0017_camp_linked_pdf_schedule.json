@@ -14,11 +14,11 @@
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Lake Camp Session 1 begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Lake Camp Session 1 begins", "section": "coming_up", "kind": "event",
        "date": "2026-07-06", "time": "8:30 AM",
        "source_email_id": "m-170", "source_span": "Session 1: Monday July 6 through Friday July 17. Opening day drop-off begins at 8:30 AM",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Family Visiting Day at Lake Camp", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Family Visiting Day at Lake Camp", "section": "coming_up", "kind": "event",
        "date": "2026-07-11", "time": "10:00 AM",
        "source_email_id": "m-170", "source_span": "Family Visiting Day: Saturday July 11, 10:00 AM",
        "affordances": ["calendar", "edit", "see_email"]}

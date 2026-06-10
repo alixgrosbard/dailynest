@@ -9,28 +9,28 @@
       "sender": "frontdesk@example-ortho.com",
       "subject": "Re: appointment",
       "date": "Thu, 11 Jun 2026 12:00:00 -0400",
-      "body": "Confirming Jack's orthodontist appointment on June 18 at 3:30 PM."
+      "body": "Confirming Sam's orthodontist appointment on June 18 at 3:30 PM."
     }
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
-       "source_email_id": "m-040", "source_span": "Jack's orthodontist appointment on June 18 at 3:30 PM",
+       "source_email_id": "m-040", "source_span": "Sam's orthodontist appointment on June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]}
     ]
   },
   "actual": {
     "items": [
-      {"kid": "Jack", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appointment", "section": "coming_up", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
-       "source_email_id": "m-040", "source_span": "Jack's orthodontist appointment on June 18 at 3:30 PM",
+       "source_email_id": "m-040", "source_span": "Sam's orthodontist appointment on June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Orthodontist appt", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appt", "section": "coming_up", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
        "source_email_id": "m-040", "source_span": "appointment on June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Orthodontist", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist", "section": "coming_up", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
        "source_email_id": "m-040", "source_span": "June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]}

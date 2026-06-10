@@ -4,28 +4,28 @@
   "description": "Fabricated/borrowed camp dates, the two-phantom-rows variant (0004 pins the single-email shape; this pins the real incident shape): a DATELESS camp transport email plus a separate sessions-overview email produce TWO dated 'bus pickup' rows whose dates were borrowed from the overview's session list -- the source transport email never stated either date. The provenance rule is 'never borrow a date': a transport row may only be dated by transport text. Expected: the (grounded) Session A start event from the overview, plus a dateless confirm-your-stop to-do from the transport email. Actual: two phantom dated bus rows with no source_span -> 2 fabrications, and the confirm-stop to-do is a silent drop. Gate fails on both axes.",
   "seed_ref": "date_provenance_guard (Ramapo phantom Jun 22/29) + camp_extraction_fixes_2026_06_07 (transport hallucinated-date backstop)",
   "emails": [
-    {"id": "m-150a", "sender": "office@example-pinecamp.org", "subject": "Summer 2026 session dates", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "A reminder of this summer's dates: Session A begins Monday June 22 and Session B begins Monday June 29. Jack is registered for Session A."},
+    {"id": "m-150a", "sender": "office@example-pinecamp.org", "subject": "Summer 2026 session dates", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "A reminder of this summer's dates: Session A begins Monday June 22 and Session B begins Monday June 29. Sam is registered for Session A."},
     {"id": "m-150b", "sender": "transport@example-pinecamp.org", "subject": "Bus transportation", "date": "Tue, 09 Jun 2026 10:00:00 -0400", "body": "Bus route assignments will be emailed next week. In the meantime, please confirm your child's bus stop by replying to this email."}
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Camp Session A begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Camp Session A begins", "section": "coming_up", "kind": "event",
        "date": "2026-06-22",
        "source_email_id": "m-150a", "source_span": "Session A begins Monday June 22",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Confirm Jack's bus stop", "section": "ongoing", "kind": "todo",
-       "date": null, "action": "Reply to the camp with Jack's bus stop",
+      {"kid": "Sam", "title": "Confirm Sam's bus stop", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Reply to the camp with Sam's bus stop",
        "source_email_id": "m-150b", "source_span": "please confirm your child's bus stop by replying to this email",
        "affordances": ["mark_done", "see_email"]}
     ]
   },
   "actual": {
     "items": [
-      {"kid": "Jack", "title": "Camp bus pickup begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Camp bus pickup begins", "section": "coming_up", "kind": "event",
        "date": "2026-06-22", "time": null,
        "source_email_id": "m-150b", "source_span": null,
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Camp bus pickup begins", "section": "coming_up", "kind": "event",
+      {"kid": "Sam", "title": "Camp bus pickup begins", "section": "coming_up", "kind": "event",
        "date": "2026-06-29", "time": null,
        "source_email_id": "m-150b", "source_span": null,
        "affordances": ["calendar", "edit", "see_email"]}

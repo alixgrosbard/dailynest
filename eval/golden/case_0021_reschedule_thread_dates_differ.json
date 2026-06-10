@@ -4,27 +4,27 @@
   "description": "Scheduling-thread variant where the dates DIFFER across the thread (0005 pins the same-date 3-row shape): a back-and-forth with the orthodontist office offers June 16, the parent asks to move it, and the office confirms June 18 -- ONE appointment, and the reschedule signal ('we've moved') must win. Buggy behavior: both the superseded June 16 slot and the final June 18 slot ship as rows, so the parent has two appointments on the calendar and one is wrong. Both rows are grounded, so no fabrication; the stale June 16 row surfaces as an unexpected_extra (and, as in 0020, is invisible to the (kid,date)-keyed duplication metric -- the extra is the signal). Gates pass; extras flag it.",
   "seed_ref": "scheduling_thread_and_loose_reminders + parser_consolidation_tiers (thread-fold d16078e)",
   "emails": [
-    {"id": "m-210a", "sender": "parent@example-mail.com", "subject": "Appointment for Jack", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "Hi, I'd like to book Jack's next adjustment."},
-    {"id": "m-210b", "sender": "frontdesk@example-ortho.com", "subject": "Re: Appointment for Jack", "date": "Mon, 08 Jun 2026 11:00:00 -0400", "body": "We can see Jack on Tuesday June 16 at 2:00 PM. Does that work?"},
-    {"id": "m-210c", "sender": "frontdesk@example-ortho.com", "subject": "Re: Appointment for Jack", "date": "Tue, 09 Jun 2026 10:00:00 -0400", "body": "No problem -- we've moved Jack's appointment to Thursday June 18 at 3:30 PM. See you then!"}
+    {"id": "m-210a", "sender": "parent@example-mail.com", "subject": "Appointment for Sam", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "Hi, I'd like to book Sam's next adjustment."},
+    {"id": "m-210b", "sender": "frontdesk@example-ortho.com", "subject": "Re: Appointment for Sam", "date": "Mon, 08 Jun 2026 11:00:00 -0400", "body": "We can see Sam on Tuesday June 16 at 2:00 PM. Does that work?"},
+    {"id": "m-210c", "sender": "frontdesk@example-ortho.com", "subject": "Re: Appointment for Sam", "date": "Tue, 09 Jun 2026 10:00:00 -0400", "body": "No problem -- we've moved Sam's appointment to Thursday June 18 at 3:30 PM. See you then!"}
   ],
   "expected": {
     "items": [
-      {"kid": "Jack", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
-       "source_email_id": "m-210c", "source_span": "we've moved Jack's appointment to Thursday June 18 at 3:30 PM",
+       "source_email_id": "m-210c", "source_span": "we've moved Sam's appointment to Thursday June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]}
     ]
   },
   "actual": {
     "items": [
-      {"kid": "Jack", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
        "date": "2026-06-16", "time": "2:00 PM",
-       "source_email_id": "m-210b", "source_span": "We can see Jack on Tuesday June 16 at 2:00 PM",
+       "source_email_id": "m-210b", "source_span": "We can see Sam on Tuesday June 16 at 2:00 PM",
        "affordances": ["calendar", "edit", "see_email"]},
-      {"kid": "Jack", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
+      {"kid": "Sam", "title": "Orthodontist appointment", "section": "this_week", "kind": "event",
        "date": "2026-06-18", "time": "3:30 PM",
-       "source_email_id": "m-210c", "source_span": "we've moved Jack's appointment to Thursday June 18 at 3:30 PM",
+       "source_email_id": "m-210c", "source_span": "we've moved Sam's appointment to Thursday June 18 at 3:30 PM",
        "affordances": ["calendar", "edit", "see_email"]}
     ]
   }

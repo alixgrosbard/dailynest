@@ -1,8 +1,8 @@
 {
   "id": "0011_vague_or_untranslated_title",
   "kind": "failure_seed",
-  "description": "Real defect (Jordan/Becky, 2026-06-07): low-quality titles ship. Jordan's 'Mason - Último día de clases / Dènye jou lekòl' (untranslated Spanish/Haitian-Creole) should render 'Last day of classes'; Becky's 'Son's Birthday Party with Bumper Cars' uses a generic possessive. Correct: clear, English, specific titles. Modeled with same kid+date so the items align; the actual title scores low on the offline title-quality judge.",
-  "seed_ref": "Real digests 2026-06-07 (Jordan untranslated; Becky generic); DIGEST_DEFECT_AUDIT pattern D",
+  "description": "Real defect (Alex/Becky, 2026-06-07): low-quality titles ship. Alex's 'Mason - Último día de clases / Dènye jou lekòl' (untranslated Spanish/Haitian-Creole) should render 'Last day of classes'; Becky's 'Son's Birthday Party with Bumper Cars' uses a generic possessive. Correct: clear, English, specific titles. Modeled with same kid+date so the items align; the actual title scores low on the offline title-quality judge.",
+  "seed_ref": "Real digests 2026-06-07 (Alex untranslated; Becky generic); DIGEST_DEFECT_AUDIT pattern D",
   "emails": [
     {"id": "m-110", "sender": "PS 267 <office@example-school.org>", "subject": "Último día de clases", "date": "Thu, 04 Jun 2026 12:00:00 -0400", "body": "Reminder: the last day of classes is Friday June 26."}
   ],

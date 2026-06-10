@@ -1,8 +1,8 @@
 {
   "id": "0008_adult_event_attributed_to_kid",
   "kind": "failure_seed",
-  "description": "DOMINANT real defect across 7 shipped digests (2026-06-07): a synagogue/JCC/community ADULT event gets a date extracted and is attributed to a child (the household's only kid). Real instances: Jordan's 'Pride Happy Hour and Panel' / 'Holy Connections: A Jewish Approach to Relationships' -> Julian; Becky's 'Sisterhood's Spring Fling' -> Millie; Meg's 'Kate Pines Kirschner Adult Bat Mitzvah' -> Eddie. Correct: an adult/community event is NOT a child's item (route to a non-kid 'Around town/General' bucket or recoverable-hide). Modeled here as expected.kid='Family' (not the child) vs actual.kid=the child -> attribution error. Home for the fix: membership_org_filter.py (currently shadow/off).",
-  "seed_ref": "Real digests 2026-06-07 (Jordan/Becky/Meg); DIGEST_DEFECT_AUDIT pattern A",
+  "description": "DOMINANT real defect across 7 shipped digests (2026-06-07): a synagogue/JCC/community ADULT event gets a date extracted and is attributed to a child (the household's only kid). Real instances: Alex's 'Pride Happy Hour and Panel' / 'Holy Connections: A Jewish Approach to Relationships' -> Julian; Becky's 'Sisterhood's Spring Fling' -> Millie; Meg's 'Kate Pines Kirschner Adult Bat Mitzvah' -> Eddie. Correct: an adult/community event is NOT a child's item (route to a non-kid 'Around town/General' bucket or recoverable-hide). Modeled here as expected.kid='Family' (not the child) vs actual.kid=the child -> attribution error. Home for the fix: membership_org_filter.py (currently shadow/off).",
+  "seed_ref": "Real digests 2026-06-07 (Alex/Becky/Meg); DIGEST_DEFECT_AUDIT pattern A",
   "emails": [
     {"id": "m-080", "sender": "Central Synagogue <community@example-synagogue.org>", "subject": "Pride Happy Hour and Panel — this Wednesday", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "Join us Wednesday June 10 at 5:30pm to schmooze with our LGBTQ+ community and allies before a conversation with the Rabbi on faith and belonging. Adults welcome."}
   ],

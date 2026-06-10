@@ -2,7 +2,7 @@
   "id": "0019_outside_scan_window_missed",
   "kind": "failure_seed",
   "description": "Scan-window recall gap: a time-sensitive school email ('After-School Activities Fair this Thursday') arrived Sunday evening, but a scan gap meant no digest ran Monday, and Tuesday's digest only scans the trailing 24 hours -- so the email was NEVER scanned and the fair (still 1 day away) never surfaced anywhere. The dedup table makes a wider window cheap; nothing re-sweeps mail that fell into a no-scan gap. Expected: the fair appears in this_week on the next digest that runs. Actual: empty -> silent drop, gate fails.",
-  "seed_ref": "scan_window_24h_recall_gap (scan_hours=24; the arrived-during-a-gap class, e.g. the Celina invite)",
+  "seed_ref": "scan_window_24h_recall_gap (scan_hours=24; the arrived-during-a-gap class)",
   "emails": [
     {
       "id": "m-190",
