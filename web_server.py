@@ -18048,6 +18048,38 @@ def admin_camp_cohort():
     return {'camp_user_count': len(result), 'window_days': days, 'users': result}
 
 
+@app.route('/admin/radar/snapshot')
+def admin_radar_snapshot():
+    """Read-only: latest Radar structured-export snapshot for one user.
+
+    Each successful digest run persists a JSON snapshot of the final
+    parsed_data in the eval harness's Digest shape (radar_export.py →
+    radar_run_snapshots, newest 30 kept per user). This endpoint returns the
+    latest one so the founder can inspect exactly what structured items went
+    into a send. No writes.
+
+      /admin/radar/snapshot?key=...&email=<user email>
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'email parameter required'}, 400
+    db = Database()
+    snap = db.get_latest_radar_run_snapshot(email)
+    if not snap:
+        return {'error': f'no snapshot for {email}'}, 404
+    return {
+        'snapshot_id': snap.get('snapshot_id'),
+        'user_id': snap.get('user_id'),
+        'user_email': snap.get('user_email'),
+        'created_at': snap.get('created_at'),
+        'digest': snap.get('digest_json'),
+    }
+
+
 @app.route('/admin/camp-recall-audit')
 def admin_camp_recall_audit():
     """Read-only: measure the camp-recall scanner tier against the REAL fleet.

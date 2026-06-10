@@ -2417,6 +2417,29 @@ class Database:
                 "ON capture_log(user_id, created_at DESC)"
             )
 
+            # radar_run_snapshots — one row per digest run, holding the
+            # structured JSON export (eval Digest shape, see radar_export.py)
+            # of the items that went into that send. Founder-inspectable via
+            # GET /admin/radar/snapshot. Pruned to the newest 30 per user on
+            # every insert.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS radar_run_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id),
+                    user_email TEXT,
+                    digest_json TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_radar_run_snapshots_email "
+                "ON radar_run_snapshots(user_email, created_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_radar_run_snapshots_user "
+                "ON radar_run_snapshots(user_id, created_at DESC)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -9921,3 +9944,60 @@ class Database:
                     (user_id, limit)
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---- radar_run_snapshots ----
+
+    RADAR_SNAPSHOTS_KEEP_PER_USER = 30
+
+    def _deserialize_radar_run_snapshot(self, row: dict) -> dict:
+        """Deserialize the digest_json column on a radar_run_snapshots row."""
+        snapshot_id = row.get('snapshot_id', '<unknown>')
+        val = row.get('digest_json')
+        if isinstance(val, str):
+            try:
+                row['digest_json'] = json.loads(val)
+            except (ValueError, TypeError):
+                print(f"[radar] bad JSON in digest_json for {snapshot_id}")
+                row['digest_json'] = None
+        return row
+
+    def add_radar_run_snapshot(self, snapshot_id: str, user_id: str,
+                               user_email: str, digest_json) -> str:
+        """Insert a per-run structured digest snapshot, then prune so only
+        the newest RADAR_SNAPSHOTS_KEEP_PER_USER rows remain for this user.
+        digest_json may be a dict (serialised here) or a pre-serialised
+        string. Returns snapshot_id."""
+        if not isinstance(digest_json, str):
+            digest_json = json.dumps(digest_json)
+        email_norm = (user_email or '').strip().lower()
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO radar_run_snapshots
+                    (snapshot_id, user_id, user_email, digest_json)
+                VALUES (?, ?, ?, ?)
+            """, (snapshot_id, user_id, email_norm, digest_json))
+            conn.execute("""
+                DELETE FROM radar_run_snapshots
+                 WHERE user_id = ?
+                   AND snapshot_id NOT IN (
+                       SELECT snapshot_id FROM radar_run_snapshots
+                        WHERE user_id = ?
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ?)
+            """, (user_id, user_id, self.RADAR_SNAPSHOTS_KEEP_PER_USER))
+        return snapshot_id
+
+    def get_latest_radar_run_snapshot(self, user_email: str) -> Optional[Dict]:
+        """Return the newest radar run snapshot for a user email (digest_json
+        deserialised), or None if there isn't one."""
+        email_norm = (user_email or '').strip().lower()
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM radar_run_snapshots WHERE user_email = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (email_norm,)
+            ).fetchone()
+        if row is None:
+            return None
+        return self._deserialize_radar_run_snapshot(dict(row))

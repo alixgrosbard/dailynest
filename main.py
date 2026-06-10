@@ -3002,6 +3002,34 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         print(f"Digest sent to {recipient_emails}")
 
+        # Radar structured-export seam (Task 0.3): persist a per-run JSON
+        # snapshot of the final parsed_data in the eval harness's Digest
+        # shape (radar_export.py), so the eval harness + shadow-diff tool can
+        # mechanically compare "what we extracted" vs "what shipped". Fully
+        # fail-open: ANY error here is logged and never affects the digest
+        # that already shipped above. NOTE: the email is derived from the
+        # `user` dict loaded at the top — not from a maybe-unbound local.
+        try:
+            from radar_export import export_digest_snapshot
+            import uuid as _rx_uuid
+            from time_utils import today_iso as _rx_today_iso
+            _rx_email = (user.get('email') or '') if user else ''
+            _rx_snapshot = export_digest_snapshot(
+                parsed_data, _rx_email,
+                run_meta={'job_id': job_id,
+                          'recipient_count': len(recipient_emails or []),
+                          'email_count': len(emails or []),
+                          'render_variant': render_variant},
+                today=_rx_today_iso(user_tz))
+            db.add_radar_run_snapshot(
+                snapshot_id=str(_rx_uuid.uuid4()), user_id=user_id,
+                user_email=_rx_email, digest_json=_rx_snapshot)
+            print(f"[radar-export] snapshot saved for {_rx_email} "
+                  f"({len(_rx_snapshot.get('items') or [])} items, "
+                  f"{len(_rx_snapshot.get('unmapped') or [])} unmapped)")
+        except Exception as _rxe:
+            print(f"[radar-export] snapshot skipped (non-fatal): {_rxe}")
+
         # Founder A/B (2026-05-31): alongside the normal scheduled digest, also
         # send the NEW-system holistic briefing so the founder gets BOTH at her
         # 7am send time to compare. Founder-gated + fully fail-open: any error
