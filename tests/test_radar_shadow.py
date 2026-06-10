@@ -238,6 +238,42 @@ class TestDiffMergedDifferently:
         assert diff['missing'] == []
         assert diff['extra'] == []
 
+    def test_identical_multi_sibling_digests_are_clean(self):
+        """False-positive guard: two related-title same-kid same-day siblings
+        present on BOTH sides are each plausible counterparts of each other,
+        but align already paired everything 1:1 — a fully-matched group needs
+        no merge explanation. A clean digest must diff clean."""
+        items = [
+            _shipped('Swim meet heats', date='2026-06-12', kid='Sam'),
+            _shipped('Swim meet finals', date='2026-06-12', kid='Sam'),
+        ]
+        diff = diff_digests(list(items), list(items))
+        assert diff['merged_differently'] == []
+        assert diff['missing'] == []
+        assert diff['extra'] == []
+        assert diff['summary']['matched'] == 2
+
+    def test_merge_absorption_drop_still_surfaces_somewhere(self):
+        """Documented ambiguity: a true drop of one related-title sibling is
+        indistinguishable from a merge. It must surface EITHER as missing OR
+        inside a merge group — never vanish entirely. (This is why automated
+        never-drop alarming watches missing + merged_differently, never
+        missing alone.)"""
+        shipped = [
+            _shipped('Field Day morning', date='2026-06-12', kid='Jack'),
+            _shipped('Field Day picnic', date='2026-06-12', kid='Jack'),
+        ]
+        radar = [_shipped('Field Day morning', date='2026-06-12', kid='Jack')]
+        diff = diff_digests(radar, shipped)
+        assert len(diff['missing']) + len(diff['merged_differently']) >= 1
+        surfaced_titles = {m['title'] for m in diff['missing']}
+        for group in diff['merged_differently']:
+            shipped_side = group['shipped']
+            if isinstance(shipped_side, dict):
+                shipped_side = [shipped_side]
+            surfaced_titles.update(s['title'] for s in shipped_side)
+        assert 'Field Day picnic' in surfaced_titles
+
     def test_unrelated_same_day_items_not_merged(self):
         """Generic-token lesson: same kid+date with NO shared content tokens is
         a real drop, not a merge."""
@@ -398,6 +434,18 @@ class TestAdminShadowDiffEndpoint:
         data = resp.get_json()
         assert data['summary']['radar_count'] == 0
         assert data['summary']['missing'] == 2
+
+    def test_response_carries_skew_note(self, client, temp_db, monkeypatch):
+        """Temporal/status skew: snapshot is point-in-time at ship, radar
+        side is CURRENT active items — post-send dismiss/done shows as
+        missing. The response must say so."""
+        monkeypatch.setenv('ADMIN_KEY', 'k-test')
+        self._seed_snapshot(temp_db)
+        resp = client.get(
+            '/admin/radar/shadow-diff?key=k-test&email=founder@example.com')
+        data = resp.get_json()
+        assert 'skew_note' in data
+        assert 'dismiss' in data['skew_note']
 
     def test_response_carries_snapshot_identity(
             self, client, temp_db, monkeypatch):

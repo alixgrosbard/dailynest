@@ -18094,6 +18094,14 @@ def admin_radar_shadow_diff():
     everything as `missing` (correct: the radar would lose it all) and a
     `note` field says the radar is unpopulated. No writes, light read.
 
+    TEMPORAL/STATUS SKEW: the two sides are sampled at different times. The
+    snapshot is point-in-time at ship; the radar side is the CURRENT
+    status='active' rows. An item the user dismissed or completed AFTER the
+    send is no longer active, so it shows up as `missing` here even though
+    the radar had it at ship time — a false alarm, not a drop. The response
+    carries a `skew_note` field saying so. Interpret `missing` with this in
+    mind (and with merged_differently — see radar_shadow.diff_digests).
+
       /admin/radar/shadow-diff?key=...&email=<user email>
     """
     admin_key = request.args.get('key', '')
@@ -18129,6 +18137,9 @@ def admin_radar_shadow_diff():
         'extra': result['extra'],
         'date_mismatch': result['date_mismatch'],
         'merged_differently': result['merged_differently'],
+        'skew_note': ('shipped side is point-in-time at send; radar side is '
+                      'CURRENT active items. missing entries may reflect '
+                      'post-send dismiss/done activity, not a real drop.'),
     }
     if not radar_rows:
         response['note'] = ('radar_items is unpopulated for this user '

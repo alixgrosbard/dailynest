@@ -27,7 +27,11 @@ Diff vocabulary (radar = candidate view, shipped = what actually went out):
                              radar item (radar merged), or one shipped item
                              plausibly explained by two+ radar items (radar
                              split). Members of a merge group are accounted
-                             for and excluded from missing/extra.
+                             for and excluded from missing/extra. CAVEAT:
+                             merge absorption can hide a true drop — see
+                             diff_digests' docstring; alarm on
+                             missing + merged_differently, never missing
+                             alone.
 
 Generic-token lesson (stale-today incident, 2026-06-07): merge-multiplicity
 on a shared kid+date additionally requires at least one shared CONTENT token
@@ -102,7 +106,18 @@ def diff_digests(radar_items, shipped_items):
     items. Both inputs are lists of snapshot-shaped dicts. Returns a
     JSON-serializable dict: {summary, missing, extra, date_mismatch,
     merged_differently}. Output lists carry the ORIGINAL input dicts so
-    extra fields (item_id, source_email_id, ...) survive."""
+    extra fields (item_id, source_email_id, ...) survive.
+
+    NEVER-DROP ALARMING MUST WATCH missing + merged_differently, NEVER
+    missing ALONE. A shipped item absorbed into a merge group is removed
+    from ``missing`` even though, from titles alone, "the radar merged two
+    related rows into one" and "the radar dropped one of two related-title
+    same-kid same-day siblings" are indistinguishable. Example: shipped
+    ['Field Day morning', 'Field Day picnic'] vs radar ['Field Day morning']
+    reports missing == [] — the dropped picnic lives only inside a
+    radar_merged_shipped group. Any automated alarm on this diff must treat
+    a non-empty merged_differently as "needs eyes", not as "accounted for".
+    """
     radar_dicts = [d for d in (radar_items or []) if isinstance(d, dict)]
     shipped_dicts = [d for d in (shipped_items or []) if isinstance(d, dict)]
     radar_objs = [DigestItem.from_dict(d) for d in radar_dicts]
@@ -128,12 +143,25 @@ def diff_digests(radar_items, shipped_items):
     # Merge multiplicity. align() is strictly 1:1, so a radar item that
     # consolidated two shipped rows leaves one of them in `missed`. Detect
     # those by counting plausible counterparts on each side.
+    #
+    # False-positive guard: a group is only worth reporting if at least one
+    # of its members is UNMATCHED (in alignment.missed/extra). Plausibility
+    # alone over-fires on clean digests — two related-title same-kid same-day
+    # siblings present on BOTH sides (e.g. 'Swim meet heats' + 'Swim meet
+    # finals') are each plausible counterparts of each other even though
+    # align already paired every item 1:1. A fully-matched group needs no
+    # merge explanation.
+    missed_ids = {id(o) for o in alignment.missed}
+    extra_ids = {id(o) for o in alignment.extra}
     merged = []
     merged_shipped_ids = set()
     merged_radar_ids = set()
     for radar_obj in radar_objs:
         hits = [s for s in shipped_objs if _plausible_pair(s, radar_obj)]
         if len(hits) >= 2:
+            if (id(radar_obj) not in extra_ids
+                    and not any(id(s) in missed_ids for s in hits)):
+                continue  # every member 1:1 matched — nothing to explain
             merged.append({
                 'direction': 'radar_merged_shipped',
                 'radar': radar_by_id[id(radar_obj)],
@@ -144,6 +172,9 @@ def diff_digests(radar_items, shipped_items):
     for shipped_obj in shipped_objs:
         hits = [r for r in radar_objs if _plausible_pair(shipped_obj, r)]
         if len(hits) >= 2:
+            if (id(shipped_obj) not in missed_ids
+                    and not any(id(r) in extra_ids for r in hits)):
+                continue  # every member 1:1 matched — nothing to explain
             merged.append({
                 'direction': 'radar_split_shipped',
                 'shipped': shipped_by_id[id(shipped_obj)],
