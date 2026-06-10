@@ -2490,6 +2490,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         parsed_data, _todos, _sr.build_llm_call(), apply=True)
                     if _res.get('error'):
                         print(f"[Digest] semantic-reconcile non-fatal: {_res['error']}")
+                    elif _res.get('rolled_back'):
+                        print(f"[Digest] semantic-reconcile ROLLED BACK (never-drop "
+                              f"guard) — would have dropped {_res['rolled_back']} for "
+                              f"{user_email}; shipped un-folded")
                     else:
                         print(f"[Digest] semantic-reconcile nested="
                               f"{_res['applied']['nested']} merged="
