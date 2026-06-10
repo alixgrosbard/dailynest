@@ -19,7 +19,13 @@ plan: docs/superpowers/plans/2026-06-10-radar-rebuild.md Task R2):
     On your plate (label WHENEVER) — an unfinished to-do is never silently
     dropped. Deadline items whose date has passed land in On your plate with
     an OVERDUE label. Past DATED events are history (not unfinished to-dos)
-    and are intentionally absent.
+    and are intentionally absent — UNLESS they carry an end_date that is
+    today-or-future (in-progress camp week): those stay visible in Today
+    with a THROUGH {Mon D} eyebrow.
+  * "See email" link: an item carrying `_source_gmail_id` (injected by the
+    orchestrator, not stored) renders the same signed See-email affordance
+    production uses (digest_sender.signed_email_url), secondary-tier styling.
+    Requires `user_id` to be passed to build_brief; absent either, no link.
   * Byte cap: if the HTML exceeds 70,000 bytes, trim from the END of
     Coming up (furthest dates first) and signpost "+N more further out".
     Today / Tomorrow / Rest of this week / On your plate are never trimmed.
@@ -208,8 +214,25 @@ def _kid_list(item, canon: dict) -> list:
 
 # ============ bucketing ============
 
-def _make_row(item, eyebrow, sort_key):
-    return {'item': item, 'eyebrow': eyebrow, 'sort': sort_key}
+def _signed_source_url(item, user_id, base_url) -> str:
+    """The production See-email URL for an item carrying `_source_gmail_id`.
+    Same HMAC idiom production rows use (digest_sender.signed_email_url);
+    imported lazily so the brief stays importable without digest_sender's
+    dependency surface. Empty string when the id, user, or signer is
+    unavailable — the row simply renders without the link."""
+    gmail_id = item.get('_source_gmail_id') if isinstance(item, dict) else None
+    if not gmail_id or not user_id:
+        return ''
+    try:
+        from digest_sender import signed_email_url
+        return signed_email_url(base_url, user_id, str(gmail_id)) or ''
+    except Exception:
+        return ''
+
+
+def _make_row(item, eyebrow, sort_key, see_url=''):
+    return {'item': item, 'eyebrow': eyebrow, 'sort': sort_key,
+            'see_url': see_url}
 
 
 def _bucket(radar_items, today: date):
@@ -223,7 +246,7 @@ def _bucket(radar_items, today: date):
     for item in radar_items or []:
         if not isinstance(item, dict):
             continue
-        status = str(item.get('status') or 'active').lower()
+        status = str(item.get('status') or 'active').strip().lower()
         if status == 'hidden':
             hidden += 1
             continue
@@ -243,6 +266,16 @@ def _bucket(radar_items, today: date):
             continue
 
         if d < today:
+            end = _parse_day(item.get('end_date'))
+            if kind != 'deadline' and end is not None and end >= today:
+                # In-progress multi-day item (camp week): the start has
+                # passed but it's still happening — keep it visible in
+                # Today with a THROUGH eyebrow instead of dropping it.
+                buckets['today'].append(_make_row(
+                    item, f'THROUGH {_fmt_day_short(end)}',
+                    (today.isoformat(), _time_sort_key(item.get('time')),
+                     title.lower(), item_id)))
+                continue
             if kind == 'deadline':
                 # Unfinished to-do whose deadline passed: keeps reappearing.
                 eyebrow = f'OVERDUE · was {_fmt_day_short(d)}'
@@ -326,6 +359,16 @@ def _row_html(row, canon: dict, last: bool) -> str:
             f'background:{BLUE_SOFT};border-radius:8px;'
             f'font-family:Nunito,sans-serif;font-size:13px;'
             f'color:{BLUE_DEEP};line-height:1.45;">{_esc(text)}</div>')
+
+    # Secondary-tier "See email" affordance — same idiom as the production
+    # action/event rows (mute 600, 10px). Read-only v1's ONLY link.
+    see_url = row.get('see_url') or ''
+    if see_url:
+        parts.append(
+            f'<div style="margin:6px 0 0 0;">'
+            f'<a href="{see_url}" style="font-family:Nunito,sans-serif;'
+            f'font-size:10px;font-weight:600;color:{TEXT_MUTE};'
+            f'text-decoration:none;letter-spacing:0.3px;">See email</a></div>')
 
     parts.append('</div>')
     return ''.join(parts)
@@ -474,6 +517,8 @@ def _render_text(shown, hidden: int, more: int, today: date,
                 lines.append('  ' + ' · '.join(meta))
             for text in _facet_texts(item):
                 lines.append(f'    * {text}')
+            if row.get('see_url'):
+                lines.append(f"  See email: {row['see_url']}")
         if section_more:
             lines.append(f'+{section_more} more further out')
         lines.append('')
@@ -488,17 +533,24 @@ def _render_text(shown, hidden: int, more: int, today: date,
 
 # ============ public entry ============
 
-def build_brief(radar_items, today, user_first_name=None, kid_names=None) -> dict:
+def build_brief(radar_items, today, user_first_name=None, kid_names=None,
+                user_id=None, base_url='https://dailynest.io') -> dict:
     """Render the radar preview email.
 
     Args:
         radar_items: list of radar-item dicts in the deserialized DB shape
             (kids/facets already lists, see database._deserialize_radar_item).
+            An item may carry a transient `_source_gmail_id` (injected by the
+            preview orchestrator) — together with `user_id` it renders the
+            production-idiom signed "See email" link on that row.
         today: datetime.date / datetime / 'YYYY-MM-DD' string. Never read
             from the clock here — the caller owns "today" (testability +
             per-user timezones).
         user_first_name: optional, used in the greeting.
         kid_names: optional roster used to canonicalize kid-pill casing.
+        user_id: optional; required for See-email links (the HMAC signs
+            user_id + gmail_id, same threat model as production).
+        base_url: link base for See-email URLs.
 
     Returns dict:
         subject: per-day unique 'NEW · {Weekday} preview · {Mon D}'
@@ -514,6 +566,11 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None) -> dic
              for k in (kid_names or []) if k and str(k).strip()}
 
     buckets, hidden = _bucket(radar_items, today_d)
+    if user_id:
+        for rows in buckets.values():
+            for row in rows:
+                row['see_url'] = _signed_source_url(row['item'], user_id,
+                                                    base_url)
     section_counts = {key: len(rows) for key, rows in buckets.items()}
     section_counts['hidden'] = hidden
 

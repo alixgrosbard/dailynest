@@ -18148,6 +18148,83 @@ def admin_radar_shadow_diff():
     return response
 
 
+_RADAR_PREVIEW_JOBS = {}   # token -> {status, result}
+
+
+@app.route('/admin/radar/preview')
+def admin_radar_preview():
+    """QA trigger for the Radar side-by-side preview (Task R3): builds the
+    radar brief for one user from their CURRENT radar store (status sync runs;
+    no new parsed_data is resolved) and optionally sends it to THE USER'S OWN
+    address. Runs OFF-WORKER (background thread + poll token) because the
+    preview path can make live Claude calls and the app has a single gunicorn
+    worker — same idiom as /admin/reconcile-preview. Usage:
+      start:  /admin/radar/preview?key=...&email=<user email>[&send=1] -> {token}
+      poll:   /admin/radar/preview?key=...&token=<token>              -> status/result
+    Without send=1 it builds only; the poll result carries subject/bytes/
+    section_counts either way. Scoped to radar_preview.PREVIEW_ALLOWLIST.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    token = (request.args.get('token') or '').strip()
+    if token:
+        job = _RADAR_PREVIEW_JOBS.get(token)
+        if not job:
+            return {'error': 'unknown token'}, 404
+        return jsonify(job)
+
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'email parameter required'}, 400
+    do_send = request.args.get('send') == '1'
+
+    import radar_preview as _rp
+    if (email or '').lower() not in _rp.PREVIEW_ALLOWLIST:
+        return {'error': f'{email} not in PREVIEW_ALLOWLIST'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user found with email {email}'}, 404
+
+    job_token = secrets.token_urlsafe(8)
+    _RADAR_PREVIEW_JOBS[job_token] = {'status': 'running', 'user': email}
+
+    def _run(uemail, tok, send_flag):
+        try:
+            import radar_preview as _rpj
+            jdb = Database()
+            juser = jdb.get_user_by_email(uemail)
+            if not juser:
+                _RADAR_PREVIEW_JOBS[tok] = {'status': 'error', 'user': uemail,
+                                            'error': 'user vanished'}
+                return
+            # Empty parsed_data: nothing new to resolve — status sync still
+            # runs inside resolve_run, then the brief renders the current
+            # radar store. That is exactly what QA needs before the morning
+            # runs (the morning hook in main.py passes the real parsed_data).
+            res = _rpj.run_preview(jdb, juser, {}, send=send_flag)
+            if res.get('error'):
+                _RADAR_PREVIEW_JOBS[tok] = {'status': 'error', 'user': uemail,
+                                            'error': res['error']}
+            else:
+                _RADAR_PREVIEW_JOBS[tok] = {'status': 'done', 'user': uemail,
+                                            'sent': res.get('sent', False),
+                                            'brief': res.get('brief'),
+                                            'resolved': res.get('resolved')}
+        except Exception as _e:             # noqa: BLE001
+            _RADAR_PREVIEW_JOBS[tok] = {'status': 'error', 'user': uemail,
+                                        'error': str(_e)}
+
+    threading.Thread(target=_run, args=(email, job_token, do_send),
+                     daemon=True).start()
+    return jsonify({'token': job_token, 'status': 'running', 'send': do_send,
+                    'poll': f'/admin/radar/preview?key=...&token={job_token}'})
+
+
 @app.route('/admin/camp-recall-audit')
 def admin_camp_recall_audit():
     """Read-only: measure the camp-recall scanner tier against the REAL fleet.

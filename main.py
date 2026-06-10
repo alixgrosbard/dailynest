@@ -3030,6 +3030,26 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _rxe:
             print(f"[radar-export] snapshot skipped (non-fatal): {_rxe}")
 
+        # Radar side-by-side preview (Task R3): founder-only second email
+        # built from the persistent radar store (resolve -> brief -> send to
+        # the user's OWN address only). Fully fail-open and self-contained:
+        # the production digest already shipped above, so ANY error here is
+        # logged and never propagates.
+        try:
+            from radar_preview import preview_enabled, run_preview
+            _rp_email = (user.get('email') or '') if user else ''
+            if preview_enabled(_rp_email):
+                _rp = run_preview(db, user, parsed_data, send=True)
+                if _rp.get('error'):
+                    print(f"[radar-preview] skipped (non-fatal): "
+                          f"{_rp['error']}")
+                else:
+                    _rp_brief = _rp.get('brief') or {}
+                    print(f"[radar-preview] sent: {_rp_brief.get('subject')} "
+                          f"({_rp_brief.get('bytes')}b)")
+        except Exception as _rpe:
+            print(f"[radar-preview] skipped (non-fatal): {_rpe}")
+
         # Founder A/B (2026-05-31): alongside the normal scheduled digest, also
         # send the NEW-system holistic briefing so the founder gets BOTH at her
         # 7am send time to compare. Founder-gated + fully fail-open: any error
