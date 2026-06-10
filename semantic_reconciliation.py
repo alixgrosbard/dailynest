@@ -325,17 +325,19 @@ def user_in_allowlist(user_email):
 
 
 def live_enabled(user_email):
-    """True for allowlisted (founder-only) users. The founder-only allowlist is
-    itself the safety boundary — no other customer can be affected — so the pass is
-    ON by default for them. SEMANTIC_RECONCILE_ENABLED is now an optional KILL
-    switch: set it to 0/false/no/off to force the pass off without a deploy; any
-    other value (or unset) leaves it on. Fails open to allowlist-gated.
+    """True only when the env flag is ON AND the user is allowlisted. Fails closed.
 
-    Re-enabled 2026-06-09 after the never-drop guard (reconcile_guard) closed the
-    2026-06-07 Gabe/Celina drop: distinct real events can no longer be merged, and
-    a post-pass check rolls the whole pass back if any named party goes missing."""
+    HELD 2026-06-09: the never-drop guard (reconcile_guard) successfully closed the
+    2026-06-07 Gabe/Celina event-drop — but a SECOND failure mode surfaced on the
+    founder's real digest: when the pass nests to-dos under a parent that renders as
+    an ACTION row (not an event row), the renderer drops the nested children from
+    view (_attached_actions is only rendered by _v2_render_event_row). Benny's party
+    folded 4 rows -> 1 but hid 'wear Knicks gear', 'no siblings', and the arrival
+    time. Re-disabled until the renderer shows nested logistics on action-row
+    parents (or nesting is restricted to true event-row parents). Env flag stays the
+    enable switch; it is currently unset, so this is OFF."""
     v = (os.environ.get('SEMANTIC_RECONCILE_ENABLED') or '').strip().lower()
-    if v in ('0', 'false', 'no', 'off'):
+    if v not in ('1', 'true', 'yes', 'on'):
         return False
     return user_in_allowlist(user_email)
 
