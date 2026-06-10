@@ -2309,6 +2309,114 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_household_invites_household ON household_invites(household_id)"
             )
 
+            # ============ RADAR ENTITY STORE (Phase 0 rebuild) ============
+
+            # radar_items — one row per real-world thing (event, deadline,
+            # dateless to-do). Durable; status tracks lifecycle.
+            # kind: 'dated' | 'deadline' | 'dateless'
+            # status: 'active' | 'done' | 'dismissed' | 'hidden'
+            # kids / facets: JSON lists serialised on write, deserialised on read.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS radar_items (
+                    item_id TEXT PRIMARY KEY,
+                    household_id TEXT,
+                    user_id TEXT REFERENCES users(id),
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    date TEXT,
+                    time TEXT,
+                    end_date TEXT,
+                    kids TEXT,
+                    facets TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    status_reason TEXT,
+                    category TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_radar_items_user_status "
+                "ON radar_items(user_id, status)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_radar_items_household "
+                "ON radar_items(household_id)"
+            )
+
+            # observations — immutable provenance record for a single parsed
+            # document (email body, attachment, fetched URL). No UPDATE method
+            # — immutability is the contract.
+            # doc_ref: 'body' | attachment filename | fetched URL
+            # extracted: raw item JSON from the parser
+            # spans: verbatim source-text snippets that ground dates/facts
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS observations (
+                    obs_id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id),
+                    source_email_id TEXT,
+                    doc_ref TEXT,
+                    extracted TEXT,
+                    spans TEXT,
+                    parse_version INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_observations_user "
+                "ON observations(user_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_observations_email "
+                "ON observations(source_email_id)"
+            )
+
+            # obs_links — join table linking an observation to a radar_item,
+            # recording how the resolver decided to handle the observation.
+            # decision: 'new_item' | 'attach' | 'nest'
+            # decided_by: 'deterministic' | 'llm'
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS obs_links (
+                    link_id TEXT PRIMARY KEY,
+                    obs_id TEXT NOT NULL REFERENCES observations(obs_id),
+                    item_id TEXT NOT NULL REFERENCES radar_items(item_id),
+                    decision TEXT NOT NULL,
+                    confidence REAL,
+                    decided_by TEXT,
+                    guard_verdict TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_obs_links_item "
+                "ON obs_links(item_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_obs_links_obs "
+                "ON obs_links(obs_id)"
+            )
+
+            # capture_log — one row per email seen by the scanner, recording
+            # whether it was captured or dropped and why.
+            # verdict: 'captured' | 'dropped'
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS capture_log (
+                    log_id TEXT PRIMARY KEY,
+                    user_id TEXT REFERENCES users(id),
+                    gmail_id TEXT,
+                    sender TEXT,
+                    subject TEXT,
+                    verdict TEXT NOT NULL,
+                    tier TEXT,
+                    reason TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_capture_log_user "
+                "ON capture_log(user_id, created_at DESC)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -9610,3 +9718,202 @@ class Database:
             if key and key not in seen:
                 seen[key] = {'email': r['email'], 'display_name': r['display_name'] or ''}
         return list(seen.values())
+
+    # ============ RADAR ENTITY STORE CRUD (Phase 0 rebuild) ============
+
+    def _deserialize_radar_item(self, row: dict) -> dict:
+        """Deserialize JSON columns on a radar_items row."""
+        for col in ('kids', 'facets'):
+            val = row.get(col)
+            if isinstance(val, str):
+                try:
+                    row[col] = json.loads(val)
+                except (ValueError, TypeError):
+                    row[col] = None
+        return row
+
+    def add_radar_item(self, item_id: str, user_id: str, kind: str, title: str,
+                       household_id: str = None, date: str = None, time: str = None,
+                       end_date: str = None, kids: list = None, facets: list = None,
+                       status: str = 'active', status_reason: str = None,
+                       category: str = None) -> str:
+        """Insert a new radar item. Returns item_id."""
+        kids_json = json.dumps(kids) if kids is not None else None
+        facets_json = json.dumps(facets) if facets is not None else None
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO radar_items
+                    (item_id, household_id, user_id, kind, title, date, time,
+                     end_date, kids, facets, status, status_reason, category)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (item_id, household_id, user_id, kind, title, date, time,
+                  end_date, kids_json, facets_json, status, status_reason, category))
+        return item_id
+
+    def get_radar_item(self, item_id: str) -> Optional[Dict]:
+        """Return a single radar_item by id, or None if not found."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM radar_items WHERE item_id = ?", (item_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return self._deserialize_radar_item(dict(row))
+
+    def get_radar_items_for_user(self, user_id: str,
+                                 status: str = None) -> List[Dict]:
+        """Return radar_items for a user, optionally filtered by status."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            if status is not None:
+                rows = conn.execute(
+                    "SELECT * FROM radar_items WHERE user_id = ? AND status = ? "
+                    "ORDER BY created_at DESC",
+                    (user_id, status)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM radar_items WHERE user_id = ? "
+                    "ORDER BY created_at DESC",
+                    (user_id,)
+                ).fetchall()
+        return [self._deserialize_radar_item(dict(r)) for r in rows]
+
+    def update_radar_item_status(self, item_id: str, status: str,
+                                 reason: str = None) -> None:
+        """Update the status (and optional reason) of a radar item, bumping updated_at."""
+        with self._connection() as conn:
+            conn.execute(
+                """UPDATE radar_items
+                      SET status = ?, status_reason = ?,
+                          updated_at = CURRENT_TIMESTAMP
+                    WHERE item_id = ?""",
+                (status, reason, item_id)
+            )
+
+    def update_radar_item_fields(self, item_id: str, title: str = None,
+                                 date: str = None, time: str = None,
+                                 end_date: str = None, kids: list = None,
+                                 facets: list = None) -> None:
+        """Update mutable fields on a radar item (resolver updates). Bumps updated_at.
+        Only non-None arguments are applied."""
+        updates = {}
+        if title is not None:
+            updates['title'] = title
+        if date is not None:
+            updates['date'] = date
+        if time is not None:
+            updates['time'] = time
+        if end_date is not None:
+            updates['end_date'] = end_date
+        if kids is not None:
+            updates['kids'] = json.dumps(kids)
+        if facets is not None:
+            updates['facets'] = json.dumps(facets)
+        if not updates:
+            return
+        set_clause = ', '.join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [item_id]
+        with self._connection() as conn:
+            conn.execute(
+                f"UPDATE radar_items SET {set_clause}, updated_at = CURRENT_TIMESTAMP "
+                f"WHERE item_id = ?",
+                values
+            )
+
+    # ---- observations ----
+
+    def _deserialize_observation(self, row: dict) -> dict:
+        """Deserialize JSON columns on an observations row."""
+        for col in ('extracted', 'spans'):
+            val = row.get(col)
+            if isinstance(val, str):
+                try:
+                    row[col] = json.loads(val)
+                except (ValueError, TypeError):
+                    row[col] = None
+        return row
+
+    def add_observation(self, obs_id: str, user_id: str, source_email_id: str,
+                        doc_ref: str, extracted, spans,
+                        parse_version: int) -> str:
+        """Insert an immutable observation record. Returns obs_id."""
+        extracted_json = json.dumps(extracted) if extracted is not None else None
+        spans_json = json.dumps(spans) if spans is not None else None
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO observations
+                    (obs_id, user_id, source_email_id, doc_ref, extracted, spans, parse_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (obs_id, user_id, source_email_id, doc_ref,
+                  extracted_json, spans_json, parse_version))
+        return obs_id
+
+    def get_observations_for_user(self, user_id: str) -> List[Dict]:
+        """Return all observations for a user, newest first."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM observations WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,)
+            ).fetchall()
+        return [self._deserialize_observation(dict(r)) for r in rows]
+
+    # ---- obs_links ----
+
+    def add_obs_link(self, link_id: str, obs_id: str, item_id: str,
+                     decision: str, confidence: float = None,
+                     decided_by: str = None, guard_verdict: str = None) -> str:
+        """Insert an obs → item link record. Returns link_id."""
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO obs_links
+                    (link_id, obs_id, item_id, decision, confidence, decided_by, guard_verdict)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (link_id, obs_id, item_id, decision, confidence, decided_by, guard_verdict))
+        return link_id
+
+    def get_obs_links_for_item(self, item_id: str) -> List[Dict]:
+        """Return all obs_links for a given radar item, newest first."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM obs_links WHERE item_id = ? ORDER BY created_at DESC",
+                (item_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---- capture_log ----
+
+    def log_capture(self, log_id: str, user_id: str, gmail_id: str,
+                    sender: str, subject: str, verdict: str,
+                    tier: str = None, reason: str = None) -> str:
+        """Append a capture-or-drop log entry. Returns log_id."""
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO capture_log
+                    (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason))
+        return log_id
+
+    def get_capture_log_for_user(self, user_id: str, verdict: str = None,
+                                 limit: int = 200) -> List[Dict]:
+        """Return capture log rows for a user, newest first.
+        Optionally filter by verdict; limit defaults to 200."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            if verdict is not None:
+                rows = conn.execute(
+                    "SELECT * FROM capture_log WHERE user_id = ? AND verdict = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (user_id, verdict, limit)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM capture_log WHERE user_id = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (user_id, limit)
+                ).fetchall()
+        return [dict(r) for r in rows]
