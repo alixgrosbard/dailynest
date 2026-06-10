@@ -73,6 +73,13 @@ Gmail ──▶ 1 CAPTURE ──▶ 2 UNDERSTAND ──▶ 3 RESOLVE ──▶ 4
   ENTITY id, so dismiss can never bury an unrelated item and done can never resurrect
 - `category` (school / camp / sports / party / medical …), `created_at`, `updated_at`
 
+> **Spans are internal provenance, never rendered.** The digest always shows a
+> SUMMARY written from the email's full context — never copy-pasted source text.
+> The verbatim span is a behind-the-scenes receipt with exactly two jobs: (1) a fact
+> with no receipt doesn't ship (kills invented dates), and (2) when something's wrong,
+> the receipt shows in seconds which sentence the system misread. (Founder-confirmed
+> 2026-06-10: summarize for the reader, keep receipts for the system.)
+
 **`observations`** — immutable provenance. One row per extraction from one document.
 - `obs_id`, `source_email_id`, `doc_ref` (body | attachment name | fetched URL),
   `extracted` (the raw item JSON), `spans` (verbatim text grounding each date/fact),
