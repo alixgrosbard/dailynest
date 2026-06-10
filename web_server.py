@@ -18182,8 +18182,8 @@ def admin_radar_preview():
     do_send = request.args.get('send') == '1'
 
     import radar_preview as _rp
-    if (email or '').lower() not in _rp.PREVIEW_ALLOWLIST:
-        return {'error': f'{email} not in PREVIEW_ALLOWLIST'}, 400
+    if not _rp.preview_enabled(email):
+        return {'error': f'{email} not preview-enabled (allowlist + RADAR_PREVIEW_ENABLED)'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
