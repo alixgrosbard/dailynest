@@ -2331,6 +2331,7 @@ class Database:
                     status TEXT NOT NULL DEFAULT 'active',
                     status_reason TEXT,
                     category TEXT,
+                    description TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP
                 )
@@ -2343,6 +2344,13 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_radar_items_household "
                 "ON radar_items(household_id)"
             )
+
+            # Migration: radar_items.description (resolver stores the richest
+            # parsed description per item — review fix, 2026-06-10).
+            try:
+                cursor.execute("SELECT description FROM radar_items LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE radar_items ADD COLUMN description TEXT")
 
             # observations — immutable provenance record for a single parsed
             # document (email body, attachment, fetched URL). No UPDATE method
@@ -9755,13 +9763,14 @@ class Database:
                 except (ValueError, TypeError):
                     print(f"[radar] bad JSON in {col} for {item_id}")
                     row[col] = None
+        row.setdefault('description', None)
         return row
 
     def add_radar_item(self, item_id: str, user_id: str, kind: str, title: str,
                        household_id: str = None, date: str = None, time: str = None,
                        end_date: str = None, kids: list = None, facets: list = None,
                        status: str = 'active', status_reason: str = None,
-                       category: str = None) -> str:
+                       category: str = None, description: str = None) -> str:
         """Insert a new radar item. Returns item_id."""
         kids_json = json.dumps(kids) if kids is not None else None
         facets_json = json.dumps(facets) if facets is not None else None
@@ -9769,10 +9778,12 @@ class Database:
             conn.execute("""
                 INSERT INTO radar_items
                     (item_id, household_id, user_id, kind, title, date, time,
-                     end_date, kids, facets, status, status_reason, category)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     end_date, kids, facets, status, status_reason, category,
+                     description)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (item_id, household_id, user_id, kind, title, date, time,
-                  end_date, kids_json, facets_json, status, status_reason, category))
+                  end_date, kids_json, facets_json, status, status_reason,
+                  category, description))
         return item_id
 
     def get_radar_item(self, item_id: str) -> Optional[Dict]:
@@ -9820,7 +9831,8 @@ class Database:
     def update_radar_item_fields(self, item_id: str, title: str = None,
                                  date: str = None, time: str = None,
                                  end_date: str = None, kids: list = None,
-                                 facets: list = None) -> None:
+                                 facets: list = None, kind: str = None,
+                                 description: str = None) -> None:
         """Update mutable fields on a radar item (resolver updates). Bumps updated_at.
         Only non-None arguments are applied."""
         updates = {}
@@ -9832,6 +9844,10 @@ class Database:
             updates['time'] = time
         if end_date is not None:
             updates['end_date'] = end_date
+        if kind is not None:
+            updates['kind'] = kind
+        if description is not None:
+            updates['description'] = description
         if kids is not None:
             updates['kids'] = json.dumps(kids)
         if facets is not None:

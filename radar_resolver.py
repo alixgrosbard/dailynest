@@ -20,6 +20,12 @@ Design (spec: docs/superpowers/specs/2026-06-10-radar-architecture-design.md):
   * Status sync mirrors the user's dismiss/hide/done verbs on the legacy
     tables onto radar items — conservative, any doubt -> stay active.
 
+Accepted residual: same-day subset-title pairs ("Dance recital" vs "Dance
+recital rehearsal") can still merge via the title-overlap rule — the smaller
+title's tokens are a subset of the larger's, so overlap clears the threshold
+and the distinctive-conflict guard has nothing to veto on. Known residual;
+candidate for a token-superset heuristic later.
+
 Pure of Flask and the Anthropic SDK: the caller injects ``llm_call`` (same
 pattern as semantic_reconciliation) so tests stay hermetic.
 """
@@ -36,12 +42,14 @@ from event_consolidation import (          # noqa: F401 (re-exported semantics)
     _is_placeholder_title,
     _title_overlap,
 )
-from logistics_grouping import event_key
+from logistics_grouping import event_headline, event_key
 from reconcile_guard import distinctive_conflict
 from semantic_reconciliation import _days_apart, _kid_compatible
 
 PARSE_VERSION = 1
 TITLE_OVERLAP_MIN = 0.6        # same threshold as event_consolidation
+BRING_OVERLAP_MIN = 0.2        # looser floor for bring->facet target picking
+HONOREE_WINDOW_DAYS = 45       # honoree-key attach only into near-term items
 LLM_WINDOW_DAYS = 5            # +/- window for "plausible" LLM candidates
 LLM_CONFIDENCE_MIN = 0.85      # same floor as semantic_reconciliation
 
@@ -125,6 +133,7 @@ def _view(entry, source_key, entity, title_keys, date_keys):
         category = 'schedule_change'
     else:
         category = entry.get('activity_type') or None
+    desc = entry.get('description')
     return {
         'entity': entity,
         'title': title,
@@ -133,6 +142,7 @@ def _view(entry, source_key, entity, title_keys, date_keys):
         'kid': _kid_of(entry),
         'category': category,
         'kind': kind,
+        'description': str(desc).strip() if desc and str(desc).strip() else None,
         'source_id': _source_id_of(entry),
         'subject': _subject_of(entry),
         'spans': entry.get('source_span') if 'source_span' in entry else None,
@@ -168,6 +178,43 @@ def _richer_title(new, old):
     return len(new or '') > len(old or '')
 
 
+def _honoree_window_ok(item_day, today):
+    """Honoree-key attaches only into a temporally-plausible item: dateless,
+    or dated within HONOREE_WINDOW_DAYS of today. A stale June party item must
+    never absorb a December observation about the same honoree (next year's
+    party is a NEW event). Unparseable dates fail closed — a missed merge just
+    shows two rows; a wrong merge buries one."""
+    if item_day is None:
+        return True
+    apart = _days_apart(item_day, today)
+    return apart is not None and apart <= HONOREE_WINDOW_DAYS
+
+
+def _bring_fold_blocked(item_title, bring_text):
+    """Distinctive-conflict guard over a proposed bring->facet fold.
+
+    A bring line usually carries no possessive party phrase ("gift for Tess"),
+    so the guard's one-sided-honoree rule would veto nearly every fold. When
+    exactly one side has an honoree key AND the keyless side plainly names that
+    same honoree as a word, neutralize ONLY that rule: strip the possessive
+    phrase and re-run the guard so the number / begins-vs-ends rules still
+    apply. Every other verdict stands — a blocked bring becomes a standalone
+    item, never a lost one."""
+    a, b = item_title or '', bring_text or ''
+    if not distinctive_conflict(a, b):
+        return False
+    hk_item, hk_bring = event_key(a), event_key(b)
+    if (hk_item is None) != (hk_bring is None):
+        name = hk_item or hk_bring
+        keyed, keyless = (a, b) if hk_item else (b, a)
+        if name in set(re.findall(r"[a-z]+", keyless.lower())):
+            phrase = event_headline(keyed)
+            stripped = re.sub(re.escape(phrase), ' ', keyed,
+                              flags=re.I) if phrase else keyed
+            return distinctive_conflict(stripped, keyless)
+    return True
+
+
 # --- decision recording ------------------------------------------------------
 
 def _link(db, obs_id, item_id, decision, confidence, decided_by, guard_verdict):
@@ -195,13 +242,15 @@ def _new_item(db, user_id, obs_id, view, active, summary,
     item_kind = kind or view['kind']
     db.add_radar_item(item_id=item_id, user_id=user_id, kind=item_kind,
                       title=view['title'], date=view['day'], time=view['time'],
-                      kids=kids, category=view['category'])
+                      kids=kids, category=view['category'],
+                      description=view.get('description'))
     _link(db, obs_id, item_id, 'new_item', 1.0, decided_by,
           'blocked' if guard_blocked else None)
     item = {'item_id': item_id, 'kind': item_kind, 'title': view['title'],
             'date': view['day'], 'time': view['time'], 'end_date': None,
             'kids': kids or [], 'facets': [], 'status': 'active',
-            'category': view['category']}
+            'category': view['category'],
+            'description': view.get('description')}
     active.append(item)
     summary['items_created'] += 1
     return item
@@ -209,17 +258,30 @@ def _new_item(db, user_id, obs_id, view, active, summary,
 
 def _attach(db, item, obs_id, view, summary, decided_by, confidence):
     """Attach an observation to an existing item, enriching it. Never loses a
-    date; moves the date ONLY on a reschedule signal in the new item's source
-    subject (re-scan drift otherwise keeps the first-seen date)."""
+    date; FILLS IN a missing date (upgrading a dateless item's kind); moves an
+    existing date ONLY on a reschedule signal in the new item's source subject
+    (re-scan drift otherwise keeps the first-seen date)."""
     updates = {}
     if _richer_title(view['title'], item.get('title')):
         updates['title'] = view['title']
     new_day, old_day = view['day'], _day(item.get('date'))
-    if new_day and old_day and new_day != old_day \
+    if new_day and not old_day:
+        # The item never had a date and the new observation does: fill it in
+        # and upgrade the kind (dateless -> dated for event-shaped, dateless ->
+        # deadline for action-shaped — exactly what the view computed).
+        updates['date'] = new_day
+        if item.get('kind') == 'dateless':
+            updates['kind'] = view['kind']
+    elif new_day and old_day and new_day != old_day \
             and _RESCHEDULE_RE.search(view['subject'] or ''):
         updates['date'] = new_day        # genuine reschedule: the new date wins
     if not item.get('time') and view['time']:
         updates['time'] = view['time']
+    new_desc = (view.get('description') or '').strip()
+    old_desc = (item.get('description') or '').strip()
+    if new_desc and len(new_desc) > len(old_desc):
+        updates['description'] = new_desc   # longest non-empty wins; an empty
+                                            # description never overwrites
     kid = view['kid']
     if kid and kid.lower() != 'family':
         kids = list(item.get('kids') or [])
@@ -248,10 +310,11 @@ def _add_facet(db, item, obs_id, text, summary):
 
 # --- deterministic matching --------------------------------------------------
 
-def _deterministic_candidates(view, active):
+def _deterministic_candidates(view, active, today):
     """(survivors, blocked_any): candidates matching the deterministic rules,
     guard-filtered. Order: title-overlap matches (best first), then honoree-key
-    matches. `blocked_any` is True when at least one rule-matching candidate
+    matches (window-gated: dateless items, or dated within HONOREE_WINDOW_DAYS
+    of today). `blocked_any` is True when at least one rule-matching candidate
     was vetoed by the distinctive-conflict guard."""
     hk = event_key(view['title'])
     overlap_matches, honoree_matches = [], []
@@ -264,10 +327,12 @@ def _deterministic_candidates(view, active):
                                _item_kid(item) or 'Family'):
             continue
         score = _title_overlap(view['title'], item.get('title'))
-        if _day(item.get('date')) == view['day'] and score >= TITLE_OVERLAP_MIN:
+        item_day = _day(item.get('date'))
+        if item_day == view['day'] and score >= TITLE_OVERLAP_MIN:
             overlap_matches.append((score, item))
             continue
-        if hk and event_key(item.get('title')) == hk:
+        if hk and event_key(item.get('title')) == hk \
+                and _honoree_window_ok(item_day, today):
             honoree_matches.append((score, item))
     overlap_matches.sort(key=lambda p: -p[0])
     honoree_matches.sort(key=lambda p: -p[0])
@@ -357,30 +422,48 @@ def _llm_propose(llm_call, view, candidates, summary):
 
 # --- bring folding -----------------------------------------------------------
 
-def _bring_target(view, active):
-    """The event-item a bring folds into: same date+kid, or honoree-key match."""
+def _bring_target(view, active, today):
+    """The event-item a bring folds into. Preference order:
+      1. honoree-key match (window-gated, same as _deterministic_candidates);
+      2. highest title overlap above BRING_OVERLAP_MIN among same-date+kid
+         candidates ("gift for Tess" lands on "Tess's party", not "Cara's");
+      3. date+kid alone, but ONLY when there is a single such candidate.
+    The caller still runs the distinctive-conflict guard before folding."""
     hk = event_key(view['title'])
+    honoree_matches, date_kid = [], []
     for item in active:
         if item.get('status') != 'active':
             continue
         if item.get('kind') not in ('dated', 'dateless'):
             continue
         item_day = _day(item.get('date'))
+        if hk and event_key(item.get('title')) == hk \
+                and _honoree_window_ok(item_day, today):
+            honoree_matches.append(item)
         if view['day'] and item_day and view['day'] == item_day \
                 and _kid_compatible(view['kid'] or 'Family',
                                     _item_kid(item) or 'Family'):
-            return item
-        if hk and event_key(item.get('title')) == hk:
-            return item
+            date_kid.append(item)
+    if honoree_matches:
+        return honoree_matches[0]
+    scored = [(_title_overlap(view['title'], item.get('title')), item)
+              for item in date_kid]
+    scored = [(s, item) for s, item in scored if s > BRING_OVERLAP_MIN]
+    if scored:
+        scored.sort(key=lambda p: -p[0])
+        return scored[0][1]
+    if len(date_kid) == 1:
+        return date_kid[0]
     return None
 
 
 # --- per-entry processing ----------------------------------------------------
 
-def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call):
+def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
+                         today):
     """Find a home for one observation: deterministic attach -> guard -> LLM
     fallback -> new item. Returns the radar item the observation landed on."""
-    survivors, blocked_any = _deterministic_candidates(view, active)
+    survivors, blocked_any = _deterministic_candidates(view, active, today)
     if survivors:
         score, item = survivors[0]
         _attach(db, item, obs_id, view, summary, 'deterministic',
@@ -445,21 +528,30 @@ def _process_nested(db, user_id, entry, parent_item, summary):
 
 
 def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
-                   entry, active, summary, llm_call):
+                   entry, active, summary, llm_call, today):
     view = _view(entry, source_key, entity, title_keys, date_keys)
     obs_id = _write_observation(db, user_id, entry, view, summary)
 
     if entity == 'bring':
-        target = _bring_target(view, active)
+        target = _bring_target(view, active, today)
         if target is not None:
+            if _bring_fold_blocked(target.get('title'), view['title']):
+                # The bring names a DIFFERENT real-world instance than the
+                # candidate (e.g. another honoree): standalone item, never
+                # a buried facet on the wrong event.
+                summary['guard_blocks'] += 1
+                _new_item(db, user_id, obs_id, view, active, summary,
+                          guard_blocked=True)
+                return
             _add_facet(db, target, obs_id, f"Bring: {view['title']}", summary)
             return
-        # No home: a loose bring is a dateless to-do on the permanent shelf.
-        _new_item(db, user_id, obs_id, view, active, summary, kind='dateless')
+        # No home: a loose bring becomes its own item, honoring the computed
+        # view kind (dated when date_needed names a day, else dateless).
+        _new_item(db, user_id, obs_id, view, active, summary)
         return
 
     item = _resolve_observation(db, user_id, obs_id, view, active, summary,
-                                llm_call)
+                                llm_call, today)
     if source_key == 'events' and item is not None:
         _process_nested(db, user_id, entry, item, summary)
 
@@ -516,7 +608,11 @@ def sync_status_from_legacy(db, user_id):
     cache = {}
     for item in items:
         try:
-            links = db.get_obs_links_for_item(item['item_id'])
+            # Nest links are facets (brings/logistics riding on the item) —
+            # they map to no legacy row of their own and must not veto the
+            # all-retired verdict for the item they decorate.
+            links = [l for l in db.get_obs_links_for_item(item['item_id'])
+                     if (l.get('decision') or '') != 'nest']
             if not links:
                 continue
             verdicts = [
@@ -567,7 +663,8 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None):
             for entry in entries:
                 try:
                     _process_entry(db, user_id, source_key, entity, title_keys,
-                                   date_keys, entry, active, summary, llm_call)
+                                   date_keys, entry, active, summary, llm_call,
+                                   today)
                 except Exception as e:      # noqa: BLE001
                     summary['errors'] += 1
                     print(f"[radar-resolver] entry failed in {source_key}: {e}")

@@ -86,6 +86,107 @@ class TestSamePartyTwoRuns:
         assert items[0]['time'] == '10:30'
 
 
+class TestDateFillIn:
+    """Review fix 1: an attach FILLS IN a missing date and upgrades the kind."""
+
+    def test_attach_fills_missing_date_and_upgrades_to_dated(self, temp_db, user):
+        # Dateless action-shaped item first ("RSVP for Benny's party"), then a
+        # dated event observation about the same honoree.
+        _run(temp_db, user, {'action_items': [
+            {'task': "RSVP for Benny's party", 'deadline': None,
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert items[0]['kind'] == 'dateless'
+
+        s2 = _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em2')]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-14'
+        assert items[0]['kind'] == 'dated'
+
+    def test_attach_fills_deadline_kind_for_action_shaped(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            {'task': "RSVP for Benny's party", 'deadline': None,
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        s2 = _run(temp_db, user, {'action_items': [
+            {'task': "RSVP for Benny's party", 'deadline': '2026-06-12',
+             'child': 'Jack', 'source_email_id': 'em2'}]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-12'
+        assert items[0]['kind'] == 'deadline'
+
+
+class TestHonoreeDateWindow:
+    """Review fix 2: honoree-key attaches only into a temporally-plausible item
+    (dateless, or dated within 45 days of today)."""
+
+    def test_stale_item_does_not_absorb_far_future_observation(self, temp_db, user):
+        resolve_run(temp_db, user, "parent@example.com", {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]},
+            '2026-06-10')
+        # Six months later: a NEW December party for the same honoree must not
+        # be absorbed into the stale June item.
+        s2 = resolve_run(temp_db, user, "parent@example.com", {'events': [
+            _event("Benny's birthday party", '2026-12-12', source='em2')]},
+            '2026-12-01')
+        assert s2['items_created'] == 1
+        assert s2['items_attached'] == 0
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        assert {i['date'] for i in items} == {'2026-06-14', '2026-12-12'}
+
+    def test_dateless_item_still_matches_on_honoree(self, temp_db, user):
+        resolve_run(temp_db, user, "parent@example.com", {'action_items': [
+            {'task': "RSVP for Benny's party", 'deadline': None,
+             'child': 'Jack', 'source_email_id': 'em1'}]}, '2026-06-10')
+        s2 = resolve_run(temp_db, user, "parent@example.com", {'events': [
+            _event("Benny's birthday party", '2026-12-12', source='em2')]},
+            '2026-12-01')
+        assert s2['items_attached'] == 1
+        assert len(_items(temp_db, user)) == 1
+
+
+class TestBringTargetHardening:
+    """Review fix 3: brings fold into the BEST candidate (honoree first, then
+    title overlap), guarded by distinctive_conflict."""
+
+    def test_bring_facet_lands_on_best_overlap_event(self, temp_db, user):
+        s1 = _run(temp_db, user, {'events': [
+            _event("Cara's party", '2026-06-16', kid='Jack', source='em1'),
+            _event("Tess's party", '2026-06-16', kid='Jack', source='em2'),
+        ]})
+        assert s1['items_created'] == 2
+
+        s2 = _run(temp_db, user, {'items_to_bring': [
+            {'item': 'gift for Tess', 'date_needed': '2026-06-16',
+             'child': 'Jack', 'source_email_id': 'em3'}]})
+        assert s2['facets_added'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        tess = next(i for i in items if 'Tess' in i['title'])
+        cara = next(i for i in items if 'Cara' in i['title'])
+        assert any('gift for Tess' in (f.get('text') or '')
+                   for f in (tess['facets'] or []))
+        assert not (cara['facets'] or [])
+
+    def test_bring_with_conflicting_honoree_becomes_standalone(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Cara's party", '2026-06-16', kid='Jack', source='em1')]})
+        # Single same-date candidate, but the bring names a DIFFERENT honoree:
+        # the guard must block the fold -> standalone item, never a lost one.
+        s2 = _run(temp_db, user, {'items_to_bring': [
+            {'item': "cupcakes for Gabe's birthday",
+             'date_needed': '2026-06-16',
+             'child': 'Jack', 'source_email_id': 'em2'}]})
+        assert s2['facets_added'] == 0
+        assert s2['guard_blocks'] == 1
+        assert len(_items(temp_db, user)) == 2
+
+
 class TestGuard:
     def test_distinctive_honorees_never_attach(self, temp_db, user):
         """Gabe-class: two different kids' parties, same date, high token
@@ -223,6 +324,40 @@ class TestFacets:
         assert items[0]['kind'] == 'dateless'
         assert 'rain boots' in items[0]['title']
 
+    def test_loose_bring_with_date_needed_becomes_dated_item(self, temp_db, user):
+        """Review fix 6: a loose bring WITH a date_needed honors the computed
+        view kind — dated, not dateless."""
+        _run(temp_db, user, {'items_to_bring': [
+            {'item': 'rain boots', 'date_needed': '2026-06-17',
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['kind'] == 'dated'
+        assert items[0]['date'] == '2026-06-17'
+
+    def test_resolve_run_twice_is_facet_idempotent(self, temp_db, user):
+        """Review fix 7: re-running the same parsed_data adds no duplicate
+        facets (facets_added == 0 on run 2, no duplicate facet texts)."""
+        def pd():
+            ev = _event('Class picnic', '2026-06-16', source='em1')
+            ev['_attached_brings'] = ['Blanket and snacks']
+            return {
+                'events': [ev],
+                'items_to_bring': [
+                    {'item': 'sunscreen', 'date_needed': '2026-06-16',
+                     'child': 'Jack', 'source_email_id': 'em1'}],
+            }
+
+        s1 = _run(temp_db, user, pd())
+        assert s1['facets_added'] == 2
+        s2 = _run(temp_db, user, pd())
+        assert s2['facets_added'] == 0
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        texts = [(f.get('text') or '').lower().strip()
+                 for f in (items[0]['facets'] or [])]
+        assert len(texts) == len(set(texts)) == 2
+
 
 class TestStatusSync:
     def _seed_paired_item(self, temp_db, user):
@@ -271,6 +406,22 @@ class TestStatusSync:
         synced = sync_status_from_legacy(temp_db, user)
         assert synced == 0
         assert len(_items(temp_db, user, status='active')) == 1
+
+    def test_sync_ignores_nest_links(self, temp_db, user):
+        """Review fix 4: facet (nest) observations don't participate in the
+        all-retired verdict — an item with one dismissed legacy-mapped event
+        observation plus one bring facet still gets dismissed."""
+        temp_db.add_pending_event(
+            event_id='ev-legacy-1', title='Class picnic',
+            start_time='2026-06-16', user_id=user, source_email_id='em1')
+        ev = _event('Class picnic', '2026-06-16', source='em1')
+        ev['_attached_brings'] = ['sunscreen']
+        _run(temp_db, user, {'events': [ev]})
+
+        assert temp_db.dismiss_event(user, 'ev-legacy-1')
+        synced = sync_status_from_legacy(temp_db, user)
+        assert synced == 1
+        assert len(_items(temp_db, user, status='active')) == 0
 
     def test_sync_done_action_dismisses_item(self, temp_db, user):
         temp_db.add_action_item(
@@ -386,6 +537,46 @@ class TestDefensiveness:
                     'facets_added', 'llm_used', 'guard_blocks',
                     'status_synced', 'errors', 'status'):
             assert key in s
+
+
+class TestDescription:
+    """Review fix 5: radar items carry a description; the resolver stores it
+    on create and enriches on attach (longest non-empty wins)."""
+
+    def test_description_stored_on_create(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em1',
+                   description='Wear sneakers and sunscreen.')]})
+        items = _items(temp_db, user)
+        assert items[0]['description'] == 'Wear sneakers and sunscreen.'
+
+    def test_description_enriched_longest_wins(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em1',
+                   description='Short note.')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em2',
+                   description='Much longer description with full logistics.')]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['description'] == \
+            'Much longer description with full logistics.'
+
+    def test_description_never_overwritten_by_empty_or_shorter(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em1',
+                   description='Keep this rich description around.')]})
+        # Attach with NO description: must not clear.
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em2')]})
+        # Attach with a SHORTER description: must not downgrade.
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em3',
+                   description='Short.')]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['description'] == 'Keep this rich description around.'
 
 
 class TestObservations:

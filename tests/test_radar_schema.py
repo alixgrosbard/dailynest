@@ -278,6 +278,55 @@ class TestRadarItemsTable:
         assert after['date'] == before['date']
         assert after['updated_at'] == before['updated_at']
 
+    def test_radar_item_description_roundtrip(self, temp_db):
+        user_id = temp_db.create_user("desc@example.com", "g-desc", "Desc")
+        item_id = str(uuid.uuid4())
+        temp_db.add_radar_item(
+            item_id=item_id, user_id=user_id, kind='dated',
+            title='Field Day', date='2026-06-18',
+            description='Wear sneakers and sunscreen; lunch provided.',
+        )
+        item = temp_db.get_radar_item(item_id)
+        assert item['description'] == 'Wear sneakers and sunscreen; lunch provided.'
+
+    def test_radar_item_description_defaults_null(self, temp_db):
+        user_id = temp_db.create_user("desc2@example.com", "g-desc2", "Desc2")
+        item_id = str(uuid.uuid4())
+        temp_db.add_radar_item(
+            item_id=item_id, user_id=user_id, kind='dated',
+            title='Assembly', date='2026-06-12',
+        )
+        item = temp_db.get_radar_item(item_id)
+        assert item['description'] is None
+
+    def test_update_radar_item_fields_description(self, temp_db):
+        user_id = temp_db.create_user("desc3@example.com", "g-desc3", "Desc3")
+        item_id = str(uuid.uuid4())
+        temp_db.add_radar_item(
+            item_id=item_id, user_id=user_id, kind='dated',
+            title='Picnic', date='2026-06-16', description='Old details.',
+        )
+        temp_db.update_radar_item_fields(item_id, description='Much richer details.')
+        item = temp_db.get_radar_item(item_id)
+        assert item['description'] == 'Much richer details.'
+        assert item['title'] == 'Picnic'          # untouched
+        assert item['date'] == '2026-06-16'       # untouched
+
+    def test_update_radar_item_fields_kind(self, temp_db):
+        """Selective kind update (resolver upgrades dateless -> dated/deadline
+        when an attach fills in a missing date)."""
+        user_id = temp_db.create_user("kind@example.com", "g-kind", "Kind")
+        item_id = str(uuid.uuid4())
+        temp_db.add_radar_item(
+            item_id=item_id, user_id=user_id, kind='dateless',
+            title="RSVP for Benny's party",
+        )
+        temp_db.update_radar_item_fields(item_id, kind='dated', date='2026-06-14')
+        item = temp_db.get_radar_item(item_id)
+        assert item['kind'] == 'dated'
+        assert item['date'] == '2026-06-14'
+        assert item['title'] == "RSVP for Benny's party"   # untouched
+
     def test_created_at_set_on_insert(self, temp_db):
         user_id = temp_db.create_user("l@example.com", "g-13", "L")
         item_id = str(uuid.uuid4())
