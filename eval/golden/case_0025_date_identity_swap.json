@@ -1,0 +1,41 @@
+{
+  "id": "0025_date_identity_swap",
+  "kind": "failure_seed",
+  "description": "Date identity-swap class: one email states swim HEATS on Tuesday June 16 (4 PM) and swim FINALS on Thursday June 18 (5 PM); the system emits both rows but with the dates/times CROSSED (heats on the 18th, finals on the 16th), so the parent arrives at the pool for the wrong meet both days. HARNESS GAP, DOCUMENTED ON PURPOSE: align.py's pass-1 (kid,date) key cross-matches expected-heats(Jun 16) to actual-finals(Jun 16) and vice versa, so this case scores CLEAN -- recall 1.0, no gates, no extras. The swap is currently INVISIBLE to the eval; this case exists so that when alignment learns a title-consistency check (penalize a (kid,date) match whose titles conflict more than a same-kid alternative), this case starts failing and pins the fix. Until then: passing this case is NOT evidence the class is handled.",
+  "seed_ref": "generic-token/identity-swap class (stale_today_incident family); harness gap noted per Radar plan Task 0.5",
+  "emails": [
+    {
+      "id": "m-250",
+      "sender": "coach@example-swimclub.org",
+      "subject": "Championship week schedule",
+      "date": "Tue, 09 Jun 2026 18:00:00 -0400",
+      "body": "Championship week: swim heats are Tuesday June 16 at 4:00 PM, and swim finals are Thursday June 18 at 5:00 PM. Swimmers should bring both caps to each session."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Maya", "title": "Swim heats", "section": "this_week", "kind": "event",
+       "date": "2026-06-16", "time": "4:00 PM",
+       "brings": ["both caps"],
+       "source_email_id": "m-250", "source_span": "swim heats are Tuesday June 16 at 4:00 PM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Maya", "title": "Swim finals", "section": "this_week", "kind": "event",
+       "date": "2026-06-18", "time": "5:00 PM",
+       "brings": ["both caps"],
+       "source_email_id": "m-250", "source_span": "swim finals are Thursday June 18 at 5:00 PM",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Maya", "title": "Swim heats", "section": "this_week", "kind": "event",
+       "date": "2026-06-18", "time": "5:00 PM",
+       "source_email_id": "m-250", "source_span": "swim finals are Thursday June 18 at 5:00 PM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Maya", "title": "Swim finals", "section": "this_week", "kind": "event",
+       "date": "2026-06-16", "time": "4:00 PM",
+       "source_email_id": "m-250", "source_span": "swim heats are Tuesday June 16 at 4:00 PM",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}

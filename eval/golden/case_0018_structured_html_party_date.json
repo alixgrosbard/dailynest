@@ -1,0 +1,32 @@
+{
+  "id": "0018_structured_html_party_date",
+  "kind": "failure_seed",
+  "description": "Structured-HTML party-date class (the WHY behind the every-account party-RSVP gap): an invite-platform email carries its date ONLY in structured markup (a '** When' block / schema.org JSON-LD startDate), not in prose near the RSVP cue. The buggy date selector only accepted dates within +/-60 chars of an RSVP cue, so the structured date was discarded and the invite degraded to a dateless generic 'RSVP' to-do -- the party itself never appears as a dated event. Expected: one dated party event carrying the RSVP action. Actual: a context-free undated RSVP fragment -> the party is a silent drop (gate fails) and the fragment is an unexpected extra.",
+  "seed_ref": "party_rsvp_root_cause (_select_party_date cue-near filter drops structured/HTML dates)",
+  "emails": [
+    {
+      "id": "m-180",
+      "sender": "invitations@example-paperlesspost.com",
+      "subject": "You're invited: Pia's birthday",
+      "date": "Tue, 09 Jun 2026 17:00:00 -0400",
+      "body": "Pia's parents invite you to celebrate! Tap below to view your invitation and RSVP.\n\n** When: Sat. Jun. 27, 3:00 PM\n** Where: Willow Park Pavilion\n\n<script type=\"application/ld+json\">{\"@type\": \"Event\", \"name\": \"Pia's Birthday\", \"startDate\": \"2026-06-27T15:00:00-04:00\", \"location\": \"Willow Park Pavilion\"}</script>"
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Sarah", "title": "Pia's birthday party", "section": "coming_up", "kind": "event",
+       "date": "2026-06-27", "time": "3:00 PM", "place": "Willow Park Pavilion",
+       "action": "RSVP on Paperless Post",
+       "source_email_id": "m-180", "source_span": "** When: Sat. Jun. 27, 3:00 PM",
+       "affordances": ["calendar", "edit", "mark_done", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Sarah", "title": "RSVP", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "RSVP - Paperless Post",
+       "source_email_id": "m-180", "source_span": "view your invitation and RSVP",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  }
+}

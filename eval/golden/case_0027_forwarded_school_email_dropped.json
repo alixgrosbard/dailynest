@@ -1,0 +1,27 @@
+{
+  "id": "0027_forwarded_school_email_dropped",
+  "kind": "failure_seed",
+  "description": "Forwarded-email capture class: a parent self-forwards a school email to their own Gmail to capture it (an intended workflow). Two compounding bugs drop it: the SENT-labeled self-mail is excluded as 'your own email', and even when fetched, the quoted/forwarded block is stripped as if it were a reply -- so every dated event inside the forward is lost. Correct behavior: capture the forward ONCE (no duplicate row if the original was also scanned; here it never was). Expected: one concert event from inside the forwarded block. Actual: empty -> silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 findings 6 + 17 (forward strips school content; self-forwards dropped)",
+  "emails": [
+    {
+      "id": "m-270",
+      "sender": "Jordan Parent <parent@example-mail.com>",
+      "subject": "Fwd: Spring Concert details",
+      "date": "Tue, 09 Jun 2026 21:00:00 -0400",
+      "body": "Capturing this for the digest.\n\n---------- Forwarded message ----------\nFrom: Maple Street School <music@example-maplestreet.org>\nDate: Tue, Jun 9, 2026 at 2:05 PM\nSubject: Spring Concert details\n\nThe Spring Concert is Wednesday June 17 at 6:30 PM in the auditorium. Performers should wear white tops and arrive by 6:00 PM."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Mason", "title": "Spring Concert", "section": "this_week", "kind": "event",
+       "date": "2026-06-17", "time": "6:30 PM", "place": "auditorium",
+       "brings": ["wear white top", "arrive by 6:00 PM"],
+       "source_email_id": "m-270", "source_span": "The Spring Concert is Wednesday June 17 at 6:30 PM in the auditorium",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

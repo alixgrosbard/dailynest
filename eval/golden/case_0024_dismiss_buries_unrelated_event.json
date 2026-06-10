@@ -1,0 +1,21 @@
+{
+  "id": "0024_dismiss_buries_unrelated_event",
+  "kind": "failure_seed",
+  "description": "Dismiss-containment class: in March the parent dismissed 'Soccer practice' for Maya (one season, one team -- modeled by the m-240a email, noted as dismissed). In June a brand-new 'Soccer practice starts' email arrives for her SIBLING Theo -- different kid, different team, different season -- and the loose two-word topic-core dismiss matcher (no kid scoping, no time limit) silently removes it too. A dismissal must suppress ONLY the dismissed item. Expected: Theo's June practice event (Maya's March item is past+dismissed, expected nowhere). Actual: empty, with no footer and no undismiss link because the dropped row has a different ID -> silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 4 (P0; dismiss buries unrelated events)",
+  "emails": [
+    {"id": "m-240a", "sender": "coach@example-soccerstars.com", "subject": "Soccer practice this week", "date": "Tue, 10 Mar 2026 17:00:00 -0400", "body": "Maya's soccer practice is Thursday March 12 at 4:00 PM. (The parent dismissed this digest item in March -- it is the dismissal anchor.)"},
+    {"id": "m-240b", "sender": "coach@example-townleague.com", "subject": "Summer session starts Monday", "date": "Tue, 09 Jun 2026 16:00:00 -0400", "body": "Welcome to the summer session! Theo's soccer practice starts Monday June 15 at 4:00 PM at Memorial Park, Field 2."}
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Soccer practice starts", "section": "this_week", "kind": "event",
+       "date": "2026-06-15", "time": "4:00 PM", "place": "Memorial Park, Field 2",
+       "source_email_id": "m-240b", "source_span": "soccer practice starts Monday June 15 at 4:00 PM at Memorial Park, Field 2",
+       "affordances": ["calendar", "edit", "dismiss", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

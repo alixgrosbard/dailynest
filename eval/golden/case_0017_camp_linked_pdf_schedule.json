@@ -1,0 +1,30 @@
+{
+  "id": "0017_camp_linked_pdf_schedule",
+  "kind": "failure_seed",
+  "description": "Camp linked-PDF class: a real camp guide arrives via an ESP newsletter whose body contains ONLY a 'View the Parent Guide' link -- every session date lives in the LINKED pdf, not an attachment. The buggy scanner kept the email but never followed the link, so the schedule was invisible (our pdf extractor parses it fine once fetched). The fetched-link text is reproduced under a '--- LINKED CAMP CONTENT ---' marker (mirroring the production augmentation convention) as case documentation; the original body has no dates. Expected: dated session events from the linked guide. Actual: empty -> silent drops, gate fails.",
+  "seed_ref": "camp_schedule_linked_pdf_gap (Constant-Contact-style camp guide) + camp_check_every_link_for_dates",
+  "emails": [
+    {
+      "id": "m-170",
+      "sender": "news@example-mail.example-lakecamp.com",
+      "subject": "Your Summer 2026 Parent Guide is here",
+      "date": "Tue, 09 Jun 2026 08:00:00 -0400",
+      "body": "Hello Lake Camp families! Your complete Parent Guide, including the session calendar and packing list, is ready. View the Parent Guide (PDF): https://example-lakecamp.com/guide-2026.pdf\n\n--- LINKED CAMP CONTENT (fetched from the guide link; NOT in the original body) ---\nSession 1: Monday July 6 through Friday July 17. Opening day drop-off begins at 8:30 AM. Family Visiting Day: Saturday July 11, 10:00 AM."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "Lake Camp Session 1 begins", "section": "coming_up", "kind": "event",
+       "date": "2026-07-06", "time": "8:30 AM",
+       "source_email_id": "m-170", "source_span": "Session 1: Monday July 6 through Friday July 17. Opening day drop-off begins at 8:30 AM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Jack", "title": "Family Visiting Day at Lake Camp", "section": "coming_up", "kind": "event",
+       "date": "2026-07-11", "time": "10:00 AM",
+       "source_email_id": "m-170", "source_span": "Family Visiting Day: Saturday July 11, 10:00 AM",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "0012_distinct_honoree_party_overmerge",
+  "kind": "failure_seed",
+  "description": "Distinct-honoree over-merge (the worst P0 shape of the generic-token class): TWO different kids are invited to TWO different birthday parties on the SAME Saturday, and the consolidation pass merges them into one generic 'Birthday party' row because the titles share only the generic tokens 'birthday party'. The second family's party vanishes -- the parent no-shows a party they accepted. Differs from 0007 (stale-duplicate filter, same kid): here the mechanism is the merge/consolidation pass across DIFFERENT kids' items, and the surviving row is a degraded generic title. Expected: both parties, each on its own kid, honoree named. Actual: one merged generic row on one kid -> the other party is a silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 9 (same-day events collapse) + digest_quality_audit 2026-05-30 merged-honoree garble class",
+  "emails": [
+    {"id": "m-120a", "sender": "invites@example-evite.com", "subject": "Ava's 7th birthday party!", "date": "Mon, 08 Jun 2026 09:00:00 -0400", "body": "Maya is invited to Ava's 7th birthday party on Saturday June 13 at 1:00 PM at Skate City."},
+    {"id": "m-120b", "sender": "hello@example-punchbowl.com", "subject": "You're invited: Ben turns 8", "date": "Mon, 08 Jun 2026 16:00:00 -0400", "body": "Theo is invited to Ben's 8th birthday party on Saturday June 13 at 11:00 AM at the Nature Center."}
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Ben's birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "11:00 AM", "place": "Nature Center",
+       "source_email_id": "m-120b", "source_span": "Ben's 8th birthday party on Saturday June 13 at 11:00 AM at the Nature Center",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Maya", "title": "Ava's birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "1:00 PM", "place": "Skate City",
+       "source_email_id": "m-120a", "source_span": "Ava's 7th birthday party on Saturday June 13 at 1:00 PM at Skate City",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Maya", "title": "Birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "1:00 PM", "place": "Skate City",
+       "source_email_id": "m-120a", "source_span": "Ava's 7th birthday party on Saturday June 13 at 1:00 PM at Skate City",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}

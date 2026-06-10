@@ -1,0 +1,45 @@
+{
+  "id": "0013_party_invite_logistics_only",
+  "kind": "failure_seed",
+  "description": "Party-invite logistics-only class: an invite email with a clear date in the body yields FOUR loose to-dos ('wear team jersey', 'no siblings', 'arrive 10:30', RSVP) and NO party event -- the logistics ship as orphans while the party itself never appears, so the parent has chores for an event they can't see on any day. Expected: ONE dated party event with the logistics nested in brings and the RSVP as the action. Actual: zero events + four undated fragments -> the party is a silent drop (gate fails) and the fragments surface as unexpected extras.",
+  "seed_ref": "party_invites_no_event_extracted (Russell's-party class) + RECALL_HIDE_AUDIT_2026-06-03 finding 2",
+  "emails": [
+    {
+      "id": "m-130",
+      "sender": "rsvp@example-partiful.com",
+      "subject": "Owen's soccer birthday party",
+      "date": "Tue, 09 Jun 2026 19:00:00 -0400",
+      "body": "You're invited to Owen's soccer-themed birthday party on Saturday June 20 at Riverside Turf Field. Please arrive by 10:30 AM, have your child wear their team jersey, and note: no siblings, please. RSVP by Monday June 15."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Owen's birthday party", "section": "coming_up", "kind": "event",
+       "date": "2026-06-20", "time": "10:30 AM", "place": "Riverside Turf Field",
+       "action": "RSVP by Monday June 15",
+       "brings": ["wear team jersey", "arrive by 10:30 AM", "no siblings"],
+       "source_email_id": "m-130", "source_span": "Owen's soccer-themed birthday party on Saturday June 20 at Riverside Turf Field",
+       "affordances": ["calendar", "edit", "mark_done", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Theo", "title": "Wear team jersey", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Have your child wear their team jersey",
+       "source_email_id": "m-130", "source_span": "have your child wear their team jersey",
+       "affordances": ["mark_done", "see_email"]},
+      {"kid": "Theo", "title": "No siblings", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Note: no siblings, please",
+       "source_email_id": "m-130", "source_span": "no siblings, please",
+       "affordances": ["mark_done", "see_email"]},
+      {"kid": "Theo", "title": "Arrive by 10:30 AM", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Arrive by 10:30 AM",
+       "source_email_id": "m-130", "source_span": "Please arrive by 10:30 AM",
+       "affordances": ["mark_done", "see_email"]},
+      {"kid": "Theo", "title": "RSVP", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "RSVP by Monday June 15",
+       "source_email_id": "m-130", "source_span": "RSVP by Monday June 15",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  }
+}

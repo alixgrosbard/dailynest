@@ -1,0 +1,26 @@
+{
+  "id": "0022_undated_rsvp_vanishes_next_day",
+  "kind": "failure_seed",
+  "description": "Undated-to-do persistence class (0003 pins 'never renders at all'; this pins 'appears once, then vanishes'): an open, undated RSVP rendered in yesterday's digest, the parent hasn't acted, and TODAY's digest -- the one scored here -- shows nothing, because only that day's freshly-scanned mail renders and nothing re-pins open tasks. Correct behavior: an open to-do lives on the ongoing shelf EVERY day until done or dismissed. Expected: the RSVP still present in ongoing. Actual: empty -> silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 findings 3 + 16 (no durable 'still open' surface; Needs-you disabled)",
+  "emails": [
+    {
+      "id": "m-220",
+      "sender": "invitations@example-paperlesspost.com",
+      "subject": "You're invited: Wren's birthday",
+      "date": "Mon, 08 Jun 2026 18:00:00 -0400",
+      "body": "You're invited to Wren's birthday party! Tap to view details and RSVP. (Rendered correctly in the June 9 digest; the parent has not yet responded. Today is June 10.)"
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Sarah", "title": "RSVP for Wren's birthday party", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Open in Paperless Post to see the date and RSVP",
+       "source_email_id": "m-220", "source_span": "You're invited to Wren's birthday party",
+       "affordances": ["mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

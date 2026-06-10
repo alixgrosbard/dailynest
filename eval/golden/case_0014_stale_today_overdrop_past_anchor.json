@@ -1,0 +1,21 @@
+{
+  "id": "0014_stale_today_overdrop_past_anchor",
+  "kind": "failure_seed",
+  "description": "Stale-today over-drop against a PAST anchor (Production Log 2026-06-07 P0, fixed a3dc0fb but pinned here forever): a real TODAY-dated party is dropped by the stale-duplicate filter because its title shares only the generic tokens 'birthday party' with LAST week's already-shipped party. Differs from 0007 (two distinct same-day parties) and 0012 (cross-kid merge): here the anchor is a different, already-past event, and the casualty is today's headline item. The generic-token over-match is a recurring class -- any title-similarity logic needs a distinctive-token guard. Expected: today's party ships in the today section (the June 3 party is past and expected nowhere). Actual: empty -> silent drop, gate fails.",
+  "seed_ref": "stale_today_incident_and_disabled_features (2026-06-07 P0, _v2_today_event_is_stale 40% overlap)",
+  "emails": [
+    {"id": "m-140a", "sender": "invites@example-evite.com", "subject": "Nora's birthday party", "date": "Wed, 27 May 2026 10:00:00 -0400", "body": "Maya is invited to Nora's birthday party on Wednesday June 3 at 4:00 PM. (This party already happened and shipped in an earlier digest -- it is the stale anchor.)"},
+    {"id": "m-140b", "sender": "invites@example-evite.com", "subject": "Ruby's birthday party is today!", "date": "Fri, 05 Jun 2026 09:00:00 -0400", "body": "Reminder: Maya is invited to Ruby's birthday party today, Wednesday June 10 at 4:00 PM at Pottery Place."}
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Maya", "title": "Ruby's birthday party", "section": "today", "kind": "event",
+       "date": "2026-06-10", "time": "4:00 PM", "place": "Pottery Place",
+       "source_email_id": "m-140b", "source_span": "Ruby's birthday party today, Wednesday June 10 at 4:00 PM at Pottery Place",
+       "affordances": ["calendar", "edit", "see_email"], "priority": 1}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

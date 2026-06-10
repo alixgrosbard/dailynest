@@ -1,0 +1,31 @@
+{
+  "id": "0016_camp_docx_guide_dates",
+  "kind": "failure_seed",
+  "description": "Camp .docx guide class: the camp's first/last day live ONLY in an attached parent-guide document -- the email body just says 'see attached'. The buggy pipeline never routed the .docx attachment to the camp-guide extractor, so a parent who got the official welcome packet had zero camp dates in any digest. The attachment text is reproduced in the email body under an [ATTACHMENT ...] marker purely as case documentation (a future real-pipeline run feeds it the same bytes); the original body contains no dates. Expected: first-day and last-day events extracted from the guide. Actual: empty -> 2 silent drops, gate fails.",
+  "seed_ref": "camp_extraction_fixes_2026_06_07 (.docx guide routing, 3c438b8) + CAMP_ISSUES_2026-06-03",
+  "emails": [
+    {
+      "id": "m-160",
+      "sender": "welcome@example-cedarcamp.org",
+      "subject": "Your Cedar Camp family guide",
+      "date": "Mon, 08 Jun 2026 12:00:00 -0400",
+      "body": "Hi families! Everything you need for the summer is in the attached family guide. Please read it before opening day.\n\n[ATTACHMENT Cedar_Camp_Family_Guide.docx]\nWelcome to Cedar Camp! First Day of Camp: Monday, June 29. Last Day of Camp: Friday, August 7. Campers should arrive by 8:45 AM each morning. Please pack a water bottle, sunscreen, and a swimsuit daily."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Lucie", "title": "First day of Cedar Camp", "section": "coming_up", "kind": "event",
+       "date": "2026-06-29", "time": "8:45 AM",
+       "brings": ["water bottle", "sunscreen", "swimsuit"],
+       "source_email_id": "m-160", "source_span": "First Day of Camp: Monday, June 29",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Lucie", "title": "Last day of Cedar Camp", "section": "coming_up", "kind": "event",
+       "date": "2026-08-07",
+       "source_email_id": "m-160", "source_span": "Last Day of Camp: Friday, August 7",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

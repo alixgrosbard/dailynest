@@ -1,0 +1,26 @@
+{
+  "id": "0023_deadline_todo_stops_reappearing",
+  "kind": "failure_seed",
+  "description": "Deadline-reappearance class: Monday's email says the signed permission slip is due Friday. It rendered Monday and never again -- Tuesday-through-Thursday digests only show that day's freshly-scanned mail, so the slip silently stops appearing DAYS BEFORE its deadline (the single biggest stored-item recall gap in the audit). This case scores WEDNESDAY's digest (today = June 10, deadline June 12, still open): expected = the to-do re-shown with its deadline; actual = empty -> silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 3 (P0; deadline-bound to-dos stop appearing before they're due)",
+  "emails": [
+    {
+      "id": "m-230",
+      "sender": "Ms. Alvarez <malvarez@example-elementary.org>",
+      "subject": "Field trip permission slip",
+      "date": "Mon, 08 Jun 2026 08:30:00 -0400",
+      "body": "Please return the signed aquarium field-trip permission slip by Friday June 12. Students without a signed slip cannot attend. (Shown in Monday's digest; still unsigned. Today is Wednesday June 10.)"
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Return signed aquarium permission slip", "section": "this_week", "kind": "todo",
+       "date": "2026-06-12", "action": "Return the signed permission slip by Friday June 12",
+       "source_email_id": "m-230", "source_span": "return the signed aquarium field-trip permission slip by Friday June 12",
+       "affordances": ["mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

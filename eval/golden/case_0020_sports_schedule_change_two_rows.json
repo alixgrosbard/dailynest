@@ -1,0 +1,35 @@
+{
+  "id": "0020_sports_schedule_change_two_rows",
+  "kind": "failure_seed",
+  "description": "Sports-platform schedule CHANGE class: a league platform (.com) sends 'game information has been changed' -- the game moved from Saturday to Sunday. Correct behavior: ONE row at the NEW date/time; the old slot must not survive. Buggy behavior: both the old and new slots ship as separate rows, and the parent shows up Saturday to an empty field. Both rows are grounded (the email states both dates), so this is NOT a fabrication; the stale row aligns to nothing and surfaces as an unexpected_extra. NOTE: the duplication metric keys on (kid,date), so a stale-reschedule twin on a DIFFERENT date is invisible to it -- the extra is the only signal, which this case documents. Gates pass; quality (extras) flags it.",
+  "seed_ref": "parser_consolidation_tiers Tier A schedule-change dedup (c217198) + RECALL_HIDE_AUDIT finding 1 (sports .com platform senders)",
+  "emails": [
+    {
+      "id": "m-200",
+      "sender": "notifications@example-leaguehub.com",
+      "subject": "Game information has been changed",
+      "date": "Tue, 09 Jun 2026 20:00:00 -0400",
+      "body": "A game for Thunder U9 has been updated. The game originally scheduled for Saturday June 13 at 9:00 AM has been moved to Sunday June 14 at 11:00 AM on Field 4."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Thunder U9 game (rescheduled)", "section": "this_week", "kind": "event",
+       "date": "2026-06-14", "time": "11:00 AM", "place": "Field 4",
+       "source_email_id": "m-200", "source_span": "moved to Sunday June 14 at 11:00 AM on Field 4",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Theo", "title": "Thunder U9 game", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "9:00 AM",
+       "source_email_id": "m-200", "source_span": "originally scheduled for Saturday June 13 at 9:00 AM",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Theo", "title": "Thunder U9 game", "section": "this_week", "kind": "event",
+       "date": "2026-06-14", "time": "11:00 AM", "place": "Field 4",
+       "source_email_id": "m-200", "source_span": "moved to Sunday June 14 at 11:00 AM on Field 4",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}

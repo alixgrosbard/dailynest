@@ -1,0 +1,38 @@
+{
+  "id": "0026_group_split_collapse",
+  "kind": "failure_seed",
+  "description": "Classroom-group-split class: one newsletter lists 'Red Group library day Tuesday June 16' and 'Blue Group library day Thursday June 18'. The dedup strips the group words (the very disambiguators) and collapses both into one 'Library day' on the FIRST date -- a Blue-group family never sees Blue's day and sends books on the wrong morning. This directly undoes a parser rule written on purpose. Expected: two events, group names intact. Actual: one merged generic row on June 16 -> the Blue Group event is a silent drop, gate fails.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 8 (group/section words stripped before collapsing)",
+  "emails": [
+    {
+      "id": "m-260",
+      "sender": "Room 2 News <room2@example-elementary.org>",
+      "subject": "Library days next week",
+      "date": "Tue, 09 Jun 2026 15:00:00 -0400",
+      "body": "Library days next week: Red Group's library day is Tuesday June 16, and Blue Group's library day is Thursday June 18. Please send your child's library books in with them on their group's day."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Theo", "title": "Library day - Red Group", "section": "this_week", "kind": "event",
+       "date": "2026-06-16",
+       "brings": ["library books"],
+       "source_email_id": "m-260", "source_span": "Red Group's library day is Tuesday June 16",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Theo", "title": "Library day - Blue Group", "section": "this_week", "kind": "event",
+       "date": "2026-06-18",
+       "brings": ["library books"],
+       "source_email_id": "m-260", "source_span": "Blue Group's library day is Thursday June 18",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Theo", "title": "Library day", "section": "this_week", "kind": "event",
+       "date": "2026-06-16",
+       "brings": ["library books"],
+       "source_email_id": "m-260", "source_span": "Red Group's library day is Tuesday June 16",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}
