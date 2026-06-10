@@ -9911,6 +9911,44 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    # ---- legacy status mirror (radar_resolver.sync_status_from_legacy) ----
+
+    def get_legacy_rows_for_source_email(self, user_id: str,
+                                         source_email_id: str) -> List[Dict]:
+        """Read-only view of the legacy rows (pending_events + action_items)
+        tied to one source email, with a single 'retired' flag meaning the
+        user has removed the row from their digest (dismissed/hidden, or done
+        for actions). Used by radar_resolver to mirror verbs from the old
+        digest onto radar items during the side-by-side period.
+        Note: pending_events.confirmed (added to calendar) is NOT retirement —
+        a calendared event should still be on the radar."""
+        out: List[Dict] = []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT title,
+                          (dismissed_at IS NOT NULL OR hidden_at IS NOT NULL)
+                              AS retired
+                     FROM pending_events
+                    WHERE user_id = ? AND source_email_id = ?""",
+                (user_id, source_email_id)
+            ).fetchall()
+            for r in rows:
+                out.append({'table': 'pending_events', 'title': r['title'],
+                            'retired': bool(r['retired'])})
+            rows = conn.execute(
+                """SELECT task AS title,
+                          (dismissed_at IS NOT NULL OR hidden_at IS NOT NULL
+                           OR done = 1) AS retired
+                     FROM action_items
+                    WHERE user_id = ? AND source_email_id = ?""",
+                (user_id, source_email_id)
+            ).fetchall()
+            for r in rows:
+                out.append({'table': 'action_items', 'title': r['title'],
+                            'retired': bool(r['retired'])})
+        return out
+
     # ---- capture_log ----
 
     def log_capture(self, log_id: str, user_id: str, gmail_id: str,

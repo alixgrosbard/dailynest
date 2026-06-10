@@ -1,0 +1,409 @@
+"""Tests for radar_resolver (Task R1 — Stage 3 Resolve, fast route).
+
+Cross-RUN entity resolution: today's re-extraction of a known thing attaches
+to its existing radar item instead of creating a new row. TDD — this file was
+written before the resolver was implemented.
+"""
+
+import uuid
+
+import pytest
+
+from radar_resolver import resolve_run, sync_status_from_legacy
+
+
+TODAY = '2026-06-10'
+
+
+@pytest.fixture
+def user(temp_db):
+    return temp_db.create_user("parent@example.com", "g-radar-1", "Parent")
+
+
+def _event(title, date=None, kid='Jack', source='em1', subject=None, **extra):
+    ev = {'title': title, 'date': date, 'child': kid, 'source_email_id': source}
+    if subject:
+        ev['source_subject'] = subject
+    ev.update(extra)
+    return ev
+
+
+def _run(db, user_id, parsed_data, llm_call=None):
+    return resolve_run(db, user_id, "parent@example.com", parsed_data,
+                       TODAY, llm_call=llm_call)
+
+
+def _items(db, user_id, status=None):
+    return db.get_radar_items_for_user(user_id, status=status)
+
+
+class TestSamePartyTwoRuns:
+    def test_two_runs_one_item_two_observations(self, temp_db, user):
+        s1 = _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em2')]})
+
+        assert s1['items_created'] == 1
+        assert s2['items_created'] == 0
+        assert s2['items_attached'] == 1
+
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        item = items[0]
+        assert item['kind'] == 'dated'
+        assert item['date'] == '2026-06-14'
+
+        obs = temp_db.get_observations_for_user(user)
+        assert len(obs) == 2
+
+        links = temp_db.get_obs_links_for_item(item['item_id'])
+        assert len(links) == 2
+        decisions = {l['decision'] for l in links}
+        assert decisions == {'new_item', 'attach'}
+
+    def test_attach_enriches_with_richer_title(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        # Same honoree, same date, richer title -> attaches via honoree key and
+        # the longer non-placeholder title wins.
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party at Chelsea Piers",
+                   '2026-06-14', source='em2')]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['title'] == "Benny's birthday party at Chelsea Piers"
+
+    def test_attach_fills_missing_time_never_loses_date(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        # Dateless re-mention with a time: date must NOT be cleared, time fills in.
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", None, source='em2', time='10:30')]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-14'
+        assert items[0]['time'] == '10:30'
+
+
+class TestGuard:
+    def test_distinctive_honorees_never_attach(self, temp_db, user):
+        """Gabe-class: two different kids' parties, same date, high token
+        overlap. The guard must block the attach and create a second item."""
+        _run(temp_db, user, {'events': [
+            _event("Cara's 4th birthday party at Chelsea Piers",
+                   '2026-06-14', kid='Family', source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event("Tess's 4th birthday party at Chelsea Piers",
+                   '2026-06-14', kid='Family', source='em2')]})
+
+        assert s2['guard_blocks'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        titles = {i['title'] for i in items}
+        assert any('Cara' in t for t in titles)
+        assert any('Tess' in t for t in titles)
+
+        # The blocked decision is recorded on the new item's obs_link.
+        blocked = [l for i in items
+                   for l in temp_db.get_obs_links_for_item(i['item_id'])
+                   if l['guard_verdict'] == 'blocked']
+        assert len(blocked) == 1
+        assert blocked[0]['decision'] == 'new_item'
+
+
+class TestRescheduleSemantics:
+    def test_reschedule_signal_moves_date(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-21', source='em2',
+                   subject="Rescheduled: Benny's birthday party moved to June 21")]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-21'
+
+    def test_no_signal_keeps_first_seen_date(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-21', source='em2',
+                   subject="Reminder: Benny's birthday party")]})
+        # Re-scan drift: still ONE item, first-seen date wins.
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-14'
+
+
+class TestKinds:
+    def test_deadline_action(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            {'task': 'Return permission slip', 'deadline': '2026-06-20',
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['kind'] == 'deadline'
+        assert items[0]['date'] == '2026-06-20'
+
+    def test_dateless_rsvp(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            {'task': 'RSVP to the invitation', 'deadline': None,
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['kind'] == 'dateless'
+        assert items[0]['date'] is None
+
+    def test_dated_event(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em1',
+                   activity_type='school')]})
+        items = _items(temp_db, user)
+        assert items[0]['kind'] == 'dated'
+        assert items[0]['category'] == 'school'
+        assert items[0]['kids'] == ['Jack']
+
+    def test_schedule_change_category(self, temp_db, user):
+        _run(temp_db, user, {'schedule_changes': [
+            {'change': 'Early dismissal at 12pm', 'date': '2026-06-12',
+             'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['category'] == 'schedule_change'
+        assert items[0]['kind'] == 'dated'
+
+
+class TestFacets:
+    def test_attached_actions_become_facets_not_items(self, temp_db, user):
+        ev = _event("Benny's birthday party", '2026-06-14', source='em1')
+        ev['_attached_actions'] = [
+            {'task': 'Order cupcakes', 'child': 'Jack', 'source_email_id': 'em1'}]
+        s = _run(temp_db, user, {'events': [ev]})
+
+        items = _items(temp_db, user)
+        assert len(items) == 1            # NO standalone item for the to-do
+        assert s['facets_added'] == 1
+        facets = items[0]['facets'] or []
+        assert any('Order cupcakes' in (f.get('text') or '') for f in facets)
+        # Facet observation carries provenance + a nest link.
+        nest = [l for l in temp_db.get_obs_links_for_item(items[0]['item_id'])
+                if l['decision'] == 'nest']
+        assert len(nest) == 1
+        assert facets[0].get('obs_id') == nest[0]['obs_id']
+
+    def test_attached_brings_become_facets(self, temp_db, user):
+        ev = _event("Class picnic", '2026-06-16', source='em1')
+        ev['_attached_brings'] = ['Blanket and snacks']
+        s = _run(temp_db, user, {'events': [ev]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert s['facets_added'] == 1
+        facets = items[0]['facets'] or []
+        assert any('Blanket and snacks' in (f.get('text') or '') for f in facets)
+
+    def test_items_to_bring_folds_as_facet_on_matching_event(self, temp_db, user):
+        s = _run(temp_db, user, {
+            'events': [_event('Class picnic', '2026-06-16', source='em1')],
+            'items_to_bring': [
+                {'item': 'sunscreen', 'date_needed': '2026-06-16',
+                 'child': 'Jack', 'source_email_id': 'em1'}],
+        })
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert s['facets_added'] == 1
+        facets = items[0]['facets'] or []
+        assert any((f.get('text') or '') == 'Bring: sunscreen' for f in facets)
+
+    def test_items_to_bring_without_match_becomes_dateless_item(self, temp_db, user):
+        _run(temp_db, user, {'items_to_bring': [
+            {'item': 'rain boots', 'child': 'Jack', 'source_email_id': 'em1'}]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['kind'] == 'dateless'
+        assert 'rain boots' in items[0]['title']
+
+
+class TestStatusSync:
+    def _seed_paired_item(self, temp_db, user):
+        """One radar item fed by two source emails, each with a legacy
+        pending_events row the user can dismiss."""
+        temp_db.add_pending_event(
+            event_id='ev-legacy-1', title="Benny's birthday party",
+            start_time='2026-06-14', user_id=user, source_email_id='em1')
+        temp_db.add_pending_event(
+            event_id='ev-legacy-2', title="Reminder: Benny's birthday party",
+            start_time='2026-06-21', user_id=user, source_email_id='em2')
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]})
+        _run(temp_db, user, {'events': [
+            _event("Reminder: Benny's birthday party", '2026-06-21',
+                   source='em2')]})
+        items = _items(temp_db, user)
+        assert len(items) == 1, "precondition: both runs resolved to one item"
+        return items[0]
+
+    def test_sync_marks_dismissed_when_all_sources_dismissed(self, temp_db, user):
+        item = self._seed_paired_item(temp_db, user)
+        assert temp_db.dismiss_event(user, 'ev-legacy-1')
+        assert temp_db.dismiss_event(user, 'ev-legacy-2')
+
+        synced = sync_status_from_legacy(temp_db, user)
+        assert synced == 1
+        refreshed = temp_db.get_radar_item(item['item_id'])
+        assert refreshed['status'] == 'dismissed'
+        assert refreshed['status_reason'] == 'legacy_sync'
+
+    def test_sync_keeps_active_when_only_one_source_dismissed(self, temp_db, user):
+        item = self._seed_paired_item(temp_db, user)
+        assert temp_db.dismiss_event(user, 'ev-legacy-1')
+
+        synced = sync_status_from_legacy(temp_db, user)
+        assert synced == 0
+        refreshed = temp_db.get_radar_item(item['item_id'])
+        assert refreshed['status'] == 'active'
+
+    def test_sync_leaves_unmappable_items_alone(self, temp_db, user):
+        # Observation without a source email id: cannot map -> stay active.
+        _run(temp_db, user, {'events': [
+            {'title': 'Mystery assembly', 'date': '2026-06-19',
+             'child': 'Jack'}]})
+        synced = sync_status_from_legacy(temp_db, user)
+        assert synced == 0
+        assert len(_items(temp_db, user, status='active')) == 1
+
+    def test_sync_done_action_dismisses_item(self, temp_db, user):
+        temp_db.add_action_item(
+            item_id='ai-legacy-1', task='Return permission slip',
+            user_id=user, deadline='2026-06-20', source_email_id='em9')
+        _run(temp_db, user, {'action_items': [
+            {'task': 'Return permission slip', 'deadline': '2026-06-20',
+             'child': 'Jack', 'source_email_id': 'em9'}]})
+        temp_db.mark_action_done('ai-legacy-1')
+        synced = sync_status_from_legacy(temp_db, user)
+        assert synced == 1
+        assert len(_items(temp_db, user, status='active')) == 0
+
+
+class TestLLMFallback:
+    def test_llm_not_called_when_deterministic_attach_works(self, temp_db, user):
+        calls = []
+
+        def fake_llm(compact):
+            calls.append(compact)
+            return {'decision': 'new'}
+
+        _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em1')]},
+            llm_call=fake_llm)
+        s2 = _run(temp_db, user, {'events': [
+            _event("Benny's birthday party", '2026-06-14', source='em2')]},
+            llm_call=fake_llm)
+        assert calls == []
+        assert s2['llm_used'] == 0
+        assert s2['items_attached'] == 1
+
+    def test_llm_used_for_ambiguous_and_proposal_applied(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Dr. Goldman orthodontist visit', '2026-06-14',
+                   source='em1')]})
+
+        calls = []
+
+        def fake_llm(compact):
+            calls.append(compact)
+            cand = compact['candidates'][0]['id']
+            return {'decision': 'attach', 'candidate': cand,
+                    'confidence': 0.95}
+
+        # Low title overlap, same kid, within +/-5 days: ambiguous leftover.
+        s2 = _run(temp_db, user, {'events': [
+            _event('Appointment confirmation', '2026-06-16', source='em2')]},
+            llm_call=fake_llm)
+
+        assert len(calls) == 1
+        # ID handles only — no DB ids in the compact payload.
+        assert all(c['id'].startswith('c_') for c in calls[0]['candidates'])
+        assert s2['llm_used'] == 1
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        llm_links = [l for l in temp_db.get_obs_links_for_item(items[0]['item_id'])
+                     if l['decided_by'] == 'llm']
+        assert len(llm_links) == 1
+        assert llm_links[0]['decision'] == 'attach'
+
+    def test_llm_proposal_guard_filtered(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event("Cara's birthday party", '2026-06-14', kid='Family',
+                   source='em1')]})
+
+        def eager_llm(compact):
+            return {'decision': 'attach',
+                    'candidate': compact['candidates'][0]['id'],
+                    'confidence': 0.99}
+
+        s2 = _run(temp_db, user, {'events': [
+            _event("Tess's celebration", '2026-06-16', kid='Family',
+                   source='em2')]},
+            llm_call=eager_llm)
+
+        assert s2['llm_used'] == 1
+        assert s2['guard_blocks'] == 1
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_no_llm_means_ambiguous_becomes_new_item(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Dr. Goldman orthodontist visit', '2026-06-14',
+                   source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event('Appointment confirmation', '2026-06-16', source='em2')]})
+        assert s2['llm_used'] == 0
+        assert s2['items_created'] == 1
+        assert len(_items(temp_db, user)) == 2
+
+
+class TestDefensiveness:
+    def test_garbage_items_increment_errors_without_raising(self, temp_db, user):
+        s = _run(temp_db, user, {'events': [
+            'not even a dict',
+            {'date': '2026-06-14'},          # no title
+            _event('Valid event', '2026-06-14', source='em1'),
+        ]})
+        assert s['errors'] == 2
+        assert s['items_created'] == 1
+        assert len(_items(temp_db, user)) == 1
+
+    def test_non_dict_parsed_data_is_safe(self, temp_db, user):
+        s = _run(temp_db, user, None)
+        assert s['observations'] == 0
+        assert s['items_created'] == 0
+
+    def test_summary_keys_present(self, temp_db, user):
+        s = _run(temp_db, user, {})
+        for key in ('observations', 'items_created', 'items_attached',
+                    'facets_added', 'llm_used', 'guard_blocks',
+                    'status_synced', 'errors', 'status'):
+            assert key in s
+
+
+class TestObservations:
+    def test_observation_passthrough_fields(self, temp_db, user):
+        ev = _event('Field Day', '2026-06-18', source='em42')
+        ev['source_span'] = 'Field Day is on June 18'
+        _run(temp_db, user, {'events': [ev]})
+        obs = temp_db.get_observations_for_user(user)
+        assert len(obs) == 1
+        assert obs[0]['source_email_id'] == 'em42'
+        assert obs[0]['doc_ref'] == 'body'
+        assert obs[0]['parse_version'] == 1
+        assert obs[0]['spans'] == 'Field Day is on June 18'
+        assert obs[0]['extracted']['title'] == 'Field Day'
+
+    def test_gmail_id_fallback_for_source(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            {'title': 'Concert', 'date': '2026-06-20', 'child': 'Jack',
+             'gmail_id': 'gm-77'}]})
+        obs = temp_db.get_observations_for_user(user)
+        assert obs[0]['source_email_id'] == 'gm-77'
