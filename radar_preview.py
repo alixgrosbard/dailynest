@@ -30,10 +30,10 @@ import os
 PREVIEW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 # Same model constant as semantic_reconciliation.build_llm_call — the Tier B
-# call shape this resolver fallback mirrors. NOTE: this snapshot is deprecated
-# (retires June 15, 2026); when semantic_reconciliation moves off it, move
-# this with it.
-RESOLVER_MODEL = 'claude-sonnet-4-20250514'
+# call shape this resolver fallback mirrors. Migrated 2026-06-10 off the
+# retiring claude-sonnet-4-20250514 (retired June 15, 2026) along with all
+# other callers; keep in sync with config.yaml's claude.model.
+RESOLVER_MODEL = 'claude-sonnet-4-6'
 
 
 def preview_enabled(user_email) -> bool:

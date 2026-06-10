@@ -366,7 +366,7 @@ Items:
 """
 
 
-def build_llm_call(model='claude-sonnet-4-20250514', timeout=30.0):
+def build_llm_call(model='claude-sonnet-4-6', timeout=30.0):
     """Return an llm_call(compact)->text for production. Dedicated short-timeout
     client (don't inherit the house 120s). Usage logged best-effort. The module's
     _parse_raw handles the returned text."""

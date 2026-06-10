@@ -17,7 +17,7 @@ from typing import List, Dict, Optional, Callable
 
 from attribution_rules import _CAMP_PLATFORM_ROOTS, _MARKETING_DOMAINS
 
-_MODEL = 'claude-sonnet-4-20250514'   # CLAUDE.md convention; classification only
+_MODEL = 'claude-sonnet-4-6'   # CLAUDE.md convention; classification only
 
 # Candidate thresholds. Conservative — the AI is the final gate, but we keep the
 # pre-filter tight so the AI only ever sees genuine suspects.

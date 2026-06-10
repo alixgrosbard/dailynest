@@ -366,7 +366,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
 
     primary_user_id = members[0]['id']
     scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
 
     merged_raw_emails = []
     for member in members:
@@ -582,7 +582,7 @@ def dry_run_parse_titles(user_id: str, hours_back: int = 72,
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
     gmail_client = _build_gmail_client_from_creds(creds)
 
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
     # Read-only fetch + keyword pre-filter ONLY. Deliberately skip scan() and
@@ -790,7 +790,7 @@ def dry_run_synthesis(user_id: str, hours_back: int = 72,
     if not creds:
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
     gmail_client = _build_gmail_client_from_creds(creds)
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
     meta = scanner._fetch_email_metadata(hours_back) or []
@@ -863,7 +863,7 @@ def dry_run_holistic_source(user_id: str, hours_back: int = 72,
     if not creds:
         raise ValueError(f"No OAuth credentials for user {user_id} (re-auth needed)")
     gmail_client = _build_gmail_client_from_creds(creds)
-    model = config.get('claude', {}).get('model', 'claude-sonnet-4-20250514')
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
     scanner = SmartScanner(gmail_client=gmail_client, model=model,
                            user_id=user_id, db=db)
     meta = scanner._fetch_email_metadata(hours_back) or []
@@ -1654,7 +1654,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # Smart scan
             scanner = SmartScanner(
                 gmail_client=gmail_client,
-                model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
                 user_id=user_id,
                 db=db,
             )
@@ -1698,7 +1698,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # parser can route school newsletters to the correct kid instead
             # of guessing.
             parser = ClaudeParser(
-                model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
                 user_name=user_name,
                 priorities=prefs.get('priorities'),
                 watch_keywords=prefs.get('watch_keywords'),
@@ -3297,7 +3297,7 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
     prefs = db.get_user_priorities(user_id)
     known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
     parser = ClaudeParser(
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
         user_name=user_name, priorities=prefs.get('priorities'),
         watch_keywords=prefs.get('watch_keywords'), skip_topics=prefs.get('skip_topics'),
         known_children=known_children, user_id=user_id, db=db, timezone=user_tz)
@@ -3428,7 +3428,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
         # Smart scan with the LONGER window
         scanner = SmartScanner(
             gmail_client=gmail_client,
-            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
             user_id=user_id,
             db=db,
         )
@@ -3445,7 +3445,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
         prefs = db.get_user_priorities(user_id)
         known_children = [c for c in db.get_user_children(user_id) if c.get('name')]
         parser = ClaudeParser(
-            model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+            model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
             user_name=user_name,
             priorities=prefs.get('priorities'),
             watch_keywords=prefs.get('watch_keywords'),
@@ -3676,7 +3676,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
 
                 scanner = SmartScanner(
                     gmail_client=gmail_client,
-                    model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                    model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
                     user_id=user_id,
                     db=db,
                 )
@@ -3688,7 +3688,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     # Pass full child dicts so the parser uses school + keywords for routing.
                     known_children_full = [c for c in db.get_user_children(user_id) if c.get('name')]
                     parser = ClaudeParser(
-                        model=config.get('claude', {}).get('model', 'claude-sonnet-4-20250514'),
+                        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
                         user_name=user_name,
                         priorities=prefs.get('priorities'),
                         watch_keywords=prefs.get('watch_keywords'),

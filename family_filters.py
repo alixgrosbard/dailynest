@@ -112,7 +112,7 @@ def is_package_pickup_noise(text: str) -> bool:
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.
-_MODEL = 'claude-sonnet-4-20250514'
+_MODEL = 'claude-sonnet-4-6'
 
 
 def _title_of(item: Dict, item_kind: str) -> str:

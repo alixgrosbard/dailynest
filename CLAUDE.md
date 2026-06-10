@@ -56,7 +56,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 - **Database:** SQLite on Render persistent disk (`/var/data/dailynest.db`). No Supabase, no Postgres.
 - **Scheduling:** APScheduler in-process inside the web service, plus one Render cron job for the briefing system.
 - **Email send:** Resend API (`email_service.py`). Function name `sendgrid_send` is a misleading alias — it's Resend.
-- **AI:** Anthropic Python SDK. Two callers: `claude_parser.py` (digest extraction) and `smart_scanner.py` (email classification). Both pinned to `claude-sonnet-4-20250514`. The Chief of Staff briefing uses `claude-opus-4-7`.
+- **AI:** Anthropic Python SDK. Two callers: `claude_parser.py` (digest extraction) and `smart_scanner.py` (email classification). All on `claude-sonnet-4-6` (migrated 2026-06-10 off the June-15-retired Sonnet 4 snapshot; model set in `config.yaml` `claude.model`). The Chief of Staff briefing uses `claude-opus-4-7`.
 - **Hosting:** Render (web service + cron). DNS is managed at Namecheap. Both `dailynest.io` and `join.dailynest.io` are CNAMEd to the same Render web service — no other host or CDN sits in front of the app.
 - **Auth:** Google OAuth (currently in Google's verification review).
 - **Payments:** Stripe (subscription + customer portal).
@@ -390,4 +390,4 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 ## Known to-dos / hygiene (not urgent)
 
 - (done Apr 2026) `ADMIN_KEY` rotated to a 64-character CSPRNG-generated secret and the hardcoded fallback removed from `web_server.py`.
-- Two `claude_parser.py` / `smart_scanner.py` callers are pinned to the older `claude-sonnet-4-20250514`. Consider upgrading to `claude-sonnet-4-6`.
+- (done Jun 10, 2026) All callers migrated off `claude-sonnet-4-20250514` (retired June 15, 2026) to `claude-sonnet-4-6` — config.yaml is the source of truth; main.py fallbacks + 4 pinned constants updated in the same change.
