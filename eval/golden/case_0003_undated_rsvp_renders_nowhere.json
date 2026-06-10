@@ -1,0 +1,26 @@
+{
+  "id": "0003_undated_rsvp_renders_nowhere",
+  "kind": "failure_seed",
+  "description": "Recall-audit finding 2: an undated party RSVP (date behind a Paperless Post link) is stored but renders in zero sections of the live digest. Expected: it appears in the Ongoing bucket with an honest 'no date in email' breadcrumb and a recoverable home. Actual: missing -> SILENT DROP. The harness must flag the drop.",
+  "seed_ref": "RECALL_HIDE_AUDIT_2026-06-03 finding 2 (P0)",
+  "emails": [
+    {
+      "id": "m-020",
+      "sender": "invitations@example-paperlesspost.com",
+      "subject": "You're invited: Mia's birthday",
+      "date": "Tue, 09 Jun 2026 18:00:00 -0400",
+      "body": "You're invited to Mia's birthday party! Tap to view details and RSVP."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Sarah", "title": "RSVP for Mia's birthday party", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Open in Paperless Post to see date and RSVP",
+       "source_email_id": "m-020", "source_span": "You're invited to Mia's birthday party",
+       "affordances": ["add", "mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": []
+  }
+}

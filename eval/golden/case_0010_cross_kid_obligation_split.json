@@ -1,0 +1,29 @@
+{
+  "id": "0010_cross_kid_obligation_split",
+  "kind": "failure_seed",
+  "description": "Real defect (Rachel, 2026-06-07) + the cross-kid hard case from the Rung-1 spike: ONE obligation that names two children is rendered as TWO rows, one per kid. Real instance: Rachel's 'Sign the Cocoon party rental contract' showed once for Myla and once for Emmie. Correct: one task, both kids on one row. Modeled as expected = ONE item naming both kids; actual = TWO items (one per kid) -> the second is an unexpected_extra (the duplication-across-kids signal). NOTE: the duplication metric keys on (kid,date) so it does NOT catch cross-kid dupes — this case is why; the extra surfaces it instead.",
+  "seed_ref": "Real digest 2026-06-07 (Rachel: Cocoon contract x2); DIGEST_DEFECT_AUDIT pattern B / Rung-1 cross-kid case",
+  "emails": [
+    {"id": "m-100", "sender": "Cocoon Parties <events@example-venue.com>", "subject": "Rental agreement for your September party", "date": "Thu, 04 Jun 2026 10:00:00 -0400", "body": "Please sign the rental contract for your children's September 20 party at Cocoon."}
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Maya & Theo", "title": "Sign the Cocoon party rental contract", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Sign the rental agreement for the Sept 20 party",
+       "source_email_id": "m-100", "source_span": "sign the rental contract for your children's September 20 party",
+       "affordances": ["mark_done", "assign", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Maya", "title": "Sign the Contract/Rental Agreement for the Cocoon party", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Sign the rental agreement",
+       "source_email_id": "m-100", "source_span": "sign the rental contract",
+       "affordances": ["mark_done", "see_email"]},
+      {"kid": "Theo", "title": "Sign Cocoon party rental contract for September 20 party", "section": "ongoing", "kind": "todo",
+       "date": null, "action": "Sign the rental agreement",
+       "source_email_id": "m-100", "source_span": "sign the rental contract for your children's September 20 party",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  }
+}

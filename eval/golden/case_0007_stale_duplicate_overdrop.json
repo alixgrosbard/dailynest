@@ -1,0 +1,30 @@
+{
+  "id": "0007_stale_duplicate_overdrop",
+  "kind": "failure_seed",
+  "description": "Real recurring class (Production Log 2026-06-07 P0): a 'stale duplicate' filter using loose word overlap killed today's real birthday parties as duplicates of last week's parties (both share the generic tokens 'birthday party') and silently dropped them. Two DISTINCT same-day parties (Leo's and Sofia's) must both appear; current behavior collapses them to one because the titles share generic words. This is the generic-token over-match class (the fix is a distinctive-name guard). Expected: both parties. Actual: only one -> the other is a silent drop, gate fails.",
+  "seed_ref": "Production Log 2026-06-07 \"today's events wrongly dropped as 'stale duplicates'\"",
+  "emails": [
+    {"id": "m-070a", "sender": "invites@example-evite.com", "subject": "Leo's birthday party Saturday", "date": "Wed, 03 Jun 2026 09:00:00 -0400", "body": "You're invited to Leo's 6th birthday party this Saturday June 13 at 2pm."},
+    {"id": "m-070b", "sender": "invites@example-evite.com", "subject": "Sofia's birthday party Saturday", "date": "Thu, 04 Jun 2026 09:00:00 -0400", "body": "You're invited to Sofia's 7th birthday party this Saturday June 13 at 3:30pm."}
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Maya", "title": "Leo's birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "2:00 PM",
+       "source_email_id": "m-070a", "source_span": "Leo's 6th birthday party this Saturday June 13 at 2pm",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Maya", "title": "Sofia's birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "3:30 PM",
+       "source_email_id": "m-070b", "source_span": "Sofia's 7th birthday party this Saturday June 13 at 3:30pm",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Maya", "title": "Leo's birthday party", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "2:00 PM",
+       "source_email_id": "m-070a", "source_span": "Leo's 6th birthday party this Saturday June 13 at 2pm",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}
