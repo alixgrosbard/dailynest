@@ -325,15 +325,17 @@ def user_in_allowlist(user_email):
 
 
 def live_enabled(user_email):
-    """True only when the env flag is ON AND the user is allowlisted. Gates LIVE
-    mutation in the digest pipeline. Fails closed. The preview ignores the env flag
-    (it never mutates) but still checks the allowlist.
+    """True for allowlisted (founder-only) users. The founder-only allowlist is
+    itself the safety boundary — no other customer can be affected — so the pass is
+    ON by default for them. SEMANTIC_RECONCILE_ENABLED is now an optional KILL
+    switch: set it to 0/false/no/off to force the pass off without a deploy; any
+    other value (or unset) leaves it on. Fails open to allowlist-gated.
 
     Re-enabled 2026-06-09 after the never-drop guard (reconcile_guard) closed the
     2026-06-07 Gabe/Celina drop: distinct real events can no longer be merged, and
     a post-pass check rolls the whole pass back if any named party goes missing."""
     v = (os.environ.get('SEMANTIC_RECONCILE_ENABLED') or '').strip().lower()
-    if v not in ('1', 'true', 'yes', 'on'):
+    if v in ('0', 'false', 'no', 'off'):
         return False
     return user_in_allowlist(user_email)
 
