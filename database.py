@@ -9723,12 +9723,14 @@ class Database:
 
     def _deserialize_radar_item(self, row: dict) -> dict:
         """Deserialize JSON columns on a radar_items row."""
+        item_id = row.get('item_id', '<unknown>')
         for col in ('kids', 'facets'):
             val = row.get(col)
             if isinstance(val, str):
                 try:
                     row[col] = json.loads(val)
                 except (ValueError, TypeError):
+                    print(f"[radar] bad JSON in {col} for {item_id}")
                     row[col] = None
         return row
 
@@ -9769,13 +9771,13 @@ class Database:
             if status is not None:
                 rows = conn.execute(
                     "SELECT * FROM radar_items WHERE user_id = ? AND status = ? "
-                    "ORDER BY created_at DESC",
+                    "ORDER BY created_at DESC, rowid DESC",
                     (user_id, status)
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM radar_items WHERE user_id = ? "
-                    "ORDER BY created_at DESC",
+                    "ORDER BY created_at DESC, rowid DESC",
                     (user_id,)
                 ).fetchall()
         return [self._deserialize_radar_item(dict(r)) for r in rows]
@@ -9826,12 +9828,14 @@ class Database:
 
     def _deserialize_observation(self, row: dict) -> dict:
         """Deserialize JSON columns on an observations row."""
+        obs_id = row.get('obs_id', '<unknown>')
         for col in ('extracted', 'spans'):
             val = row.get(col)
             if isinstance(val, str):
                 try:
                     row[col] = json.loads(val)
                 except (ValueError, TypeError):
+                    print(f"[radar] bad JSON in {col} for {obs_id}")
                     row[col] = None
         return row
 
@@ -9855,7 +9859,7 @@ class Database:
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM observations WHERE user_id = ? ORDER BY created_at DESC",
+                "SELECT * FROM observations WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
                 (user_id,)
             ).fetchall()
         return [self._deserialize_observation(dict(r)) for r in rows]
@@ -9879,7 +9883,7 @@ class Database:
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM obs_links WHERE item_id = ? ORDER BY created_at DESC",
+                "SELECT * FROM obs_links WHERE item_id = ? ORDER BY created_at DESC, rowid DESC",
                 (item_id,)
             ).fetchall()
         return [dict(r) for r in rows]
@@ -9907,13 +9911,13 @@ class Database:
             if verdict is not None:
                 rows = conn.execute(
                     "SELECT * FROM capture_log WHERE user_id = ? AND verdict = ? "
-                    "ORDER BY created_at DESC LIMIT ?",
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (user_id, verdict, limit)
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM capture_log WHERE user_id = ? "
-                    "ORDER BY created_at DESC LIMIT ?",
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (user_id, limit)
                 ).fetchall()
         return [dict(r) for r in rows]

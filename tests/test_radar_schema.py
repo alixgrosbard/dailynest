@@ -234,6 +234,50 @@ class TestRadarItemsTable:
         assert item['facets'][0]['value'] == 'bring hat'
         assert item['updated_at'] is not None
 
+    def test_update_radar_item_fields_partial_leaves_others_intact(self, temp_db):
+        """Selective update: passing only title= must not touch date, kids, or facets."""
+        user_id = temp_db.create_user("partial@example.com", "g-partial", "Partial")
+        item_id = str(uuid.uuid4())
+        original_kids = ['Mia', 'Leo']
+        original_facets = [{'label': 'location', 'value': 'Gym', 'obs_id': None}]
+        temp_db.add_radar_item(
+            item_id=item_id,
+            user_id=user_id,
+            kind='dated',
+            title='Old title',
+            date='2026-06-20',
+            time='10:00',
+            end_date='2026-06-21',
+            kids=original_kids,
+            facets=original_facets,
+        )
+        temp_db.update_radar_item_fields(item_id, title='New title')
+        item = temp_db.get_radar_item(item_id)
+        assert item['title'] == 'New title'
+        assert item['date'] == '2026-06-20'
+        assert item['time'] == '10:00'
+        assert item['end_date'] == '2026-06-21'
+        assert item['kids'] == original_kids
+        assert item['facets'] == original_facets
+
+    def test_update_radar_item_fields_no_args_is_noop(self, temp_db):
+        """Calling update_radar_item_fields with no field args leaves the row unchanged."""
+        user_id = temp_db.create_user("noop@example.com", "g-noop", "Noop")
+        item_id = str(uuid.uuid4())
+        temp_db.add_radar_item(
+            item_id=item_id,
+            user_id=user_id,
+            kind='dated',
+            title='Unchanged title',
+            date='2026-07-04',
+        )
+        before = temp_db.get_radar_item(item_id)
+        temp_db.update_radar_item_fields(item_id)  # no args
+        after = temp_db.get_radar_item(item_id)
+        assert after['title'] == before['title']
+        assert after['date'] == before['date']
+        assert after['updated_at'] == before['updated_at']
+
     def test_created_at_set_on_insert(self, temp_db):
         user_id = temp_db.create_user("l@example.com", "g-13", "L")
         item_id = str(uuid.uuid4())
