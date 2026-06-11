@@ -470,6 +470,102 @@ class TestEarlierToday:
             assert '&mdash;' not in body
 
 
+# ====== Same-day transport grouping (Failure-4 fix, 2026-06-10) ======
+
+class TestTransportGrouping:
+    """>=2 same-day transport-shaped Today rows render as ONE compact
+    'Today's pickups & drop-offs' group row with time-ordered sub-lines.
+    Presentation-layer only: deterministic, Today section only, no cross-day,
+    never drops an item."""
+
+    def _transport_day(self):
+        return [
+            _item('Bus pickup at 79th St and Riverside for Lucie',
+                  d='2026-06-10', time='8:00 AM', kids=['Lucie']),
+            _item("Be at the NE Corner of 79th and Riverside for Lucie's "
+                  'Mini-Day drop-off', kind='deadline', d='2026-06-10',
+                  time='2:50 PM', kids=['Lucie']),
+            _item('Pickup at gymnastics', d='2026-06-10', time='4:55 PM'),
+        ]
+
+    def test_three_transport_items_become_one_group_row(self):
+        out = _build(self._transport_day()
+                     + [_item('Field day', d='2026-06-10')])
+        html = out['html']
+        assert html.count("Today&#x27;s pickups") == 1 or \
+            html.count("Today's pickups") == 1
+        # All three present, ordered by time (8:00 AM, 2:50 PM, 4:55 PM).
+        i1 = html.index('Bus pickup at 79th St')
+        i2 = html.index('Mini-Day drop-off')
+        i3 = html.index('Pickup at gymnastics')
+        assert i1 < i2 < i3
+        for t in ('8:00 AM', '2:50 PM', '4:55 PM'):
+            assert t in html
+        # Non-transport row unaffected.
+        assert 'Field day' in html
+        # Text mirror carries the group too.
+        assert "Today's pickups" in out['text']
+        for title in ('Bus pickup at 79th St', 'Mini-Day drop-off',
+                      'Pickup at gymnastics'):
+            assert title in out['text']
+
+    def test_never_drops_any_transport_item(self):
+        out = _build(self._transport_day())
+        assert out['section_counts']['today'] == 3   # counts are item counts
+        for title in ('Bus pickup at 79th St', 'Mini-Day drop-off',
+                      'Pickup at gymnastics'):
+            assert title in out['html']
+            assert title in out['text']
+
+    def test_single_transport_item_renders_normally(self):
+        out = _build([self._transport_day()[0]])
+        assert "Today's pickups" not in out['text']
+        assert 'Bus pickup at 79th St' in out['html']
+        assert 'WED JUN 10 · 8:00 AM' in out['html']
+
+    def test_transport_on_other_days_never_grouped(self):
+        items = [
+            _item('Bus pickup at 79th St', d='2026-06-11', time='8:00 AM'),
+            _item('Mini-Day drop-off at school', d='2026-06-11',
+                  time='2:50 PM'),
+        ]
+        out = _build(items)
+        assert "Today's pickups" not in out['text']
+        assert out['section_counts']['tomorrow'] == 2
+        assert 'Bus pickup at 79th St' in out['html']
+        assert 'Mini-Day drop-off at school' in out['html']
+
+    def test_non_transport_today_rows_unaffected(self):
+        out = _build([_item('Field day', d='2026-06-10'),
+                      _item('Picture day', d='2026-06-10')])
+        assert "Today's pickups" not in out['text']
+        assert 'Field day' in out['html']
+        assert 'Picture day' in out['html']
+
+    def test_elapsed_transport_moves_to_earlier_not_group(self):
+        # 9:15 PM: all three transport rows are long past -> Earlier today,
+        # so nothing is left to group.
+        out = _build(self._transport_day(), now=EVENING)
+        assert out['section_counts']['earlier_today'] == 3
+        assert "Today's pickups" not in out['text']
+
+    def test_untimed_transport_sub_line_sorts_last(self):
+        items = self._transport_day()[:2] + [
+            _item('Drop-off forms at the front office', d='2026-06-10')]
+        out = _build(items)
+        assert "Today's pickups" in out['text']
+        html = out['html']
+        assert html.index('Bus pickup at 79th St') \
+            < html.index('Mini-Day drop-off') \
+            < html.index('Drop-off forms')
+
+    def test_no_em_dash_in_grouped_brief(self):
+        out = _build(self._transport_day(), user_first_name='Alix')
+        for body in (out['html'], out['text'], out['subject']):
+            assert '—' not in body
+            assert '&mdash;' not in body
+
+
 # ============ Byte cap ============
 
 class TestByteCap:

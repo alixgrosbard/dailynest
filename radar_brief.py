@@ -278,6 +278,53 @@ def _make_row(item, eyebrow, sort_key, see_url=''):
             'see_url': see_url}
 
 
+TRANSPORT_GROUP_MIN = 2
+TRANSPORT_GROUP_LABEL = "Today's pickups & drop-offs"
+# Transport-shaped row titles: bus pickups, drop-offs, "pickup at X",
+# "Be at ... Corner" corner-meet instructions.
+_TRANSPORT_RE = re.compile(
+    r'\bbus pick-?up\b|\bdrop-?off\b|\bpick-?up at\b|\bbe at\b.*\bcorner\b',
+    re.I)
+
+
+def _is_transport_row(row) -> bool:
+    if row.get('group'):
+        return False
+    return bool(_TRANSPORT_RE.search(str(row['item'].get('title') or '')))
+
+
+def _group_transport_today(rows, today: date):
+    """Failure-4 light touch (2026-06-10): when >=2 Today rows share a
+    transport shape, render them as ONE compact group row with each as a
+    short time-ordered sub-line, instead of N heavy rows dominating Today.
+    Presentation-layer grouping of SAME-DAY transport only — deterministic,
+    Today section only, no cross-day, no LLM, never drops an item. Fewer
+    than 2 matches renders normally."""
+    transport = [r for r in rows if _is_transport_row(r)]
+    if len(transport) < TRANSPORT_GROUP_MIN:
+        return rows
+    transport_ids = {id(r) for r in transport}
+    rest = [r for r in rows if id(r) not in transport_ids]
+    ordered = sorted(
+        transport,
+        key=lambda r: (_time_sort_key(r['item'].get('time')),
+                       _norm_text(r['item'].get('title')),
+                       str(r['item'].get('item_id') or '')))
+    group = {
+        'group': True,
+        'item': {'title': TRANSPORT_GROUP_LABEL, 'facets': []},
+        'eyebrow': _fmt_day_eyebrow(today),
+        'title': TRANSPORT_GROUP_LABEL,
+        'lines': [_earlier_row_label(r) for r in ordered],
+        'sort': min(r['sort'] for r in transport),
+        'see_url': '',
+        'facet_texts': [],
+    }
+    out = rest + [group]
+    out.sort(key=lambda r: r['sort'])
+    return out
+
+
 def _greeting_phrase(now) -> str:
     """'Good morning/afternoon/evening' from the caller-passed user-tz `now`.
     Time-of-day BUCKETING is presentation, so it lives here (the renderer
@@ -401,7 +448,32 @@ def _pill_html(label, bg, fg) -> str:
             f'{_esc(label)}</span>')
 
 
+def _group_row_html(row, last: bool) -> str:
+    """Compact transport group row: eyebrow + group title + small muted
+    sub-lines (time · title). No pills, no facets, no See-email."""
+    border = '' if last else f'border-bottom:1px solid {CREAM_DEEP};'
+    parts = [f'<div style="margin:0 0 14px 0;padding-bottom:14px;{border}">']
+    parts.append(
+        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+        f'font-weight:800;color:{CORAL};letter-spacing:1.6px;'
+        f'text-transform:uppercase;margin:0 0 3px 0;">'
+        f'{_esc(row["eyebrow"])}</div>')
+    parts.append(
+        f'<div style="font-family:Nunito,sans-serif;font-size:15px;'
+        f'font-weight:700;color:{TEXT};line-height:1.4;margin:0 0 2px 0;">'
+        f'{_esc(row["title"])}</div>')
+    for line in row.get('lines') or []:
+        parts.append(
+            f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'color:{TEXT_DIM};line-height:1.6;margin:2px 0 0 14px;">'
+            f'{_esc(line)}</div>')
+    parts.append('</div>')
+    return ''.join(parts)
+
+
 def _row_html(row, canon: dict, last: bool) -> str:
+    if row.get('group'):
+        return _group_row_html(row, last)
     item = row['item']
     border = '' if last else f'border-bottom:1px solid {CREAM_DEEP};'
     parts = [f'<div style="margin:0 0 14px 0;padding-bottom:14px;{border}">']
@@ -614,6 +686,12 @@ def _render_text(shown, hidden: int, more: int, today: date,
             continue
         lines.append(label.upper())
         for row in rows:
+            if row.get('group'):
+                lines.append(f"- {row['eyebrow']}")
+                lines.append(f"  {row['title']}")
+                for line in row.get('lines') or []:
+                    lines.append(f'    * {line}')
+                continue
             item = row['item']
             title = str(item.get('title') or '').strip() or 'Untitled item'
             lines.append(f"- {row['eyebrow']}")
@@ -703,12 +781,16 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     # never show).
     _dedup_facets_against_rows(
         [r for rows in buckets.values() for r in rows] + list(earlier_rows))
+    # Section counts stay ITEM counts (computed below before grouping makes
+    # N transport rows render as 1) — the counts never under-report content.
+    section_counts_pre_group = {key: len(rows) for key, rows in buckets.items()}
+    buckets['today'] = _group_transport_today(buckets['today'], today_d)
     if user_id:
         for rows in buckets.values():
             for row in rows:
                 row['see_url'] = _signed_source_url(row['item'], user_id,
                                                     base_url)
-    section_counts = {key: len(rows) for key, rows in buckets.items()}
+    section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
     section_counts['earlier_today'] = len(earlier_rows)
 
