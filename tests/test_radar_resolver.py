@@ -726,6 +726,219 @@ class TestDocRef:
         assert items[0]['time'] == '14:00'
 
 
+class TestHonoreeConsolidation:
+    """R4 fix 1 (2026-06-11): the founder's June-11 preview showed Benny's
+    party as FIVE separate radar items — the new engine's copy of the two-bin
+    disease. `consolidate_honoree_items` runs at the end of resolve_run and
+    folds same-date, same-honoree ACTIVE items under the one true party
+    event: absorbed items become full-text facets (provenance kept via nest
+    obs links) and are dismissed with status_reason='folded_into:<parent>'
+    (recoverable, never deleted)."""
+
+    DAY = '2026-06-11'
+    GEAR = "Have child wear Knicks gear to Benny's birthday party"
+    VENUE = ("Event at The Dalton School - Physical Education Center, "
+             "200 E 87th St")
+    VENUE_DESC = ("This is Benny's 7th Birthday Party, running 10:30am-12pm "
+                  "at the Physical Education Center.")
+    SIBLINGS = ("Note: siblings cannot be accommodated at the party due to "
+                "class size constraints")
+    REPLY = ("Reply to indicate whether you will use drop-off option for "
+             "Benny's birthday party")
+    ARRIVE = "Arrive at Benny's birthday party promptly at 10:30am"
+
+    def _five_rows(self):
+        """The exact five observed rows. Three share one source email
+        (the invite); the venue row carries NO kid and a generic title —
+        the honoree only appears in its description."""
+        return {
+            'events': [
+                _event(self.GEAR, self.DAY, kid='Jack', source='em-gear',
+                       time='10:30 AM'),
+                {'title': self.VENUE, 'date': self.DAY,
+                 'source_email_id': 'em-invite',
+                 'description': self.VENUE_DESC},
+                {'title': self.SIBLINGS, 'date': self.DAY,
+                 'source_email_id': 'em-invite'},
+                _event(self.ARRIVE, self.DAY, kid='Jack', source='em-arrive'),
+            ],
+            'action_items': [
+                {'task': self.REPLY, 'deadline': self.DAY, 'child': 'Jack',
+                 'source_email_id': 'em-invite'}],
+        }
+
+    def _seed(self, db, user, title, date=DAY, kid=None, source=None,
+              desc=None, kind='dated', time=None):
+        """Seed one radar item with a provenance observation + link, the
+        shape the consolidation pass reads."""
+        item_id = uuid.uuid4().hex
+        db.add_radar_item(item_id=item_id, user_id=user, kind=kind,
+                          title=title, date=date, time=time,
+                          kids=[kid] if kid else None, description=desc)
+        obs_id = uuid.uuid4().hex
+        db.add_observation(obs_id=obs_id, user_id=user,
+                           source_email_id=source, doc_ref='body',
+                           extracted={'title': title}, spans=None,
+                           parse_version=1)
+        db.add_obs_link(link_id=uuid.uuid4().hex, obs_id=obs_id,
+                        item_id=item_id, decision='new_item', confidence=1.0,
+                        decided_by='deterministic', guard_verdict=None)
+        return item_id
+
+    def _active_snapshot(self, db, user):
+        out = []
+        for it in _items(db, user, status='active'):
+            out.append((it['title'], it['date'], tuple(it['kids'] or []),
+                        tuple(sorted((f.get('text') or '')
+                                     for f in (it['facets'] or [])))))
+        return sorted(out)
+
+    # ---- end-to-end through resolve_run ----
+
+    def test_five_rows_consolidate_to_one_active_item(self, temp_db, user):
+        s = _run(temp_db, user, self._five_rows())
+        assert s['honoree_folds'] == 1
+        assert s['honoree_absorbed'] == 3
+
+        active = _items(temp_db, user, status='active')
+        assert len(active) == 1
+        parent = active[0]
+        # Generic "Event at <location>" title promoted from the description.
+        assert parent['title'] == "Benny's 7th Birthday Party"
+        assert parent['date'] == self.DAY
+        assert parent['kids'] == ['Jack']          # union of member kids
+        texts = ' || '.join((f.get('text') or '')
+                            for f in (parent['facets'] or []))
+        assert 'Knicks gear' in texts
+        assert 'siblings cannot be accommodated' in texts
+        assert 'drop-off option' in texts
+
+        # Provenance: all five observations exist; absorbed items are
+        # dismissed-but-recoverable, never deleted.
+        assert len(temp_db.get_observations_for_user(user)) == 5
+        dismissed = _items(temp_db, user, status='dismissed')
+        assert len(dismissed) == 3
+        assert all(d['status_reason'] == f"folded_into:{parent['item_id']}"
+                   for d in dismissed)
+
+    def test_facets_keep_provenance_nest_links(self, temp_db, user):
+        _run(temp_db, user, self._five_rows())
+        parent = _items(temp_db, user, status='active')[0]
+        links = temp_db.get_obs_links_for_item(parent['item_id'])
+        nest_obs = {l['obs_id'] for l in links if l['decision'] == 'nest'}
+        for f in parent['facets'] or []:
+            assert f.get('obs_id') in nest_obs
+
+    def test_rerun_is_stable(self, temp_db, user):
+        """Daily re-resolution of the same rows (the store re-ingest loop)
+        must not regress the consolidated state: still one active item, the
+        promoted title survives (an instruction-shaped re-extraction never
+        clobbers it), facet texts never duplicate."""
+        _run(temp_db, user, self._five_rows())
+        snap1 = self._active_snapshot(temp_db, user)
+        s2 = _run(temp_db, user, self._five_rows())
+        snap2 = self._active_snapshot(temp_db, user)
+        assert snap2 == snap1
+        assert len(_items(temp_db, user, status='active')) == 1
+        # And a third run for good measure.
+        _run(temp_db, user, self._five_rows())
+        assert self._active_snapshot(temp_db, user) == snap1
+
+    # ---- direct consolidation-pass tests (seeded store) ----
+
+    def test_seeded_five_items_fold_under_the_party_parent(self, temp_db, user):
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.GEAR, kid='Jack', source='em-gear')
+        venue_id = self._seed(temp_db, user, self.VENUE, source='em-invite',
+                              desc=self.VENUE_DESC)
+        self._seed(temp_db, user, self.SIBLINGS, source='em-invite')
+        self._seed(temp_db, user, self.REPLY, kid='Jack', source='em-invite',
+                   kind='deadline')
+        self._seed(temp_db, user, self.ARRIVE, kid='Jack', source='em-arrive')
+
+        folds, absorbed = consolidate_honoree_items(temp_db, user, TODAY)
+        assert folds == 1
+        assert absorbed == 4
+        active = _items(temp_db, user, status='active')
+        assert len(active) == 1
+        assert active[0]['item_id'] == venue_id
+        assert active[0]['title'] == "Benny's 7th Birthday Party"
+        assert active[0]['kids'] == ['Jack']
+        facet_texts = {(f.get('text') or '') for f in active[0]['facets']}
+        assert facet_texts == {self.GEAR, self.SIBLINGS, self.REPLY,
+                               self.ARRIVE}
+
+    def test_consolidation_is_idempotent(self, temp_db, user):
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.GEAR, kid='Jack', source='em-gear')
+        self._seed(temp_db, user, self.VENUE, source='em-invite',
+                   desc=self.VENUE_DESC)
+        consolidate_honoree_items(temp_db, user, TODAY)
+        snap = self._active_snapshot(temp_db, user)
+        folds, absorbed = consolidate_honoree_items(temp_db, user, TODAY)
+        assert (folds, absorbed) == (0, 0)
+        assert self._active_snapshot(temp_db, user) == snap
+
+    def test_conflicting_number_member_stays_standalone(self, temp_db, user):
+        """reconcile_guard.distinctive_conflict (clock-times stripped) runs
+        between the parent and every keyed member: a '2 gifts' instruction
+        vs the '7th' birthday party splits on numbers and never folds. The
+        party's own clock time (10:30am) must NOT read as a number conflict."""
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.VENUE, source='em-invite',
+                   desc=self.VENUE_DESC)
+        self._seed(temp_db, user,
+                   "Drop off 2 wrapped gifts at Benny's birthday party",
+                   kid='Jack', source='em-gifts')
+        self._seed(temp_db, user, self.ARRIVE, kid='Jack', source='em-arrive')
+
+        consolidate_honoree_items(temp_db, user, TODAY)
+        active = _items(temp_db, user, status='active')
+        titles = {i['title'] for i in active}
+        assert any('2 wrapped gifts' in t for t in titles)   # guard held
+        assert len(active) == 2                              # ARRIVE folded
+
+    def test_different_day_same_honoree_never_folds(self, temp_db, user):
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.VENUE, source='em-invite',
+                   desc=self.VENUE_DESC)
+        self._seed(temp_db, user, self.ARRIVE, date='2026-06-12',
+                   kid='Jack', source='em-arrive')
+        folds, absorbed = consolidate_honoree_items(temp_db, user, TODAY)
+        assert (folds, absorbed) == (0, 0)
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_keyless_row_from_other_email_never_folds(self, temp_db, user):
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.VENUE, source='em-invite',
+                   desc=self.VENUE_DESC)
+        self._seed(temp_db, user, self.SIBLINGS, source='em-OTHER')
+        folds, absorbed = consolidate_honoree_items(temp_db, user, TODAY)
+        assert (folds, absorbed) == (0, 0)
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_different_honorees_never_share_a_fold(self, temp_db, user):
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.VENUE, source='em-invite',
+                   desc=self.VENUE_DESC)
+        self._seed(temp_db, user, self.ARRIVE, kid='Jack', source='em-arrive')
+        gabe_id = self._seed(temp_db, user, "Gabe's birthday party",
+                             kid='Lyla', source='em-gabe')
+        consolidate_honoree_items(temp_db, user, TODAY)
+        active = {i['item_id'] for i in _items(temp_db, user, status='active')}
+        assert gabe_id in active                  # Gabe untouched
+        assert len(active) == 2                   # ARRIVE folded into Benny's
+
+    def test_no_party_parent_means_no_fold(self, temp_db, user):
+        """Logistics-only buckets (no row IS the party) stay as-is — the
+        pass never invents a parent."""
+        from radar_resolver import consolidate_honoree_items
+        self._seed(temp_db, user, self.GEAR, kid='Jack', source='em-gear')
+        self._seed(temp_db, user, self.ARRIVE, kid='Jack', source='em-arrive')
+        folds, absorbed = consolidate_honoree_items(temp_db, user, TODAY)
+        assert (folds, absorbed) == (0, 0)
+
+
 class TestObservations:
     def test_observation_passthrough_fields(self, temp_db, user):
         ev = _event('Field Day', '2026-06-18', source='em42')

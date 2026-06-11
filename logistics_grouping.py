@@ -291,6 +291,15 @@ _LOGISTIC_LEAD = re.compile(
 _GENERIC_EVENT_AT = re.compile(r"^\s*event\s+(?:at|@|in)\b[\s:]*", re.I)
 
 
+def is_logistic_lead(title: str) -> bool:
+    """True when the title leads with a logistic verb (decide/arrive/wear/
+    bring/reply/...) — the row is an instruction ABOUT an event, not the
+    event itself. Public wrapper over _LOGISTIC_LEAD for callers (radar
+    resolver) that must never let an instruction-shaped re-extraction
+    clobber a real event title."""
+    return bool(_LOGISTIC_LEAD.match(_normalize_quotes(title or "")))
+
+
 def cross_bin_event_key(title: str, description: str = None):
     """Honoree key from the title OR (fallback) the description — the real
     party event often only names the honoree in its description."""

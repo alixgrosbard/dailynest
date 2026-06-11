@@ -42,7 +42,18 @@ from event_consolidation import (          # noqa: F401 (re-exported semantics)
     _is_placeholder_title,
     _title_overlap,
 )
-from logistics_grouping import event_headline, event_key
+from logistics_grouping import (
+    _GENERIC_EVENT_REF,
+    _normalize_quotes,
+    cross_bin_event_key,
+    event_headline,
+    event_key,
+    is_generic_event_title,
+    is_logistic_lead,
+    is_party_parent,
+    promoted_party_title,
+    strip_clock_times,
+)
 from reconcile_guard import distinctive_conflict
 from semantic_reconciliation import _days_apart, _kid_compatible
 
@@ -173,12 +184,24 @@ def _kind_compatible(entity, item):
 
 def _richer_title(new, old):
     """True when `new` should replace `old`: non-placeholder beats placeholder,
-    then longer wins. Never swaps in a placeholder."""
+    then longer wins. Never swaps in a placeholder.
+
+    Honoree-title protection (R4 fix 1, 2026-06-11): once an item carries a
+    title that NAMES the party ("Benny's 7th Birthday Party"), a re-extracted
+    instruction ("Have child wear Knicks gear to Benny's birthday party") or a
+    generic venue title ("Event at The Dalton School...") must never clobber
+    it, however long — otherwise the daily store re-ingest regresses the
+    consolidated parent's title every morning."""
     new_ph, old_ph = _is_placeholder_title(new), _is_placeholder_title(old)
     if new_ph and not old_ph:
         return False
     if old_ph and not new_ph:
         return True
+    if event_key(old):
+        if not event_key(new):
+            return False
+        if is_logistic_lead(new) and not is_logistic_lead(old):
+            return False
     return len(new or '') > len(old or '')
 
 
@@ -357,13 +380,36 @@ def _add_facet(db, item, obs_id, text, summary):
 
 # --- deterministic matching --------------------------------------------------
 
+def _identity(title, description=None):
+    """The honoree-bearing identity of a row for the conflict guard: the
+    title itself when it names the honoree, else the party phrase promoted
+    from the description ("Event at The Dalton School..." whose description
+    says "This is Benny's 7th Birthday Party" reads as the party), else the
+    raw title."""
+    t = title or ''
+    if event_key(t):
+        return t
+    return promoted_party_title(description or '') or t
+
+
 def _deterministic_candidates(view, active, today):
     """(survivors, blocked_any): candidates matching the deterministic rules,
     guard-filtered. Order: title-overlap matches (best first), then honoree-key
     matches (window-gated: dateless items, or dated within HONOREE_WINDOW_DAYS
     of today). `blocked_any` is True when at least one rule-matching candidate
-    was vetoed by the distinctive-conflict guard."""
-    hk = event_key(view['title'])
+    was vetoed by the distinctive-conflict guard.
+
+    Honoree keys are CROSS-BIN (title OR description — the real party event
+    often only names the honoree in its description; R4 fix 1), and honoree
+    matches run the guard over IDENTITIES with clock times stripped, so
+    '10:30am' can't read as a session number against the party's '7th'.
+    Overlap matches keep the raw-title guard (clock-time differences ARE a
+    real split signal for same-day transport rows)."""
+    hk = cross_bin_event_key(view['title'], view.get('description'))
+    view_identity = _identity(view['title'], view.get('description'))
+    view_is_parent = is_party_parent(view['title'],
+                                     view.get('description') or '',
+                                     view['day'] or '')
     overlap_matches, honoree_matches = [], []
     for item in active:
         if item.get('status') != 'active':
@@ -376,21 +422,35 @@ def _deterministic_candidates(view, active, today):
         score = _title_overlap(view['title'], item.get('title'))
         item_day = _day(item.get('date'))
         if item_day == view['day'] and score >= TITLE_OVERLAP_MIN:
-            overlap_matches.append((score, item))
+            overlap_matches.append((score, item, False))
             continue
-        if hk and event_key(item.get('title')) == hk \
+        if hk and cross_bin_event_key(item.get('title'),
+                                      item.get('description')) == hk \
                 and _honoree_window_ok(item_day, today):
-            honoree_matches.append((score, item))
+            if view_is_parent and is_logistic_lead(item.get('title')):
+                # The REAL party event never nests under an instruction row
+                # ("Have child wear Knicks gear to ..."): it becomes its own
+                # item so the consolidation pass can elect it parent and fold
+                # the instructions beneath it instead.
+                continue
+            honoree_matches.append((score, item, True))
     overlap_matches.sort(key=lambda p: -p[0])
     honoree_matches.sort(key=lambda p: -p[0])
     ordered, seen = [], set()
-    for score, item in overlap_matches + honoree_matches:
+    for score, item, via_honoree in overlap_matches + honoree_matches:
         if id(item) not in seen:
             seen.add(id(item))
-            ordered.append((score, item))
+            ordered.append((score, item, via_honoree))
     survivors, blocked_any = [], False
-    for score, item in ordered:
-        if distinctive_conflict(item.get('title'), view['title']):
+    for score, item, via_honoree in ordered:
+        if via_honoree:
+            blocked = distinctive_conflict(
+                strip_clock_times(_identity(item.get('title'),
+                                            item.get('description'))),
+                strip_clock_times(view_identity))
+        else:
+            blocked = distinctive_conflict(item.get('title'), view['title'])
+        if blocked:
             blocked_any = True
             continue
         survivors.append((score, item))
@@ -653,6 +713,201 @@ def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
                         today, doc_ref)
 
 
+# --- post-resolution honoree consolidation (R4 fix 1, 2026-06-11) ------------
+
+def _honoree_member_blocked(parent_identity, member_title, keyed):
+    """distinctive_conflict between the parent and a proposed member, clock
+    times stripped (a party time must not read as a session number). For a
+    KEYLESS member the one-sided-honoree rule would veto every fold by
+    construction (the member names no honoree — that's what keyless means),
+    so the parent's own party phrase is stripped first and the remaining
+    rules (numbers, begins-vs-ends) still apply."""
+    a = strip_clock_times(parent_identity)
+    b = strip_clock_times(member_title)
+    if keyed:
+        return distinctive_conflict(a, b)
+    phrase = event_headline(a)
+    stripped = re.sub(re.escape(phrase), ' ', a, flags=re.I) if phrase else a
+    return distinctive_conflict(stripped, b)
+
+
+def consolidate_honoree_items(db, user_id, today):
+    """Same-date, same-honoree consolidation over the ACTIVE radar store —
+    the resolver-side fix for the five-row Benny's-party preview (the new
+    engine's copy of the production two-bin disease, cf.
+    digest_sender._v2_fold_honoree_cross_bin).
+
+    Buckets active same-date items by honoree key
+    (logistics_grouping.cross_bin_event_key over title+description,
+    quote-normalized). When a bucket contains a party-parent row
+    (is_party_parent — or, fallback, the ONLY kid-less generic-titled row
+    whose description names the honoree), the parent absorbs the rest:
+
+      * each absorbed item's FULL title becomes a facet on the parent
+        (deduped on normalized text), keeping provenance via a 'nest'
+        obs link to the member's newest observation;
+      * a member's own facets ride along (visible text is never lost);
+      * absorbed items get status='dismissed',
+        status_reason='folded_into:<parent_id>' — recoverable, never deleted;
+      * the parent's generic title is promoted via promoted_party_title;
+      * the parent's kids become the union of the bucket's kids.
+
+    Guards: distinctive_conflict (clock times stripped) between the parent
+    and every member; same date only; keyless rows only when they share the
+    parent's source email, that email maps to exactly ONE honoree, and the
+    text references the event generically (the 477ad57 rule); honoree window
+    vs `today` (a stale party never absorbs next season's rows); other
+    parent-shaped rows are never absorbed. Idempotent: a second run finds no
+    members and changes nothing. Returns (folds, absorbed)."""
+    folds = absorbed = 0
+    try:
+        items = db.get_radar_items_for_user(user_id, status='active')
+        obs_by_id = {o.get('obs_id'): o
+                     for o in db.get_observations_for_user(user_id)}
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] consolidation read failed: {e}")
+        return 0, 0
+
+    recs_by_date = {}
+    for it in items:
+        d = _day(it.get('date'))
+        if not d or not _honoree_window_ok(d, today):
+            continue
+        srcs, latest_obs = set(), None
+        try:
+            for link in db.get_obs_links_for_item(it.get('item_id')):
+                obs = obs_by_id.get(link.get('obs_id'))
+                if obs is None:
+                    continue
+                if latest_obs is None:
+                    latest_obs = link.get('obs_id')   # links come newest-first
+                sid = obs.get('source_email_id')
+                if sid:
+                    srcs.add(str(sid))
+        except Exception as e:              # noqa: BLE001
+            print(f"[radar-resolver] consolidation links failed for "
+                  f"{it.get('item_id')}: {e}")
+        title = it.get('title') or ''
+        desc = it.get('description') or ''
+        recs_by_date.setdefault(d, []).append({
+            'item': it,
+            'key': cross_bin_event_key(title, desc),
+            'srcs': srcs,
+            'obs_id': latest_obs,
+            'is_parent': is_party_parent(title, desc, it.get('date') or ''),
+        })
+
+    for d, recs in recs_by_date.items():
+        src_to_keys = {}
+        for r in recs:
+            if r['key']:
+                for s in r['srcs']:
+                    src_to_keys.setdefault(s, set()).add(r['key'])
+        seen_keys = []
+        for r in recs:
+            if r['key'] and r['key'] not in seen_keys:
+                seen_keys.append(r['key'])
+
+        for h_key in seen_keys:
+            keyed = [r for r in recs if r['key'] == h_key
+                     and r['item'].get('status') == 'active']
+            parent = next((r for r in keyed if r['is_parent']), None)
+            if parent is None:
+                # Fallback: the ONLY kid-less generic-titled row whose
+                # description names the honoree (the venue placeholder shape).
+                cands = [r for r in keyed
+                         if not (r['item'].get('kids') or [])
+                         and is_generic_event_title(r['item'].get('title') or '')
+                         and event_key(r['item'].get('description') or '')
+                         == h_key]
+                if len(cands) == 1:
+                    parent = cands[0]
+            if parent is None:
+                continue
+            p_item = parent['item']
+            p_title = p_item.get('title') or ''
+            p_desc = p_item.get('description') or ''
+            p_identity = _identity(p_title, p_desc)
+
+            members = []
+            for r in recs:
+                if r is parent or r['item'].get('status') != 'active':
+                    continue
+                m_title = r['item'].get('title') or ''
+                if r['key']:
+                    if r['key'] != h_key or r['is_parent']:
+                        continue
+                    if _honoree_member_blocked(p_identity, m_title, True):
+                        print(f"[radar-resolver] honoree fold guard blocked "
+                              f"{m_title[:60]!r} vs {p_identity!r}")
+                        continue
+                else:
+                    shared = r['srcs'] & parent['srcs']
+                    if not any(src_to_keys.get(s) == {h_key} for s in shared):
+                        continue
+                    if not _GENERIC_EVENT_REF.search(_normalize_quotes(m_title)):
+                        continue
+                    if _honoree_member_blocked(p_identity, m_title, False):
+                        continue
+                members.append(r)
+            if not members:
+                continue
+
+            facets = list(p_item.get('facets') or [])
+            existing = {_norm(f.get('text')) for f in facets
+                        if isinstance(f, dict)}
+            kids = list(p_item.get('kids') or [])
+            kid_seen = {k.lower() for k in kids}
+            for m in members:
+                mi = m['item']
+                text = (mi.get('title') or '').strip()
+                if text and _norm(text) not in existing:
+                    facets.append({'text': text, 'obs_id': m['obs_id']})
+                    existing.add(_norm(text))
+                    if m['obs_id']:
+                        _link(db, m['obs_id'], p_item['item_id'], 'nest',
+                              1.0, 'deterministic', None)
+                # A member's own facets ride along — never bury visible text.
+                for f in (mi.get('facets') or []):
+                    if not isinstance(f, dict):
+                        continue
+                    f_text = (f.get('text') or '').strip()
+                    if f_text and _norm(f_text) not in existing:
+                        facets.append({'text': f_text,
+                                       'obs_id': f.get('obs_id')})
+                        existing.add(_norm(f_text))
+                for k in (mi.get('kids') or []):
+                    if (k and k.lower() not in kid_seen
+                            and k.lower() not in ('family', 'unknown',
+                                                  'both')):
+                        kids.append(k)
+                        kid_seen.add(k.lower())
+                db.update_radar_item_status(
+                    mi['item_id'], 'dismissed',
+                    reason=f"folded_into:{p_item['item_id']}")
+                mi['status'] = 'dismissed'
+                absorbed += 1
+
+            updates = {'facets': facets}
+            if kids != list(p_item.get('kids') or []):
+                updates['kids'] = kids
+            if is_generic_event_title(p_title):
+                promoted = promoted_party_title(p_desc)
+                if promoted:
+                    updates['title'] = promoted
+            try:
+                db.update_radar_item_fields(p_item['item_id'], **updates)
+                p_item.update(updates)
+            except Exception as e:          # noqa: BLE001
+                print(f"[radar-resolver] consolidation update failed for "
+                      f"{p_item['item_id']}: {e}")
+            folds += 1
+            print(f"[radar-resolver] folded {len(members)} item(s) under "
+                  f"{p_item.get('title', '')[:60]!r} "
+                  f"(honoree={h_key} date={d})")
+    return folds, absorbed
+
+
 # --- status sync -------------------------------------------------------------
 
 def _legacy_retired(db, user_id, obs, cache):
@@ -748,7 +1003,8 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
     """
     summary = {'observations': 0, 'items_created': 0, 'items_attached': 0,
                'facets_added': 0, 'facet_rejects': 0, 'llm_used': 0,
-               'guard_blocks': 0, 'status_synced': 0, 'errors': 0,
+               'guard_blocks': 0, 'status_synced': 0,
+               'honoree_folds': 0, 'honoree_absorbed': 0, 'errors': 0,
                'status': 'ok', 'user_email': user_email or '',
                'today': str(today or '')}
     try:
@@ -776,6 +1032,16 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
         except Exception as e:              # noqa: BLE001
             summary['errors'] += 1
             print(f"[radar-resolver] status sync pass failed: {e}")
+        # R4 fix 1 (2026-06-11): same-date honoree consolidation over the
+        # final active store — five Benny's-party rows become one parent with
+        # facets. Runs AFTER status sync so legacy-dismissed rows never fold.
+        try:
+            folds, absorbed = consolidate_honoree_items(db, user_id, today)
+            summary['honoree_folds'] = folds
+            summary['honoree_absorbed'] = absorbed
+        except Exception as e:              # noqa: BLE001
+            summary['errors'] += 1
+            print(f"[radar-resolver] honoree consolidation failed: {e}")
     except Exception as e:                  # noqa: BLE001
         summary['status'] = 'error'
         summary['error'] = str(e)
