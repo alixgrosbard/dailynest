@@ -91,6 +91,7 @@ def _esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 from database import Database
+from title_utils import truncate_at_word
 
 
 # === V2 layout (alpha) — flag-gated rollout =================================
@@ -2472,12 +2473,12 @@ class DigestSender:
         if events:
             ev = events[0]
             raw_title = (ev.get('title') or '').strip()
-            title = self._v2_strip_trailing_date(raw_title)[:80] or 'Today'
+            title = truncate_at_word(self._v2_strip_trailing_date(raw_title), 80) or 'Today'
             return f"DailyNest: {title}{_kid_suffix(ev)}{_date_suffix(ev.get('date'))}."
         if actions:
             a = actions[0]
             raw_task = (a.get('task') or '').strip()
-            task = self._v2_strip_trailing_date(raw_task)[:80] or 'On deck'
+            task = truncate_at_word(self._v2_strip_trailing_date(raw_task), 80) or 'On deck'
             kid = _kid_suffix(a)
             if date_word:
                 return f"DailyNest: {task}{kid} by {date_word}."
@@ -3724,7 +3725,10 @@ class DigestSender:
                     r'|\bby (?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d)'
                     r'|https?://', _re.I)
                 _lead = next((s for s in _sents if _act.search(s)), None)
-                why = (_lead or (_sents[0] if _sents else desc))[:180].strip()
+                # Word-boundary cut + ellipsis — the flat [:180] slice shipped
+                # dangling fragments like "...the arts and re" (2026-06-10 QA).
+                why = truncate_at_word(
+                    (_lead or (_sents[0] if _sents else desc)).strip(), 180)
         # Veto a foreign-party subtitle: if the text leads with "<Name>'s party"
         # and that name isn't in this row's title, it was cross-wired from a
         # different event's email (AI batch contamination). Drop it — render
@@ -7452,8 +7456,7 @@ class DigestSender:
                 title = self._v2_strip_trailing_date(title)
                 title = self._v2_sanitize_title(title).rstrip('.!?,').strip()
                 if title:
-                    if len(title) > 50:
-                        title = title[:47].rstrip() + '...'
+                    title = truncate_at_word(title, 50)
                     coral = f"Tomorrow: {title}"
                 elif kid and kid.lower() not in ('family', 'unknown', 'both'):
                     coral = f"Tomorrow: {kid}'s day"
@@ -7472,8 +7475,7 @@ class DigestSender:
             sc_kid = (sc.get('child') or 'Family').strip()
             change = (sc.get('change') or '').strip().rstrip('.!?,')
             change = self._v2_strip_kid_prefix(change, sc_kid)
-            if len(change) > 60:
-                change = change[:57].rstrip() + '...'
+            change = truncate_at_word(change, 60)
             coral = f"{change}, today" if change else f"Schedule change for {sc_kid}"
             return (coral, "")
 
@@ -7497,12 +7499,10 @@ class DigestSender:
             if kid and kid.lower() not in ('family', 'unknown', 'both'):
                 # Truncate so "Kid: Title" stays around 50 chars total.
                 max_title_len = max(8, 50 - len(kid) - 2)
-                if len(title) > max_title_len:
-                    title = title[:max_title_len - 3].rstrip() + '...'
+                title = truncate_at_word(title, max_title_len)
                 coral = f"{kid}: {title}" if title else f"{kid}'s day"
             else:
-                if len(title) > 50:
-                    title = title[:47].rstrip() + '...'
+                title = truncate_at_word(title, 50)
                 coral = title or "One on the calendar"
             return (coral, "")
 
@@ -7567,6 +7567,16 @@ class DigestSender:
                     break
             first_sentence = first_sentence.strip()
             SUMMARY_LEN_CAP = 110
+            # Mid-sentence truncation guard (2026-06-10 QA: an opening that
+            # ended "before tonight's ex"). A summary fragment with no
+            # terminal punctuation was cut upstream (model output hit its
+            # token ceiling, or a storage slice) — never render it. Empty it
+            # so the deterministic fallback copy below takes over, which is
+            # the "drop the trailing incomplete sentence" behavior: with no
+            # complete sentence available, nothing of the fragment ships.
+            if first_sentence and not first_sentence.rstrip('"\')').endswith(
+                    ('.', '!', '?', '…')):
+                first_sentence = ''
             # Guard against a false-"quiet" summary. The LLM summary reflects
             # THIS run's parse (often "nothing new came through" on an evening
             # with no fresh mail), but the digest below can be full of upcoming
@@ -8655,7 +8665,7 @@ class DigestSender:
         sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
         if sc_today:
             text = (sc_today[0].get('change') or '').strip()
-            return f"DailyNest: {text[:90]}"
+            return f"DailyNest: {truncate_at_word(text, 90)}"
 
         # 2. Today's most urgent action. Time-aware filter (founder) so the
         # subject agrees with the hero: a today action whose time has passed
@@ -8671,8 +8681,8 @@ class DigestSender:
             task = self._v2_sanitize_title(self._v2_strip_trailing_date(raw_task))
             kid = pick.get('child') or ''
             if kid and kid.lower() not in ('family', 'unknown', 'both', ''):
-                return f"DailyNest: {task[:80]} for {kid} today."
-            return f"DailyNest: {task[:80]} today."
+                return f"DailyNest: {truncate_at_word(task, 80)} for {kid} today."
+            return f"DailyNest: {truncate_at_word(task, 80)} today."
 
         # 3. Today's events. Founder-gated time-aware filter so the subject
         # marquee agrees with the body hero: a today event whose time has passed
@@ -8687,7 +8697,7 @@ class DigestSender:
             ev = events_today[0]
             raw_title = (ev.get('title') or '').strip()
             title = self._v2_sanitize_title(self._v2_strip_trailing_date(raw_title))
-            return f"DailyNest: {title[:90]} today."
+            return f"DailyNest: {truncate_at_word(title, 90)} today."
 
         # 4. Next upcoming event (this week then beyond). For the founder, a
         # today-dated event whose time has passed (incl. a date-only event in
@@ -8708,15 +8718,15 @@ class DigestSender:
             iso = (ev.get('date') or '')[:10]
             try:
                 ev_dt = datetime.strptime(iso, '%Y-%m-%d')
-                return f"DailyNest: {title[:80]} on {ev_dt.strftime('%b %-d')}."
+                return f"DailyNest: {truncate_at_word(title, 80)} on {ev_dt.strftime('%b %-d')}."
             except Exception:
-                return f"DailyNest: {title[:90]} is coming up."
+                return f"DailyNest: {truncate_at_word(title, 90)} is coming up."
 
         # 5. Pending action with no deadline.
         if actions:
             raw_task = (actions[0].get('task') or '').strip()
             task = self._v2_strip_trailing_date(raw_task)
-            return f"DailyNest: {task[:90]}"
+            return f"DailyNest: {truncate_at_word(task, 90)}"
 
         return "DailyNest: Quiet day."
 
@@ -9075,7 +9085,7 @@ class DigestSender:
         ordered = sorted(items, key=lambda x: (x.get('date') or x.get('start_time') or ''))
         lines = []
         for it in ordered:
-            t = self._v2_sanitize_title((it.get('title') or it.get('task') or '').strip())[:90]
+            t = truncate_at_word(self._v2_sanitize_title((it.get('title') or it.get('task') or '').strip()), 90)
             if not t:
                 continue
             d = (it.get('date') or it.get('start_time') or '')
@@ -9151,7 +9161,7 @@ class DigestSender:
         for school, evs in groups.items():
             lines = []
             for e in evs:
-                t = self._v2_sanitize_title((e.get('title') or '').strip())[:90]
+                t = truncate_at_word(self._v2_sanitize_title((e.get('title') or '').strip()), 90)
                 d = (e.get('date') or e.get('start_time') or '')
                 when = self._v2_format_date(d) if d else ''
                 tm = ''
@@ -10375,13 +10385,13 @@ class DigestSender:
         preheader = ''
         if is_sat_recap:
             cached_closing = getattr(self, '_saturday_closing_cache', '') or ''
-            preheader = cached_closing[:120] or "This week, kept."
+            preheader = truncate_at_word(cached_closing, 120) or "This week, kept."
         elif schedule_changes:
-            preheader = (schedule_changes[0].get('change') or '')[:120]
+            preheader = truncate_at_word((schedule_changes[0].get('change') or ''), 120)
         elif today_actions:
-            preheader = (today_actions[0].get('task') or '')[:120]
+            preheader = truncate_at_word((today_actions[0].get('task') or ''), 120)
         elif parsed_data.get('summary'):
-            preheader = (parsed_data.get('summary') or '')[:120]
+            preheader = truncate_at_word((parsed_data.get('summary') or ''), 120)
         else:
             preheader = self._v2_greeting()
 

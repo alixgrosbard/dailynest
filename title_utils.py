@@ -189,3 +189,33 @@ def clean_event_title(
     label_stripped, matched_generic = strip_generic_label_prefix(name_stripped)
     final = strip_trailing_time_ref(label_stripped)
     return final, matched_name, matched_generic
+
+
+def truncate_at_word(text: Optional[str], limit: int, ellipsis: str = '…') -> str:
+    """Cut customer-visible text to at most `limit` chars at a WORD boundary,
+    appending an ellipsis when anything was cut.
+
+    Replaces the bare ``text[:N]`` slices that shipped dangling mid-word
+    fragments into digests ("...before tonight's ex", "...NYC Blue & Oran",
+    "...the arts and re" — 2026-06-10 QA spot-check). Guarantees:
+      - returns the text unchanged when it already fits
+      - the result is never longer than `limit`
+      - the result never ends mid-word: it backs off to the last space and
+        strips dangling separators before appending the ellipsis
+      - a single word longer than the limit is hard-cut + ellipsed (no way
+        to keep a word boundary, but the ellipsis still signals the cut)
+    """
+    if text is None:
+        return ''
+    t = str(text)
+    if limit <= 0:
+        return ''
+    if len(t) <= limit:
+        return t
+    cut = t[:max(0, limit - len(ellipsis))]
+    if ' ' in cut.strip():
+        cut = cut[:cut.rfind(' ')]
+    cut = cut.rstrip(' \t,;:&·–—-')
+    if not cut:
+        cut = t[:max(0, limit - len(ellipsis))]
+    return cut + ellipsis

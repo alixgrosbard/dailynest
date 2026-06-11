@@ -4119,9 +4119,14 @@ Return ONLY valid JSON, no preamble:
 Hero/headline composition is now state-driven and deterministic in the renderer (see digest_sender.py:_v2_compose_daily_headline). Do not generate hero_coral or hero_blue. Use plain ASCII (no smart quotes, no em-dashes)."""
 
         try:
+            # max_tokens 400 -> 600 (2026-06-10): a 3-sentence narrative plus
+            # JSON wrapper can graze 400 tokens; hitting the ceiling truncates
+            # the summary mid-sentence ("...before tonight's ex"). The renderer
+            # also guards (drops fragments without terminal punctuation), but
+            # headroom here keeps the warm narrative instead of the fallback.
             response = self.client.messages.create(
                 model=self.model,
-                max_tokens=400,
+                max_tokens=600,
                 messages=[{"role": "user", "content": prompt}]
             )
             try:
@@ -5886,7 +5891,11 @@ Answer:"""
                 # threads, so a fact can't be borrowed from a different event.
                 body = ground_body.get(idx) or src.get('body') or src.get('snippet') or ''
                 if self._why_is_grounded(why, body):
-                    item['_why'] = why[:170].strip()
+                    # Word-boundary cut — a flat [:170] slice ships dangling
+                    # mid-word fragments into the digest subtitle (defect
+                    # class confirmed 2026-06-10 QA spot-check).
+                    from title_utils import truncate_at_word as _taw
+                    item['_why'] = _taw(why.strip(), 170)
                     stats['why_kept'] += 1
                 else:
                     stats['why_dropped_ungrounded'] += 1
