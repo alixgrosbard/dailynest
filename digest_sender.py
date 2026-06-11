@@ -100,6 +100,9 @@ def _soften_dashes(value) -> str:
     'Today is a big one -- ...'). Deterministic, conservative:
       ' — ' / '—' / ' – ' / ' -- ' -> ', '
     A bare en-dash with no spaces ('3–5 PM') is a range and is left alone.
+    A bare em-dash directly between digits ('3—5 PM') is also a range and
+    becomes a plain hyphen, never a comma (pre-ship fix 2026-06-10:
+    '3—5 PM' shipped as '3, 5 PM').
     Leading/trailing dashes are stripped rather than turned into commas."""
     if not value:
         return value
@@ -109,6 +112,9 @@ def _soften_dashes(value) -> str:
     # Strip dashes that LEAD or TRAIL the text (no sentence to join).
     s = re.sub(r'^[\s]*(?:—|–|--)[\s]*', '', s)
     s = re.sub(r'[\s]*(?:—|–|--)[\s]*$', '', s)
+    # Digit—digit em-dash is a time/number range: keep the range form.
+    # (Runs FIRST so the comma rule below never sees it.)
+    s = re.sub(r'(?<=\d)—(?=\d)', '-', s)
     # Mid-sentence: em-dash (spaced or not), spaced en-dash, double-hyphen.
     s = re.sub(r'\s*—\s*', ', ', s)
     s = re.sub(r'\s+–\s+', ', ', s)

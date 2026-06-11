@@ -34,6 +34,17 @@ def test_unspaced_en_dash_range_is_left_alone():
     assert _soften_dashes("Pickup 3–5 PM") == "Pickup 3–5 PM"
 
 
+def test_em_dash_between_digits_keeps_the_range():
+    # Pre-ship fix (2026-06-10): '3—5 PM' -> '3, 5 PM' corrupted ranges.
+    assert _soften_dashes("3—5 PM") == "3-5 PM"
+    assert _soften_dashes("9:00—11:30 AM") == "9:00-11:30 AM"
+
+
+def test_range_and_sentence_dash_in_one_string():
+    assert _soften_dashes("Pickup runs 3—5 PM — bring a snack") == \
+        "Pickup runs 3-5 PM, bring a snack"
+
+
 def test_leading_and_trailing_dashes_are_stripped_not_comma_d():
     assert _soften_dashes("— do not bring siblings") == "do not bring siblings"
     assert _soften_dashes("Drop-off is optional —") == "Drop-off is optional"
