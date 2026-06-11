@@ -1066,6 +1066,202 @@ class TestHonoreeConsolidation:
         assert (folds, absorbed) == (0, 0)
 
 
+class TestEventDeadlineFold:
+    """June-11 founder preview defect A: the parser double-emits ONE RSVP as
+    BOTH a dated event and a deadline to-do from the same email, and
+    _kind_compatible (correctly) blocks event<->deadline attach — so the pair
+    renders twice forever. `consolidate_event_deadline_twins` runs post-
+    resolution: same source email + same date + high containment title
+    overlap + one dated/one deadline -> the DEADLINE folds into the dated
+    event as a facet ('RSVP by Sun Jun 14'), dismissed recoverably."""
+
+    DAY = '2026-06-14'                      # a Sunday
+    EVENT = ("RSVP for Preview Day on June 14th using the Preview Day link "
+             "(for first year campers only)")
+    DEADLINE = "RSVP for Camp Ramaquois Preview Day on June 14th"
+
+    def _pair(self, event_source='em-ramaquois', deadline_source='em-ramaquois',
+              event_kid='Jack', deadline_kid='Jack', deadline_day=DAY):
+        return {
+            'events': [_event(self.EVENT, self.DAY, kid=event_kid,
+                              source=event_source, time='10:45 AM')],
+            'action_items': [
+                {'task': self.DEADLINE, 'deadline': deadline_day,
+                 'child': deadline_kid, 'source_email_id': deadline_source}],
+        }
+
+    def test_exact_observed_pair_folds_deadline_into_event(self, temp_db, user):
+        s = _run(temp_db, user, self._pair())
+        assert s['deadline_folds'] == 1
+
+        active = _items(temp_db, user, status='active')
+        assert len(active) == 1
+        parent = active[0]
+        assert parent['kind'] == 'dated'
+        assert parent['title'] == self.EVENT
+        assert parent['date'] == self.DAY
+        texts = [(f.get('text') or '') for f in (parent['facets'] or [])]
+        assert 'RSVP by Sun Jun 14' in texts
+
+        dismissed = _items(temp_db, user, status='dismissed')
+        assert len(dismissed) == 1
+        assert dismissed[0]['title'] == self.DEADLINE
+        assert dismissed[0]['status_reason'] == \
+            f"folded_into:{parent['item_id']}"
+
+    def test_fold_keeps_provenance_nest_link(self, temp_db, user):
+        _run(temp_db, user, self._pair())
+        parent = _items(temp_db, user, status='active')[0]
+        links = temp_db.get_obs_links_for_item(parent['item_id'])
+        nest = [l for l in links if l['decision'] == 'nest']
+        assert len(nest) == 1
+        facet_obs = {f.get('obs_id') for f in (parent['facets'] or [])}
+        assert nest[0]['obs_id'] in facet_obs
+
+    def test_different_source_email_never_folds(self, temp_db, user):
+        s = _run(temp_db, user, self._pair(deadline_source='em-OTHER'))
+        assert s['deadline_folds'] == 0
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_different_date_never_folds(self, temp_db, user):
+        s = _run(temp_db, user, self._pair(deadline_day='2026-06-12'))
+        assert s['deadline_folds'] == 0
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_different_kids_never_fold(self, temp_db, user):
+        s = _run(temp_db, user, self._pair(event_kid='Jack',
+                                           deadline_kid='Lucie'))
+        assert s['deadline_folds'] == 0
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_kid_less_event_side_still_folds_and_gains_kid(self, temp_db, user):
+        pd = self._pair()
+        pd['events'][0].pop('child')
+        s = _run(temp_db, user, pd)
+        assert s['deadline_folds'] == 1
+        parent = _items(temp_db, user, status='active')[0]
+        assert parent['kids'] == ['Jack']      # union from the folded deadline
+
+    def test_distinctive_number_conflict_blocks_fold(self, temp_db, user):
+        s = _run(temp_db, user, {
+            'events': [_event('Preview Day session 2 sign-in', self.DAY,
+                              source='em1')],
+            'action_items': [
+                {'task': 'Preview Day session 3 sign-in', 'deadline': self.DAY,
+                 'child': 'Jack', 'source_email_id': 'em1'}],
+        })
+        assert s['deadline_folds'] == 0
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_low_title_overlap_never_folds(self, temp_db, user):
+        s = _run(temp_db, user, {
+            'events': [_event('Spring concert in the auditorium', self.DAY,
+                              source='em1')],
+            'action_items': [
+                {'task': 'Return the signed permission slip packet',
+                 'deadline': self.DAY, 'child': 'Jack',
+                 'source_email_id': 'em1'}],
+        })
+        assert s['deadline_folds'] == 0
+        assert len(_items(temp_db, user, status='active')) == 2
+
+    def test_non_rsvp_deadline_folds_with_due_facet(self, temp_db, user):
+        s = _run(temp_db, user, {
+            'events': [_event('Class picnic at Riverside Park', '2026-06-16',
+                              source='em1')],
+            'action_items': [
+                {'task': 'Class picnic at Riverside Park', 'deadline':
+                 '2026-06-16', 'child': 'Jack', 'source_email_id': 'em1'}],
+        })
+        assert s['deadline_folds'] == 1
+        parent = _items(temp_db, user, status='active')[0]
+        texts = [(f.get('text') or '') for f in (parent['facets'] or [])]
+        assert 'Due Tue Jun 16: Class picnic at Riverside Park' in texts
+
+    def test_rerun_is_stable_no_duplicate_facets(self, temp_db, user):
+        _run(temp_db, user, self._pair())
+        _run(temp_db, user, self._pair())
+        active = _items(temp_db, user, status='active')
+        assert len(active) == 1
+        texts = [(f.get('text') or '') for f in (active[0]['facets'] or [])]
+        assert texts.count('RSVP by Sun Jun 14') == 1
+
+    def test_summary_carries_deadline_folds_key(self, temp_db, user):
+        s = _run(temp_db, user, {})
+        assert s['deadline_folds'] == 0
+
+
+class TestMultiKidTitles:
+    """June-11 founder preview defect C: '...for Jack and Lucie's bus pickup
+    (Bus #13)' rendered ONE kid pill (Lucie). When a title/description names
+    'X and Y's' where BOTH are registered kid first names, the item's kids
+    become the union of the matches. Conservative: exact registered first
+    names only, word-boundary, 2+ matches required."""
+
+    BUS = ("Be at the NE Corner of 79th St at 8:00 AM for Jack and Lucie's "
+           "bus pickup (Bus #13)")
+
+    @pytest.fixture
+    def roster(self, temp_db, user):
+        temp_db.add_child(user, 'Jack')
+        temp_db.add_child(user, 'Lucie')
+        return user
+
+    def test_observed_title_yields_both_kids(self, temp_db, user, roster):
+        _run(temp_db, user, {'events': [
+            _event(self.BUS, '2026-06-12', kid='Lucie', source='em1')]})
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert sorted(items[0]['kids']) == ['Jack', 'Lucie']
+
+    def test_unregistered_name_changes_nothing(self, temp_db, user, roster):
+        _run(temp_db, user, {'events': [
+            _event("Pack a bag for Jack and Sam's soccer carpool",
+                   '2026-06-12', kid='Jack', source='em1')]})
+        items = _items(temp_db, user)
+        assert items[0]['kids'] == ['Jack']
+
+    def test_no_registered_kids_changes_nothing(self, temp_db, user):
+        # NO roster fixture: same title, but neither name is registered.
+        _run(temp_db, user, {'events': [
+            _event(self.BUS, '2026-06-12', kid='Lucie', source='em1')]})
+        items = _items(temp_db, user)
+        assert items[0]['kids'] == ['Lucie']
+
+    def test_ampersand_and_curly_apostrophe_match(self, temp_db, user, roster):
+        _run(temp_db, user, {'events': [
+            _event('Early dismissal for Jack & Lucie’s school',
+                   '2026-06-12', kid='Jack', source='em1')]})
+        items = _items(temp_db, user)
+        assert sorted(items[0]['kids']) == ['Jack', 'Lucie']
+
+    def test_description_pair_also_counts(self, temp_db, user, roster):
+        _run(temp_db, user, {'events': [
+            _event('Bus pickup change', '2026-06-12', kid='Lucie',
+                   source='em1',
+                   description="New stop for Jack and Lucie's bus route.")]})
+        items = _items(temp_db, user)
+        assert sorted(items[0]['kids']) == ['Jack', 'Lucie']
+
+    def test_attach_unions_kids_without_duplicates(self, temp_db, user, roster):
+        _run(temp_db, user, {'events': [
+            _event(self.BUS, '2026-06-12', kid='Lucie', source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event(self.BUS, '2026-06-12', kid='Lucie', source='em2')]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert sorted(items[0]['kids']) == ['Jack', 'Lucie']
+
+    def test_single_possessive_never_changes_anything(self, temp_db, user,
+                                                      roster):
+        _run(temp_db, user, {'events': [
+            _event("Lucie's bus pickup at 8:00 AM", '2026-06-12', kid='Lucie',
+                   source='em1')]})
+        items = _items(temp_db, user)
+        assert items[0]['kids'] == ['Lucie']
+
+
 class TestObservations:
     def test_observation_passthrough_fields(self, temp_db, user):
         ev = _event('Field Day', '2026-06-18', source='em42')

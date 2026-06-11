@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import datetime
 
 # Reuse the proven helpers — don't fork the matching math silently.
 from event_consolidation import (          # noqa: F401 (re-exported semantics)
@@ -45,6 +46,7 @@ from event_consolidation import (          # noqa: F401 (re-exported semantics)
 )
 from logistics_grouping import (
     _GENERIC_EVENT_REF,
+    _RSVP_IMPERATIVE_LEAD,
     _normalize_quotes,
     cross_bin_event_key,
     event_headline,
@@ -165,6 +167,70 @@ def _view(entry, source_key, entity, title_keys, date_keys):
         'subject': _subject_of(entry),
         'spans': entry.get('source_span') if 'source_span' in entry else None,
     }
+
+
+# --- multi-kid title enrichment (defect C, 2026-06-11) ------------------------
+# "...for Jack and Lucie's bus pickup (Bus #13)" carried ONE kid pill (Lucie)
+# in the founder's June-11 preview. When a title/description names an
+# "X and Y's" / "X & Y's" possessive pair where BOTH names exactly match
+# registered kid first names (case-insensitive, word-boundary), the item's
+# kids become the union of the matches. Conservative by construction: only
+# exact registered first names, and only a 2-name match changes anything.
+
+_MULTI_KID_POSSESSIVE = re.compile(
+    r"\b([A-Za-z]+)\s+(?:and|&)\s+([A-Za-z]+)(?:'s\b|'(?=\s|$))")
+
+
+def _load_kid_roster(db, user_id):
+    """Registered kid FIRST names (lowercased set) for the multi-kid title
+    enrichment. Loaded once per resolve_run; empty set on any failure (the
+    enrichment simply never fires — fail-open to current behavior)."""
+    roster = set()
+    try:
+        for c in (db.get_user_children(user_id) or []):
+            name = (c.get('name') or '').strip()
+            if name:
+                roster.add(name.split()[0].lower())
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] kid roster load failed: {e}")
+    return roster
+
+
+def _enrich_multi_kids(view, roster):
+    """Stamp view['kids_multi'] with the registered-name union when the
+    title or description carries an 'X and Y's' pair of registered kid
+    first names. No-op (key absent) otherwise."""
+    if not roster:
+        return
+    found = []
+    seen = set()
+    for text in (view.get('title'), view.get('description')):
+        if not text:
+            continue
+        for m in _MULTI_KID_POSSESSIVE.finditer(_normalize_quotes(text)):
+            a, b = m.group(1), m.group(2)
+            if a.lower() in roster and b.lower() in roster:
+                for n in (a, b):
+                    if n.lower() not in seen:
+                        seen.add(n.lower())
+                        found.append(n)
+    if len(found) >= 2:
+        view['kids_multi'] = found
+
+
+def _view_kid_names(view):
+    """All real kid names a view contributes: the extracted kid plus any
+    multi-kid title matches. 'Family' is a routing label, not a kid."""
+    names = []
+    kid = view.get('kid')
+    if kid and kid.lower() != 'family':
+        names.append(kid)
+    seen = {n.lower() for n in names}
+    for n in (view.get('kids_multi') or []):
+        if n and n.lower() not in seen:
+            seen.add(n.lower())
+            names.append(n)
+    return names
 
 
 # --- item-side helpers -------------------------------------------------------
@@ -310,8 +376,7 @@ def _write_observation(db, user_id, entry, view, summary, doc_ref='body'):
 def _new_item(db, user_id, obs_id, view, active, summary,
               decided_by='deterministic', guard_blocked=False, kind=None):
     item_id = str(uuid.uuid4())
-    kid = view['kid']
-    kids = [kid] if kid and kid.lower() != 'family' else None
+    kids = _view_kid_names(view) or None
     item_kind = kind or view['kind']
     db.add_radar_item(item_id=item_id, user_id=user_id, kind=item_kind,
                       title=view['title'], date=view['day'], time=view['time'],
@@ -355,11 +420,13 @@ def _attach(db, item, obs_id, view, summary, decided_by, confidence):
     if new_desc and len(new_desc) > len(old_desc):
         updates['description'] = new_desc   # longest non-empty wins; an empty
                                             # description never overwrites
-    kid = view['kid']
-    if kid and kid.lower() != 'family':
+    new_names = _view_kid_names(view)
+    if new_names:
         kids = list(item.get('kids') or [])
-        if kid.lower() not in {k.lower() for k in kids}:
-            updates['kids'] = kids + [kid]
+        seen = {k.lower() for k in kids}
+        added = [n for n in new_names if n.lower() not in seen]
+        if added:
+            updates['kids'] = kids + added
     if updates:
         db.update_radar_item_fields(item['item_id'], **updates)
         item.update(updates)
@@ -712,8 +779,10 @@ def _process_nested(db, user_id, entry, parent_item, summary, active,
 
 
 def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
-                   entry, active, summary, llm_call, today, doc_ref='body'):
+                   entry, active, summary, llm_call, today, doc_ref='body',
+                   roster=frozenset()):
     view = _view(entry, source_key, entity, title_keys, date_keys)
+    _enrich_multi_kids(view, roster)
     obs_id = _write_observation(db, user_id, entry, view, summary, doc_ref)
 
     if entity == 'bring':
@@ -945,6 +1014,175 @@ def consolidate_honoree_items(db, user_id, today):
     return folds, absorbed
 
 
+# --- event<->deadline double-emission fold (defect A, 2026-06-11) ------------
+
+def _item_provenance(db, item, obs_by_id):
+    """(source email ids, newest obs id) for one radar item, read off its
+    obs links. Mirrors the read consolidate_honoree_items does."""
+    srcs, latest_obs = set(), None
+    try:
+        for link in db.get_obs_links_for_item(item.get('item_id')):
+            obs = obs_by_id.get(link.get('obs_id'))
+            if obs is None:
+                continue
+            if latest_obs is None:
+                latest_obs = link.get('obs_id')       # links come newest-first
+            sid = obs.get('source_email_id')
+            if sid:
+                srcs.add(str(sid))
+    except Exception as e:                  # noqa: BLE001
+        print(f"[radar-resolver] provenance read failed for "
+              f"{item.get('item_id')}: {e}")
+    return srcs, latest_obs
+
+
+def _kid_sets_compatible(a_kids, b_kids):
+    """Same kid, or one side has none. Both sides non-empty and disjoint is
+    the split signal (two different kids' items must never fold)."""
+    a = {str(k).lower() for k in (a_kids or []) if k}
+    b = {str(k).lower() for k in (b_kids or []) if k}
+    if not a or not b:
+        return True
+    return bool(a & b)
+
+
+def _deadline_facet_text(deadline_title, day):
+    """The folded deadline's facet line, derived from ITS date: 'RSVP by Sun
+    Jun 14' for an RSVP-shaped task; 'Due Sun Jun 14: <task>' otherwise (the
+    task text is never lost)."""
+    label = day
+    try:
+        d = datetime.strptime(str(day).strip()[:10], '%Y-%m-%d').date()
+        label = f"{d.strftime('%a')} {d.strftime('%b')} {d.day}"
+    except (ValueError, TypeError):
+        pass
+    if _RSVP_IMPERATIVE_LEAD.match(_normalize_quotes(deadline_title or '')):
+        return f'RSVP by {label}'
+    return f'Due {label}: {deadline_title}'
+
+
+def consolidate_event_deadline_twins(db, user_id):
+    """Fold parser double-emissions of ONE dated action — the June-11 founder
+    preview showed the same Camp Ramaquois RSVP twice: as a dated event
+    ('RSVP for Preview Day on June 14th using the Preview Day link...',
+    SUN JUN 14 · 10:45 AM) AND as a deadline to-do ('DUE SUN JUN 14 — RSVP
+    for Camp Ramaquois Preview Day on June 14th'), same source email.
+    `_kind_compatible` rightly blocks event<->deadline attach, so without
+    this pass the pair lives forever as two rows.
+
+    Post-resolution over the ACTIVE store (alongside
+    consolidate_honoree_items): when a kind='deadline' item and a kind='dated'
+    item share a source email AND a calendar date, with containment title
+    overlap >= TITLE_OVERLAP_MIN (Jaccard misses the real pair at 5/13 — the
+    event's extra detail tokens dilute the union; containment scores it 5/7),
+    the DEADLINE folds into the dated event:
+
+      * the deadline becomes a facet derived from its date ('RSVP by Sun
+        Jun 14'), provenance kept via a 'nest' obs link;
+      * the deadline's own facets and kids ride along (never lost);
+      * the deadline item gets status='dismissed',
+        status_reason='folded_into:<event_id>' — recoverable, never deleted.
+
+    Guards: reconcile_guard.distinctive_conflict (clock times stripped) and
+    same-kid-or-one-side-none. Idempotent on the active set; returns the
+    number of deadlines folded."""
+    folds = 0
+    try:
+        items = db.get_radar_items_for_user(user_id, status='active')
+        obs_by_id = {o.get('obs_id'): o
+                     for o in db.get_observations_for_user(user_id)}
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] deadline-fold read failed: {e}")
+        return 0
+
+    by_day = {}
+    for it in items:
+        d = _day(it.get('date'))
+        if d and it.get('kind') in ('dated', 'deadline'):
+            by_day.setdefault(d, []).append(it)
+
+    for d, day_items in by_day.items():
+        dated = [it for it in day_items if it.get('kind') == 'dated']
+        deadlines = [it for it in day_items if it.get('kind') == 'deadline']
+        if not dated or not deadlines:
+            continue
+        prov = {it['item_id']: _item_provenance(db, it, obs_by_id)
+                for it in day_items}
+        for dl in deadlines:
+            if dl.get('status') != 'active':
+                continue
+            dl_title = dl.get('title') or ''
+            dl_srcs = prov[dl['item_id']][0]
+            best = None
+            for ev in dated:
+                if ev.get('status') != 'active':
+                    continue
+                if not (dl_srcs & prov[ev['item_id']][0]):
+                    continue
+                if not _kid_sets_compatible(ev.get('kids'), dl.get('kids')):
+                    continue
+                score = _todo_containment(ev.get('title') or '', dl_title)
+                if score < TITLE_OVERLAP_MIN:
+                    continue
+                if distinctive_conflict(
+                        strip_clock_times(ev.get('title') or ''),
+                        strip_clock_times(dl_title)):
+                    print(f"[radar-resolver] deadline fold guard blocked "
+                          f"{dl_title[:60]!r} vs {(ev.get('title') or '')[:60]!r}")
+                    continue
+                if best is None or score > best[0]:
+                    best = (score, ev)
+            if best is None:
+                continue
+            _, parent = best
+
+            facets = list(parent.get('facets') or [])
+            existing = {_norm(f.get('text')) for f in facets
+                        if isinstance(f, dict)}
+            dl_obs = prov[dl['item_id']][1]
+            text = _deadline_facet_text(dl_title, dl.get('date'))
+            if _norm(text) not in existing:
+                facets.append({'text': text, 'obs_id': dl_obs})
+                existing.add(_norm(text))
+                if dl_obs:
+                    _link(db, dl_obs, parent['item_id'], 'nest', 1.0,
+                          'deterministic', None)
+            # The deadline's own facets ride along — visible text never lost.
+            for f in (dl.get('facets') or []):
+                if not isinstance(f, dict):
+                    continue
+                f_text = (f.get('text') or '').strip()
+                if f_text and _norm(f_text) not in existing:
+                    facets.append({'text': f_text, 'obs_id': f.get('obs_id')})
+                    existing.add(_norm(f_text))
+
+            updates = {'facets': facets}
+            kids = list(parent.get('kids') or [])
+            kid_seen = {k.lower() for k in kids}
+            for k in (dl.get('kids') or []):
+                if (k and k.lower() not in kid_seen
+                        and k.lower() not in ('family', 'unknown', 'both')):
+                    kids.append(k)
+                    kid_seen.add(k.lower())
+            if kids != list(parent.get('kids') or []):
+                updates['kids'] = kids
+            try:
+                db.update_radar_item_fields(parent['item_id'], **updates)
+                parent.update(updates)
+                db.update_radar_item_status(
+                    dl['item_id'], 'dismissed',
+                    reason=f"folded_into:{parent['item_id']}")
+                dl['status'] = 'dismissed'
+            except Exception as e:          # noqa: BLE001
+                print(f"[radar-resolver] deadline fold update failed for "
+                      f"{dl['item_id']}: {e}")
+                continue
+            folds += 1
+            print(f"[radar-resolver] folded deadline {dl_title[:60]!r} into "
+                  f"{(parent.get('title') or '')[:60]!r} (date={d})")
+    return folds
+
+
 # --- status sync -------------------------------------------------------------
 
 def _legacy_retired(db, user_id, obs, cache):
@@ -1041,7 +1279,8 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
     summary = {'observations': 0, 'items_created': 0, 'items_attached': 0,
                'facets_added': 0, 'facet_rejects': 0, 'llm_used': 0,
                'guard_blocks': 0, 'status_synced': 0,
-               'honoree_folds': 0, 'honoree_absorbed': 0, 'errors': 0,
+               'honoree_folds': 0, 'honoree_absorbed': 0,
+               'deadline_folds': 0, 'errors': 0,
                'status': 'ok', 'user_email': user_email or '',
                'today': str(today or '')}
     try:
@@ -1052,6 +1291,7 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
             if item.get('facets') is None:
                 item['facets'] = []
         pd = parsed_data if isinstance(parsed_data, dict) else {}
+        roster = _load_kid_roster(db, user_id)
         for source_key, entity, title_keys, date_keys in _SOURCES:
             entries = pd.get(source_key)
             if not isinstance(entries, (list, tuple)):
@@ -1060,7 +1300,7 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
                 try:
                     _process_entry(db, user_id, source_key, entity, title_keys,
                                    date_keys, entry, active, summary, llm_call,
-                                   today, doc_ref)
+                                   today, doc_ref, roster=roster)
                 except Exception as e:      # noqa: BLE001
                     summary['errors'] += 1
                     print(f"[radar-resolver] entry failed in {source_key}: {e}")
@@ -1079,6 +1319,17 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
         except Exception as e:              # noqa: BLE001
             summary['errors'] += 1
             print(f"[radar-resolver] honoree consolidation failed: {e}")
+        # Defect A fix (2026-06-11): parser double-emission of one RSVP as a
+        # dated event AND a deadline to-do (same source email, same date)
+        # folds to one row — the deadline becomes a 'RSVP by Sun Jun 14'
+        # facet on the event. Runs after the honoree pass so already-absorbed
+        # rows never fold twice.
+        try:
+            summary['deadline_folds'] = \
+                consolidate_event_deadline_twins(db, user_id)
+        except Exception as e:              # noqa: BLE001
+            summary['errors'] += 1
+            print(f"[radar-resolver] deadline-twin consolidation failed: {e}")
     except Exception as e:                  # noqa: BLE001
         summary['status'] = 'error'
         summary['error'] = str(e)
