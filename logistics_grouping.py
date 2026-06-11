@@ -257,6 +257,67 @@ def instructions_near_identical(a: str, b: str, threshold: float = 0.85) -> bool
     return len(ta & tb) / min(len(ta), len(tb)) >= threshold
 
 
+# ---- Party-first RSVP title promotion (2026-06-11 founder feedback) -------
+# The founder's digest led a party EVENT row with the chore: "RSVP for
+# Daniel's 4th Birthday Party if you haven't done so yet" (Tomorrow, 2pm,
+# +Calendar). The row IS the party — it should read "Daniel's 4th Birthday
+# Party" with time+location as details and the RSVP nag demoted to a
+# sub-line. These pure helpers detect the imperative-RSVP shape and extract
+# the party phrase; the rewrite itself happens at render time in
+# digest_sender._v2_render_event_row, EVENT rows only (a standalone RSVP
+# TO-DO keeps its task phrasing).
+
+# Imperative-RSVP lead: "RSVP for/to X [if you haven't ...]", "Reply to X
+# invitation", "Don't forget to RSVP ...", "Please respond ...".
+_RSVP_IMPERATIVE_LEAD = re.compile(
+    r"^\s*(?:please\s+|kindly\s+|don'?t\s+forget\s+(?:to\s+)?|"
+    r"remember\s+to\s+)?(?:rsvp|reply|respond)\b", re.I)
+
+# The demoted nag sub-line shown under a promoted party title.
+RSVP_NAG_TEXT = "RSVP if you haven't yet"
+
+
+def rsvp_promoted_party_title(title):
+    """The party phrase to LEAD with when an event title is an imperative
+    RSVP nag naming an honoree party ("RSVP for Daniel's 4th Birthday Party
+    if you haven't done so yet" -> "Daniel's 4th Birthday Party"); None when
+    the title isn't RSVP-imperative-shaped or names no honoree party (so
+    "RSVP for the field trip" and a plain party title are never touched)."""
+    t = _normalize_quotes(title or "")
+    if not _RSVP_IMPERATIVE_LEAD.match(t):
+        return None
+    return event_headline(t)
+
+
+# "at <Proper Location>" in prose/description ("party at Little Shop of
+# Crafts" -> "Little Shop of Crafts"). First token must be capitalized so
+# "at the party" / "at 2:00pm" never read as a location; lowercase
+# connectives (of/the/and/&) are allowed mid-name.
+_AT_LOCATION = re.compile(
+    r"\bat\s+([A-Z][\w'&.\-]*(?:\s+(?:[A-Z][\w'&.\-]*|of|the|and|&))*)")
+_LOC_TRAIL_CONNECTIVE = re.compile(r"\s+(?:of|the|and|&)$", re.I)
+
+
+def party_location(location_field, description=""):
+    """The event's location for the promoted-title subtitle: the stored
+    location field verbatim when present, else a conservative "at <Proper
+    Name>" extraction from the description. '' when neither yields one."""
+    loc = (location_field or "").strip()
+    if loc:
+        return loc
+    m = _AT_LOCATION.search(_normalize_quotes(description or ""))
+    if not m:
+        return ""
+    cand = m.group(1).strip(" .,;:")
+    # A dangling connective means the regex ran past the name's end.
+    while True:
+        trimmed = _LOC_TRAIL_CONNECTIVE.sub("", cand)
+        if trimmed == cand:
+            break
+        cand = trimmed
+    return cand
+
+
 # ---- Cross-bin honoree fold helpers (2026-06-11) --------------------------
 # The founder's morning digest showed Benny's party as FIVE rows because the
 # action-side fold never saw the EVENT bin: party-event synthesis + stored

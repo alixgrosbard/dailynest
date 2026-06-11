@@ -1135,6 +1135,30 @@ _TITLE_RESCHEDULE_SUFFIX_RE = re.compile(
     r'\)?\s*$',
     re.IGNORECASE,
 )
+# House rule: no emojis in customer-facing body copy. Subject-line emoji
+# ("Classes for 9 Months & Up This Summer! 😎") flow into titles verbatim;
+# stripped inside _v2_sanitize_title so every rendered title is covered.
+# Ranges: pictographs/emoticons/transport (U+1F000-1FAFF), misc symbols +
+# dingbats (U+2600-27BF), supplemental arrows/stars (U+2B00-2BFF), regional
+# indicator flags, variation selector-16 + ZWJ joiners.
+_EMOJI_RE = re.compile(
+    '[\U0001F000-\U0001FAFF'
+    '\u2600-\u27BF'
+    '\u2B00-\u2BFF'
+    '\U0001F1E6-\U0001F1FF'
+    '\uFE0F\u200D]'
+)
+# Promo-cue tokens for the org-prefix rule (_v2_org_prefix_promo_title):
+# a generic promotional subject line pitching a program/offer. Deliberately
+# narrow — school operational titles ("Field day", "Early dismissal") must
+# never match.
+_TITLE_PROMO_CUE_RE = re.compile(
+    r'\b(?:class(?:es)?|enroll(?:ment)?|registration|register'
+    r'|sign[\s-]?up|sale|%\s*off|free\s+(?:trial|class|week)'
+    r'|open\s+house|now\s+open|spots?\s+(?:open|available|left)'
+    r'|months?\s*&\s*up|ages?\s+\d)\b',
+    re.IGNORECASE,
+)
 
 
 class DigestSender:
@@ -3939,6 +3963,63 @@ class DigestSender:
             return name if (name and '@' not in name) else ''
         return ''   # bare email, no display name -> no label
 
+    # Org-name tokens too generic to prove the org already appears in a title.
+    _ORG_PREFIX_STOPWORDS = frozenset({
+        'the', 'and', 'for', 'inc', 'llc', 'co', 'of', 'at', 'a', 'an',
+        'team', 'club', 'studio', 'center', 'centre', 'school',
+    })
+
+    def _v2_org_prefix_promo_title(self, title: str, raw_title: str,
+                                   source_sender: str, kid: str = None) -> str:
+        """Prefix the sender org's display name onto a generic promo-shaped
+        title (2026-06-11 founder feedback): "Classes for 9 Months & Up This
+        Summer! 😎" from Elite Gymnastics says nothing about WHO — render it
+        as "Elite Gymnastics: Classes for 9 Months & Up This Summer".
+
+        Conservative by construction; ALL of these must hold:
+          - the sender has a clean non-generic display name
+            (_v2_extract_org_name; noreply/info@/bare addresses yield '')
+          - the RAW title carried a subject-line artifact (trailing "!"
+            or an emoji)
+          - the title matches a promo cue (_TITLE_PROMO_CUE_RE)
+          - the title names no honoree party and no specific kid
+          - no distinctive org-name token already appears in the title
+            (the no-double-prefix guard)
+        The trailing "!" is dropped when prefixing (it's a subject-line
+        artifact, and the prefixed form reads as an announcement). Fail-open
+        to the unchanged title."""
+        try:
+            t = (title or '').strip()
+            if not t:
+                return title
+            org = self._v2_extract_org_name(source_sender or '')
+            if not org:
+                return title
+            raw = (raw_title or t)
+            artifact = bool(_EMOJI_RE.search(raw)) or raw.rstrip().endswith('!')
+            if not artifact:
+                return title
+            if not _TITLE_PROMO_CUE_RE.search(t):
+                return title
+            import logistics_grouping as _lg_org
+            if _lg_org.event_key(t):
+                return title         # names someone's party — not a promo
+            k = (kid or '').strip()
+            if (k and k.lower() not in ('family', 'unknown', 'both')
+                    and re.search(rf'\b{re.escape(k)}\b', t, re.I)):
+                return title         # kid-specific — not a generic promo
+            org_words = [w for w in re.split(r'[^A-Za-z0-9]+', org)
+                         if len(w) >= 3
+                         and w.lower() not in self._ORG_PREFIX_STOPWORDS]
+            t_norm = ' ' + re.sub(r'[^a-z0-9]+', ' ', t.lower()).strip() + ' '
+            if not org_words or any(f' {w.lower()} ' in t_norm
+                                    for w in org_words):
+                return title         # org already present (or unprovable)
+            return f"{org}: {t.rstrip(' !')}"
+        except Exception as e:
+            print(f"[v2 org-prefix] skipped (non-fatal): {e}")
+            return title
+
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '') -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
@@ -4958,6 +5039,10 @@ class DigestSender:
         # email ("Central&#x27;s" -> "Central's") so the render-time _esc
         # can't double-escape them into reader-visible literals.
         t = _unescape_entities(t)
+        # House rule: no emojis in customer-facing body copy. Subject-line
+        # pictographs ("... This Summer! 😎") are stripped from every rendered
+        # title here at the single chokepoint (2026-06-11).
+        t = _EMOJI_RE.sub('', t)
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
         t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
@@ -5079,6 +5164,36 @@ class DigestSender:
             title = enrich_camp_title(title, event_dict.get('source_sender'))
         except Exception:
             pass
+        # Party-first RSVP promotion (2026-06-11 founder feedback): an EVENT
+        # row whose title is an imperative RSVP nag naming an honoree party
+        # ("RSVP for Daniel's 4th Birthday Party if you haven't done so yet")
+        # must LEAD with the party itself. The display title becomes the
+        # party phrase; time+location lead the subtitle (built below, once
+        # time_label exists); the nag survives as a nested sub-line so it's
+        # never lost. EVENT rows only — a standalone RSVP TO-DO renders via
+        # _v2_render_action_row and keeps its task phrasing. Render-only and
+        # fail-open; pure helpers live in logistics_grouping.
+        _rsvp_promoted = False
+        _rsvp_location = ''
+        try:
+            import logistics_grouping as _lg_rsvp
+            _party_title = _lg_rsvp.rsvp_promoted_party_title(title)
+            if _party_title:
+                title = _party_title
+                _rsvp_promoted = True
+                _desc_for_loc = event_dict.get('description')
+                _rsvp_location = _lg_rsvp.party_location(
+                    event_dict.get('location'),
+                    _desc_for_loc if isinstance(_desc_for_loc, str) else '')
+        except Exception as _rsvp_e:
+            print(f"[v2 rsvp-promote] skipped (non-fatal): {_rsvp_e}")
+        # Org-prefix for generic promo-shaped titles (2026-06-11 founder
+        # feedback): "Classes for 9 Months & Up This Summer!" says nothing
+        # without WHO — prefix the sender org's display name when the title
+        # is promo-shaped and doesn't already carry the org. Render-only,
+        # conservative, fail-open inside the helper.
+        title = self._v2_org_prefix_promo_title(
+            title, raw_title, event_dict.get('source_sender') or '', kid=kid)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
@@ -5256,7 +5371,28 @@ class DigestSender:
                 f'line-height:1.45;color:#6b6b73;font-weight:600;'
                 f'margin:5px 0 0 0;">{_esc(_soften_dashes(_hsub))}</div>'
             )
+        # RSVP-promoted party row: the subtitle leads with time + location
+        # ("2 pm at Little Shop of Crafts"). The time moves INTO the subtitle
+        # so it doesn't render twice (time_html below keys off time_label).
+        if _rsvp_promoted and _rsvp_location and not honoree_subtitle_html:
+            _rsvp_sub = (f'{time_label} at {_rsvp_location}' if time_label
+                         else f'at {_rsvp_location}')
+            honoree_subtitle_html = (
+                f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                f'line-height:1.45;color:#6b6b73;font-weight:600;'
+                f'margin:5px 0 0 0;">{_esc(_soften_dashes(_rsvp_sub))}</div>'
+            )
+            time_label = ''
         fold_sublines_html = self._v2_sublines_html(event_dict)
+        # RSVP-promoted party row: the demoted nag renders as a sub-line so
+        # the chore is secondary but never lost.
+        if _rsvp_promoted:
+            fold_sublines_html += (
+                f'<div style="margin-top:8px;">'
+                f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
+                f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
+                f'&middot;&nbsp;{_esc(_lg_rsvp.RSVP_NAG_TEXT)}</div></div>'
+            )
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
@@ -5433,7 +5569,7 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
             f'{honoree_subtitle_html}'
-            f'{"" if (event_dict.get("_honoree_promoted") or getattr(self, "_render_variant", "prod") == "old") else self._v2_why_subtitle(event_dict)}'
+            f'{"" if (event_dict.get("_honoree_promoted") or _rsvp_promoted or getattr(self, "_render_variant", "prod") == "old") else self._v2_why_subtitle(event_dict)}'
             f'{folded_lines_html}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
