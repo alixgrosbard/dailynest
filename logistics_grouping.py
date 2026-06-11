@@ -143,6 +143,103 @@ def group_camp_prep(items: list) -> list:
     return groups + singles
 
 
+# ---- Cross-bin honoree fold helpers (2026-06-11) --------------------------
+# The founder's morning digest showed Benny's party as FIVE rows because the
+# action-side fold never saw the EVENT bin: party-event synthesis + stored
+# pending_events put logistics-shaped EVENTS next to the real party event,
+# whose generic title ("Event at The Dalton School - ...") only names the
+# honoree in its DESCRIPTION. These pure helpers let digest assembly bucket
+# BOTH bins by honoree and pick the true party event as the parent row.
+
+# Clock-time tokens ("10:30am", "12 pm", "10:30"). Stripped before the
+# distinctive_conflict number check so a party time can't read as a
+# week/session number and spuriously block a same-honoree fold.
+_CLOCK_TIME = re.compile(
+    r"\b\d{1,2}:\d{2}\s*(?:am|pm)?\b|\b\d{1,2}\s*(?:am|pm)\b", re.I)
+
+# A time RANGE in prose ("10:30am-12pm", "1 pm – 3 pm") — the duration signal
+# that marks a description as describing the party itself.
+_TIME_RANGE = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*[-–—]\s*"
+    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", re.I)
+
+# A title that is a logistic ABOUT the event, not the event itself. Mirrors
+# claude_parser._LOGISTIC_LEAD_RE (party recovery, 48bed2d) plus the prep
+# verbs this module already treats as task-shaped.
+_LOGISTIC_LEAD = re.compile(
+    r"^\s*(?:please\s+)?(?:decide|choose|arrive|wear|bring|pack|have|ensure|"
+    r"drop[-\s]?off|pick[-\s]?up|rsvp|reply|respond|confirm|register|"
+    r"sign[\s-]?up|submit|pay|complete|order|buy|send|review|read|check|"
+    r"remember|note|reminder|do\s*not|don'?t|no\b)", re.I)
+
+# The "Event at <location>" placeholder-title shape the parser emits when an
+# invite's subject never names the party.
+_GENERIC_EVENT_AT = re.compile(r"^\s*event\s+(?:at|@|in)\b[\s:]*", re.I)
+
+
+def cross_bin_event_key(title: str, description: str = None):
+    """Honoree key from the title OR (fallback) the description — the real
+    party event often only names the honoree in its description."""
+    return event_key(title or "") or (
+        event_key(description) if description else None)
+
+
+def is_party_parent(title: str, description: str = "",
+                    date_str: str = "") -> bool:
+    """True when a row IS the party itself (the fold's parent candidate):
+    a party phrase in title or description, a time/duration signal (a clock
+    time on the row's date OR in the text), and a NON-logistic title."""
+    t = _normalize_quotes(title or "")
+    d = _normalize_quotes(description or "")
+    if _LOGISTIC_LEAD.match(t):
+        return False
+    if not (_EVENT_PHRASE.search(t) or _EVENT_PHRASE.search(d)):
+        return False
+    s = (date_str or "").strip()
+    if len(s) > 10 and ":" in s[10:]:
+        return True                       # dated with a clock time
+    return bool(_CLOCK_TIME.search(d) or _CLOCK_TIME.search(t))
+
+
+def promoted_party_title(description: str):
+    """The clean party phrase from a description ("This is Benny's 7th
+    Birthday Party, running 10:30am-12pm." -> "Benny's 7th Birthday Party"),
+    or None."""
+    m = _EVENT_PHRASE.search(_normalize_quotes(description or ""))
+    if not m:
+        return None
+    phrase = m.group(0).strip()
+    return phrase[:1].upper() + phrase[1:]
+
+
+def party_time_range(description: str) -> str:
+    """The literal time range from a description ("10:30am-12pm"), or ''."""
+    m = _TIME_RANGE.search(_normalize_quotes(description or ""))
+    return m.group(0).strip() if m else ""
+
+
+def is_generic_event_title(title: str) -> bool:
+    """True when the title doesn't name the party: the "Event at <location>"
+    placeholder shape, or simply no honoree phrase in the title."""
+    t = _normalize_quotes(title or "")
+    return bool(_GENERIC_EVENT_AT.match(t)) or event_key(t) is None
+
+
+def generic_title_location(title: str) -> str:
+    """The location part of an "Event at <location>" placeholder title
+    ("Event at The Dalton School - PE Center" -> "The Dalton School - PE
+    Center"). Falls back to the full title."""
+    t = (title or "").strip()
+    stripped = _GENERIC_EVENT_AT.sub("", t).strip(" .,;:")
+    return stripped or t
+
+
+def strip_clock_times(text: str) -> str:
+    """Remove clock-time tokens so reconcile_guard's week/session-number check
+    isn't tripped by '10:30am' vs the party's '7th'."""
+    return _CLOCK_TIME.sub(" ", _normalize_quotes(text or ""))
+
+
 def group_logistics(items: list) -> list:
     """Cluster logistics lines about the same party (same honoree), with a date
     guard so two different same-honoree events on different dates don't fold.

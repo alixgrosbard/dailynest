@@ -2898,6 +2898,13 @@ class DigestSender:
         # section's events (today / rest-of-week / coming-up), not
         # across sections — different action contexts.
         events = self._v2_apply_event_clustering(events or [])
+        # CROSS-BIN HONOREE FOLD (2026-06-11): same-day rows about one party
+        # from BOTH bins nest under the true party event. Runs HERE — at
+        # section render, after every bucket-time filter, dedup, and the
+        # today-safety re-injection — because the action-side fold in
+        # _v2_bucket_items runs too early to see re-injected store rows and
+        # never sees the events bin at all (the five-row Benny digest).
+        actions, events = self._v2_fold_honoree_cross_bin(actions, events)
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -3948,27 +3955,238 @@ class DigestSender:
             print(f"[Digest] camp-prep-fold skipped (non-fatal): {_fe}")
             return actions
 
+    def _v2_fold_honoree_cross_bin(self, actions: list, events: list) -> tuple:
+        """CROSS-BIN HONOREE FOLD (2026-06-11). The founder's morning digest
+        showed Benny's party as FIVE Today rows despite the action-side fold:
+
+          * `_v2_fold_logistics` only consumes the ACTIONS bin, and it runs in
+            `_v2_bucket_items` BEFORE the today-safety re-injection — so
+            logistics-shaped EVENT rows (party synthesis 48bed2d, stored
+            pending_events) and store-re-injected actions both bypassed it.
+          * The real party event carried the generic "Event at <location>"
+            title; the honoree only appears in its DESCRIPTION.
+
+        This pass runs at SECTION RENDER time (so it sees the final contents
+        of both bins) and folds same-day, same-honoree rows from BOTH bins
+        under the one TRUE party event (party phrase + time/duration). Members
+        nest as full-text `_sublines` with their own signed Edit/Dismiss
+        (+ Calendar for event members) — display-only and recoverable, the
+        same safety class as logistics_grouping. Guards (the Gabe/Celina
+        lesson): strict same honoree key + same date; reconcile_guard's
+        distinctive_conflict (clock-times stripped) must be False between the
+        parent and every keyed member; keyless rows absorb only per the
+        477ad57 same-source-email rule; two different honorees can never share
+        a bucket by construction; no text is ever dropped or capped.
+
+        Shares the LOGISTICS_FOLD_DISABLED kill switch. Fail-open with a
+        greppable [v2 honoree-fold] log."""
+        import os as _os
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in (
+                '1', 'true', 'yes', 'on'):
+            return actions, events
+        try:
+            import logistics_grouping as _lg
+            from reconcile_guard import distinctive_conflict as _dconf
+
+            actions = list(actions or [])
+            events = list(events or [])
+            if not events:
+                return actions, events
+
+            # Shape every row from both bins.
+            recs = []
+            for i, e in enumerate(events):
+                title = e.get('title') or ''
+                desc = e.get('description') if isinstance(e.get('description'), str) else ''
+                recs.append({
+                    'kind': 'event', 'idx': i, 'row': e, 'text': title,
+                    'desc': desc,
+                    'key': _lg.cross_bin_event_key(title, desc),
+                    'date': (e.get('date') or '')[:10],
+                    'src': e.get('gmail_id') or e.get('source_email_id') or '',
+                    'is_parent': _lg.is_party_parent(title, desc, e.get('date') or ''),
+                })
+            for i, a in enumerate(actions):
+                task = a.get('task') or ''
+                recs.append({
+                    'kind': 'action', 'idx': i, 'row': a, 'text': task,
+                    'desc': '',
+                    'key': _lg.event_key(task),
+                    'date': (a.get('deadline') or '')[:10],
+                    'src': a.get('gmail_id') or a.get('source_email_id') or '',
+                    'is_parent': False,
+                })
+
+            # Which honoree buckets exist per source email (477ad57 absorption
+            # rule needs "exactly ONE honoree key seen in that email").
+            src_to_keys: dict = {}
+            for r in recs:
+                if r['key'] and r['src']:
+                    src_to_keys.setdefault(r['src'], set()).add(r['key'])
+
+            # Parents: true party EVENTS, bucketed by (honoree, date). Both
+            # are required — same-day-only fold, and different honorees can
+            # never land in one bucket.
+            parents: dict = {}
+            for r in recs:
+                if r['kind'] == 'event' and r['is_parent'] and r['key'] and r['date']:
+                    parents.setdefault((r['key'], r['date']), r)
+            if not parents:
+                return actions, events
+
+            drop_event_idx: set = set()
+            drop_action_idx: set = set()
+
+            for (h_key, h_date), parent in parents.items():
+                p_row = parent['row']
+                p_title = p_row.get('title') or ''
+                p_desc = parent['desc']
+                # The parent's honoree-bearing identity for the conflict
+                # guard: the title itself when it names the honoree,
+                # otherwise the party phrase from the description.
+                p_identity = (p_title if _lg.event_key(p_title)
+                              else (_lg.promoted_party_title(p_desc) or p_title))
+
+                members = []
+                for r in recs:
+                    if r is parent:
+                        continue
+                    if r['kind'] == 'event' and (r['idx'] in drop_event_idx
+                                                 or r['is_parent']):
+                        continue
+                    if r['kind'] == 'action' and r['idx'] in drop_action_idx:
+                        continue
+                    if r['key']:
+                        # Keyed member: strict same honoree + same date, and
+                        # the reconcile guard must clear it (clock-times
+                        # stripped so '10:30am' can't read as a session
+                        # number vs the party's '7th').
+                        if r['key'] != h_key or r['date'] != h_date:
+                            continue
+                        if _dconf(_lg.strip_clock_times(p_identity),
+                                  _lg.strip_clock_times(r['text'])):
+                            print(f"[v2 honoree-fold] guard blocked member "
+                                  f"{r['text'][:60]!r} vs {p_identity!r}")
+                            continue
+                    else:
+                        # Keyless member: 477ad57 absorption rule — same
+                        # source email as exactly ONE honoree bucket, a
+                        # generic event reference in the text, and (here)
+                        # the same day as the party.
+                        if not r['src'] or src_to_keys.get(r['src']) != {h_key}:
+                            continue
+                        if r['date'] and r['date'] != h_date:
+                            continue
+                        if not _lg._GENERIC_EVENT_REF.search(
+                                _lg._normalize_quotes(r['text'])):
+                            continue
+                    members.append(r)
+
+                if not members:
+                    continue
+
+                # ---- Build the parent display row ----
+                new_parent = dict(p_row)
+
+                # TITLE PROMOTION: generic title + a named party phrase in the
+                # description -> the phrase becomes the title and the location
+                # (+ literal time range) becomes the subtitle.
+                promoted = None
+                if _lg.is_generic_event_title(p_title):
+                    promoted = _lg.promoted_party_title(p_desc)
+                if promoted:
+                    new_parent['title'] = promoted
+                    sub_bits = [_lg.generic_title_location(p_title)]
+                    t_range = _lg.party_time_range(p_desc)
+                    if t_range:
+                        sub_bits.append(t_range)
+                    new_parent['_honoree_subtitle'] = ' · '.join(
+                        b for b in sub_bits if b)
+                    new_parent['_honoree_promoted'] = True
+
+                # Sub-lines: FULL original text per member, each carrying the
+                # member row + kind so the renderer emits its own signed
+                # links. A bucket-time action-fold rep expands member-by-
+                # member (its headline is synthetic; the members hold the
+                # real text).
+                sublines = list(new_parent.get('_sublines') or [])
+                for m in members:
+                    if m['kind'] == 'action' and m['row'].get('_sublines'):
+                        for s in m['row']['_sublines']:
+                            inner = s.get('action') if isinstance(s, dict) else None
+                            if inner is not None:
+                                sublines.append({
+                                    'text': (inner.get('task') or '').strip(),
+                                    'action': inner, 'kind': 'action'})
+                            elif isinstance(s, dict) and (s.get('text') or '').strip():
+                                sublines.append({'text': s['text'].strip(),
+                                                 'action': None,
+                                                 'kind': 'action'})
+                    else:
+                        sublines.append({
+                            'text': (m['text'] or '').strip(),
+                            'action': m['row'], 'kind': m['kind']})
+                new_parent['_sublines'] = sublines
+
+                # Kid pill: the one specific kid in the bucket, else Family.
+                kids = {(x.get('child') or '').strip()
+                        for x in ([p_row] + [m['row'] for m in members])}
+                kids = {k for k in kids
+                        if k and k.lower() not in ('family', 'unknown', 'both')}
+                if len(kids) == 1:
+                    new_parent['child'] = next(iter(kids))
+                elif len(kids) > 1:
+                    new_parent['child'] = 'Family'
+
+                events[parent['idx']] = new_parent
+                for m in members:
+                    (drop_event_idx if m['kind'] == 'event'
+                     else drop_action_idx).add(m['idx'])
+                print(f"[v2 honoree-fold] folded {len(members)} row(s) under "
+                      f"{new_parent.get('title', '')[:60]!r} "
+                      f"(honoree={h_key} date={h_date})")
+
+            if drop_event_idx or drop_action_idx:
+                events = [e for i, e in enumerate(events)
+                          if i not in drop_event_idx]
+                actions = [a for i, a in enumerate(actions)
+                           if i not in drop_action_idx]
+            return actions, events
+        except Exception as _fe:
+            print(f"[v2 honoree-fold] skipped (non-fatal): {_fe}")
+            return actions, events
+
     def _v2_sublines_html(self, action_dict: Dict) -> str:
         """Muted bullet list of a folded row's logistics sub-lines (Benny grouping).
         Display-only; empty string when the row isn't a fold. Sub-lines are
         either plain strings (legacy) or {'text': ..., 'action': <member dict>}
         — when the member action is present, its own Dismiss/Edit links render
-        inline at the end of the sub-line so no per-item affordance is lost."""
+        inline at the end of the sub-line so no per-item affordance is lost.
+        Cross-bin honoree-fold sub-lines additionally carry kind='event'
+        (folded event-bin members keep + Calendar/Edit/Dismiss). A single
+        sub-line renders too — a cross-bin parent with one absorbed logistic
+        must never silently drop its text (the action-side fold always
+        produces >= 2, so its semantics are unchanged)."""
         sublines = action_dict.get('_sublines') or []
-        if len(sublines) <= 1:
+        if not sublines:
+            return ''
+        if len(sublines) <= 1 and not any(
+                isinstance(s, dict) and s.get('kind') for s in sublines):
             return ''
         bullets = ''
         for s in sublines:
             if isinstance(s, dict):
                 text = (s.get('text') or '').strip()
                 member = s.get('action')
+                kind = s.get('kind') or 'action'
             else:
                 text = (s or '').strip()
                 member = None
+                kind = 'action'
             if not text:
                 continue
             text = _soften_dashes(text)   # no em-dashes reach a customer
-            links = self._v2_subline_affordances(member) if member else ''
+            links = self._v2_subline_affordances(member, kind) if member else ''
             bullets += (
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
                 f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
@@ -3976,10 +4194,14 @@ class DigestSender:
             )
         return f'<div style="margin-top:8px;">{bullets}</div>' if bullets else ''
 
-    def _v2_subline_affordances(self, member: Dict) -> str:
+    def _v2_subline_affordances(self, member: Dict, kind: str = 'action') -> str:
         """Small inline Edit/Dismiss links for ONE folded sub-line's underlying
-        action item, so folding never costs a per-row affordance. Mirrors the
-        gating of the full-row links (fix-it + smart dismiss). Fail-open to ''."""
+        item, so folding never costs a per-row affordance. Mirrors the
+        gating of the full-row links (fix-it + smart dismiss). Cross-bin
+        honoree-fold event members (kind='event') get + Cal/Edit/Dismiss via
+        the event-side signers. Fail-open to ''."""
+        if kind == 'event':
+            return self._v2_event_subline_affordances(member)
         try:
             action_id = (member or {}).get('_action_id') or ''
             if not action_id:
@@ -4009,6 +4231,66 @@ class DigestSender:
                             f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
                             f'font-size:10px;font-weight:700;color:#4A7AE5;'
                             f'text-decoration:none;">Dismiss</a>')
+                except Exception:
+                    pass
+            if not parts:
+                return ''
+            sep = ('<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
+                   'font-size:10px;margin:0 4px;">&middot;</span>')
+            return ('&nbsp;&nbsp;<span style="white-space:nowrap;">'
+                    + sep.join(parts) + '</span>')
+        except Exception:
+            return ''
+
+    def _v2_event_subline_affordances(self, member: Dict) -> str:
+        """Inline + Cal/Edit/Dismiss links for a folded EVENT-bin sub-line
+        (cross-bin honoree fold) so nesting an event under the party parent
+        never costs its affordances. Same gating as the full event row.
+        Fail-open to ''."""
+        try:
+            member = member or {}
+            event_id = (member.get('id') or member.get('_event_id')
+                        or member.get('event_id') or '')
+            parts = []
+            _style = ('font-family:Nunito,sans-serif;font-size:10px;'
+                      'font-weight:700;color:#4A7AE5;text-decoration:none;')
+            try:
+                cal_url = _gcal_url(
+                    title=str(member.get('title') or 'Event'),
+                    start=str(member.get('date') or ''),
+                    all_day=True)
+                if cal_url:
+                    tracked_cal = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'add_to_calendar', cal_url, source='digest',
+                        embed_dest=False,
+                    ) if event_id else cal_url
+                    parts.append(f'<a href="{tracked_cal}" style="{_style}">'
+                                 f'+ Cal</a>')
+            except Exception:
+                pass
+            if event_id and self._fix_it_enabled:
+                try:
+                    fix_url = signed_fix_url(self.base_url, self.user_id,
+                                             'event', event_id)
+                    if fix_url:
+                        tracked_fix = signed_track_url(
+                            self.base_url, self.user_id, 'event', event_id,
+                            'edit', fix_url, source='digest')
+                        parts.append(f'<a href="{tracked_fix}" '
+                                     f'style="{_style}">Edit</a>')
+                except Exception:
+                    pass
+            if event_id and self._dismiss_enabled() and self._dismiss_eligible(member):
+                try:
+                    dismiss_url = signed_dismiss_url(
+                        self.base_url, self.user_id, event_id)
+                    if dismiss_url:
+                        tracked_dismiss = signed_track_url(
+                            self.base_url, self.user_id, 'event', event_id,
+                            'dismiss', dismiss_url, source='digest')
+                        parts.append(f'<a href="{tracked_dismiss}" '
+                                     f'style="{_style}">Dismiss</a>')
                 except Exception:
                     pass
             if not parts:
@@ -4494,6 +4776,23 @@ class DigestSender:
         # them as a tinted subtitle row beneath the title (parallel to
         # the brings row). Format: "To do: <task> by <deadline>".
         attached_actions_html = self._v2_attached_actions_html(event_dict)
+
+        # Cross-bin honoree fold (2026-06-11): when this row is the party
+        # PARENT, render (a) the location/time subtitle set by the title
+        # promotion ("The Dalton School - PE Center · 10:30am-12pm") and
+        # (b) every folded member as a full-text sub-line with its own
+        # signed links. The why-subtitle is suppressed on a promoted row —
+        # the promoted title came FROM the description, so the why would
+        # just restate it.
+        honoree_subtitle_html = ''
+        _hsub = (event_dict.get('_honoree_subtitle') or '').strip()
+        if _hsub:
+            honoree_subtitle_html = (
+                f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                f'line-height:1.45;color:#6b6b73;font-weight:600;'
+                f'margin:5px 0 0 0;">{_esc(_soften_dashes(_hsub))}</div>'
+            )
+        fold_sublines_html = self._v2_sublines_html(event_dict)
         # Time string placement depends on title length. With time inline
         # (`Title · 7 pm`), long titles wrap awkwardly because the time
         # eats horizontal space — "Pre-K Rooftop Welcome · 5:30 pm" had
@@ -4669,10 +4968,12 @@ class DigestSender:
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
-            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(event_dict)}'
+            f'{honoree_subtitle_html}'
+            f'{"" if (event_dict.get("_honoree_promoted") or getattr(self, "_render_variant", "prod") == "old") else self._v2_why_subtitle(event_dict)}'
             f'{folded_lines_html}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
+            f'{fold_sublines_html}'
             f'{cluster_badge_html}'
             f'{group_more_html}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
