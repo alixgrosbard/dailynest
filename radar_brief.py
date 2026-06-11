@@ -280,11 +280,13 @@ def _make_row(item, eyebrow, sort_key, see_url=''):
 
 TRANSPORT_GROUP_MIN = 2
 TRANSPORT_GROUP_LABEL = "Today's pickups & drop-offs"
-# Transport-shaped row titles: bus pickups, drop-offs, "pickup at X",
-# "Be at ... Corner" corner-meet instructions.
+# Transport-shaped row titles REQUIRE an explicit transport token: bus
+# pickup, pickup/pick-up, drop-off. Corner-meet instructions still match
+# via their token ("Be at the NE Corner ... for Lucie's bus pickup"); the
+# old bare 'be at ... corner' alternative over-matched ("Be at the corner
+# stone ceremony for the new gym") and was dropped (2026-06-10).
 _TRANSPORT_RE = re.compile(
-    r'\bbus pick-?up\b|\bdrop-?off\b|\bpick-?up at\b|\bbe at\b.*\bcorner\b',
-    re.I)
+    r'\bbus pick-?up\b|\bdrop-?off\b|\bpick-?up\b', re.I)
 
 
 def _is_transport_row(row) -> bool:
@@ -315,7 +317,10 @@ def _group_transport_today(rows, today: date):
         'item': {'title': TRANSPORT_GROUP_LABEL, 'facets': []},
         'eyebrow': _fmt_day_eyebrow(today),
         'title': TRANSPORT_GROUP_LABEL,
-        'lines': [_earlier_row_label(r) for r in ordered],
+        # Full member ROWS (not flattened labels): the renderers keep each
+        # member's description, facets, and See-email link — grouping
+        # compresses the layout, it never drops a member's content.
+        'members': ordered,
         'sort': min(r['sort'] for r in transport),
         'see_url': '',
         'facet_texts': [],
@@ -449,8 +454,10 @@ def _pill_html(label, bg, fg) -> str:
 
 
 def _group_row_html(row, last: bool) -> str:
-    """Compact transport group row: eyebrow + group title + small muted
-    sub-lines (time · title). No pills, no facets, no See-email."""
+    """Compact transport group row: eyebrow + group title + each member as
+    an indented sub-block — its 'time · title' line plus the member's OWN
+    description (truncated like normal rows), facets, and See-email link.
+    No kid/category pills (the compression); content is never dropped."""
     border = '' if last else f'border-bottom:1px solid {CREAM_DEEP};'
     parts = [f'<div style="margin:0 0 14px 0;padding-bottom:14px;{border}">']
     parts.append(
@@ -462,11 +469,34 @@ def _group_row_html(row, last: bool) -> str:
         f'<div style="font-family:Nunito,sans-serif;font-size:15px;'
         f'font-weight:700;color:{TEXT};line-height:1.4;margin:0 0 2px 0;">'
         f'{_esc(row["title"])}</div>')
-    for line in row.get('lines') or []:
+    for member in row.get('members') or []:
+        item = member['item']
         parts.append(
             f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
             f'color:{TEXT_DIM};line-height:1.6;margin:2px 0 0 14px;">'
-            f'{_esc(line)}</div>')
+            f'{_esc(_earlier_row_label(member))}</div>')
+        desc = item.get('description')
+        if desc and str(desc).strip():
+            parts.append(
+                f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+                f'color:{TEXT_MUTE};line-height:1.5;margin:1px 0 0 28px;">'
+                f'{_esc(_truncate(desc))}</div>')
+        facet_texts = member['facet_texts'] if 'facet_texts' in member \
+            else _facet_texts(item)
+        for text in facet_texts:
+            parts.append(
+                f'<div style="margin:4px 0 0 28px;padding:5px 10px;'
+                f'background:{BLUE_SOFT};border-radius:8px;'
+                f'font-family:Nunito,sans-serif;font-size:12px;'
+                f'color:{BLUE_DEEP};line-height:1.45;">{_esc(text)}</div>')
+        see_url = member.get('see_url') or ''
+        if see_url:
+            parts.append(
+                f'<div style="margin:2px 0 0 28px;">'
+                f'<a href="{see_url}" style="font-family:Nunito,sans-serif;'
+                f'font-size:10px;font-weight:600;color:{TEXT_MUTE};'
+                f'text-decoration:none;letter-spacing:0.3px;">See email</a>'
+                f'</div>')
     parts.append('</div>')
     return ''.join(parts)
 
@@ -689,8 +719,19 @@ def _render_text(shown, hidden: int, more: int, today: date,
             if row.get('group'):
                 lines.append(f"- {row['eyebrow']}")
                 lines.append(f"  {row['title']}")
-                for line in row.get('lines') or []:
-                    lines.append(f'    * {line}')
+                for member in row.get('members') or []:
+                    m_item = member['item']
+                    lines.append(f'    * {_earlier_row_label(member)}')
+                    m_desc = m_item.get('description')
+                    if m_desc and str(m_desc).strip():
+                        lines.append(f'      {_truncate(m_desc)}')
+                    m_facets = member['facet_texts'] \
+                        if 'facet_texts' in member else _facet_texts(m_item)
+                    for text in m_facets:
+                        lines.append(f'      * {text}')
+                    if member.get('see_url'):
+                        lines.append(
+                            f"      See email: {member['see_url']}")
                 continue
             item = row['item']
             title = str(item.get('title') or '').strip() or 'Untitled item'
@@ -784,12 +825,14 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     # Section counts stay ITEM counts (computed below before grouping makes
     # N transport rows render as 1) — the counts never under-report content.
     section_counts_pre_group = {key: len(rows) for key, rows in buckets.items()}
-    buckets['today'] = _group_transport_today(buckets['today'], today_d)
+    # See-email URLs are signed BEFORE transport grouping so grouped members
+    # keep their links (the group wrapper itself carries none).
     if user_id:
         for rows in buckets.values():
             for row in rows:
                 row['see_url'] = _signed_source_url(row['item'], user_id,
                                                     base_url)
+    buckets['today'] = _group_transport_today(buckets['today'], today_d)
     section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
     section_counts['earlier_today'] = len(earlier_rows)

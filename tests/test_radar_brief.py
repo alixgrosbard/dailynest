@@ -565,6 +565,62 @@ class TestTransportGrouping:
             assert '—' not in body
             assert '&mdash;' not in body
 
+    # -- Pre-ship fix (2026-06-10): grouping must never drop a member's
+    # -- description, facets, or See-email link.
+
+    def test_grouped_member_keeps_description_facets_and_see_email(self):
+        items = self._transport_day()
+        items[0]['description'] = ('Bus leaves promptly from the side '
+                                   'entrance; arrive five minutes early')
+        items[0]['facets'] = [{'text': 'Bring the blue booster seat'}]
+        items[0]['_source_gmail_id'] = 'gid42'
+        out = _build(items, user_id='user-1')
+        html = out['html']
+        assert "Today's pickups" in out['text']      # still grouped
+        assert 'Bus leaves promptly' in html
+        assert 'Bring the blue booster seat' in html
+        assert 'See email' in html
+        assert '/email/gid42?u=user-1&amp;t=' in html or \
+            '/email/gid42?u=user-1&t=' in html
+        # Text mirror carries all three too.
+        assert 'Bus leaves promptly' in out['text']
+        assert 'Bring the blue booster seat' in out['text']
+        assert '/email/gid42' in out['text']
+
+    def test_grouped_member_description_truncates_like_normal_rows(self):
+        long_desc = ('arrive early and check in at the desk and sign the '
+                     'clipboard before walking around to the side gate ' * 8)
+        items = self._transport_day()
+        items[0]['description'] = long_desc
+        out = _build(items)
+        assert ' '.join(long_desc.split()) not in out['html']   # never verbatim
+        assert 'arrive early and check in at the desk' in out['html']
+        assert '...' in out['html']
+
+    def test_cornerstone_ceremony_is_a_normal_row_not_transport(self):
+        # 'Be at ... corner' alone is NOT transport — the old bare regex
+        # alternative swallowed this ceremony row into the group.
+        items = self._transport_day()[:2] + [
+            _item('Be at the corner stone ceremony for the new gym',
+                  d='2026-06-10', time='10:00 AM')]
+        out = _build(items)
+        # The two real transport rows still group...
+        assert "Today's pickups" in out['text']
+        # ...but the ceremony renders as a normal standalone row with the
+        # full coral eyebrow (group sub-lines carry 'time · title' instead).
+        assert 'Be at the corner stone ceremony' in out['html']
+        assert 'WED JUN 10 · 10:00 AM' in out['html']
+
+    def test_transport_regex_requires_explicit_transport_token(self):
+        from radar_brief import _is_transport_row
+        assert not _is_transport_row(
+            {'item': {'title':
+                      'Be at the corner stone ceremony for the new gym'}})
+        # 'Be at X for ... bus pickup' still matches via the token.
+        assert _is_transport_row(
+            {'item': {'title': "Be at the NE Corner of 79th and Riverside "
+                               "for Lucie's bus pickup"}})
+
 
 # ============ Byte cap ============
 
