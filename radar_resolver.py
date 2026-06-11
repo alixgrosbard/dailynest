@@ -223,11 +223,11 @@ def _link(db, obs_id, item_id, decision, confidence, decided_by, guard_verdict):
                     decided_by=decided_by, guard_verdict=guard_verdict)
 
 
-def _write_observation(db, user_id, entry, view, summary):
+def _write_observation(db, user_id, entry, view, summary, doc_ref='body'):
     obs_id = str(uuid.uuid4())
     extracted = entry if isinstance(entry, dict) else {'item': str(entry)}
     db.add_observation(obs_id=obs_id, user_id=user_id,
-                       source_email_id=view['source_id'], doc_ref='body',
+                       source_email_id=view['source_id'], doc_ref=doc_ref,
                        extracted=extracted, spans=view['spans'],
                        parse_version=PARSE_VERSION)
     summary['observations'] += 1
@@ -491,7 +491,7 @@ def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
     return _new_item(db, user_id, obs_id, view, active, summary)
 
 
-def _process_nested(db, user_id, entry, parent_item, summary):
+def _process_nested(db, user_id, entry, parent_item, summary, doc_ref='body'):
     """Tier B nested to-dos/brings on an event dict become FACETS on the
     event's radar item — never standalone items."""
     parent_source = _source_id_of(entry)
@@ -504,7 +504,7 @@ def _process_nested(db, user_id, entry, parent_item, summary):
         obs_id = str(uuid.uuid4())
         db.add_observation(obs_id=obs_id, user_id=user_id,
                            source_email_id=_source_id_of(att) or parent_source,
-                           doc_ref='body', extracted=att,
+                           doc_ref=doc_ref, extracted=att,
                            spans=att.get('source_span'),
                            parse_version=PARSE_VERSION)
         summary['observations'] += 1
@@ -520,7 +520,7 @@ def _process_nested(db, user_id, entry, parent_item, summary):
             continue
         obs_id = str(uuid.uuid4())
         db.add_observation(obs_id=obs_id, user_id=user_id,
-                           source_email_id=parent_source, doc_ref='body',
+                           source_email_id=parent_source, doc_ref=doc_ref,
                            extracted=extracted, spans=None,
                            parse_version=PARSE_VERSION)
         summary['observations'] += 1
@@ -528,9 +528,9 @@ def _process_nested(db, user_id, entry, parent_item, summary):
 
 
 def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
-                   entry, active, summary, llm_call, today):
+                   entry, active, summary, llm_call, today, doc_ref='body'):
     view = _view(entry, source_key, entity, title_keys, date_keys)
-    obs_id = _write_observation(db, user_id, entry, view, summary)
+    obs_id = _write_observation(db, user_id, entry, view, summary, doc_ref)
 
     if entity == 'bring':
         target = _bring_target(view, active, today)
@@ -553,7 +553,7 @@ def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
     item = _resolve_observation(db, user_id, obs_id, view, active, summary,
                                 llm_call, today)
     if source_key == 'events' and item is not None:
-        _process_nested(db, user_id, entry, item, summary)
+        _process_nested(db, user_id, entry, item, summary, doc_ref)
 
 
 # --- status sync -------------------------------------------------------------
@@ -633,13 +633,18 @@ def sync_status_from_legacy(db, user_id):
 
 # --- public entry ------------------------------------------------------------
 
-def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None):
+def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
+                doc_ref='body'):
     """Resolve one finished digest run's parsed_data into the radar store.
 
     Runs AFTER the existing pipeline (post event_consolidation + Tier B), so
     within-run grouping is done; this pass handles CROSS-RUN identity only.
     ``llm_call(compact) -> dict|json-str`` is optional and injected (no
     anthropic import here); when None, ambiguous leftovers become new items.
+
+    ``doc_ref`` stamps every observation written by this run: 'body' for a
+    fresh parse, 'store' when the caller is re-ingesting the durable store
+    (coming_up / open action items) — Failure-1 fix, 2026-06-10.
 
     Defensive throughout: a bad item increments ``errors`` and never kills the
     run. Returns a summary dict.
@@ -664,7 +669,7 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None):
                 try:
                     _process_entry(db, user_id, source_key, entity, title_keys,
                                    date_keys, entry, active, summary, llm_call,
-                                   today)
+                                   today, doc_ref)
                 except Exception as e:      # noqa: BLE001
                     summary['errors'] += 1
                     print(f"[radar-resolver] entry failed in {source_key}: {e}")

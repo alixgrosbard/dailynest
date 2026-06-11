@@ -155,6 +155,153 @@ class TestRunPreview:
         assert res == {'error': 'resend down'}
 
 
+# ============ durable-store ingestion (Failure-1 fix, 2026-06-10) ============
+
+def _iso_plus(today_iso_str, days):
+    from datetime import timedelta
+    return (date.fromisoformat(today_iso_str) + timedelta(days=days)).isoformat()
+
+
+class TestDurableStoreIngestion:
+    """run_preview must resolve the DURABLE store (parsed_data['coming_up'] +
+    open action items), not just this run's freshly parsed mail — otherwise
+    whole parties that production renders from pending_events are missing."""
+
+    def test_coming_up_rows_become_radar_items(self, temp_db, founder_user,
+                                               no_llm, capture_send):
+        today = _today_for(founder_user)
+        tomorrow = _iso_plus(today, 1)
+        # coming_up dicts carry 'start_time', NOT 'date' (the known gotcha).
+        parsed = {'events': [], 'coming_up': [
+            {'title': "Benny's birthday party",
+             'start_time': f'{tomorrow} 14:00',
+             'child': 'Jack', 'source_email_id': 'em-cu1'}]}
+        res = run_preview(temp_db, founder_user, parsed, send=False)
+        assert 'error' not in res
+        assert res['brief']['section_counts']['tomorrow'] == 1
+        items = temp_db.get_radar_items_for_user(founder_user['id'],
+                                                 status='active')
+        assert len(items) == 1
+        assert items[0]['date'] == tomorrow
+        assert items[0]['time'] == '14:00'
+        # Store observations are marked doc_ref='store'.
+        obs = temp_db.get_observations_for_user(founder_user['id'])
+        assert len(obs) == 1
+        assert obs[0]['doc_ref'] == 'store'
+
+    def test_open_action_items_become_deadline_observations(
+            self, temp_db, founder_user, no_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        deadline = _iso_plus(today, 3)
+        temp_db.add_action_item(item_id='ai-store-1',
+                                task='Return permission slip',
+                                user_id=uid, deadline=deadline,
+                                source_email_id='em-a1')
+        res = run_preview(temp_db, founder_user, {}, send=False)
+        assert 'error' not in res
+        items = temp_db.get_radar_items_for_user(uid, status='active')
+        assert len(items) == 1
+        assert items[0]['kind'] == 'deadline'
+        assert items[0]['date'] == deadline
+        assert 'permission slip' in items[0]['title'].lower()
+        obs = temp_db.get_observations_for_user(uid)
+        assert obs[0]['doc_ref'] == 'store'
+
+    def test_empty_parsed_data_loads_store_from_db(self, temp_db, founder_user,
+                                                   no_llm, capture_send):
+        """Admin QA parity: /admin/radar/preview passes parsed_data={} —
+        run_preview itself must load the coming_up-equivalent from the DB so
+        a manual trigger isn't empty."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        future = _iso_plus(today, 2)
+        temp_db.add_pending_event(event_id='pe-store-1',
+                                  title="Daniel's birthday party",
+                                  start_time=f'{future} 15:00',
+                                  user_id=uid, source_email_id='em-pe1')
+        res = run_preview(temp_db, founder_user, {}, send=False)
+        assert 'error' not in res
+        items = temp_db.get_radar_items_for_user(uid, status='active')
+        assert len(items) == 1
+        assert 'Daniel' in items[0]['title']
+        assert items[0]['date'] == future
+
+    def test_explicit_coming_up_list_wins_over_db_fetch(self, temp_db,
+                                                        founder_user, no_llm,
+                                                        capture_send):
+        """When parsed_data HAS a coming_up list, it is the source of truth
+        (already filtered by the production pipeline) — no extra DB fetch."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        future = _iso_plus(today, 2)
+        # A DB row the production pipeline already filtered OUT of coming_up.
+        temp_db.add_pending_event(event_id='pe-filtered',
+                                  title='Filtered-out thing',
+                                  start_time=f'{future} 15:00',
+                                  user_id=uid, source_email_id='em-x')
+        parsed = {'coming_up': []}
+        res = run_preview(temp_db, founder_user, parsed, send=False)
+        assert 'error' not in res
+        items = temp_db.get_radar_items_for_user(uid, status='active')
+        assert all('Filtered-out' not in (i.get('title') or '') for i in items)
+
+    def test_same_party_in_fresh_parse_and_coming_up_one_item(
+            self, temp_db, founder_user, no_llm, capture_send):
+        """A party present in BOTH this run's parsed events and the durable
+        coming_up list must ATTACH, not duplicate."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        tomorrow = _iso_plus(today, 1)
+        parsed = {
+            'events': [{'title': "Benny's birthday party", 'date': tomorrow,
+                        'child': 'Jack', 'source_email_id': 'em1'}],
+            'coming_up': [{'title': "Benny's birthday party",
+                           'start_time': tomorrow,
+                           'child': 'Jack', 'source_email_id': 'em1'}],
+        }
+        res = run_preview(temp_db, founder_user, parsed, send=False)
+        assert 'error' not in res
+        items = temp_db.get_radar_items_for_user(uid, status='active')
+        assert len(items) == 1
+        assert res['brief']['section_counts']['tomorrow'] == 1
+
+    def test_store_reingestion_across_two_previews_is_idempotent(
+            self, temp_db, founder_user, no_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        future = _iso_plus(today, 2)
+        temp_db.add_pending_event(event_id='pe-idem',
+                                  title="Daniel's birthday party",
+                                  start_time=f'{future} 15:00',
+                                  user_id=uid, source_email_id='em-pe1')
+        r1 = run_preview(temp_db, founder_user, {}, send=False)
+        r2 = run_preview(temp_db, founder_user, {}, send=False)
+        assert 'error' not in r1 and 'error' not in r2
+        items = temp_db.get_radar_items_for_user(uid, status='active')
+        assert len(items) == 1
+
+    def test_store_fetch_failure_is_fail_open(self, temp_db, founder_user,
+                                              no_llm, capture_send,
+                                              monkeypatch):
+        """A broken store fetch never kills the preview — the fresh-parse
+        half still resolves and the brief still builds."""
+        today = _today_for(founder_user)
+        monkeypatch.setattr(temp_db, 'get_week_ahead_events',
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                RuntimeError('disk gone')))
+        monkeypatch.setattr(temp_db, 'get_open_action_items',
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                RuntimeError('disk gone')))
+        parsed = {'events': [{'title': 'Field day', 'date': today,
+                              'child': 'Jack', 'source_email_id': 'em1'}]}
+        res = run_preview(temp_db, founder_user, parsed, send=False)
+        assert 'error' not in res
+        items = temp_db.get_radar_items_for_user(founder_user['id'],
+                                                 status='active')
+        assert len(items) == 1
+
+
 # ============ _source_gmail_id enrichment ============
 
 class TestSourceGmailEnrichment:

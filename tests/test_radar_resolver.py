@@ -579,6 +579,56 @@ class TestDescription:
         assert items[0]['description'] == 'Keep this rich description around.'
 
 
+class TestDocRef:
+    """Failure-1 fix (2026-06-10): durable-store observations are marked
+    doc_ref='store' so provenance distinguishes a fresh parse from a
+    store re-ingestion. Default stays 'body'."""
+
+    def test_doc_ref_store_threads_to_observations(self, temp_db, user):
+        resolve_run(temp_db, user, "parent@example.com", {'events': [
+            _event('Field Day', '2026-06-18', source='em1')]}, TODAY,
+            doc_ref='store')
+        obs = temp_db.get_observations_for_user(user)
+        assert len(obs) == 1
+        assert obs[0]['doc_ref'] == 'store'
+
+    def test_doc_ref_store_threads_to_nested_facet_observations(self, temp_db,
+                                                                user):
+        ev = _event('Class picnic', '2026-06-16', source='em1')
+        ev['_attached_brings'] = ['sunscreen']
+        resolve_run(temp_db, user, "parent@example.com", {'events': [ev]},
+                    TODAY, doc_ref='store')
+        obs = temp_db.get_observations_for_user(user)
+        assert len(obs) == 2
+        assert all(o['doc_ref'] == 'store' for o in obs)
+
+    def test_doc_ref_defaults_to_body(self, temp_db, user):
+        _run(temp_db, user, {'events': [
+            _event('Field Day', '2026-06-18', source='em1')]})
+        obs = temp_db.get_observations_for_user(user)
+        assert obs[0]['doc_ref'] == 'body'
+
+    def test_store_reingestion_attaches_never_duplicates(self, temp_db, user):
+        """The same store row resolved on two consecutive runs (daily re-runs)
+        must stay ONE radar item — store extension of the idempotency suite."""
+        store = {'events': [
+            # coming_up shape: start_time, not date (the known gotcha).
+            {'title': "Benny's birthday party",
+             'start_time': '2026-06-14 14:00',
+             'child': 'Jack', 'source_email_id': 'em-cu1'}]}
+        s1 = resolve_run(temp_db, user, "parent@example.com", dict(store),
+                         TODAY, doc_ref='store')
+        s2 = resolve_run(temp_db, user, "parent@example.com", dict(store),
+                         TODAY, doc_ref='store')
+        assert s1['items_created'] == 1
+        assert s2['items_created'] == 0
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-14'
+        assert items[0]['time'] == '14:00'
+
+
 class TestObservations:
     def test_observation_passthrough_fields(self, temp_db, user):
         ev = _event('Field Day', '2026-06-18', source='em42')

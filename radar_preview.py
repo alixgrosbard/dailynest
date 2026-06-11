@@ -134,6 +134,57 @@ def _enrich_source_ids(db, user_id, items):
     return items
 
 
+# --- durable store ingestion (Failure-1 fix, 2026-06-10) -----------------------
+
+def _load_durable_store(db, user_id, parsed_data):
+    """The durable-store half of the radar's input: production's memory.
+
+    resolve_run only sees THIS run's freshly parsed mail; everything already
+    stored in pending_events / action_items (what production renders via
+    parsed_data['coming_up'] + the open-action-items fetch) must ALSO become
+    observations, or whole parties go missing from the preview.
+
+    Returns {'events': [...], 'action_items': [...]}:
+      * events: parsed_data['coming_up'] when the pipeline provided it (it is
+        already filtered/deduped); otherwise the coming_up-equivalent straight
+        from the DB (db.get_week_ahead_events) so the admin QA trigger —
+        which passes parsed_data={} — gets parity with the morning run.
+      * action_items: always db.get_open_action_items (the same durable
+        accessor production uses); these become deadline/dateless
+        observations.
+
+    Every fetch is defensive/fail-open: a broken read returns [] for that
+    half and never kills the preview.
+    """
+    pd = parsed_data if isinstance(parsed_data, dict) else {}
+    events = pd.get('coming_up')
+    if not isinstance(events, (list, tuple)):
+        try:
+            events = db.get_week_ahead_events(user_id) or []
+        except Exception as e:              # noqa: BLE001 — fail-open
+            print(f"[radar-preview] store events fetch failed (fail-open): {e}")
+            events = []
+    try:
+        actions = db.get_open_action_items(user_id) or []
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-preview] store actions fetch failed (fail-open): {e}")
+        actions = []
+    return {'events': list(events), 'action_items': list(actions)}
+
+
+def _merge_resolve_summaries(fresh, store):
+    """One combined summary for the response: int counters sum; the store
+    pass's full summary rides along under 'store' for debuggability."""
+    out = dict(fresh or {})
+    for k, v in (store or {}).items():
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)) and isinstance(out.get(k), (int, float)):
+            out[k] = out[k] + v
+    out['store'] = dict(store or {})
+    return out
+
+
 # --- public entry ---------------------------------------------------------------
 
 def run_preview(db, user, parsed_data, send=True) -> dict:
@@ -159,11 +210,24 @@ def run_preview(db, user, parsed_data, send=True) -> dict:
         today = today_iso(user_tz)
 
         from radar_resolver import resolve_run
+        llm_call = build_resolver_llm_call()
         # resolve_run internally finishes with sync_status_from_legacy (its
         # status_synced count is in the summary), so the user's dismiss/hide/
         # done verbs on the OLD digest are mirrored before we render.
         resolved = resolve_run(db, user_id, user_email, parsed_data, today,
-                               llm_call=build_resolver_llm_call())
+                               llm_call=llm_call)
+
+        # Failure-1 fix (2026-06-10): ALSO resolve the durable store
+        # (coming_up + open action items) through the SAME resolve path —
+        # deterministic attach keeps daily re-runs idempotent, and items the
+        # fresh parse just created absorb their store twins instead of
+        # duplicating. Store observations are stamped doc_ref='store'.
+        store_pd = _load_durable_store(db, user_id, parsed_data)
+        if store_pd['events'] or store_pd['action_items']:
+            store_resolved = resolve_run(db, user_id, user_email, store_pd,
+                                         today, llm_call=llm_call,
+                                         doc_ref='store')
+            resolved = _merge_resolve_summaries(resolved, store_resolved)
 
         items = db.get_radar_items_for_user(user_id, status='active')
         _enrich_source_ids(db, user_id, items)
