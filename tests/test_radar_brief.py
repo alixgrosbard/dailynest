@@ -290,6 +290,61 @@ class TestSubject:
         assert out['section_counts']['today'] == 1
 
 
+# ===== Facet dedup vs rendered items (Failure-3 fix, belt-and-suspenders) =====
+
+class TestFacetDedupAgainstRenderedItems:
+    """The brief never renders a facet whose text duplicates the title of
+    another rendered item (or its own) — the renderer-side guard for facets
+    already persisted before the resolver-side shape guard existed."""
+
+    BUS = ("Be at 79th St and Riverside Dr (NE Corner) at 8:00 AM "
+           "for Lucie's bus pickup")
+
+    def test_facet_duplicating_another_rendered_item_skipped(self):
+        a = _item(self.BUS, kind='deadline', d='2026-06-12')
+        b = _item("Lucie's Mini-Day early dismissal", d='2026-06-12',
+                  facets=[{'text': self.BUS}, {'text': 'wear sneakers'}])
+        out = _build([a, b])
+        # The instruction renders exactly ONCE (as its own row), never again
+        # as a nested sub-line of the sibling.
+        assert out['html'].count("for Lucie's bus pickup") == 1
+        assert out['text'].count("for Lucie's bus pickup") == 1
+        # Innocent facets still render.
+        assert 'wear sneakers' in out['html']
+        assert 'wear sneakers' in out['text']
+
+    def test_facet_near_containing_another_title_skipped(self):
+        a = _item(self.BUS, kind='deadline', d='2026-06-12')
+        b = _item("Lucie's Mini-Day early dismissal", d='2026-06-12',
+                  facets=[{'text': 'Reminder: ' + self.BUS}])
+        out = _build([a, b])
+        assert out['html'].count("for Lucie's bus pickup") == 1
+
+    def test_facet_equal_to_own_title_skipped(self):
+        i = _item('Field day celebration time', d='2026-06-12',
+                  facets=[{'text': 'Field day celebration time'},
+                          {'text': 'bring water'}])
+        out = _build([i])
+        assert out['html'].count('Field day celebration time') == 1
+        assert 'bring water' in out['html']
+
+    def test_short_title_containment_is_not_a_false_positive(self):
+        # 'gear' (short) must not nuke the 'wear Knicks gear' facet.
+        a = _item('Gear', d='2026-06-12')
+        b = _item('Soccer tournament', d='2026-06-12',
+                  facets=[{'text': 'wear Knicks gear'}])
+        out = _build([a, b])
+        assert 'wear Knicks gear' in out['html']
+        assert 'wear Knicks gear' in out['text']
+
+    def test_facets_unaffected_when_no_duplicate(self):
+        out = _build([_item('Soccer tournament', d='2026-06-12',
+                            facets=[{'text': 'Wear team jersey'},
+                                    {'text': 'No siblings'}])])
+        assert 'Wear team jersey' in out['html']
+        assert 'No siblings' in out['html']
+
+
 # ============ Time-of-day awareness (Failure-2 fix, 2026-06-10) ============
 
 class TestGreeting:

@@ -52,9 +52,13 @@ BRING_OVERLAP_MIN = 0.2        # looser floor for bring->facet target picking
 HONOREE_WINDOW_DAYS = 45       # honoree-key attach only into near-term items
 LLM_WINDOW_DAYS = 5            # +/- window for "plausible" LLM candidates
 LLM_CONFIDENCE_MIN = 0.85      # same floor as semantic_reconciliation
+FACET_MAX_CHARS = 90           # facets are short logistics, not instructions
 
 _ISO_DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _TIME_RE = re.compile(r'\b(\d{1,2}:\d{2})')
+# A clock time with an explicit AM/PM marker ("8:00 AM", "3 pm") — the signal
+# that a facet candidate is really a standalone-shaped timed instruction.
+_CLOCK_AMPM_RE = re.compile(r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?\b', re.I)
 
 # Per-source-key field recipes — mirrors radar_export._RECIPES (parser items
 # and DB rows drift on field names; read both, defensively).
@@ -188,6 +192,49 @@ def _honoree_window_ok(item_day, today):
         return True
     apart = _days_apart(item_day, today)
     return apart is not None and apart <= HONOREE_WINDOW_DAYS
+
+
+def _minutes_of_time(raw):
+    """'14:50' / '2:50 PM' / '8 AM' -> minutes since midnight, or None."""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    m = re.match(r'(\d{1,2})(?::(\d{2}))?', s)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    ap = re.search(r'([ap])\.?\s*m', s, re.I)
+    if ap:
+        if ap.group(1).lower() == 'p' and h < 12:
+            h += 12
+        elif ap.group(1).lower() == 'a' and h == 12:
+            h = 0
+    if h > 23 or mi > 59:
+        return None
+    return h * 60 + mi
+
+
+def _facet_rejected(parent_item, text):
+    """Failure-3 shape guard (2026-06-10): facets are SHORT logistics ("wear
+    Knicks gear"), never full standalone-shaped instructions. Reject (the
+    caller resolves it as a standalone item instead — never nested, never
+    dropped) when the candidate text:
+      * exceeds FACET_MAX_CHARS, or
+      * carries an explicit AM/PM clock time that differs from the parent's
+        own time (or the parent has no time at all) — the real failure was a
+        full 8:00 AM bus-pickup instruction nested under a 2:50 PM drop-off.
+    A time that MATCHES the parent ("Arrive by 2:50 PM sharp" under the 2:50
+    drop-off) is ordinary logistics and still nests."""
+    t = (text or '').strip()
+    if len(t) > FACET_MAX_CHARS:
+        return True
+    times = {_minutes_of_time(m.group(0)) for m in _CLOCK_AMPM_RE.finditer(t)}
+    times.discard(None)
+    if times:
+        parent_min = _minutes_of_time((parent_item or {}).get('time'))
+        if parent_min is None or any(tm != parent_min for tm in times):
+            return True
+    return False
 
 
 def _bring_fold_blocked(item_title, bring_text):
@@ -491,9 +538,33 @@ def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
     return _new_item(db, user_id, obs_id, view, active, summary)
 
 
-def _process_nested(db, user_id, entry, parent_item, summary, doc_ref='body'):
+def _resolve_rejected_facet(db, user_id, obs_id, extracted, source_key,
+                            entity, title_keys, date_keys, parent_item,
+                            active, summary, llm_call, today, facet_text):
+    """A facet candidate the shape guard rejected: resolve it as a STANDALONE
+    item through the normal path (so daily re-runs attach instead of
+    duplicating) — never nested, never dropped. The kid is inherited from the
+    parent only when the nested dict carries none (it rode on the parent's
+    email, so the attribution is the parent's)."""
+    try:
+        view = _view(extracted, source_key, entity, title_keys, date_keys)
+    except ValueError:
+        # Shouldn't happen (text was non-empty); last resort keeps the old
+        # nest behavior rather than lose the line.
+        _add_facet(db, parent_item, obs_id, facet_text, summary)
+        return
+    if not view['kid']:
+        view['kid'] = _item_kid(parent_item)
+    _resolve_observation(db, user_id, obs_id, view, active, summary,
+                         llm_call, today)
+
+
+def _process_nested(db, user_id, entry, parent_item, summary, active,
+                    llm_call, today, doc_ref='body'):
     """Tier B nested to-dos/brings on an event dict become FACETS on the
-    event's radar item — never standalone items."""
+    event's radar item — unless the shape guard says the candidate is really
+    a standalone-shaped instruction (timed differently than the parent, or
+    overlong), in which case it resolves as its own item. Never dropped."""
     parent_source = _source_id_of(entry)
     for att in (entry.get('_attached_actions') or []):
         if not isinstance(att, dict):
@@ -508,7 +579,14 @@ def _process_nested(db, user_id, entry, parent_item, summary, doc_ref='body'):
                            spans=att.get('source_span'),
                            parse_version=PARSE_VERSION)
         summary['observations'] += 1
-        _add_facet(db, parent_item, obs_id, text, summary)
+        if _facet_rejected(parent_item, text):
+            summary['facet_rejects'] += 1
+            _resolve_rejected_facet(db, user_id, obs_id, att, 'action_items',
+                                    'todo', ('task', 'title'),
+                                    ('deadline', 'date'), parent_item,
+                                    active, summary, llm_call, today, text)
+        else:
+            _add_facet(db, parent_item, obs_id, text, summary)
     for br in (entry.get('_attached_brings') or []):
         if isinstance(br, dict):
             text = (br.get('item') or br.get('title') or '').strip()
@@ -524,7 +602,16 @@ def _process_nested(db, user_id, entry, parent_item, summary, doc_ref='body'):
                            extracted=extracted, spans=None,
                            parse_version=PARSE_VERSION)
         summary['observations'] += 1
-        _add_facet(db, parent_item, obs_id, f'Bring: {text}', summary)
+        facet_text = f'Bring: {text}'
+        if _facet_rejected(parent_item, facet_text):
+            summary['facet_rejects'] += 1
+            _resolve_rejected_facet(db, user_id, obs_id, extracted,
+                                    'items_to_bring', 'bring',
+                                    ('item', 'title'), ('date_needed', 'date'),
+                                    parent_item, active, summary, llm_call,
+                                    today, facet_text)
+        else:
+            _add_facet(db, parent_item, obs_id, facet_text, summary)
 
 
 def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
@@ -543,7 +630,16 @@ def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
                 _new_item(db, user_id, obs_id, view, active, summary,
                           guard_blocked=True)
                 return
-            _add_facet(db, target, obs_id, f"Bring: {view['title']}", summary)
+            facet_text = f"Bring: {view['title']}"
+            if _facet_rejected(target, facet_text):
+                # Standalone-shaped (timed differently than the target, or
+                # overlong): resolve as its own item through the normal
+                # path — never a buried instruction, never dropped.
+                summary['facet_rejects'] += 1
+                _resolve_observation(db, user_id, obs_id, view, active,
+                                     summary, llm_call, today)
+                return
+            _add_facet(db, target, obs_id, facet_text, summary)
             return
         # No home: a loose bring becomes its own item, honoring the computed
         # view kind (dated when date_needed names a day, else dateless).
@@ -553,7 +649,8 @@ def _process_entry(db, user_id, source_key, entity, title_keys, date_keys,
     item = _resolve_observation(db, user_id, obs_id, view, active, summary,
                                 llm_call, today)
     if source_key == 'events' and item is not None:
-        _process_nested(db, user_id, entry, item, summary, doc_ref)
+        _process_nested(db, user_id, entry, item, summary, active, llm_call,
+                        today, doc_ref)
 
 
 # --- status sync -------------------------------------------------------------
@@ -650,9 +747,10 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
     run. Returns a summary dict.
     """
     summary = {'observations': 0, 'items_created': 0, 'items_attached': 0,
-               'facets_added': 0, 'llm_used': 0, 'guard_blocks': 0,
-               'status_synced': 0, 'errors': 0, 'status': 'ok',
-               'user_email': user_email or '', 'today': str(today or '')}
+               'facets_added': 0, 'facet_rejects': 0, 'llm_used': 0,
+               'guard_blocks': 0, 'status_synced': 0, 'errors': 0,
+               'status': 'ok', 'user_email': user_email or '',
+               'today': str(today or '')}
     try:
         active = db.get_radar_items_for_user(user_id, status='active')
         for item in active:

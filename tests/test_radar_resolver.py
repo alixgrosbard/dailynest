@@ -359,6 +359,103 @@ class TestFacets:
         assert len(texts) == len(set(texts)) == 2
 
 
+class TestFacetShapeGuard:
+    """Failure-3 fix (2026-06-10): facets are short logistics ('wear Knicks
+    gear'), not full timed instructions. A candidate facet whose text carries
+    a clock time differing from the parent's, or exceeds ~90 chars, stays a
+    STANDALONE item (resolved through the normal path) — never nested, never
+    dropped. Real shape: the 8:00 AM bus-pickup instruction nested under the
+    2:50 PM Mini-Day drop-off row AND rendered as its own row."""
+
+    BUS = ("Be at 79th St and Riverside Dr (NE Corner) at 8:00 AM "
+           "for Lucie's bus pickup")
+
+    def _dropoff_event(self):
+        ev = _event("Lucie's Mini-Day drop-off", '2026-06-10', kid='Lucie',
+                    source='em1', time='14:50')
+        ev['_attached_actions'] = [
+            {'task': self.BUS, 'child': 'Lucie', 'source_email_id': 'em1'}]
+        return ev
+
+    def test_timed_sibling_instruction_stays_standalone(self, temp_db, user):
+        s = _run(temp_db, user, {'events': [self._dropoff_event()]})
+        assert s['facets_added'] == 0
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        parent = next(i for i in items if 'drop-off' in i['title'])
+        assert not (parent['facets'] or [])
+        standalone = next(i for i in items if 'bus pickup' in i['title'])
+        assert standalone['title'] == self.BUS
+
+    def test_rejected_facet_standalone_is_idempotent(self, temp_db, user):
+        _run(temp_db, user, {'events': [self._dropoff_event()]})
+        s2 = _run(temp_db, user, {'events': [self._dropoff_event()]})
+        assert s2['facets_added'] == 0
+        assert len(_items(temp_db, user)) == 2      # no duplicate on re-run
+
+    def test_short_logistics_still_nest(self, temp_db, user):
+        ev = _event('Soccer tournament', '2026-06-12', source='em1')
+        ev['_attached_actions'] = [{'task': 'Wear Knicks gear'}]
+        s = _run(temp_db, user, {'events': [ev]})
+        assert s['facets_added'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+
+    def test_facet_matching_parent_time_still_nests(self, temp_db, user):
+        ev = _event("Lucie's Mini-Day drop-off", '2026-06-10', kid='Lucie',
+                    source='em1', time='14:50')
+        ev['_attached_actions'] = [{'task': 'Arrive by 2:50 PM sharp'}]
+        s = _run(temp_db, user, {'events': [ev]})
+        assert s['facets_added'] == 1
+        assert len(_items(temp_db, user)) == 1
+
+    def test_overlong_facet_rejected_even_without_time(self, temp_db, user):
+        long_task = ('Pack a full change of clothes plus towels sunscreen '
+                     'goggles and a labeled water bottle for the entire '
+                     'afternoon swim session')
+        ev = _event('Swim meet', '2026-06-12', source='em1', time='10:00')
+        ev['_attached_actions'] = [{'task': long_task}]
+        s = _run(temp_db, user, {'events': [ev]})
+        assert s['facets_added'] == 0
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        assert any(i['title'] == long_task for i in items)
+
+    def test_timed_facet_on_untimed_parent_rejected(self, temp_db, user):
+        ev = _event('Gymnastics showcase', '2026-06-12', source='em1')
+        ev['_attached_actions'] = [{'task': 'Pickup at 3:15 PM at the gym'}]
+        s = _run(temp_db, user, {'events': [ev]})
+        assert s['facets_added'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_long_bring_rejected_to_standalone(self, temp_db, user):
+        long_bring = ('a fully stocked beach bag with towels sunscreen hats '
+                      'water bottles snacks and a complete change of dry '
+                      'clothes for after')
+        s = _run(temp_db, user, {
+            'events': [_event('Beach trip', '2026-06-16', source='em1')],
+            'items_to_bring': [
+                {'item': long_bring, 'date_needed': '2026-06-16',
+                 'child': 'Jack', 'source_email_id': 'em1'}],
+        })
+        assert s['facets_added'] == 0
+        items = _items(temp_db, user)
+        assert len(items) == 2
+        beach = next(i for i in items if i['title'] == 'Beach trip')
+        assert not (beach['facets'] or [])
+
+    def test_timed_attached_bring_rejected(self, temp_db, user):
+        ev = _event('Class picnic', '2026-06-16', source='em1', time='12:00')
+        ev['_attached_brings'] = ['cupcakes dropped off by 8:30 AM']
+        s = _run(temp_db, user, {'events': [ev]})
+        assert s['facets_added'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_facet_rejects_counted_in_summary(self, temp_db, user):
+        s = _run(temp_db, user, {'events': [self._dropoff_event()]})
+        assert s['facet_rejects'] == 1
+
+
 class TestStatusSync:
     def _seed_paired_item(self, temp_db, user):
         """One radar item fed by two source emails, each with a legacy

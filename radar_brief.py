@@ -198,6 +198,49 @@ def _facet_texts(item) -> list:
     return out
 
 
+_FACET_NEAR_LEN = 20   # containment only counts when the contained text is
+                       # substantial — 'gear' inside 'wear Knicks gear' isn't
+                       # a duplicate, a full bus-pickup instruction is.
+
+
+def _norm_text(s) -> str:
+    return ' '.join(str(s or '').lower().split())
+
+
+def _facet_duplicates_title(facet_norm: str, title_norm: str) -> bool:
+    if not facet_norm or not title_norm:
+        return False
+    if facet_norm == title_norm:
+        return True
+    if len(title_norm) >= _FACET_NEAR_LEN and title_norm in facet_norm:
+        return True
+    if len(facet_norm) >= _FACET_NEAR_LEN and facet_norm in title_norm:
+        return True
+    return False
+
+
+def _dedup_facets_against_rows(all_rows):
+    """Failure-3 belt-and-suspenders (2026-06-10): never render a facet whose
+    normalized text equals/near-contains the title of ANOTHER rendered item
+    (it would duplicate a full row as a nested sub-line — the bus-pickup
+    bug), or its OWN row's title. Stores the filtered list on
+    row['facet_texts']; the renderers read that instead of the raw facets.
+    Presentation-only — the radar store is untouched."""
+    titles = [_norm_text(row['item'].get('title')) for row in all_rows]
+    for i, row in enumerate(all_rows):
+        own = titles[i]
+        others = [t for j, t in enumerate(titles) if j != i and t]
+        kept = []
+        for text in _facet_texts(row['item']):
+            fn = _norm_text(text)
+            if _facet_duplicates_title(fn, own):
+                continue
+            if any(_facet_duplicates_title(fn, t) for t in others):
+                continue
+            kept.append(text)
+        row['facet_texts'] = kept
+
+
 def _kid_list(item, canon: dict) -> list:
     """All kid names on the item (never just the first), canonicalized via
     the optional kid_names roster (case-insensitive match)."""
@@ -392,7 +435,9 @@ def _row_html(row, canon: dict, last: bool) -> str:
     if pills:
         parts.append(f'<div style="margin:4px 0 0 0;">{"".join(pills)}</div>')
 
-    for text in _facet_texts(item):
+    facet_texts = row['facet_texts'] if 'facet_texts' in row \
+        else _facet_texts(item)
+    for text in facet_texts:
         parts.append(
             f'<div style="margin:6px 0 0 14px;padding:5px 10px;'
             f'background:{BLUE_SOFT};border-radius:8px;'
@@ -585,7 +630,9 @@ def _render_text(shown, hidden: int, more: int, today: date,
                 meta.append(CATEGORY_PILLS[cat][0])
             if meta:
                 lines.append('  ' + ' · '.join(meta))
-            for text in _facet_texts(item):
+            facet_texts = row['facet_texts'] if 'facet_texts' in row \
+                else _facet_texts(item)
+            for text in facet_texts:
                 lines.append(f'    * {text}')
             if row.get('see_url'):
                 lines.append(f"  See email: {row['see_url']}")
@@ -651,6 +698,11 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     buckets['today'], earlier_rows = _split_elapsed_today(
         buckets['today'], now, today_d)
     greeting_phrase = _greeting_phrase(now)
+    # Facet dedup runs over EVERY row that will render (earlier-today rows
+    # included — their titles count as rendered even though their facets
+    # never show).
+    _dedup_facets_against_rows(
+        [r for rows in buckets.values() for r in rows] + list(earlier_rows))
     if user_id:
         for rows in buckets.values():
             for row in rows:
