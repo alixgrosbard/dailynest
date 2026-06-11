@@ -829,6 +829,21 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
     Opens the event creation form so the user can review, edit, set reminders,
     invite guests, then hit Save.
     """
+    # Defensive coercion (2026-06-10 QA defect 4): a non-string optional field
+    # (end_date stored as an int, description as a dict) used to raise
+    # AttributeError here, the row renderer swallowed it, and the + Calendar
+    # button silently vanished from that row. The URL mostly needs title+date —
+    # garbage in an OPTIONAL field must degrade, never kill the link.
+    title = '' if title is None else str(title)
+    start = '' if start is None else str(start)
+    end = None if end is None else (end if isinstance(end, str) else str(end))
+    if description is not None and not isinstance(description, str):
+        try:
+            description = str(description)
+        except Exception:
+            description = None
+    child_name = None if child_name is None else str(child_name)
+
     # Prepend child name to title
     display_title = title
     if child_name and child_name.lower() not in ('family', 'both', 'unknown', ''):
@@ -863,8 +878,10 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
                 dt_end = dt_start + timedelta(hours=1)
             e = dt_end.strftime('%Y%m%dT%H%M%S')
             params['dates'] = f"{s}/{e}"
-    except (ValueError, IndexError):
-        # If we can't parse dates, still generate a link without them
+    except Exception:
+        # If we can't parse dates, still generate a link without them.
+        # Broadened from (ValueError, IndexError) — see coercion note above:
+        # a malformed date field must never cost the row its button.
         pass
 
     if description:
@@ -3723,11 +3740,15 @@ class DigestSender:
         # hallucinate, and it's what makes an opaque title like "Summer Loan
         # Program" self-explanatory. Trimmed to one tidy line, and skipped when
         # it's just the title restated.
-        why = _unescape_entities((item.get('_why') or '').strip())
+        _why_raw = item.get('_why')
+        why = _unescape_entities((_why_raw if isinstance(_why_raw, str) else '').strip())
         if not why:
             import re as _re
-            desc = _re.sub(r'\s+', ' ',
-                           _unescape_entities((item.get('description') or '').strip()))
+            # Non-string description (malformed parser output) renders nothing
+            # rather than raising and taking the whole row's affordances down.
+            _desc_raw = item.get('description')
+            desc = _re.sub(r'\s+', ' ', _unescape_entities(
+                (_desc_raw if isinstance(_desc_raw, str) else '').strip()))
             title_norm = _re.sub(r'[^a-z0-9 ]', '', (item.get('title') or item.get('task') or '').lower()).strip()
             if desc and _re.sub(r'[^a-z0-9 ]', '', desc.lower()).strip() != title_norm:
                 # Lead with the ACTIONABLE sentence — a $ amount, a deadline, an
@@ -4166,6 +4187,19 @@ class DigestSender:
             )
         except Exception as e:
             print(f"[v2] gcal URL error for {title!r}: {e}")
+        # Fallback (2026-06-10 QA defect 4): the full build above can fail on
+        # a malformed optional field, which used to silently drop the
+        # + Calendar button from just this row. Retry with the minimum the
+        # URL actually needs — title + date — before giving up, and leave a
+        # greppable trace if the affordance is genuinely lost.
+        if not cal_url:
+            try:
+                cal_url = _gcal_url(title=str(title or 'Event'),
+                                    start=str(full_date or date_iso or ''),
+                                    all_day=True)
+            except Exception as e2:
+                print(f"[v2 affordance-drop] +Calendar missing for "
+                      f"{str(title)[:60]!r} date={date_iso!r}: {e2}")
 
         gmail_id = event_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
