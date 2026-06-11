@@ -488,6 +488,19 @@ def _start_scheduler():
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
 
+        # Code-queued account diagnostics (founder failure-trail emails for
+        # stalled accounts; exactly-once via the same durable claim table,
+        # 'diag:' key prefix; see account_diagnostics.py). Same daemon-thread
+        # fail-open pattern — boot can never be affected.
+        def _run_account_diagnostics():
+            try:
+                from account_diagnostics import process_queued_diagnostics
+                process_queued_diagnostics()
+            except Exception as e:  # noqa: BLE001
+                print(f"[account-diag] boot hook failed (non-fatal): {e}")
+        threading.Thread(target=_run_account_diagnostics, daemon=True,
+                         name='account-diagnostics').start()
+
         # Drip email processing (check every 15 minutes). The standalone
         # co-parent reminder and customization nudge cron jobs were removed
         # when Luckie's Apr 24 rewrite folded both into the main 6-email

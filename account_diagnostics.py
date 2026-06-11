@@ -1,0 +1,271 @@
+"""Account diagnostics — deploy-triggered failure-trail emails to the founder.
+
+heather.carraway has received no digest since May 29 and Claude has no prod
+DB/admin access (deliberately). This module rides the same deploy-triggered
+lane as code_test_sends.py: queue an entry in DIAGNOSTIC_QUEUE, push, and
+the next boot gathers a READ-ONLY failure trail for that account and emails
+it to the founder ("Account diagnostic: <email>") exactly once, with a
+plain-language verdict line at the top.
+
+Safety:
+- Read-only against the DB (SELECTs only). NEVER reads token values — only
+  whether a user_tokens row exists and its updated_at.
+- Exactly-once via the same durable claim table as code test sends
+  (code_test_sends, INSERT OR IGNORE on the primary key), namespaced with a
+  'diag:' key prefix so the two lanes can't collide.
+- If the queued email isn't a user, common variants are tried (swapped
+  first/last around the dot, dots removed); when nothing matches the email
+  reports "user not found" with the variants tried, rather than guessing.
+- Fail-open everywhere; runs in a daemon thread at boot; a failure logs and
+  never affects serving.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+# Queue entries: (diag_key, email). diag_key must be globally unique forever
+# (date + sequence letter by convention); it's stored claimed as
+# 'diag:<diag_key>'. Processed entries can be pruned later; leaving them is
+# harmless (claims are durable).
+DIAGNOSTIC_QUEUE = (
+    ('heather-2026-06-11-a', 'carraway.heather@gmail.com'),
+)
+
+# users-row fields safe + useful to surface. NEVER widen this to a SELECT *
+# dump — the whitelist is the no-secrets guarantee for the users section.
+_USER_FIELDS = (
+    'id', 'email', 'display_name', 'created_at', 'last_login', 'is_active',
+    'onboarding_complete', 'digest_time', 'digest_frequency', 'digest_days',
+    'timezone', 'household_id', 'role', 'grandfathered', 'trial_ends_at',
+)
+
+
+def _rows(db, sql, params=()):
+    """Read-only SELECT helper returning a list of dicts."""
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def _email_variants(email: str) -> list:
+    """Common misremembered-address variants for a gmail-style local part:
+    swapped around the dot, and dots removed (both orders)."""
+    norm = (email or '').lower().strip()
+    local, _, domain = norm.partition('@')
+    out = []
+    parts = local.split('.')
+    if len(parts) == 2:
+        out.append(f'{parts[1]}.{parts[0]}@{domain}')
+        out.append(f'{parts[0]}{parts[1]}@{domain}')
+        out.append(f'{parts[1]}{parts[0]}@{domain}')
+    elif '.' in local:
+        out.append(local.replace('.', '') + '@' + domain)
+    return [v for v in dict.fromkeys(out) if v != norm]
+
+
+def _find_user(db, email: str):
+    """(user_dict_or_None, matched_email_or_None, variants_tried)."""
+    norm = (email or '').lower().strip()
+    user = db.get_user_by_email(norm)
+    if user:
+        return user, norm, []
+    tried = _email_variants(norm)
+    for v in tried:
+        user = db.get_user_by_email(v)
+        if user:
+            return user, v, tried
+    return None, None, tried
+
+
+def gather_account_diagnostic(db, email: str) -> dict:
+    """Read-only failure trail for one account. Returns a dict with a
+    plain-language 'verdict' plus the raw trail sections."""
+    diag = {
+        'queried_email': (email or '').lower().strip(),
+        'user_found': False,
+        'matched_email': None,
+        'variants_tried': [],
+        'user': {},
+        'household': {},
+        'jobs': [],
+        'last_digest_sent_at': None,
+        'token_row_exists': False,
+        'token_updated_at': None,
+        'processed_30d': None,
+        'verdict': '',
+    }
+    user, matched, tried = _find_user(db, email)
+    diag['variants_tried'] = tried
+    if not user:
+        diag['verdict'] = (
+            f"User not found: no account matches {diag['queried_email']}"
+            + (f" (also tried: {', '.join(tried)})" if tried else "")
+            + ". Check the address before digging further."
+        )
+        return diag
+
+    diag['user_found'] = True
+    diag['matched_email'] = matched
+    diag['user'] = {k: user.get(k) for k in _USER_FIELDS if k in user}
+    uid = user['id']
+
+    # Household schedule — the scheduler's source of truth (the households
+    # row, not users; see household_schedule_source_of_truth).
+    hh_id = user.get('household_id')
+    if hh_id:
+        hh = _rows(db,
+                   "SELECT digest_time, timezone, digest_frequency, "
+                   "digest_days, is_active FROM households WHERE id = ?",
+                   (hh_id,))
+        if hh:
+            diag['household'] = hh[0]
+
+    diag['jobs'] = _rows(db,
+                         "SELECT status, error, trigger_source, created_at, "
+                         "completed_at FROM digest_jobs WHERE user_id = ? "
+                         "ORDER BY created_at DESC, rowid DESC LIMIT 10",
+                         (uid,))
+    last_hist = _rows(db,
+                      "SELECT sent_at FROM digest_history WHERE user_id = ? "
+                      "ORDER BY sent_at DESC LIMIT 1", (uid,))
+    diag['last_digest_sent_at'] = last_hist[0]['sent_at'] if last_hist else None
+
+    # Token EXISTENCE only — never select token columns.
+    tok = _rows(db, "SELECT updated_at FROM user_tokens WHERE user_id = ?",
+                (uid,))
+    diag['token_row_exists'] = bool(tok)
+    diag['token_updated_at'] = tok[0]['updated_at'] if tok else None
+
+    cnt = _rows(db,
+                "SELECT COUNT(*) AS n FROM processed_emails WHERE user_id = ? "
+                "AND processed_at >= datetime('now', '-30 days')", (uid,))
+    diag['processed_30d'] = cnt[0]['n'] if cnt else 0
+
+    diag['verdict'] = _verdict(diag)
+    return diag
+
+
+def _verdict(diag: dict) -> str:
+    """One plain-language line saying what's wrong (or that nothing is)."""
+    user = diag['user']
+    jobs = diag['jobs']
+    last_sent = diag['last_digest_sent_at']
+    if not user.get('is_active'):
+        return ("The account is marked inactive (is_active=0), so the "
+                "scheduler skips it entirely. Last digest recorded: "
+                f"{last_sent or 'never'}.")
+    hh = diag.get('household') or {}
+    if hh and not hh.get('is_active'):
+        return ("The HOUSEHOLD is marked inactive (households.is_active=0), "
+                "so the scheduler skips it. Last digest recorded: "
+                f"{last_sent or 'never'}.")
+    if not jobs:
+        return ("No digest jobs have even been attempted — the scheduler "
+                "isn't picking her up. Check the schedule fields and the "
+                "scheduler's loaded jobs.")
+    newest = jobs[0]
+    if newest.get('status') == 'failed':
+        streak = []
+        for j in jobs:
+            if j.get('status') == 'failed':
+                streak.append(j)
+            else:
+                break
+        since = streak[-1].get('created_at')
+        err = newest.get('error') or '(no error recorded)'
+        return f"Digest jobs have been failing since {since} with: {err}"
+    if not diag['token_row_exists']:
+        return ("No Google token row exists for this user — Gmail access is "
+                "gone, so digests can't be produced. She likely needs to "
+                "reconnect Google.")
+    last_attempt = newest.get('created_at') or ''
+    if last_sent and str(last_attempt)[:10] > str(last_sent)[:10]:
+        return (f"Jobs are running (last: {last_attempt}, "
+                f"status {newest.get('status')}) but no digest has been "
+                f"recorded since {last_sent} — check the send path "
+                "(digest_history isn't being written).")
+    return (f"Nothing obviously wrong in the trail: latest job "
+            f"{newest.get('status')} at {last_attempt}, last digest "
+            f"{last_sent or 'never'}. See the full trail below.")
+
+
+def compose_diagnostic_email(diag: dict):
+    """(subject, plain-text body). Verdict first, then the trail."""
+    email = diag['queried_email']
+    subject = f"Account diagnostic: {email}"
+    lines = [f"VERDICT: {diag['verdict']}", ""]
+    if diag['variants_tried']:
+        lines.append(
+            "Lookup: queued address "
+            + (f"didn't match; matched variant {diag['matched_email']}."
+               if diag['user_found'] else
+               f"didn't match. Variants tried: "
+               f"{', '.join(diag['variants_tried'])}."))
+        lines.append("")
+    if not diag['user_found']:
+        return subject, "\n".join(lines)
+
+    u = diag['user']
+    lines.append("USER")
+    for k in _USER_FIELDS:
+        if k in u:
+            lines.append(f"  {k}: {u.get(k)}")
+    lines.append("")
+    if diag['household']:
+        lines.append("HOUSEHOLD SCHEDULE (scheduler source of truth)")
+        for k, v in diag['household'].items():
+            lines.append(f"  {k}: {v}")
+        lines.append("")
+    lines.append("GOOGLE TOKEN")
+    lines.append(f"  row exists: {'yes' if diag['token_row_exists'] else 'NO'}")
+    if diag['token_updated_at']:
+        lines.append(f"  updated_at: {diag['token_updated_at']}")
+    lines.append("")
+    lines.append(f"LAST DIGEST SENT: {diag['last_digest_sent_at'] or 'never'}")
+    lines.append("")
+    lines.append("DIGEST JOBS (last 10, newest first)")
+    if diag['jobs']:
+        for j in diag['jobs']:
+            lines.append(
+                f"  {j.get('created_at')}  {j.get('status'):<8} "
+                f"{j.get('trigger_source') or '-':<10} "
+                f"error: {j.get('error') or '-'}")
+    else:
+        lines.append("  (none)")
+    lines.append("")
+    lines.append(f"PROCESSED EMAILS (last 30d): {diag['processed_30d']}")
+    return subject, "\n".join(lines)
+
+
+def process_queued_diagnostics(db=None, send=None):
+    """Run every unclaimed queue entry exactly once. Returns a summary dict.
+    `db` and `send` are injectable for tests; production uses Database() and
+    notifications.send_alert_email."""
+    summary = {'sent': 0, 'skipped': 0, 'errors': 0}
+    try:
+        if db is None:
+            from database import Database
+            db = Database()
+        for diag_key, email in DIAGNOSTIC_QUEUE:
+            try:
+                norm = (email or '').lower().strip()
+                if not db.claim_code_test_send(f'diag:{diag_key}', norm):
+                    summary['skipped'] += 1
+                    continue
+                print(f"[account-diag] {diag_key}: gathering diagnostic "
+                      f"for {norm}")
+                diag = gather_account_diagnostic(db, norm)
+                subject, body = compose_diagnostic_email(diag)
+                if send is None:
+                    from notifications import send_alert_email
+                    send = send_alert_email
+                send(subject, body)
+                summary['sent'] += 1
+            except Exception as e:    # noqa: BLE001 — fail-open per entry
+                print(f"[account-diag] {diag_key} failed (non-fatal): {e}")
+                summary['errors'] += 1
+    except Exception as e:            # noqa: BLE001 — fail-open wholesale
+        print(f"[account-diag] processor failed (non-fatal): {e}")
+        summary['errors'] += 1
+    return summary
