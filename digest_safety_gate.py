@@ -96,6 +96,14 @@ def is_exempt(user_email) -> bool:
     return (user_email or '').lower().strip() in _exempt_emails()
 
 
+def running_commit() -> str:
+    """The running build's commit, read the same way /health surfaces it
+    (Render injects RENDER_GIT_COMMIT; 'unknown' locally). Stored on a hold
+    when its auto-rerun is attempted, so the sweep can re-arm ONE more
+    rerun after a new deploy — loop-safe per commit."""
+    return (os.environ.get('RENDER_GIT_COMMIT') or 'unknown')[:12]
+
+
 def gate_enabled() -> bool:
     """Kill switch, read at call time. Default ON when unset."""
     v = (os.environ.get('DIGEST_SAFETY_GATE_ENABLED') or '').strip().lower()
@@ -571,14 +579,26 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
     open_hold = db.get_open_hold_for_user(user_id)
     if open_hold:
         hold_id = open_hold['id']
+        # Keep the hold's reasons current with the LATEST failed attempt so
+        # the sweep's reminder reports what's wrong NOW (non-fatal).
+        try:
+            db.update_held_digest_reasons(
+                hold_id, json.dumps([f.message for f in catastrophic]))
+        except Exception as e:
+            print(f'[safety-gate] reasons refresh failed (non-fatal): {e}')
         if not open_hold.get('reminder_sent_at'):
             db.mark_hold_reminder_sent(hold_id)
+            _rendered_bytes = len((html or '').encode('utf-8'))
             _send_founder_alert(
                 f'DailyNest digest STILL HELD: {user_email} (hold {hold_id})',
                 '\n'.join([
                     f'A fresh render for {user_email} failed the gate again — '
                     f'the digest is still held.',
                     '',
+                    f'Rendered size of this attempt: {_rendered_bytes:,} bytes '
+                    f'(the [digest-bytes] figure; Gmail clips at ~102,000).',
+                    '',
+                    'Why (latest attempt):',
                     *_reason_lines(catastrophic),
                     '',
                     f'RELEASE: {signed_release_url(base_url, hold_id, user_id)}',
@@ -613,14 +633,46 @@ def _default_rerun(user_id):
     run_digest_for_user(user_id)
 
 
+def _still_held_reminder_body(h) -> str:
+    """STILL-HELD reminder with everything triage needs WITHOUT log access:
+    the held render's byte size (the [digest-bytes] figure) and the reasons
+    of the last failed attempt (the dedup path refreshes them)."""
+    lines = [
+        f"The automatic re-render for {h.get('user_email')} did not produce "
+        f"a passing digest. Hold {h['id']} needs a manual look.",
+        '',
+    ]
+    try:
+        hb = int(h.get('html_bytes') or 0)
+        if hb:
+            lines.append(f'Held render size: {hb:,} bytes (the [digest-bytes] '
+                         'figure; Gmail clips at ~102,000).')
+            lines.append('')
+    except Exception:
+        pass
+    try:
+        reasons = json.loads(h.get('reasons') or '[]')
+    except Exception:
+        reasons = [str(h.get('reasons') or '')]
+    if reasons:
+        lines.append("Last attempt's reasons:")
+        lines.extend(f'- {r}' for r in reasons if r)
+    return '\n'.join(lines)
+
+
 def process_stale_holds(db, rerun_fn=None, threaded=True,
                         min_age_hours=HOLD_RERUN_AFTER_HOURS):
     """Auto-expiry: for each hold older than `min_age_hours` still in status
     'held', attempt ONE fresh re-render (marked first, so a crash can't
-    loop). Holds that already used their re-run get one deduped reminder;
-    holds older than HOLD_EXPIRE_AFTER_HOURS are marked expired so tomorrow
-    starts clean. Called opportunistically from evaluate_and_act on every
-    digest run. Never raises."""
+    loop). The attempt records the running commit; when a NEW build is live
+    (commit differs from the last attempted one — including holds whose
+    attempt predates commit tracking), the sweep may attempt ONE more rerun,
+    still loop-safe per commit (2026-06-11: 3 held digests sat dead until
+    48h expiry even after the fix deployed). Holds whose re-run is spent on
+    the current build get one deduped reminder; holds older than
+    HOLD_EXPIRE_AFTER_HOURS are marked expired so tomorrow starts clean.
+    Called opportunistically from evaluate_and_act on every digest run.
+    Never raises."""
     try:
         holds = db.get_stale_holds(min_age_hours=min_age_hours)
     except Exception as e:
@@ -633,18 +685,38 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                 print(f"[safety-gate] hold_id={h['id']} expired "
                       f"(>{HOLD_EXPIRE_AFTER_HOURS}h) user={h.get('user_email')}")
                 continue
+            commit = running_commit()
             if h.get('rerun_attempted_at'):
-                # Re-run already spent; make sure exactly one reminder went out.
+                last_commit = (h.get('rerun_attempted_commit') or '').strip()
+                if last_commit != commit:
+                    # New code is live since the last attempt (an empty
+                    # last_commit means the attempt predates commit
+                    # tracking) — the held failure may be fixed. ONE more
+                    # rerun; marked first, so a crash or another re-fail
+                    # can't loop until the commit changes again.
+                    db.mark_hold_rerun_attempted(h['id'], commit=commit)
+                    print(f"[safety-gate] hold_id={h['id']} re-armed: live "
+                          f"commit {commit} != last attempted "
+                          f"{last_commit or '(none)'}; one fresh re-render "
+                          f"user={h.get('user_email')}")
+                    fn = rerun_fn or _default_rerun
+                    if threaded:
+                        threading.Thread(target=_safe_rerun,
+                                         args=(fn, h['user_id']),
+                                         daemon=True).start()
+                    else:
+                        _safe_rerun(fn, h['user_id'])
+                    continue
+                # Re-run spent on this build; make sure exactly one reminder
+                # went out.
                 if not h.get('reminder_sent_at'):
                     db.mark_hold_reminder_sent(h['id'])
                     _send_founder_alert(
                         f"DailyNest digest STILL HELD: {h.get('user_email')} "
                         f"(hold {h['id']})",
-                        f"The automatic re-render for {h.get('user_email')} "
-                        f"did not produce a passing digest. Hold {h['id']} "
-                        'needs a manual look.')
+                        _still_held_reminder_body(h))
                 continue
-            db.mark_hold_rerun_attempted(h['id'])
+            db.mark_hold_rerun_attempted(h['id'], commit=commit)
             print(f"[safety-gate] hold_id={h['id']} attempting one fresh "
                   f"re-render user={h.get('user_email')}")
             fn = rerun_fn or _default_rerun

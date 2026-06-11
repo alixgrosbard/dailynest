@@ -2509,6 +2509,7 @@ class Database:
                     recipients TEXT,
                     status TEXT DEFAULT 'held',
                     rerun_attempted_at TIMESTAMP,
+                    rerun_attempted_commit TEXT,
                     reminder_sent_at TIMESTAMP,
                     released_at TIMESTAMP
                 )
@@ -2521,6 +2522,24 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_held_digests_user "
                 "ON held_digests(user_id, status, created_at DESC)"
             )
+
+            # Migration: record WHICH build attempted a hold's auto-rerun, so
+            # the stale-hold sweep can re-arm ONE more rerun after a new
+            # deploy (loop-safe per commit). 2026-06-11: 3 held digests sat
+            # dead until 48h expiry because the rerun was one-shot forever.
+            try:
+                cursor.execute(
+                    "SELECT rerun_attempted_commit FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN rerun_attempted_commit TEXT")
+                    conn.commit()
+                    print("[DB Migration] Added rerun_attempted_commit "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (rerun_attempted_commit): {e}")
 
             conn.commit()
 
@@ -10215,13 +10234,16 @@ class Database:
                     (status, hold_id))
             return cur.rowcount > 0
 
-    def mark_hold_rerun_attempted(self, hold_id) -> bool:
-        """One-shot: stamp BEFORE attempting the fresh re-render so a crash
-        mid-rerun can never loop."""
+    def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
+        """Stamp BEFORE attempting the fresh re-render so a crash mid-rerun
+        can never loop. Also records the running build's commit: the sweep
+        re-arms ONE more rerun when the live commit differs from the last
+        attempted one (loop-safety is per commit, enforced by the caller's
+        compare — which is why this no longer guards on IS NULL)."""
         with self._connection() as conn:
             cur = conn.execute(
-                "UPDATE held_digests SET rerun_attempted_at = CURRENT_TIMESTAMP "
-                "WHERE id = ? AND rerun_attempted_at IS NULL", (hold_id,))
+                "UPDATE held_digests SET rerun_attempted_at = CURRENT_TIMESTAMP, "
+                "rerun_attempted_commit = ? WHERE id = ?", (commit, hold_id))
             return cur.rowcount > 0
 
     def mark_hold_reminder_sent(self, hold_id) -> bool:
@@ -10233,12 +10255,17 @@ class Database:
 
     def get_stale_holds(self, min_age_hours: float = 2) -> List[Dict]:
         """Still-held rows at least min_age_hours old, with computed
-        age_hours, for the auto-expiry sweep."""
+        age_hours, for the auto-expiry sweep. Carries reasons + the held
+        snapshot's byte size (html_bytes) so the STILL-HELD reminder can
+        report them without log access, and rerun_attempted_commit for the
+        per-commit re-arm."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT id, user_id, user_email, created_at, status, "
-                "       rerun_attempted_at, reminder_sent_at, "
+                "SELECT id, user_id, user_email, created_at, status, reasons, "
+                "       rerun_attempted_at, rerun_attempted_commit, "
+                "       reminder_sent_at, "
+                "       length(CAST(html AS BLOB)) AS html_bytes, "
                 "       (julianday('now') - julianday(created_at)) * 24.0 "
                 "           AS age_hours "
                 "FROM held_digests WHERE status = 'held' "
@@ -10247,6 +10274,16 @@ class Database:
                 (float(min_age_hours),)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def update_held_digest_reasons(self, hold_id, reasons: str) -> bool:
+        """Refresh a hold's reasons with the LATEST failed attempt's findings
+        (the dedup path re-fails without stacking rows; reminders should
+        report what's wrong NOW, not what was wrong at creation)."""
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET reasons = ? WHERE id = ?",
+                (reasons, hold_id))
+            return cur.rowcount > 0
 
     def record_gate_alert(self, user_id: str, user_email: str,
                           reasons: str) -> int:

@@ -495,6 +495,117 @@ def test_stale_hold_triggers_one_rerun(tmp, monkeypatch, sent_emails):
     assert reruns == [uid]
 
 
+def test_hold_rearms_one_rerun_after_new_deploy(tmp, monkeypatch, sent_emails):
+    """2026-06-11: the 2h auto-rerun is one-shot, so a hold whose rerun
+    re-failed sat dead until 48h expiry EVEN AFTER a fix deployed. The sweep
+    may now attempt ONE more rerun when the running commit differs from the
+    commit of the last attempt — still loop-safe per commit."""
+    _sends, _alerts = sent_emails
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'aaaaaaaaaaaa')
+    s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['broken']), html='<html>x</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    rerun_fn = lambda user_id: reruns.append(user_id)
+
+    gate.process_stale_holds(db, rerun_fn=rerun_fn, threaded=False)
+    assert reruns == [uid]
+    # Same commit: re-run stays spent.
+    gate.process_stale_holds(db, rerun_fn=rerun_fn, threaded=False)
+    assert reruns == [uid]
+
+    # A new build went live — one more attempt is allowed.
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'bbbbbbbbbbbb')
+    gate.process_stale_holds(db, rerun_fn=rerun_fn, threaded=False)
+    assert reruns == [uid, uid], 'new commit must re-arm exactly one rerun'
+    # ...and is loop-safe for that commit too.
+    gate.process_stale_holds(db, rerun_fn=rerun_fn, threaded=False)
+    assert reruns == [uid, uid]
+
+
+def test_legacy_hold_with_null_commit_rearms_once_after_deploy(
+        tmp, monkeypatch, sent_emails):
+    """Holds whose rerun was attempted BEFORE commit tracking existed (the 3
+    live 2026-06-11 holds) carry no attempted commit — they must re-arm once
+    on the first post-deploy sweep, then stay loop-safe."""
+    _sends, _alerts = sent_emails
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'cccccccccccc')
+    s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['broken']), html='<html>x</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours'), "
+            "rerun_attempted_at = datetime('now', '-2 hours'), "
+            "rerun_attempted_commit = NULL WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [uid], 'NULL attempted-commit must count as a different build'
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [uid], 'second sweep on the same build must not loop'
+
+
+def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
+        tmp, monkeypatch, sent_emails):
+    """Fix 3: the STILL-HELD reminder must carry the held render's byte
+    count (the [digest-bytes] figure) and the last attempt's reasons, so
+    triage needs no log access."""
+    _sends, alerts = sent_emails
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'dddddddddddd')
+    s, db, uid = _sender_with_db(tmp)
+    held_html = '<html>' + ('y' * 120000) + '</html>'
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['Final HTML is 120,013 bytes — past the clip.']),
+        html=held_html, subject='s', text_body='t',
+        recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+    # The rerun was already spent on THIS build, so the sweep goes straight
+    # to the reminder.
+    db.mark_hold_rerun_attempted(hold_id, commit='dddddddddddd')
+
+    gate.process_stale_holds(db, rerun_fn=lambda u: None, threaded=False)
+    assert len(alerts) == 1
+    body = alerts[0]['body']
+    assert f'{len(held_html.encode("utf-8")):,}' in body, (
+        'reminder must include the held render byte count')
+    assert 'digest-bytes' in body
+    assert '120,013 bytes' in body, "reminder must include the last attempt's reasons"
+
+
+def test_dedup_reminder_includes_fresh_render_bytes(tmp, monkeypatch,
+                                                    sent_emails):
+    """Fix 3, dedup path: when a fresh render fails the gate again, the
+    STILL-HELD reminder carries the fresh render's byte count."""
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert sends == []
+    assert len(alerts) == 2
+    body = alerts[1]['body']
+    assert 'digest-bytes' in body, 'reminder must carry the rendered byte count'
+    assert 'rendered 5 times' in body, "reminder must carry the last attempt's reasons"
+
+
 def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
     s, db, uid = _sender_with_db(tmp)
     db.create_held_digest(
