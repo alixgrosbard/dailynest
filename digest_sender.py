@@ -2905,6 +2905,12 @@ class DigestSender:
         # _v2_bucket_items runs too early to see re-injected store rows and
         # never sees the events bin at all (the five-row Benny digest).
         actions, events = self._v2_fold_honoree_cross_bin(actions, events)
+        # CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm): same-date, same-camp
+        # first-day-prep rows from BOTH bins nest under one "First day of
+        # camp" event parent with restatement-deduped sub-lines (the triple
+        # Ramapo Jun-29 digest). Runs AFTER the honoree fold so party rows
+        # are already claimed — the camp bucket can never eat them.
+        actions, events = self._v2_fold_camp_firstday_cross_bin(actions, events)
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -4154,6 +4160,298 @@ class DigestSender:
             return actions, events
         except Exception as _fe:
             print(f"[v2 honoree-fold] skipped (non-fatal): {_fe}")
+            return actions, events
+
+    def _v2_fold_camp_firstday_cross_bin(self, actions: list, events: list) -> tuple:
+        """CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm). The founder's
+        morning digest showed the SAME Ramapo first-day-of-camp content THREE
+        times for Mon Jun 29: the action-bin camp-prep fold row ("First day of
+        camp prep list (...)", 6 sub-lines) plus TWO event-bin umbrella rows
+        ("...label belongings before first day", "Prepare first-day camp
+        packing: 2 towels, ...") that no action-side fold could ever see —
+        with the bathing-suit instruction rendered verbatim in two of them.
+
+        Sibling of `_v2_fold_honoree_cross_bin`, runs immediately AFTER it so
+        the party fold takes precedence: honoree-keyed rows are additionally
+        skipped here by construction and can never be eaten by a camp bucket.
+
+        Bucket: same DATE + same camp (token-matched proper camp names from
+        title/desc/sender display name, OR the `_camp_sender_key` sender
+        domain — the word-order-proof reuse of the camp-prep fold's source
+        logic) + first-day-prep shape (`logistics_grouping.is_camp_firstday_prep`).
+        Parent: the RICHEST first-day EVENT-bin row (longest combined
+        title/description/folded-lines/attached-to-dos); its title promotes to
+        "First day of camp – {Camp Name}" and its original umbrella text
+        survives as the first sub-line. Everything else nests as full-text
+        sub-lines with their own signed links; a bucket-time fold rep (camp
+        prep / logistics) expands member-by-member.
+
+        SUB-LINE DEDUPE: near-identical restatements (normalized >=0.85 token
+        overlap or containment — `instructions_near_identical`) render ONCE,
+        keeping the longer text and TRANSFERRING the linked member's signed
+        Edit/Dismiss onto the kept line. Two linked members never dedupe each
+        other (a Dismiss must never silently vanish); distinct items (Bus 13,
+        sunscreen, Ziploc) all render.
+
+        Guards (the Gabe/Celina lesson): strict same date; same camp by
+        token/domain; `reconcile_guard.distinctive_conflict` with clock-times
+        stripped (so "8:00 AM" can't read as a session number) must clear
+        every member vs the parent; keyless rows absorb only when their source
+        email/sender belongs to exactly ONE bucket. Display-only and
+        recoverable, shares the LOGISTICS_FOLD_DISABLED kill switch, fail-open
+        with a greppable [v2 camp-fold] log."""
+        import os as _os
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in (
+                '1', 'true', 'yes', 'on'):
+            return actions, events
+        try:
+            import logistics_grouping as _lg
+            from reconcile_guard import distinctive_conflict as _dconf
+            from collections import defaultdict as _dd
+
+            actions = list(actions or [])
+            events = list(events or [])
+            if not events:
+                return actions, events
+
+            def _shape(kind, idx, row, text, desc):
+                sender = (row.get('source_sender') or '').strip()
+                return {
+                    'kind': kind, 'idx': idx, 'row': row,
+                    'text': text, 'desc': desc,
+                    'date': ((row.get('date') if kind == 'event'
+                              else row.get('deadline')) or '')[:10],
+                    'src': row.get('gmail_id') or row.get('source_email_id') or '',
+                    'sender': sender.lower(),
+                    'tokens': _lg.camp_name_tokens(text, desc, sender),
+                    'domain': _camp_sender_key(row),
+                    'first_day': _lg.is_first_day_text(text, desc),
+                }
+
+            recs = []
+            for i, e in enumerate(events):
+                title = e.get('title') or ''
+                desc = e.get('description') if isinstance(e.get('description'), str) else ''
+                # Party precedence: honoree-keyed rows belong to the honoree
+                # fold (which already ran) — never to a camp bucket.
+                if _lg.cross_bin_event_key(title, desc):
+                    continue
+                if not _lg.is_camp_firstday_prep(title, desc):
+                    continue
+                recs.append(_shape('event', i, e, title, desc))
+            for i, a in enumerate(actions):
+                task = a.get('task') or ''
+                if _lg.event_key(task):
+                    continue
+                if not _lg.is_camp_firstday_prep(task):
+                    continue
+                recs.append(_shape('action', i, a, task, ''))
+
+            dated = [r for r in recs if r['date']]
+            if not dated:
+                return actions, events
+
+            def _same_camp(r1, r2):
+                if r1['tokens'] & r2['tokens']:
+                    return True
+                if r1['domain'] and r1['domain'] == r2['domain']:
+                    return True
+                for toks, dom in ((r1['tokens'], r2['domain']),
+                                  (r2['tokens'], r1['domain'])):
+                    if dom and any(t in dom for t in toks):
+                        return True
+                return False
+
+            by_date = _dd(list)
+            for r in dated:
+                by_date[r['date']].append(r)
+
+            drop_event_idx: set = set()
+            drop_action_idx: set = set()
+
+            for date in sorted(by_date):
+                rows = by_date[date]
+                keyed = [r for r in rows if r['tokens'] or r['domain']]
+                keyless = [r for r in rows if not (r['tokens'] or r['domain'])]
+                clusters: list = []
+                for r in keyed:
+                    hits = [c for c in clusters
+                            if any(_same_camp(r, m) for m in c)]
+                    if hits:
+                        hits[0].append(r)
+                        for extra in hits[1:]:
+                            hits[0].extend(extra)
+                            clusters.remove(extra)
+                    else:
+                        clusters.append([r])
+                # Keyless absorption (the 477ad57 rule's camp analogue): the
+                # row's source email or sender must belong to exactly ONE
+                # camp bucket on this date.
+                for r in keyless:
+                    owners = [c for c in clusters if
+                              (r['src'] and any(m['src'] == r['src'] for m in c))
+                              or (r['sender'] and any(m['sender'] == r['sender']
+                                                      for m in c))]
+                    if len(owners) == 1:
+                        owners[0].append(r)
+
+                for cluster in clusters:
+                    if len(cluster) < 2:
+                        continue
+                    parent_cands = [r for r in cluster
+                                    if r['kind'] == 'event' and r['first_day']]
+                    if not parent_cands:
+                        continue
+
+                    def _richness(r):
+                        row = r['row']
+                        fl = row.get('_folded_lines') or []
+                        aa = [x for x in (row.get('_attached_actions') or [])
+                              if isinstance(x, dict)]
+                        return (len(r['text']) + len(r['desc'])
+                                + sum(len(x or '') for x in fl)
+                                + sum(len(x.get('task') or '') for x in aa))
+
+                    parent = max(parent_cands, key=_richness)
+                    p_row = parent['row']
+                    p_title = p_row.get('title') or ''
+
+                    members = []
+                    for r in cluster:
+                        if r is parent:
+                            continue
+                        # Session/week-number + begins-vs-ends guard, clock
+                        # times stripped (as the honoree fold does).
+                        if _dconf(_lg.strip_clock_times(p_title),
+                                  _lg.strip_clock_times(r['text'])):
+                            print(f"[v2 camp-fold] guard blocked member "
+                                  f"{r['text'][:60]!r} vs {p_title!r}")
+                            continue
+                        members.append(r)
+                    if not members:
+                        continue
+
+                    # ---- Build the parent display row ----
+                    new_parent = dict(p_row)
+                    camp_name = _lg.camp_display_name(
+                        *([m['text'] for m in cluster]
+                          + [m['desc'] for m in cluster if m['desc']]
+                          + [p_row.get('source_sender') or '']))
+                    promoted_title = (f'First day of camp – {camp_name}'
+                                      if camp_name else 'First day of camp')
+
+                    # Sub-line assembly with restatement dedupe. Anchors =
+                    # text already rendered on the parent row (description
+                    # subtitle + its own To-do line); a LINKLESS candidate
+                    # matching an anchor is a pure restatement and is skipped,
+                    # but a LINKED candidate is always kept (its Edit/Dismiss
+                    # must never silently vanish).
+                    anchors = [parent['desc']] if parent['desc'] else []
+                    anchors += [x.get('task') or '' for x in
+                                (p_row.get('_attached_actions') or [])
+                                if isinstance(x, dict)]
+                    sub: list = []
+
+                    def _add(text, member=None, kind='action'):
+                        text = (text or '').strip()
+                        if not _lg.normalize_instruction(text):
+                            return
+                        if member is None and any(
+                                _lg.instructions_near_identical(text, an)
+                                for an in anchors):
+                            return
+                        for k in sub:
+                            if not _lg.instructions_near_identical(text, k['text']):
+                                continue
+                            if member is not None and k.get('action') is not None:
+                                break    # two linked members never dedupe
+                            if len(text) > len(k['text']):
+                                k['text'] = text
+                            if k.get('action') is None and member is not None:
+                                k['action'] = member
+                                k['kind'] = kind
+                            return
+                        sub.append({'text': text, 'action': member, 'kind': kind})
+
+                    for fl in (p_row.get('_folded_lines') or []):
+                        _add(fl if isinstance(fl, str) else str(fl or ''))
+                    for m in members:
+                        row = m['row']
+                        if m['kind'] == 'action' and row.get('_sublines'):
+                            # A bucket-time fold rep (camp-prep / logistics):
+                            # expand member-by-member, never its synthetic
+                            # headline.
+                            for s in row['_sublines']:
+                                inner = s.get('action') if isinstance(s, dict) else None
+                                if inner is not None:
+                                    _add(inner.get('task') or '', inner, 'action')
+                                elif isinstance(s, dict):
+                                    _add(s.get('text') or '')
+                                else:
+                                    _add(s)
+                        elif m['kind'] == 'action':
+                            _add(m['text'], row, 'action')
+                        else:
+                            _add(m['text'], row, 'event')
+                            if m['desc']:
+                                _add(m['desc'])
+                            for fl in (row.get('_folded_lines') or []):
+                                _add(fl if isinstance(fl, str) else str(fl or ''))
+                            for aa in (row.get('_attached_actions') or []):
+                                if isinstance(aa, dict):
+                                    _add(aa.get('task') or '', aa, 'action')
+                    if not sub:
+                        continue
+
+                    # The original umbrella title survives the title
+                    # promotion UNLESS every distinctive token of it already
+                    # renders somewhere on the folded row (promoted title +
+                    # description + sub-lines). Token-coverage, not fuzzy
+                    # overlap: the promoted title is BUILT from the camp-name
+                    # tokens, so an overlap-vs-shorter test would always read
+                    # ~1.0 and could silently drop unique instruction text.
+                    covered = set(_lg.normalize_instruction(' '.join(
+                        [promoted_title, parent['desc'] or '']
+                        + [k['text'] for k in sub])).split())
+                    orig_toks = {w for w in
+                                 _lg.normalize_instruction(p_title).split()
+                                 if len(w) > 2}
+                    if orig_toks - covered:
+                        sub.insert(0, {'text': p_title, 'action': None,
+                                       'kind': 'action'})
+
+                    new_parent['title'] = promoted_title
+                    # Folded lines moved into the (deduped) sub-lines — a
+                    # single dedupe surface, nothing renders twice.
+                    new_parent['_folded_lines'] = []
+                    new_parent['_sublines'] = (
+                        list(new_parent.get('_sublines') or []) + sub)
+
+                    # Kid pill (same rule as the honoree fold).
+                    kids = {(x.get('child') or '').strip()
+                            for x in ([p_row] + [m['row'] for m in members])}
+                    kids = {k for k in kids
+                            if k and k.lower() not in ('family', 'unknown', 'both')}
+                    if len(kids) == 1:
+                        new_parent['child'] = next(iter(kids))
+                    elif len(kids) > 1:
+                        new_parent['child'] = 'Family'
+
+                    events[parent['idx']] = new_parent
+                    for m in members:
+                        (drop_event_idx if m['kind'] == 'event'
+                         else drop_action_idx).add(m['idx'])
+                    print(f"[v2 camp-fold] folded {len(members)} row(s) under "
+                          f"{promoted_title[:60]!r} (camp={camp_name} date={date})")
+
+            if drop_event_idx or drop_action_idx:
+                events = [e for i, e in enumerate(events)
+                          if i not in drop_event_idx]
+                actions = [a for i, a in enumerate(actions)
+                           if i not in drop_action_idx]
+            return actions, events
+        except Exception as _fe:
+            print(f"[v2 camp-fold] skipped (non-fatal): {_fe}")
             return actions, events
 
     def _v2_sublines_html(self, action_dict: Dict) -> str:

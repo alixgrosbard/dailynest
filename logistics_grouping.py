@@ -143,6 +143,120 @@ def group_camp_prep(items: list) -> list:
     return groups + singles
 
 
+# ---- Camp first-day cross-bin fold helpers (2026-06-11 pm) -----------------
+# The founder's 2026-06-11 digest showed the SAME Ramapo first-day-of-camp
+# content THREE times for Mon Jun 29: the action-bin camp-prep fold row plus
+# TWO event-bin umbrella rows ("...label belongings before first day",
+# "Prepare first-day camp packing...") that the action-side folds could never
+# see. These pure helpers let digest assembly bucket BOTH bins by (camp, date)
+# and nest everything under one "First day of camp" parent.
+
+_FIRST_DAY_RE = re.compile(r"\bfirst[\s-]?day\b", re.I)
+# Word-boundary 'camp'/'camper(s)' with the campaign/campus negative lookahead
+# (mirrors link_fetcher's domain rule).
+_CAMP_WORD_RE = re.compile(r"\bcamp(?!aign|us)\w*\b", re.I)
+# The synthetic headline shape _v2_fold_camp_prep emits ("...prep list",
+# "packing list", "packing checklist").
+_PREP_LIST_RE = re.compile(
+    r"\b(?:prep|packing)\s+(?:list|checklist)\b|\bpacking\b|\bchecklist\b",
+    re.I)
+
+# Proper camp NAMES. Suffix form ("Ramapo Country Day Camp") and prefix form
+# ("Camp Vega"). Capitalized so prose "summer camp" never reads as a name.
+_CAMP_SUFFIX_NAME = re.compile(r"\b((?:[A-Z][A-Za-z'&.\-]*\s+){1,4}Camp)\b")
+_CAMP_PREFIX_NAME = re.compile(r"\bCamp\s+([A-Z][A-Za-z'&.\-]*)")
+# Tokens that can't identify WHICH camp ("Summer Camp", "Day Camp").
+_CAMP_NAME_GENERIC = {
+    "camp", "camps", "day", "country", "summer", "the", "a", "an", "at",
+    "of", "and", "for", "sleepaway", "overnight", "our", "your",
+}
+
+
+def _phrase_tokens(phrase: str) -> set:
+    return {w.lower() for w in re.split(r"[^A-Za-z]+", phrase or "")
+            if w and w.lower() not in _CAMP_NAME_GENERIC}
+
+
+def camp_name_tokens(*texts) -> set:
+    """Distinctive lowercase tokens of every proper camp name found in the
+    given texts ("Ramapo Country Day Camp summer session" -> {'ramapo'}).
+    Token-based on purpose — the _match_camp lesson: "Camp Ramapo" and
+    "Ramapo Country Day Camp" must read as the same camp regardless of
+    word order."""
+    toks: set = set()
+    for t in texts:
+        t = _normalize_quotes(t or "")
+        for m in _CAMP_SUFFIX_NAME.finditer(t):
+            toks |= _phrase_tokens(m.group(1))
+        for m in _CAMP_PREFIX_NAME.finditer(t):
+            toks |= _phrase_tokens(m.group(1))
+    return toks
+
+
+def camp_display_name(*texts):
+    """The longest proper camp name found across the texts ("Ramapo Country
+    Day Camp"), or None when no text names a specific camp."""
+    best = None
+    for t in texts:
+        t = _normalize_quotes(t or "")
+        cands = [m.group(1).strip() for m in _CAMP_SUFFIX_NAME.finditer(t)]
+        cands += [f"Camp {m.group(1).strip()}"
+                  for m in _CAMP_PREFIX_NAME.finditer(t)]
+        for c in cands:
+            if _phrase_tokens(c) and (best is None or len(c) > len(best)):
+                best = c
+    return best
+
+
+def is_first_day_text(*texts) -> bool:
+    """True when any of the texts carries a first-day token."""
+    return any(_FIRST_DAY_RE.search(_normalize_quotes(t or "")) for t in texts)
+
+
+def is_camp_firstday_prep(title: str, description: str = "") -> bool:
+    """First-day-of-camp prep shape — the bucket predicate for the camp
+    cross-bin fold. Requires a camp token, plus EITHER a first-day token
+    ("belongings before first day", "first-day camp packing"), a prep-list
+    headline ("First day of camp prep list", "packing checklist"), or a
+    task-shaped camp-prep line (pack/label/send/wear + packing context)."""
+    text = _normalize_quotes(f"{title or ''} {description or ''}")
+    if not _CAMP_WORD_RE.search(text):
+        return False
+    return bool(_FIRST_DAY_RE.search(text) or _PREP_LIST_RE.search(text)
+                or is_camp_prep_task(title or ""))
+
+
+# Near-identical instruction dedupe (render literal restatements ONCE).
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9 ]+")
+
+
+def normalize_instruction(text: str) -> str:
+    """Lowercase, punctuation-stripped, whitespace-collapsed form of an
+    instruction line, for restatement detection."""
+    s = _normalize_quotes(text or "").lower()
+    s = _NON_ALNUM_RE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def instructions_near_identical(a: str, b: str, threshold: float = 0.85) -> bool:
+    """True when two instruction lines are literal restatements of each other:
+    normalized containment (one inside the other, >= 3 tokens so a tiny
+    fragment can't swallow a real line) or >= `threshold` token overlap
+    relative to the SHORTER line. Distinct items ("Pack 2 towels" vs "Pack 2
+    bathing suits") stay distinct."""
+    na, nb = normalize_instruction(a), normalize_instruction(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ta, tb = set(na.split()), set(nb.split())
+    if min(len(ta), len(tb)) >= 3 and (na in nb or nb in na):
+        return True
+    if not ta or not tb:
+        return False
+    return len(ta & tb) / min(len(ta), len(tb)) >= threshold
+
+
 # ---- Cross-bin honoree fold helpers (2026-06-11) --------------------------
 # The founder's morning digest showed Benny's party as FIVE rows because the
 # action-side fold never saw the EVENT bin: party-event synthesis + stored
