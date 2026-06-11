@@ -353,6 +353,26 @@ def select_survivor(group):
         for ln in (r.get('_folded_lines') or []):
             if ln and ln not in lines:
                 lines.append(ln)
+    # Honoree-mismatch guard (2026-06-11, beckykatzdavis): never fold a facet
+    # line that names a DIFFERENT party honoree than the survivor's title —
+    # that's a wrong-merge in disguise ("Ainsley's 6th Birthday Party" row
+    # carrying "Bowling party for Max's 6th birthday" as a sub-line). Refusing
+    # the line only loses a facet of an already-wrong grouping; showing it
+    # asserts a falsehood about whose party this is. Fail-open.
+    try:
+        from reconcile_guard import description_honoree_conflict
+        kept_lines = []
+        for ln in lines:
+            if description_honoree_conflict(survivor.get('title') or '', ln):
+                print(
+                    f"[honoree-mismatch] select_survivor refused folded line "
+                    f"under {survivor.get('title')!r}: {str(ln)[:100]!r}"
+                )
+            else:
+                kept_lines.append(ln)
+        lines = kept_lines
+    except Exception:
+        pass
     survivor['_folded_lines'] = lines
     # Attached to-dos follow their parent into the survivor: a to-do nested under a
     # member event (Tier B) must not vanish when that event folds into a merge.

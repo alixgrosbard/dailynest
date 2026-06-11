@@ -98,6 +98,48 @@ def _events_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> boo
     return overlap >= max(2, shorter * 0.6)
 
 
+def _refuse_honoree_mismatch_updates(updates: dict, existing_title: str,
+                                     existing_desc: str, event_id: str = '') -> dict:
+    """Honoree-mismatch guard for add_pending_event's two "richer wins" update
+    branches (2026-06-11, beckykatzdavis): refuse a title/description adoption
+    that would leave the stored row with a title and description naming
+    DIFFERENT party honorees ("Ainsley's 6th Birthday Party" titled row whose
+    body says "Bowling party for Max's 6th birthday"). A generic re-extract
+    title ("6th Birthday Party") fuzzy-matches the stored row (containment, no
+    LEADING possessor so the possessor guard never fires) and the foreign
+    description gets adopted as "richer".
+
+    Mutates + returns ``updates``: on conflict the DESCRIPTION adoption is
+    dropped first (keep the existing description); if the kept pair still
+    conflicts because a foreign TITLE is being adopted over the existing
+    description, the title adoption is dropped too. Refusal only loses an
+    enrichment — never a row. Fail-open on import error."""
+    try:
+        from reconcile_guard import description_honoree_conflict
+    except Exception:
+        return updates
+    kept_title = updates.get('title', existing_title)
+    kept_desc = updates.get('description', existing_desc)
+    if description_honoree_conflict(kept_title, kept_desc):
+        if 'description' in updates:
+            print(
+                f"[honoree-mismatch] add_pending_event refused description "
+                f"adoption for event {event_id}: kept title={kept_title!r} "
+                f"candidate desc={str(kept_desc)[:120]!r}"
+            )
+            del updates['description']
+            kept_desc = existing_desc
+        if ('title' in updates
+                and description_honoree_conflict(updates['title'], kept_desc)):
+            print(
+                f"[honoree-mismatch] add_pending_event refused title "
+                f"adoption for event {event_id}: kept desc honoree conflicts "
+                f"with candidate title={updates['title']!r}"
+            )
+            del updates['title']
+    return updates
+
+
 def _action_tasks_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> bool:
     """Same-deadline action-item dedup. More permissive than
     _events_are_similar (40% word overlap instead of 60%) because the
@@ -4660,6 +4702,9 @@ class Database:
                                 updates['source_sender'] = source_sender
                         except (KeyError, IndexError):
                             pass
+                        updates = _refuse_honoree_mismatch_updates(
+                            updates, row['title'], row['description'],
+                            event_id=row['event_id'])
                         if updates:
                             set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
                             cursor.execute(
@@ -4717,6 +4762,9 @@ class Database:
                             # Old schema (pre-migration) — those columns
                             # don't exist yet. Skip the backfill.
                             pass
+                        updates = _refuse_honoree_mismatch_updates(
+                            updates, row['title'], row['description'],
+                            event_id=row['event_id'])
                         if updates:
                             set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
                             cursor.execute(

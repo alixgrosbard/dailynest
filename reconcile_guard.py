@@ -72,6 +72,26 @@ def distinctive_conflict(a: str, b: str) -> bool:
     return False
 
 
+def description_honoree_conflict(title: str, description: str) -> bool:
+    """True when a TITLE and a candidate DESCRIPTION name DIFFERENT party
+    honorees ("Ainsley's 6th Birthday Party" vs "Bowling party for Max's 6th
+    birthday") — the 2026-06-11 beckykatzdavis wrong-merge-in-disguise, where
+    the "richer description wins" adoption paths grafted one party's body onto
+    another party's kept title.
+
+    Deliberately NARROWER than :func:`distinctive_conflict`: only the honoree
+    marker applies title-vs-prose. The week/session-number and begins/ends
+    markers are routine in descriptions (dates, clock times, "last day to
+    RSVP") and would over-block legitimate enrichment. And unlike the merge
+    gate, a ONE-SIDED honoree never blocks: a party row's description may
+    legitimately not re-name the honoree, and a generic-titled party event
+    often names its honoree ONLY in the description (the cross-bin fold
+    case) — both must keep flowing."""
+    ht = event_key(title or "")
+    hd = event_key(description or "")
+    return bool(ht and hd and ht != hd)
+
+
 def safe_merge_group(events) -> bool:
     """False if ANY pair in a proposed merge group carries a distinctive conflict.
     A single conflicting pair poisons the whole group (we never merge a set that

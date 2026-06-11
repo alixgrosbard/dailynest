@@ -74,6 +74,31 @@ def _subtitle_is_foreign_party(subtitle: str, title: str) -> bool:
     return any(h and h.lower() not in title_low for h in honorees)
 
 
+def _subtitle_honoree_mismatch(subtitle: str, title: str) -> bool:
+    """Render belt-and-suspenders for the title/description honoree MISMATCH
+    (2026-06-11, beckykatzdavis: row titled "Ainsley's 6th Birthday Party"
+    whose subtitle read "Bowling party for Max's 6th birthday"). The storage
+    chokepoints now refuse the adoption, but already-stored mismatched rows
+    still exist — when the TITLE and the subtitle BOTH carry a party-honoree
+    phrase and the honorees differ, suppress the subtitle (title stands alone;
+    nothing is dropped from storage). Complements _subtitle_is_foreign_party,
+    which only catches a LEADING "<Name>'s party" subtitle — here the phrase
+    can sit anywhere ("Bowling party for Max's 6th birthday")."""
+    try:
+        from logistics_grouping import event_key
+    except Exception:
+        return False
+    ht = event_key(title or '')
+    hd = event_key(subtitle or '')
+    if ht and hd and ht != hd:
+        print(
+            f"[honoree-mismatch] render suppressed description subtitle "
+            f"under title={title!r}: {str(subtitle)[:100]!r}"
+        )
+        return True
+    return False
+
+
 def _unescape_entities(value) -> str:
     """Decode HTML entities ON TEXT ENTERING from emails/AI, exactly once
     before render (the render layer re-escapes via _esc).
@@ -3879,7 +3904,9 @@ class DigestSender:
         # different event's email (AI batch contamination). Drop it — render
         # title-only — rather than show a confidently-wrong description. Applies
         # to both the synthesized _why and the parser description paths.
-        if why and _subtitle_is_foreign_party(why, item.get('title') or item.get('task') or ''):
+        _row_title = item.get('title') or item.get('task') or ''
+        if why and (_subtitle_is_foreign_party(why, _row_title)
+                    or _subtitle_honoree_mismatch(why, _row_title)):
             why = ''
         # No em-dashes in customer-visible text — the why/description is
         # verbatim extracted email copy and must pass the same dash rule
