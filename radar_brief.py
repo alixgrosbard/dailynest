@@ -187,6 +187,97 @@ def _truncate(s: str, limit: int = DESC_LIMIT) -> str:
     return cut.rstrip(' ,;:.') + '...'
 
 
+# ====== item text hygiene (R4 fix 2, 2026-06-11) ======
+# The June-11 preview shipped 'Jack -- Basketball Lesson...' (kid prefix +
+# double hyphen) and an em-dash inside item text: the no-em-dash house rule
+# must cover EXTRACTED text, not just template copy. All three cleaners run
+# once per item at the _bucket chokepoint, so every renderer (rows, groups,
+# earlier-today, text mirror) sees clean text.
+
+def _unescape_entities(value) -> str:
+    """Decode HTML entities exactly once on text entering from emails/AI —
+    same idiom as digest_sender._unescape_entities (the render layer
+    re-escapes via _esc; two passes heal already-double-escaped values)."""
+    if value is None:
+        return ''
+    s = str(value)
+    if '&' not in s:
+        return s
+    return _htmlmod.unescape(_htmlmod.unescape(s))
+
+
+def _soften_dashes(value) -> str:
+    """No em-dashes in customer-visible text (house rule — the audience reads
+    them as AI). Mirrors digest_sender._soften_dashes, digit-guarded:
+      ' — ' / '—' / ' – ' / ' -- ' -> ', '
+      digit—digit -> 'digit-digit' (a range, never a comma)
+      bare en-dash with no spaces ('3–5 PM') is a range: left alone
+      leading/trailing dashes stripped."""
+    if not value:
+        return value
+    s = str(value)
+    if '—' not in s and '–' not in s and '--' not in s:
+        return s
+    s = re.sub(r'^[\s]*(?:—|–|--)[\s]*', '', s)
+    s = re.sub(r'[\s]*(?:—|–|--)[\s]*$', '', s)
+    s = re.sub(r'(?<=\d)—(?=\d)', '-', s)
+    s = re.sub(r'\s*—\s*', ', ', s)
+    s = re.sub(r'\s+–\s+', ', ', s)
+    s = re.sub(r'\s*--+\s*', ', ', s)
+    return re.sub(r'\s{2,}', ' ', s)
+
+
+_KID_PREFIX_SEP = r'(?:--+|—|–|:)'
+
+
+def _strip_kid_prefix(title: str, kids) -> str:
+    """Strip a leading '<Kid> -- ' / '<Kid> — ' / '<Kid>: ' prefix when Kid
+    matches a kid PILL on the row (full name or first token, case-insensitive)
+    — the name already renders as a pill, so the prefix is duplication noise
+    (simplified mirror of digest_sender._v2_strip_kid_prefix). A leading word
+    that is NOT a kid on the row ('Note: ...') is never touched."""
+    t = (title or '').strip()
+    if not t or not kids:
+        return t
+    names = []
+    for k in kids:
+        name = str(k or '').strip()
+        if not name:
+            continue
+        names.append(name)
+        first = name.split()[0]
+        if first and first.lower() != name.lower():
+            names.append(first)
+    for name in names:
+        m = re.match(r'^' + re.escape(name) + r'\s*' + _KID_PREFIX_SEP
+                     + r'\s*(.+)$', t, re.I)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return t
+
+
+def _clean_item_text(item) -> dict:
+    """One cleaned shallow copy of an item: entities unescaped once, kid
+    prefix stripped from the title, dashes softened in title / description /
+    facet texts. Pure — the caller's dict is never mutated."""
+    it = dict(item)
+    kids = [str(k).strip() for k in (it.get('kids') or [])
+            if k and str(k).strip()]
+    title = _strip_kid_prefix(_unescape_entities(it.get('title')), kids)
+    it['title'] = _soften_dashes(title) or ''
+    desc = it.get('description')
+    if desc and str(desc).strip():
+        it['description'] = _soften_dashes(_unescape_entities(desc))
+    facets = []
+    for f in it.get('facets') or []:
+        if isinstance(f, dict):
+            f = dict(f)
+            f['text'] = _soften_dashes(_unescape_entities(f.get('text'))) or ''
+        facets.append(f)
+    it['facets'] = facets
+    return it
+
+
 def _facet_texts(item) -> list:
     """Facet dicts -> their 'text' values; garbage entries skipped."""
     out = []
@@ -386,6 +477,10 @@ def _bucket(radar_items, today: date):
             continue
         if status != 'active':
             continue                      # dismissed/done never render
+
+        # Text hygiene chokepoint (R4 fix 2): every renderer downstream of
+        # the buckets sees the cleaned copy.
+        item = _clean_item_text(item)
 
         kind = str(item.get('kind') or '').lower()
         title = str(item.get('title') or '').strip()

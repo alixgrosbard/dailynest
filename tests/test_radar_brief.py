@@ -657,21 +657,115 @@ class TestByteCap:
         assert 'more further out' not in out['html']
 
 
+# ====== Item text hygiene (R4 fix 2, 2026-06-11) ======
+
+class TestItemTextHygiene:
+    """The June-11 preview rendered 'Jack -- Basketball Lesson at Russell's
+    Building' (kid prefix + double hyphen) and an em-dash inside item text.
+    The brief's no-em-dash rule must cover ITEM text (titles, descriptions,
+    facets), not just template copy; kid prefixes are render noise when the
+    kid already has a pill on the row; HTML entities unescape exactly once."""
+
+    def test_kid_prefix_stripped_when_kid_is_pinned(self):
+        out = _build([_item("Jack -- Basketball Lesson at Russell's Building",
+                            d='2026-06-10', kids=['Jack'])])
+        assert "Basketball Lesson at Russell's Building" in out['html']
+        assert 'Jack --' not in out['html']
+        assert 'Jack --' not in out['text']
+        # The kid pill still renders.
+        assert '>Jack<' in out['html']
+
+    @pytest.mark.parametrize('sep', [' — ', ' – ', ': '])
+    def test_kid_prefix_stripped_for_other_separators(self, sep):
+        out = _build([_item(f'Jack{sep}Basketball Lesson',
+                            d='2026-06-10', kids=['Jack'])])
+        assert 'Basketball Lesson' in out['html']
+        assert f'Jack{sep}Basketball' not in out['html']
+
+    def test_non_kid_word_prefix_is_kept(self):
+        # 'Note:' leads the title but is not a kid on the row — never strip.
+        out = _build([_item('Note: bring an extra snack',
+                            d='2026-06-10', kids=['Jack'])])
+        assert 'Note: bring an extra snack' in out['html']
+
+    def test_other_kids_name_is_not_stripped(self):
+        # The leading word matches no kid PILL on this row: the name stays
+        # (the ' -- ' still softens to a comma per the dash house rule).
+        out = _build([_item('Russell -- Basketball Lesson',
+                            d='2026-06-10', kids=['Jack'])])
+        assert 'Russell, Basketball Lesson' in out['text']
+
+    def test_em_dash_in_title_softened(self):
+        out = _build([_item('Note: siblings cannot be accommodated — do not '
+                            'bring siblings', d='2026-06-10')])
+        assert '—' not in out['html']
+        assert '—' not in out['text']
+        assert 'accommodated, do not bring siblings' in out['html']
+
+    def test_double_hyphen_in_title_softened(self):
+        out = _build([_item('Wear sneakers -- no sandals', d='2026-06-10')])
+        assert 'Wear sneakers, no sandals' in out['html']
+
+    def test_em_dash_in_description_and_facets_softened(self):
+        out = _build([_item('Field day', d='2026-06-10',
+                            description='Wear sunscreen — hats required',
+                            facets=[{'text': 'Bring water — label the bottle'}])])
+        for body in (out['html'], out['text']):
+            assert '—' not in body
+        assert 'Wear sunscreen, hats required' in out['html']
+        assert 'Bring water, label the bottle' in out['html']
+
+    def test_digit_guarded_dash_ranges(self):
+        # Em-dash between digits is a range: becomes a plain hyphen, never a
+        # comma. Bare en-dash ranges are left alone.
+        out = _build([_item('Pickup window 3—5 PM', d='2026-06-10'),
+                      _item('Open house 3–5 PM', d='2026-06-10')])
+        assert 'Pickup window 3-5 PM' in out['html']
+        assert 'Open house 3–5 PM' in out['html']
+        assert '—' not in out['html']
+
+    def test_entities_unescaped_once(self):
+        out = _build([_item('Benny&#x27;s party', d='2026-06-10',
+                            description='RSVP &amp; bring a gift')])
+        assert "Benny's party" in out['html']
+        assert '&amp;#x27;' not in out['html']        # never double-escaped
+        assert "Benny's party" in out['text']
+        assert 'RSVP & bring a gift' in out['text']
+
+    def test_mdash_entity_in_item_text_softened(self):
+        out = _build([_item('Recital &mdash; arrive early', d='2026-06-10')])
+        assert '—' not in out['html']
+        assert 'Recital, arrive early' in out['html']
+
+    def test_earlier_today_rows_are_cleaned_too(self):
+        out = _build([_item('Jack -- Morning drop-off — gate B',
+                            d='2026-06-10', time='8:00 AM', kids=['Jack'])],
+                     now=EVENING)
+        assert out['section_counts']['earlier_today'] == 1
+        assert '—' not in out['html']
+        assert 'Jack --' not in out['html']
+        assert 'Morning drop-off, gate B' in out['html']
+
+
 # ============ House rules ============
 
 class TestHouseRules:
     def test_no_em_dash_anywhere(self):
         # Regression class: em-dashes read as AI to this audience. Scan a
         # maximally rich brief: every section, facets, hidden line, trim line.
+        # ITEM text carries em-dashes on purpose (R4 fix 2): the rule covers
+        # extracted text end-to-end, not just template copy.
         items = [
-            _item('Today event', d='2026-06-10', time='14:00', category='school',
-                  description='Something happening today with details attached.',
-                  facets=[{'text': 'Wear team jersey'}]),
+            _item('Today event — big one', d='2026-06-10', time='14:00',
+                  category='school',
+                  description='Something happening today — details attached.',
+                  facets=[{'text': 'Wear team jersey — blue'}]),
             _item('Tomorrow event', d='2026-06-11'),
-            _item('Weekend event', d='2026-06-13'),
+            _item('Weekend event — outdoors', d='2026-06-13'),
             _item('Far event', d='2026-07-04'),
-            _item('Overdue task', kind='deadline', d='2026-06-08'),
-            _item('Dateless task', kind='dateless'),
+            _item('Overdue task — sign forms', kind='deadline', d='2026-06-08'),
+            _item('Dateless task', kind='dateless',
+                  description='Whenever you can — no rush'),
             _item('Hidden one', d='2026-06-10', status='hidden'),
         ]
         out = _build(items, user_first_name='Alix', kid_names=['Jack', 'Lyla'])
