@@ -4337,7 +4337,7 @@ class DigestSender:
                         *([m['text'] for m in cluster]
                           + [m['desc'] for m in cluster if m['desc']]
                           + [p_row.get('source_sender') or '']))
-                    promoted_title = (f'First day of camp – {camp_name}'
+                    promoted_title = (f'First day of camp at {camp_name}'
                                       if camp_name else 'First day of camp')
 
                     # Sub-line assembly with restatement dedupe. Anchors =
