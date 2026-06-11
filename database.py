@@ -2490,6 +2490,17 @@ class Database:
                 "ON radar_run_snapshots(user_id, created_at DESC)"
             )
 
+            # code_test_sends — durable exactly-once claims for the
+            # code-queued founder/test-bed validation sends
+            # (code_test_sends.py). One row per processed send_key.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS code_test_sends (
+                    send_key TEXT PRIMARY KEY,
+                    email TEXT,
+                    done_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
             # radar_compare_results — one row per account per daily
             # old-vs-new comparator run (radar_comparator.py, joins the
             # Spot-Check QA email). result_json is the per-account result
@@ -10116,6 +10127,19 @@ class Database:
                     (user_id, limit)
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---- code_test_sends ----
+
+    def claim_code_test_send(self, send_key: str, email: str) -> bool:
+        """Durable exactly-once claim for a code-queued test send.
+        Returns True when THIS call claimed the key (caller should send);
+        False when the key was already processed on a prior boot."""
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT OR IGNORE INTO code_test_sends (send_key, email) "
+                "VALUES (?, ?)", (send_key, email))
+            return cur.rowcount == 1
 
     # ---- radar_run_snapshots ----
 

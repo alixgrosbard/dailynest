@@ -476,6 +476,18 @@ def _start_scheduler():
         app._scheduler = scheduler
         print("[Scheduler] Multi-user digest scheduler started")
 
+        # Code-queued founder/test-bed validation sends (exactly-once via a
+        # durable DB claim; see code_test_sends.py). Daemon thread + fail-open
+        # so boot can never be affected.
+        def _run_code_test_sends():
+            try:
+                from code_test_sends import process_queued_test_sends
+                process_queued_test_sends()
+            except Exception as e:  # noqa: BLE001
+                print(f"[code-test-send] boot hook failed (non-fatal): {e}")
+        threading.Thread(target=_run_code_test_sends, daemon=True,
+                         name='code-test-sends').start()
+
         # Drip email processing (check every 15 minutes). The standalone
         # co-parent reminder and customization nudge cron jobs were removed
         # when Luckie's Apr 24 rewrite folded both into the main 6-email
