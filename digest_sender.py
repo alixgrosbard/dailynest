@@ -10221,13 +10221,26 @@ class DigestSender:
         if not items:
             return ''
         import re as _re
-        ordered = sorted(items, key=lambda x: (x.get('date') or x.get('start_time') or ''))
+
+        # Best available date for a row: events carry `date`/`start_time`,
+        # ACTION rows carry `deadline` (items_to_bring: `date_needed`).
+        # Reading only date/start_time gave actions an EMPTY sort key — they
+        # floated to the TOP regardless of urgency and rendered with no date
+        # at all, while a tomorrow item could sit below a Sunday item
+        # (karina.rousou, 2026-06-11). Chronological, undated LAST.
+        def _gs_when(x):
+            return (x.get('date') or x.get('start_time')
+                    or x.get('deadline') or x.get('date_needed') or '')
+
+        ordered = sorted(
+            items,
+            key=lambda x: (0, _gs_when(x)[:16]) if _gs_when(x) else (1, ''))
         lines = []
         for it in ordered:
             t = truncate_at_word(self._v2_sanitize_title((it.get('title') or it.get('task') or '').strip()), 90)
             if not t:
                 continue
-            d = (it.get('date') or it.get('start_time') or '')
+            d = _gs_when(it)
             when = self._v2_format_date(d) if d else ''
             tm = ''
             mt = _re.search(r'\b(\d{1,2}):(\d{2})', d or '')
@@ -10258,10 +10271,16 @@ class DigestSender:
             return ''
         eyebrow = ('General School' if not school_label
                    else f'General School · {school_label}')
+        # The explainer is its OWN muted line, and its copy is a
+        # self-delimiting sentence. The old fragment ("Happening at the
+        # school, ...") chained onto the adjacent label when a client /
+        # forwarder / text extraction flattened the block elements, shipping
+        # the run-on "General School Happening at the school, not tied to one
+        # of your kids" as one string (karina.rousou, 2026-06-11).
         intro = '' if school_label else (
             '<p style="font-family:Nunito,sans-serif;font-size:12px;line-height:1.5;'
-            'color:#8a8a93;margin:0 0 8px 0;">Happening at the school, not tied to '
-            'one of your kids.</p>')
+            'color:#8a8a93;margin:0 0 8px 0;">These items are happening at the '
+            'school, not tied to one of your kids.</p>')
         return self._v2_eyebrow(eyebrow) + intro + ''.join(lines)
 
     def _v2_partition_schoolwide(self, events, bulk_senders):

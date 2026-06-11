@@ -76,8 +76,8 @@ def test_dual_attributed_and_family_items_resolve_to_school_no_generic():
          'source_sender': 'Dalton <news@dalton.org>'},
     ]
     html = s._v2_render_general_school_block(items)
-    # exactly two school sections, no generic "Happening at the school" intro
-    assert 'Happening at the school' not in html
+    # exactly two school sections, no generic intro line
+    assert 'not tied to one of your kids' not in html
     assert html.count('General School') == 2          # Dalton + Fieldston only
     # the dual-attributed item renders once
     assert html.count('Tech Working Group community conversation') == 1
@@ -90,5 +90,6 @@ def test_single_school_stays_one_section():
              {'title': 'Gym Lockers Deadline', 'child': 'Benny', 'date': '2026-06-06'}]
     html = s._v2_render_general_school_block(items)
     assert 'General School' in html
-    # one section: 'Happening at the school' intro present
-    assert 'Happening at the school' in html
+    # one section: the generic intro line is present (2026-06-11 copy — a
+    # self-delimiting sentence so it can't chain onto the label as a run-on)
+    assert 'These items are happening at the school' in html
