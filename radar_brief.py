@@ -27,8 +27,13 @@ plan: docs/superpowers/plans/2026-06-10-radar-rebuild.md Task R2):
     production uses (digest_sender.signed_email_url), secondary-tier styling.
     Requires `user_id` to be passed to build_brief; absent either, no link.
   * Byte cap: if the HTML exceeds 70,000 bytes, trim from the END of
-    Coming up (furthest dates first) and signpost "+N more further out".
-    Today / Tomorrow / Rest of this week / On your plate are never trimmed.
+    Coming up (furthest dates first, signpost "+N more further out") but
+    NEVER below the protected nearest-8; if still over, trim On-your-plate
+    overflow. Today / Tomorrow / Rest of this week are never trimmed.
+  * On your plate is hard-capped at 12 rows (deadline-carrying first by
+    nearest deadline, then dateless by recency) with a "+N more on your
+    plate" signpost — capped rows stay active and rotate in as others
+    complete; nothing is lost.
   * v1 is READ-ONLY: no Edit/Dismiss/Calendar affordances.
   * Per-day unique subject ("NEW · Wednesday preview · Jun 11") — Gmail
     threads by subject, a constant subject is forbidden.
@@ -46,6 +51,11 @@ from datetime import date, datetime, timedelta
 
 BYTE_CAP = 70000
 DESC_LIMIT = 140
+# Budget rebalance (R4 fix 3, 2026-06-11). The June-11 preview trimmed EVERY
+# Coming-up row ('+59 more further out') while ~30 WHENEVER camp-boilerplate
+# rows ran unbounded in On your plate. Floors and caps:
+COMING_UP_PROTECTED_MIN = 8    # nearest Coming-up rows that always render
+PLATE_CAP = 12                 # On-your-plate hard display cap (signposted)
 
 # ---- brand tokens (BRAND.md / templates/base.html; emails need inline hex) --
 CREAM = '#FDF8F3'
@@ -536,7 +546,25 @@ def _bucket(radar_items, today: date):
 
     for rows in buckets.values():
         rows.sort(key=lambda r: r['sort'])
+    buckets['on_your_plate'] = _plate_priority_order(buckets['on_your_plate'])
     return buckets, hidden
+
+
+def _plate_priority_order(rows):
+    """Display order for On your plate under the PLATE_CAP (R4 fix 3):
+    deadline-carrying (OVERDUE) rows first, nearest deadline leading (the
+    most recently missed is the most actionable), then the dateless shelf by
+    recency (created_at desc when the store provides it, else the stable
+    title order). Deterministic: ties fall back to title + item_id."""
+    overdue = [r for r in rows if r['sort'][0] == '0']
+    rest = [r for r in rows if r['sort'][0] != '0']
+    # Stable two-pass sorts: ties keep (title, item_id) order.
+    overdue.sort(key=lambda r: (r['sort'][3], r['sort'][4]))
+    overdue.sort(key=lambda r: r['sort'][1], reverse=True)   # nearest first
+    rest.sort(key=lambda r: (r['sort'][3], r['sort'][4]))
+    rest.sort(key=lambda r: str(r['item'].get('created_at') or ''),
+              reverse=True)
+    return overdue + rest
 
 
 # ============ HTML rendering ============
@@ -655,22 +683,33 @@ def _row_html(row, canon: dict, last: bool) -> str:
     return ''.join(parts)
 
 
-def _section_html(label: str, rows, canon: dict, more: int = 0) -> str:
+def _coming_up_more_copy(n: int) -> str:
+    return f'+{n} more further out'
+
+
+def _plate_more_copy(n: int) -> str:
+    """Capped plate rows stay active and rotate in as others complete —
+    the signpost says so (nothing is lost, it just isn't all shown)."""
+    return (f"+{n} more on your plate. They'll rotate in as these "
+            f'complete.')
+
+
+def _section_html(label: str, rows, canon: dict, more_text: str = '') -> str:
     """One section: uppercase coral eyebrow header + white card of rows.
-    `more` appends the Coming-up trim signpost line."""
+    `more_text` appends a trim/cap signpost line."""
     header = (
         f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
         f'font-weight:800;color:{CORAL};letter-spacing:2.4px;'
         f'text-transform:uppercase;margin:26px 0 10px 2px;">'
         f'{_esc(label.upper())}</div>')
     body = ''.join(
-        _row_html(row, canon, last=(i == len(rows) - 1 and not more))
+        _row_html(row, canon, last=(i == len(rows) - 1 and not more_text))
         for i, row in enumerate(rows))
-    if more:
+    if more_text:
         body += (
             f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:600;color:{TEXT_MUTE};margin:0;">'
-            f'+{more} more further out</div>')
+            f'{_esc(more_text)}</div>')
     card = (f'<div style="background:{PAPER};border:1px solid {LINE};'
             f'border-radius:14px;padding:18px 20px 6px 20px;">{body}</div>')
     return header + card
@@ -708,7 +747,15 @@ def _earlier_section_html(earlier) -> str:
     return header + lines
 
 
-def _render_html(shown, hidden: int, more: int, today: date,
+def _section_more_text(key: str, more: int, plate_more: int) -> str:
+    if key == 'coming_up' and more:
+        return _coming_up_more_copy(more)
+    if key == 'on_your_plate' and plate_more:
+        return _plate_more_copy(plate_more)
+    return ''
+
+
+def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
                  earlier=()) -> str:
     weekday = today.strftime('%A')
@@ -718,10 +765,11 @@ def _render_html(shown, hidden: int, more: int, today: date,
     sections_html = []
     for key, label in SECTIONS:
         rows = shown[key]
-        section_more = more if key == 'coming_up' else 0
-        if not rows and not section_more:
+        more_text = _section_more_text(key, more, plate_more)
+        if not rows and not more_text:
             continue
-        sections_html.append(_section_html(label, rows, canon, more=section_more))
+        sections_html.append(_section_html(label, rows, canon,
+                                           more_text=more_text))
 
     earlier_html = _earlier_section_html(earlier)
 
@@ -795,7 +843,7 @@ def _render_html(shown, hidden: int, more: int, today: date,
 
 # ============ plain-text rendering ============
 
-def _render_text(shown, hidden: int, more: int, today: date,
+def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
                  earlier=()) -> str:
     weekday = today.strftime('%A')
@@ -806,8 +854,8 @@ def _render_text(shown, hidden: int, more: int, today: date,
 
     for key, label in SECTIONS:
         rows = shown[key]
-        section_more = more if key == 'coming_up' else 0
-        if not rows and not section_more:
+        more_text = _section_more_text(key, more, plate_more)
+        if not rows and not more_text:
             continue
         lines.append(label.upper())
         for row in rows:
@@ -850,8 +898,8 @@ def _render_text(shown, hidden: int, more: int, today: date,
                 lines.append(f'    * {text}')
             if row.get('see_url'):
                 lines.append(f"  See email: {row['see_url']}")
-        if section_more:
-            lines.append(f'+{section_more} more further out')
+        if more_text:
+            lines.append(more_text)
         lines.append('')
 
     if earlier:
@@ -933,36 +981,63 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     section_counts['earlier_today'] = len(earlier_rows)
 
     total_coming = len(buckets['coming_up'])
+    total_plate = len(buckets['on_your_plate'])
 
-    def render(keep: int):
+    def render(keep_coming: int, keep_plate: int):
         shown = dict(buckets)
-        shown['coming_up'] = buckets['coming_up'][:keep]
-        more = total_coming - keep
-        return _render_html(shown, hidden, more, today_d,
+        shown['coming_up'] = buckets['coming_up'][:keep_coming]
+        shown['on_your_plate'] = buckets['on_your_plate'][:keep_plate]
+        more = total_coming - keep_coming
+        plate_more = total_plate - keep_plate
+        html = _render_html(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
-                            earlier=earlier_rows), shown, more
+                            earlier=earlier_rows)
+        return html, shown, more, plate_more
 
-    html_out, shown, more = render(total_coming)
-    trimmed = 0
-    if len(html_out.encode('utf-8')) > BYTE_CAP and total_coming:
+    # Budget ladder (R4 fix 3): the plate hard cap always applies; when over
+    # the byte cap, trim far-future Coming up first (never below the
+    # protected nearest-COMING_UP_PROTECTED_MIN), THEN plate overflow.
+    # Today / Tomorrow / Rest-of-week are never touched; if they alone
+    # exceed the cap we still send.
+    keep_coming = total_coming
+    keep_plate = min(PLATE_CAP, total_plate)
+    coming_floor = min(COMING_UP_PROTECTED_MIN, total_coming)
+
+    def _over(html):
+        return len(html.encode('utf-8')) > BYTE_CAP
+
+    html_out, shown, more, plate_more = render(keep_coming, keep_plate)
+    if _over(html_out) and total_coming > coming_floor:
         # Binary search the largest keep-count under budget (size is
         # monotonic in keep). Furthest dates trim first: coming_up is
-        # date-sorted and we cut from the end. Protected sections are
-        # never touched; if they alone exceed the cap we still send.
-        lo, hi, best = 0, total_coming - 1, 0
+        # date-sorted and we cut from the end.
+        lo, hi, best = coming_floor, total_coming - 1, coming_floor
         while lo <= hi:
             mid = (lo + hi) // 2
-            candidate, _, _ = render(mid)
-            if len(candidate.encode('utf-8')) <= BYTE_CAP:
+            candidate, _, _, _ = render(mid, keep_plate)
+            if not _over(candidate):
                 best = mid
                 lo = mid + 1
             else:
                 hi = mid - 1
-        html_out, shown, more = render(best)
-        trimmed = total_coming - best
+        keep_coming = best
+        html_out, shown, more, plate_more = render(keep_coming, keep_plate)
+    if _over(html_out) and keep_plate > 0:
+        lo, hi, best = 0, keep_plate - 1, 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate, _, _, _ = render(keep_coming, mid)
+            if not _over(candidate):
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        keep_plate = best
+        html_out, shown, more, plate_more = render(keep_coming, keep_plate)
+    trimmed = total_coming - keep_coming
 
-    text_out = _render_text(shown, hidden, more, today_d,
+    text_out = _render_text(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
                             earlier=earlier_rows)

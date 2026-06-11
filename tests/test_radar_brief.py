@@ -657,6 +657,140 @@ class TestByteCap:
         assert 'more further out' not in out['html']
 
 
+# ====== Byte budget rebalance (R4 fix 3, 2026-06-11) ======
+
+class TestBudgetRebalance:
+    """The June-11 preview showed 'COMING UP +59 more further out' — every
+    single Coming-up item trimmed — while On your plate ran ~30 unbounded
+    WHENEVER rows of camp boilerplate. Rebalance: Coming up gets a protected
+    minimum of 8 (the nearest 8 always render), On your plate is hard-capped
+    at 12 rows with a '+N more on your plate' signpost (active items rotate
+    in as others complete — never lost), and budget trimming goes far-future
+    Coming up first, then plate overflow, never Today/Tomorrow/Rest-of-week."""
+
+    FAT = ('A long descriptive sentence about logistics and what to pack '
+           'and when to arrive and which entrance to use for this outing ')
+
+    def _plate(self, n, fat=False):
+        return [_item(f'Plate task number {i:02d}', kind='dateless',
+                      description=(self.FAT if fat else None),
+                      facets=([{'text': 'Bring a snack and a water bottle '
+                                        'plus a full change of clothes'}]
+                              if fat else []))
+                for i in range(n)]
+
+    def _coming(self, n, fat=True):
+        items = []
+        for i in range(n):
+            mm = 7 + (i // 28) % 6
+            dd = i % 28 + 1
+            items.append(_item(f'Future outing number {i:02d}',
+                               d=f'2026-{mm:02d}-{dd:02d}',
+                               description=(self.FAT if fat else None),
+                               facets=[{'text': 'Bring a snack and a water '
+                                                'bottle for the trip'}]))
+        return items
+
+    def test_plate_hard_capped_at_12_with_signpost(self):
+        # Cap applies even when comfortably under the byte budget.
+        out = _build(self._plate(15))
+        shown = sum(1 for i in range(15)
+                    if f'Plate task number {i:02d}' in out['html'])
+        assert shown == 12
+        assert '+3 more on your plate' in out['html']
+        assert '+3 more on your plate' in out['text']
+        assert 'rotate in' in out['html']
+        # Counts stay full item counts — nothing under-reported.
+        assert out['section_counts']['on_your_plate'] == 15
+
+    def test_plate_under_cap_has_no_signpost(self):
+        out = _build(self._plate(5))
+        assert 'more on your plate' not in out['html']
+        for i in range(5):
+            assert f'Plate task number {i:02d}' in out['html']
+
+    def test_plate_priority_deadline_first_nearest_deadline(self):
+        # Overdue (deadline-carrying) rows render before dateless ones, and
+        # the most recently missed deadline leads.
+        items = [
+            _item('Dateless chore', kind='dateless'),
+            _item('Old overdue form', kind='deadline', d='2026-06-01'),
+            _item('Fresh overdue form', kind='deadline', d='2026-06-08'),
+        ]
+        out = _build(items)
+        html = out['html']
+        assert html.index('Fresh overdue form') < html.index('Old overdue form')
+        assert html.index('Old overdue form') < html.index('Dateless chore')
+
+    def test_plate_cap_keeps_deadline_rows_over_dateless(self):
+        items = self._plate(12) + [
+            _item('Overdue permission slip', kind='deadline', d='2026-06-05')]
+        out = _build(items)
+        assert 'Overdue permission slip' in out['html']
+        assert '+1 more on your plate' in out['html']
+
+    def test_coming_up_protected_minimum_of_8(self, monkeypatch):
+        # Squeeze the cap so the old behavior would trim Coming up to zero:
+        # the nearest 8 must still render, with the signpost for the rest.
+        import radar_brief
+        monkeypatch.setattr(radar_brief, 'BYTE_CAP', 12000)
+        out = _build(self._coming(40) + [_item('Today thing', d='2026-06-10')])
+        for i in range(8):
+            assert f'Future outing number {i:02d}' in out['html'], \
+                f'protected coming-up row {i} was trimmed'
+        assert out['trimmed'] == 32
+        assert '+32 more further out' in out['html']
+        assert 'Today thing' in out['html']
+
+    def test_budget_trims_coming_up_before_plate(self, monkeypatch):
+        import radar_brief
+        monkeypatch.setattr(radar_brief, 'BYTE_CAP', 30000)
+        out = _build(self._coming(60) + self._plate(12, fat=True))
+        assert out['bytes'] <= 30000
+        # Plate survived intact (12 rows) because coming-up absorbed the trim.
+        for i in range(12):
+            assert f'Plate task number {i:02d}' in out['html']
+        assert out['trimmed'] > 0
+
+    def test_budget_then_trims_plate_overflow_never_today(self, monkeypatch):
+        import radar_brief
+        monkeypatch.setattr(radar_brief, 'BYTE_CAP', 18000)
+        out = _build(self._coming(40) + self._plate(20, fat=True)
+                     + [_item('Protected today row', d='2026-06-10'),
+                        _item('Protected tomorrow row', d='2026-06-11')])
+        assert out['bytes'] <= 18000
+        # Coming up held its protected 8; plate got trimmed under its cap.
+        for i in range(8):
+            assert f'Future outing number {i:02d}' in out['html']
+        plate_shown = sum(1 for i in range(20)
+                          if f'Plate task number {i:02d}' in out['html'])
+        assert plate_shown < 12
+        assert f'+{20 - plate_shown} more on your plate' in out['html']
+        # Protected sections are never touched.
+        assert 'Protected today row' in out['html']
+        assert 'Protected tomorrow row' in out['html']
+
+    def test_oversized_fixture_meets_budget_with_floors(self):
+        # The observed shape: ~30 WHENEVER camp-boilerplate rows + a big
+        # Coming-up tail, at the real 70KB cap.
+        out = _build(self._coming(150) + self._plate(30, fat=True)
+                     + [_item('Protected today row', d='2026-06-10')])
+        assert out['bytes'] <= 70000
+        for i in range(8):
+            assert f'Future outing number {i:02d}' in out['html']
+        plate_shown = sum(1 for i in range(30)
+                          if f'Plate task number {i:02d}' in out['html'])
+        assert plate_shown <= 12
+        assert f'+{30 - plate_shown} more on your plate' in out['html']
+        assert 'Protected today row' in out['html']
+        assert 'rotate in' in out['html']
+
+    def test_no_em_dash_in_signposts(self):
+        out = _build(self._plate(15))
+        assert '—' not in out['html']
+        assert '—' not in out['text']
+
+
 # ====== Item text hygiene (R4 fix 2, 2026-06-11) ======
 
 class TestItemTextHygiene:
