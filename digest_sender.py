@@ -2814,7 +2814,8 @@ class DigestSender:
             f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
         )
 
-    def _v2_render_sorted_rows(self, actions: list, events: list) -> str:
+    def _v2_render_sorted_rows(self, actions: list, events: list,
+                               row_sink: list = None) -> str:
         """Merge actions + events into a single date-sorted stream and
         render each row via the appropriate renderer. Fixes the bug
         where May 15 actions could appear above May 8 events because
@@ -2866,11 +2867,16 @@ class DigestSender:
             items.append((key, 'event', e))
         items.sort(key=lambda x: x[0])
         out = []
-        for _, kind, it in items:
-            if kind == 'action':
-                out.append(self._v2_render_action_row(it))
-            else:
-                out.append(self._v2_render_event_row(it))
+        for key, kind, it in items:
+            row_html = (self._v2_render_action_row(it) if kind == 'action'
+                        else self._v2_render_event_row(it))
+            out.append(row_html)
+            # row_sink: the final-byte-budget pass (2026-06-10 QA defect 5)
+            # needs the EXACT rendered row strings for the Looking Ahead
+            # section so it can trim far-future rows out of the assembled
+            # email when the FINAL size is over Gmail's clip threshold.
+            if row_sink is not None:
+                row_sink.append((key, row_html))
         return ''.join(out)
 
     def _lup_filter_for_render(self, actions: list, events: list) -> tuple:
@@ -6495,6 +6501,79 @@ class DigestSender:
             print(f"[v2 never-clip byte cap] failed, no trim: {_e}")
             return list(coming_up_capped), 0
 
+    # Final hard target for the fully-assembled email. Gmail clips at ~102KB
+    # including headers; 95KB of body leaves real headroom.
+    FINAL_BYTE_BUDGET = 95000
+
+    def _v2_enforce_final_byte_budget(self, html_out, la_rows, budget=None):
+        """NEVER-CLIP, final pass (2026-06-10 QA defect 5): measure the FINAL
+        assembled email and trim only far-future Looking Ahead rows until it
+        fits under the budget.
+
+        The earlier _v2_byte_cap_coming_up is a soft first pass: it measures
+        only today + rest-of-week row bytes, so the shell, tips, schoolwide
+        block, hidden footer, completeness-floor re-adds and — critically —
+        far-future to-dos (late_actions, which it neither counts nor caps)
+        could still push the FINAL render past Gmail's ~102KB clip (3 accounts
+        clipped on 2026-06-10). This pass closes that gap: it operates on the
+        real output bytes.
+
+        la_rows is the list of (date_key, exact_rendered_row_html) captured at
+        Looking Ahead render time. Only rows dated beyond today+14d are
+        trimmable (near-term content is NEVER trimmed), farthest-future first.
+        Trimmed rows are replaced by a visible "+N more" signpost — held, not
+        silently dropped: the items live in the durable store and re-enter as
+        their dates approach or volume drops. Fail-open on any error.
+        """
+        if budget is None:
+            budget = self.FINAL_BYTE_BUDGET
+        size = len(html_out.encode('utf-8'))
+        if size <= budget:
+            return html_out
+        from datetime import datetime as _dt, timedelta as _td
+        today_str = self._v2_now_local().strftime('%Y-%m-%d')
+        try:
+            near_cut = (_dt.strptime(today_str, '%Y-%m-%d')
+                        + _td(days=14)).strftime('%Y-%m-%d')
+        except Exception:
+            near_cut = today_str
+        # Farthest-future first. Undated rows (key '9999') and near-term
+        # (<=14d) rows are protected.
+        cands = sorted(
+            [(k, row) for k, row in (la_rows or [])
+             if k and k != '9999' and (k or '')[:10] > near_cut and row],
+            key=lambda x: x[0], reverse=True)
+        placeholder = '<!--dn-final-trim-signpost-->'
+        # Once anything is trimmed, the "+N more" signpost is inserted — leave
+        # headroom for it so the FINAL size (signpost included) fits the budget.
+        SIGNPOST_RESERVE = 250
+        trimmed = 0
+        for _k, row in cands:
+            if size <= budget - (SIGNPOST_RESERVE if trimmed else 0):
+                break
+            if row not in html_out:
+                continue
+            html_out = html_out.replace(row, placeholder if trimmed == 0 else '', 1)
+            trimmed += 1
+            size = len(html_out.encode('utf-8'))
+        if trimmed:
+            # The farthest-future row is positionally LAST in the section, so
+            # the signpost lands at the bottom of Looking Ahead.
+            signpost = (
+                '<tr><td style="font-family:Nunito,sans-serif;font-size:13px;'
+                'font-weight:600;color:#8a8a94;padding:12px 0 4px 0;">'
+                f'+{trimmed} more coming up. They\'ll appear here as the '
+                'dates get closer.</td></tr>'
+            )
+            html_out = html_out.replace(placeholder, signpost, 1)
+            size = len(html_out.encode('utf-8'))
+            print(f"[v2 final byte budget] trimmed {trimmed} far-future "
+                  f"Looking Ahead row(s); final {size} bytes (budget {budget})")
+        if size > budget:
+            print(f"[v2 final byte budget] still {size} bytes after trimming "
+                  f"(budget {budget}) — near-term content is never trimmed")
+        return html_out
+
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
         """GAP B: the parser sometimes splits ONE email into BOTH an event AND a
         redundant action that just RESTATES it (e.g. event 'Selby bus contract'
@@ -9840,6 +9919,10 @@ class DigestSender:
                 general_school_html = ''
 
         sections = []
+        # Exact rendered Looking Ahead row strings, captured at render time for
+        # the final-byte-budget pass (QA defect 5). Filled by whichever section
+        # path (v3 or legacy) actually renders the section.
+        _la_row_sink = []
 
         # Share the load callout used to be appended here (inside the
         # operational sections list). As of May 13 it moved to a
@@ -10044,7 +10127,9 @@ class DigestSender:
             # Looking ahead — events beyond this calendar week, INTERLEAVED with
             # far-future to-dos (v3_late_a) and sorted by date, so chronology
             # holds across the whole digest (no Jun-30 to-do above a Jun-8 item).
-            v3_la_rows = self._v2_render_sorted_rows(v3_late_a, coming_up_capped)
+            _la_row_sink.clear()
+            v3_la_rows = self._v2_render_sorted_rows(v3_late_a, coming_up_capped,
+                                                     row_sink=_la_row_sink)
             if v3_la_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
@@ -10095,7 +10180,9 @@ class DigestSender:
                     sections.append(_overflow_link(undated_overflow))
             # Looking ahead — events beyond this week, interleaved with far-future
             # to-dos (late_actions) and date-sorted, matching the v3 path.
-            _legacy_la_rows = self._v2_render_sorted_rows(late_actions, coming_up_capped)
+            _la_row_sink.clear()  # a failed v3 attempt may have part-filled it
+            _legacy_la_rows = self._v2_render_sorted_rows(late_actions, coming_up_capped,
+                                                          row_sink=_la_row_sink)
             if _legacy_la_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
                 sections.append(
@@ -10471,7 +10558,7 @@ class DigestSender:
         else:
             preheader = self._v2_greeting()
 
-        return (
+        html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'
             '<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
             '<meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="light only">\n'
@@ -10576,3 +10663,14 @@ class DigestSender:
             '</td></tr></table></td></tr></table>\n'
             '</body></html>'
         )
+
+        # FINAL never-clip enforcement (QA defect 5): the budget is checked
+        # against the bytes that actually ship — and because this runs at the
+        # end of EVERY render, a per-recipient re-render is enforced too.
+        # The 'old' A/B baseline keeps the legacy clip-prone behavior visible.
+        try:
+            if getattr(self, '_render_variant', 'prod') != 'old':
+                html_out = self._v2_enforce_final_byte_budget(html_out, _la_row_sink)
+        except Exception as _fbb_e:
+            print(f"[v2 final byte budget] skipped (non-fatal): {_fbb_e}")
+        return html_out
