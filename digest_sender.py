@@ -7461,7 +7461,8 @@ class DigestSender:
     # including headers; 95KB of body leaves real headroom.
     FINAL_BYTE_BUDGET = 95000
 
-    def _v2_enforce_final_byte_budget(self, html_out, la_rows, budget=None):
+    def _v2_enforce_final_byte_budget(self, html_out, la_rows, budget=None,
+                                      tw_rows=None, gs_rows=None):
         """NEVER-CLIP, final pass (2026-06-10 QA defect 5): measure the FINAL
         assembled email and trim only far-future Looking Ahead rows until it
         fits under the budget.
@@ -7487,12 +7488,26 @@ class DigestSender:
                   touch those rows ships a clipped email — and Gmail's clip
                   silently cuts the BOTTOM (hidden-items footer, unsubscribe),
                   which is strictly worse than a signposted trim.
+          Tier 3 (2026-06-11 pm, after 3 customer digests were HELD at
+                  107/121/133KB and the auto-rerun re-failed): only if tiers
+                  1-2 weren't enough — This-Week rows (tw_rows) and dated
+                  General-School/Schoolwide lines (gs_rows), farthest date
+                  first, NEVER rows dated today or tomorrow. During camp
+                  season the bulk of a whale digest sits inside this calendar
+                  week, so a ladder that stops at Looking Ahead has nothing
+                  left to trim and the safety gate (correctly) holds the
+                  digest. Trimmed rows are replaced by ONE honest signpost
+                  ("+N more this week" linking to the family timeline at
+                  /history — the same surface the old never-clip cap pointed
+                  at), so the content stays reachable, not lost.
 
-        Today / Tomorrow / This Week rows are never in la_rows and so are
-        never trimmed; undated ('9999') rows stay protected too. Trimmed rows
-        are replaced by a visible "+N more" signpost — held, not silently
-        dropped: the items live in the durable store and re-enter as their
-        dates approach or volume drops. Fail-open on any error.
+        Today and Tomorrow rows are never trimmed by ANY tier (tier 3 filters
+        them out by date); undated ('9999') rows stay protected too. If
+        today+tomorrow alone exceed the budget, the digest ships oversized
+        with a loud log — unchanged last resort. Trimmed rows are signposted,
+        never silently dropped: the items live in the durable store and
+        re-enter as their dates approach or volume drops. Fail-open on any
+        error.
         """
         if budget is None:
             budget = self.FINAL_BYTE_BUDGET
@@ -7543,9 +7558,62 @@ class DigestSender:
             size = len(html_out.encode('utf-8'))
             print(f"[v2 final byte budget] trimmed {trimmed} far-future "
                   f"Looking Ahead row(s); final {size} bytes (budget {budget})")
+        # Tier 3: This-Week + dated General-School rows, farthest-first,
+        # never today/tomorrow. See the trim-ladder docstring above.
+        if size > budget:
+            try:
+                tomorrow_str = (_dt.strptime(today_str, '%Y-%m-%d')
+                                + _td(days=1)).strftime('%Y-%m-%d')
+            except Exception:
+                tomorrow_str = today_str
+            cand3 = [(k, row) for k, row in
+                     (list(tw_rows or []) + list(gs_rows or []))
+                     if k and k != '9999' and row
+                     and (k or '')[:10] > tomorrow_str]
+            cand3.sort(key=lambda x: x[0], reverse=True)
+            placeholder3 = '<!--dn-final-trim-week-signpost-->'
+            WEEK_SIGNPOST_RESERVE = 450
+            trimmed3 = 0
+            first3_is_tr = False
+            for _k, row in cand3:
+                if size <= budget - (WEEK_SIGNPOST_RESERVE if trimmed3 else 0):
+                    break
+                if row not in html_out:
+                    continue
+                if trimmed3 == 0:
+                    first3_is_tr = row.lstrip().lower().startswith('<tr')
+                html_out = html_out.replace(
+                    row, placeholder3 if trimmed3 == 0 else '', 1)
+                trimmed3 += 1
+                size = len(html_out.encode('utf-8'))
+            if trimmed3:
+                # The farthest-future row sits positionally LAST in its
+                # section, so the signpost lands at the section's bottom.
+                # Shape matches the first trimmed row's context: a <tr>
+                # inside the This-Week table, a <div> inside the compact
+                # General School block. No em-dash (house rule).
+                inner3 = (
+                    f'+{trimmed3} more this week. '
+                    f'<a href="{self.base_url}/history" '
+                    f'style="color:#4A7AE5;font-weight:700;'
+                    f'text-decoration:none;">See your full week</a>'
+                )
+                style3 = ('font-family:Nunito,sans-serif;font-size:13px;'
+                          'font-weight:600;color:#8a8a94;')
+                if first3_is_tr:
+                    signpost3 = (f'<tr><td style="{style3}'
+                                 f'padding:12px 0 4px 0;">{inner3}</td></tr>')
+                else:
+                    signpost3 = (f'<div style="{style3}'
+                                 f'margin:12px 0 4px 0;">{inner3}</div>')
+                html_out = html_out.replace(placeholder3, signpost3, 1)
+                size = len(html_out.encode('utf-8'))
+                print(f"[v2 final byte budget] tier 3 trimmed {trimmed3} "
+                      f"this-week/schoolwide row(s) behind the full-week "
+                      f"link; final {size} bytes (budget {budget})")
         if size > budget:
             print(f"[v2 final byte budget] still {size} bytes after trimming "
-                  f"(budget {budget}) — Today/This Week and undated rows are "
+                  f"(budget {budget}) — Today/Tomorrow and undated rows are "
                   f"never trimmed")
         return html_out
 
@@ -10160,7 +10228,7 @@ class DigestSender:
                 return s
         return ''
 
-    def _v2_render_general_school_block(self, items) -> str:
+    def _v2_render_general_school_block(self, items, row_sink=None) -> str:
         """Compact, SMALL-FONT "General School" section (2026-06-05). School-wide
         items not tied to a kid's own schedule render as one-line "Title · date ·
         time" entries instead of full cards -- declutter + shrink under the clip.
@@ -10210,11 +10278,11 @@ class DigestSender:
             out = []
             for sch, its in groups.items():
                 label = self._v2_school_short_label(sch) if sch else None
-                out.append(self._v2_render_one_gs_block(its, label))
+                out.append(self._v2_render_one_gs_block(its, label, row_sink))
             return ''.join(o for o in out if o)
-        return self._v2_render_one_gs_block(items, None)
+        return self._v2_render_one_gs_block(items, None, row_sink)
 
-    def _v2_render_one_gs_block(self, items, school_label) -> str:
+    def _v2_render_one_gs_block(self, items, school_label, row_sink=None) -> str:
         """Render a single General School block (one school, or the whole pile when
         not split). `school_label` None -> generic 'General School' + intro line;
         a label -> 'General School · <label>' eyebrow, intro omitted."""
@@ -10263,10 +10331,17 @@ class DigestSender:
                         f' &middot; <a href="{_esc(durl)}" '
                         f'style="color:#4A7AE5;font-weight:700;'
                         f'text-decoration:none;">Details</a>')
-            lines.append(
+            _gs_line_html = (
                 f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
                 f'line-height:1.7;color:#6a6a73;margin:0;">'
                 f'{" &middot; ".join(parts)}{details_html}</div>')
+            lines.append(_gs_line_html)
+            # row_sink: exact rendered line + date key for the final byte
+            # budget's tier-3 trim (dated GS lines beyond tomorrow are
+            # trimmable behind the "+N more this week" link). Undated lines
+            # carry no key and are never candidates.
+            if row_sink is not None and d:
+                row_sink.append(((d or '')[:16], _gs_line_html))
         if not lines:
             return ''
         eyebrow = ('General School' if not school_label
@@ -10906,6 +10981,9 @@ class DigestSender:
         # legacy and v3 section paths exclude them. Skip COMPACT_SCHOOLWIDE
         # users. FAIL-OPEN: only strip if the block actually renders.
         general_school_html = ''
+        # Exact rendered General School line strings (date-keyed), captured
+        # at render time for the final-byte-budget tier-3 trim.
+        _gs_row_sink = []
         _gs_email = (self._cached_user_email or '')
         # Ramped to ALL users 2026-06-05: the compact General School section
         # declutters AND shrinks heavy digests under Gmail's clip. GENERAL_SCHOOL_
@@ -10927,7 +11005,8 @@ class DigestSender:
                     self._v2_partition_general_school(
                         today_actions, today_events,
                         rest_actions, rest_this_week, coming_up_capped)
-                _gs_block = self._v2_render_general_school_block(_gs_items)
+                _gs_block = self._v2_render_general_school_block(
+                    _gs_items, row_sink=_gs_row_sink)
                 if _gs_block:
                     general_school_html = _gs_block
                     today_actions, today_events = _gs_ta, _gs_te
@@ -10939,12 +11018,18 @@ class DigestSender:
             except Exception as _gs_e:
                 print(f"[v2 general-school] failed (no partition): {_gs_e}")
                 general_school_html = ''
+                _gs_row_sink = []  # a failed render may have part-filled it
 
         sections = []
         # Exact rendered Looking Ahead row strings, captured at render time for
         # the final-byte-budget pass (QA defect 5). Filled by whichever section
         # path (v3 or legacy) actually renders the section.
         _la_row_sink = []
+        # Same idea for the This-Week section (tier 3, 2026-06-11): the
+        # camp-season whale digests carry their bulk INSIDE this calendar
+        # week, so the budget pass needs these rows as last-ladder trim
+        # candidates (today/tomorrow rows are filtered out by date there).
+        _tw_row_sink = []
 
         # Share the load callout used to be appended here (inside the
         # operational sections list). As of May 13 it moved to a
@@ -11120,7 +11205,9 @@ class DigestSender:
             # through end of week. No more triple meaning. Per-row
             # eyebrows say "Mon, May 8" etc — distinct from section
             # header so no flag suppression needed; just date-sort.
-            v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e)
+            _tw_row_sink.clear()
+            v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e,
+                                                        row_sink=_tw_row_sink)
             if v3_after_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('this_week')))
                 sections.append(
@@ -11182,6 +11269,14 @@ class DigestSender:
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
                 )
+            if rest_html:
+                # Re-render with the tier-3 sink so the budget pass holds the
+                # EXACT row strings that ship (a failed v3 attempt may have
+                # part-filled the sink — cleared first). The render passes are
+                # idempotent; this mirrors the existing re-render sites above.
+                _tw_row_sink.clear()
+                rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week,
+                                                        row_sink=_tw_row_sink)
             if rest_html:
                 sections.append(self._v2_eyebrow(self._v2_section_label('this_week')))
                 sections.append(
@@ -11692,7 +11787,9 @@ class DigestSender:
         # The 'old' A/B baseline keeps the legacy clip-prone behavior visible.
         try:
             if getattr(self, '_render_variant', 'prod') != 'old':
-                html_out = self._v2_enforce_final_byte_budget(html_out, _la_row_sink)
+                html_out = self._v2_enforce_final_byte_budget(
+                    html_out, _la_row_sink,
+                    tw_rows=_tw_row_sink, gs_rows=_gs_row_sink)
         except Exception as _fbb_e:
             print(f"[v2 final byte budget] skipped (non-fatal): {_fbb_e}")
         return html_out
