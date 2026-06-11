@@ -25,6 +25,15 @@ from digest_spotcheck import review_digest
 # How recent a signup counts as "new" for the sampling weight.
 NEW_SIGNUP_DAYS = 14
 
+# Only digests sent within this window are content-reviewed. A user whose
+# LATEST digest is older than this hasn't received one recently — reviewing
+# that stale digest re-reports days-old (often already-fixed) defects as
+# today's findings and contaminates the founder's signal (2026-06-11: a
+# May 29 digest's defects led the report 13 days later). Stale accounts are
+# excluded from review and listed in their own "no recent digest" section —
+# the staleness itself is the finding.
+MAX_DIGEST_AGE_HOURS = 36
+
 # Sonnet 4.6 pricing (per million tokens) for the cost line.
 _PRICE_IN_PER_M = 3.0
 _PRICE_OUT_PER_M = 15.0
@@ -49,10 +58,48 @@ def _sev_key(f):
     return _SEVERITY_ORDER.get(getattr(f, "severity", "medium"), 2)
 
 
-def _render_section(findings):
+def _parse_sent_at(sent_at):
+    """Parse a digest_history.sent_at stamp ('YYYY-MM-DD HH:MM:SS', ISO-T,
+    or date-only). Returns datetime or None — never raises."""
+    s = str(sent_at or "").strip().replace("T", " ")
+    for fmt, width in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16),
+                       ("%Y-%m-%d", 10)):
+        try:
+            return datetime.strptime(s[:width], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def is_recent_digest(sent_at, now, max_age_hours=MAX_DIGEST_AGE_HOURS):
+    """True when sent_at falls within max_age_hours of `now` (both UTC —
+    digest_history.sent_at is CURRENT_TIMESTAMP). Unparseable/missing
+    stamps are treated as stale: we'd rather skip a review than report on
+    a digest of unknown age."""
+    dt = _parse_sent_at(sent_at)
+    if dt is None or now is None:
+        return False
+    return (now - dt) <= timedelta(hours=max_age_hours)
+
+
+def digest_date_label(sent_at):
+    """Human date for the report ('Jun 10'). Falls back rather than raises."""
+    dt = _parse_sent_at(sent_at)
+    return dt.strftime("%b %-d") if dt else "unknown date"
+
+
+def _finding_line(f, date_by_user=None):
+    """One report bullet. Stamps the sampled digest's sent date so the
+    reader always knows WHICH day's digest a finding came from."""
+    label = (date_by_user or {}).get((getattr(f, "user", "") or "").lower())
+    stamp = f" (digest of {label})" if label else ""
+    return f"  - {_short_user(f.user)}: {f.message}{stamp}"
+
+
+def _render_section(findings, date_by_user=None):
     """Bullet lines for a list of findings, severity-ordered + volume-capped."""
     ordered = sorted(findings, key=_sev_key)
-    lines = [f"  - {_short_user(f.user)}: {f.message}" for f in ordered[:_SECTION_CAP]]
+    lines = [_finding_line(f, date_by_user) for f in ordered[:_SECTION_CAP]]
     extra = len(ordered) - _SECTION_CAP
     if extra > 0:
         lines.append(f"  ...and {extra} more")
@@ -66,20 +113,35 @@ def _estimate_cost(token_usage):
 
 
 def build_qa_report(date_str, reviewed, coverage_findings,
-                    kids_without_camp_count, token_usage, regression_summary=None):
+                    kids_without_camp_count, token_usage, regression_summary=None,
+                    stale_users=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
-    reviewed: [{user, item_count, findings: [Finding]}] — gate + review findings
-              per sampled digest.
+    reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
+              review findings per sampled digest. sent_label ('Jun 10') stamps
+              every finding line with the sampled digest's sent date.
     coverage_findings: [Finding] camp_coverage_missing across the fleet.
     kids_without_camp_count: aggregate (one line, not per-kid).
     token_usage: {'input_tokens','output_tokens'} for the cost line.
+    stale_users: [{user, last_sent}] — accounts whose LATEST digest is older
+                 than MAX_DIGEST_AGE_HOURS (last_sent is a 'May 29' label, or
+                 None when nothing was ever sent). Excluded from content
+                 review; listed in their own section because "this account
+                 stopped getting digests" is itself the finding.
 
     Built for a busy, non-technical reader: NEW findings first, known second,
     camp coverage in its own block, severity-ordered, volume-capped, with a
     one-line plain intro that says these are things to hand to an engineer.
     """
     n_read = len(reviewed or [])
+    stale = list(stale_users or [])
+
+    # Per-user sent-date stamps for finding lines ("(digest of Jun 10)").
+    date_by_user = {}
+    for r in (reviewed or []):
+        label = r.get("sent_label")
+        if label and r.get("user"):
+            date_by_user[str(r["user"]).lower()] = label
 
     # Split all per-digest findings into novel vs known (camp coverage handled
     # separately below).
@@ -93,10 +155,13 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
 
     # --- Subject ---
-    if not has_findings and not reg_failing:
+    if not has_findings and not reg_failing and not stale:
         subject = f"Digest spot-check: all clear ({n_read} read)"
     elif novel:
         subject = f"Digest spot-check: {len(novel)} new to look at ({n_read} read)"
+    elif not has_findings and not reg_failing:
+        subject = (f"Digest spot-check: {len(stale)} accounts with no recent "
+                   f"digest ({n_read} read)")
     else:
         n_issues = len(known) + len(cov) + reg_failing
         subject = f"Digest spot-check: {n_issues} to review ({n_read} read)"
@@ -105,7 +170,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     cost = _estimate_cost(token_usage)
     footer = f"Checked by AI. Cost today: about ${cost:.2f}."
 
-    if not has_findings and not reg_failing:
+    if not has_findings and not reg_failing and not stale:
         body = "\n".join([
             f"Digest spot-check - {date_str}", "",
             f"Read {n_read} digests. All looked clean today.", "",
@@ -115,7 +180,12 @@ def build_qa_report(date_str, reviewed, coverage_findings,
 
     lines = [f"Digest spot-check - {date_str}", ""]
     n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
-    lines.append(f"Read {n_read} digests. {n_with} had something worth a look.")
+    lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
+                 f"within the last {MAX_DIGEST_AGE_HOURS} hours. "
+                 f"{n_with} had something worth a look.")
+    if stale:
+        lines.append(f"Skipped {len(stale)} account{'s' if len(stale) != 1 else ''} "
+                     "with no digest in that window - listed at the bottom.")
     lines.append("We check a different handful of digests each day, so everyone's "
                  "covered over about a week.")
     lines.append("")
@@ -124,17 +194,20 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     spotlight = sorted(novel + known + cov, key=_sev_key)
     if spotlight:
         top = spotlight[0]
-        lines.append(f"Most important today - {_short_user(top.user)}: {top.message}")
+        top_label = date_by_user.get((getattr(top, "user", "") or "").lower())
+        top_stamp = f" (digest of {top_label})" if top_label else ""
+        lines.append(f"Most important today - {_short_user(top.user)}: "
+                     f"{top.message}{top_stamp}")
         lines.append("")
 
     if novel:
         lines.append("New - worth a closer look (not something we've seen before):")
-        lines += _render_section(novel)
+        lines += _render_section(novel, date_by_user)
         lines.append("")
 
     if known:
         lines.append("Things we've seen before:")
-        lines += _render_section(known)
+        lines += _render_section(known, date_by_user)
         lines.append("")
 
     if cov or kids_without_camp_count:
@@ -151,6 +224,17 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         lines.append(f"System self-checks: {reg_failing} of {total} are failing.")
         for t in (regression_summary.get("failing_titles") or [])[:_SECTION_CAP]:
             lines.append(f"  - {t}")
+        lines.append("")
+
+    if stale:
+        lines.append("No digest sent recently (worth checking why):")
+        for s in stale[:_SECTION_CAP]:
+            last = s.get("last_sent")
+            detail = f"last digest {last}" if last else "never received one"
+            lines.append(f"  - {_short_user(s.get('user'))}: {detail}")
+        extra = len(stale) - _SECTION_CAP
+        if extra > 0:
+            lines.append(f"  ...and {extra} more")
         lines.append("")
 
     lines.append(footer)
@@ -252,22 +336,57 @@ def _safe(fn, default):
 
 
 def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
-                  regression_summary=None):
+                  regression_summary=None, now_utc=None):
     """Run the daily Digest Spot-Check and send ONE founder email.
 
     Reporter only: this reads sent digests and reports; it never touches the
     send pipeline. Dependency-injected (db, anthropic client, send_fn) so it's
     testable offline. `client` may be None (no API key) -> deterministic checks
     still run, AI review is skipped. Returns a summary dict.
+
+    now_utc: reference time for the MAX_DIGEST_AGE_HOURS staleness window
+    (defaults to utcnow; injectable for tests). Only users whose LATEST
+    digest was sent within the window are eligible for content review —
+    everyone else lands in the report's "no recent digest" section.
     """
+    now = now_utc or datetime.utcnow()
     users = _safe(db.get_active_users, [])
     by_email = {(u.get("email") or "").lower(): u for u in users}
 
-    # --- Sampling pools ---
-    new = [u["email"] for u in users if u.get("email") and _is_new_signup(u, today_iso)]
+    # --- Staleness partition (Fix A, 2026-06-11) ---
+    # One latest-digest read per active user. Users whose latest digest is
+    # older than MAX_DIGEST_AGE_HOURS are EXCLUDED from content review (their
+    # stale digest's defects are days old and often already fixed) and listed
+    # as their own signal instead. The rows are kept so the review loop below
+    # doesn't re-read them.
+    last_row_by_email = {}   # email(lower) -> latest digest row (recent only)
+    stale_users = []         # [{user, last_sent: 'May 29' | None}]
+    recent_emails = set()
+    for u in users:
+        email = (u.get("email") or "").strip()
+        if not email:
+            continue
+        uid = u.get("id")
+        hist = _safe(lambda: db.get_user_digest_history(uid, 1), [])
+        row = hist[0] if hist else None
+        sent_at = (row or {}).get("sent_at")
+        if row and is_recent_digest(sent_at, now):
+            last_row_by_email[email.lower()] = row
+            recent_emails.add(email.lower())
+        else:
+            stale_users.append({
+                "user": email,
+                "last_sent": digest_date_label(sent_at) if row else None,
+            })
+
+    # --- Sampling pools (recent-digest users only) ---
+    new = [u["email"] for u in users
+           if u.get("email") and u["email"].lower() in recent_emails
+           and _is_new_signup(u, today_iso)]
     new_set = {e.lower() for e in new}
     tenured = [u["email"] for u in users
-               if u.get("email") and u["email"].lower() not in new_set]
+               if u.get("email") and u["email"].lower() in recent_emails
+               and u["email"].lower() not in new_set]
     # "recently modified" needs a child-edit timestamp we don't track yet; the
     # backfill in select_sample fills these slots from new/tenured. (Follow-up.)
     modified = []
@@ -281,10 +400,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         if not u:
             continue
         uid = u["id"]
-        hist = _safe(lambda: db.get_user_digest_history(uid, 1), [])
-        if not hist:
-            continue  # nothing actually sent to review
-        html = hist[0].get("digest_content") or ""
+        row = last_row_by_email.get((email or "").lower())
+        if not row:
+            continue  # nothing recent actually sent to review
+        html = row.get("digest_content") or ""
         if not html.strip():
             continue
 
@@ -305,7 +424,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             usage_total["output_tokens"] += usage.get("output_tokens", 0)
 
         reviewed.append({"user": email, "item_count": len(events) + len(actions),
-                         "findings": findings})
+                         "findings": findings,
+                         "sent_at": row.get("sent_at"),
+                         "sent_label": digest_date_label(row.get("sent_at"))})
 
     # --- Fleet-wide camp coverage (once per HOUSEHOLD, not per parent) ---
     coverage = []
@@ -330,14 +451,18 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
 
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
-                                    regression_summary=regression_summary)
+                                    regression_summary=regression_summary,
+                                    stale_users=stale_users)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,
-    # or a failing system self-check. (kids-without-camp alone is not a problem.)
+    # a failing system self-check, or an account that stopped getting digests
+    # (the stale list IS a finding — "heather hasn't gotten one since May 29").
+    # (kids-without-camp alone is not a problem.)
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     has_digest_findings = any(r["findings"] for r in reviewed)
-    should_send = bool(has_digest_findings or coverage or reg_failing)
+    should_send = bool(has_digest_findings or coverage or reg_failing
+                       or stale_users)
     sent = False
     if should_send:
         try:
@@ -352,6 +477,7 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         "known": sum(1 for r in reviewed for f in r["findings"] if f.bucket == "known"),
         "coverage_gaps": len(coverage),
         "kids_without_camp": kids_without_camp,
+        "skipped_stale": len(stale_users),
         "tokens": usage_total,
         "subject": subject,
         "sent": sent,

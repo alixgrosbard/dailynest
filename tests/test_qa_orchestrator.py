@@ -5,7 +5,13 @@ plain-text founder email. Reporter only; dependency-injected so it runs with
 a fake DB / fake client / captured sender (no network, no real DB).
 """
 
+from datetime import datetime
+
 from digest_qa import run_digest_qa
+
+# Reference "now" for the 36-hour staleness window — fixtures below use
+# sent_at 2026-06-05 12:00, which is 24h before this (recent).
+NOW = datetime(2026, 6, 6, 12, 0, 0)
 
 
 class _FakeMsg:
@@ -81,7 +87,7 @@ class TestRunDigestQA:
         def send_fn(subject, body):
             calls.append(subject)
         summary = run_digest_qa(_make_db(), _FakeClient(), send_fn,
-                                today_iso="2026-06-06")
+                                today_iso="2026-06-06", now_utc=NOW)
         assert calls == []            # nothing sent
         assert summary["sent"] is False
         assert summary["reviewed"] == 2
@@ -91,7 +97,7 @@ class TestRunDigestQA:
         def send_fn(subject, body):
             calls.append((subject, body))
         summary = run_digest_qa(
-            _make_db(), _FakeClient(), send_fn, today_iso="2026-06-06",
+            _make_db(), _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW,
             regression_summary={"total": 5, "failing": 1,
                                 "failing_titles": ["dupe events check"]})
         assert summary["sent"] is True
@@ -112,9 +118,9 @@ class TestRunDigestQA:
             events={"p1": [], "p2": []}, actions={"p1": [], "p2": []})
         calls = []
         run_digest_qa(db, _FakeClient(), lambda s, b: calls.append(b),
-                      today_iso="2026-06-06")
+                      today_iso="2026-06-06", now_utc=NOW)
         summary = run_digest_qa(db, _FakeClient(), lambda s, b: None,
-                                today_iso="2026-06-06")
+                                today_iso="2026-06-06", now_utc=NOW)
         assert summary["coverage_gaps"] == 1   # Jack's Ramapo gap counted once
 
     def test_clip_and_camp_gap_surface_in_email(self):
@@ -128,7 +134,7 @@ class TestRunDigestQA:
         sent = {}
         def send_fn(subject, body):
             sent["subject"], sent["body"] = subject, body
-        run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06")
+        run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW)
         assert "all clear" not in sent["subject"].lower()
         assert "long" in sent["body"].lower()           # clip finding
         assert "Jack" in sent["body"] and "Ramapo" in sent["body"]  # camp gap
@@ -140,12 +146,12 @@ class TestRunDigestQA:
         def send_fn(subject, body):
             pass
         # u1 had no sent digest to review; it's skipped, run still completes.
-        summary = run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06")
+        summary = run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW)
         assert summary["reviewed"] <= 2
 
     def test_runs_without_a_client(self):
         # No API key -> client None -> deterministic checks still run, no crash.
         def send_fn(subject, body):
             pass
-        summary = run_digest_qa(_make_db(), None, send_fn, today_iso="2026-06-06")
+        summary = run_digest_qa(_make_db(), None, send_fn, today_iso="2026-06-06", now_utc=NOW)
         assert summary["reviewed"] == 2
