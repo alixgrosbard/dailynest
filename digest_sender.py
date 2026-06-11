@@ -3834,13 +3834,35 @@ class DigestSender:
                     out.append(g[0]['_a'])
                     continue
                 members = [s['_a'] for s in g]
-                headline = _lg.event_headline(members[0].get('task') or '') or (members[0].get('task') or '')
+                # Headline from an honoree-NAMED member — a keyless member
+                # ("Note: siblings cannot be accommodated at the party...")
+                # may sit first after the same-email absorption pass, and its
+                # full text must not become the fold's title.
+                head_member = next(
+                    (m for m in members if _lg.event_headline(m.get('task') or '')),
+                    members[0])
+                headline = (_lg.event_headline(head_member.get('task') or '')
+                            or (head_member.get('task') or ''))
                 deadlines = sorted(d for d in (m.get('deadline') for m in members) if d)
-                rep = dict(members[0])
+                rep = dict(head_member)
                 rep['task'] = headline
                 if deadlines:
                     rep['deadline'] = deadlines[0]
-                rep['_sublines'] = [_lg.clean_subline(m.get('task') or '', headline) for m in members]
+                # Kid pill = the union: mixed Family + one specific kid means
+                # the logistics are about that kid's plans — prefer the
+                # specific kid. Two DIFFERENT specific kids -> Family.
+                specific_kids = {(m.get('child') or '').strip() for m in members
+                                 if (m.get('child') or '').strip()
+                                 and (m.get('child') or '').strip().lower()
+                                 not in ('family', 'unknown', 'both')}
+                if len(specific_kids) == 1:
+                    rep['child'] = next(iter(specific_kids))
+                elif len(specific_kids) > 1:
+                    rep['child'] = 'Family'
+                rep['_sublines'] = [
+                    {'text': _lg.clean_subline(m.get('task') or '', headline),
+                     'action': m}
+                    for m in members]
                 out.append(rep)
             return out
         except Exception as _fe:
@@ -3849,17 +3871,74 @@ class DigestSender:
 
     def _v2_sublines_html(self, action_dict: Dict) -> str:
         """Muted bullet list of a folded row's logistics sub-lines (Benny grouping).
-        Display-only; empty string when the row isn't a fold."""
+        Display-only; empty string when the row isn't a fold. Sub-lines are
+        either plain strings (legacy) or {'text': ..., 'action': <member dict>}
+        — when the member action is present, its own Dismiss/Edit links render
+        inline at the end of the sub-line so no per-item affordance is lost."""
         sublines = action_dict.get('_sublines') or []
         if len(sublines) <= 1:
             return ''
-        bullets = ''.join(
-            f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
-            f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
-            f'&middot;&nbsp;{_esc((s or "").strip())}</div>'
-            for s in sublines if (s or '').strip()
-        )
-        return f'<div style="margin-top:8px;">{bullets}</div>'
+        bullets = ''
+        for s in sublines:
+            if isinstance(s, dict):
+                text = (s.get('text') or '').strip()
+                member = s.get('action')
+            else:
+                text = (s or '').strip()
+                member = None
+            if not text:
+                continue
+            links = self._v2_subline_affordances(member) if member else ''
+            bullets += (
+                f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
+                f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
+                f'&middot;&nbsp;{_esc(text)}{links}</div>'
+            )
+        return f'<div style="margin-top:8px;">{bullets}</div>' if bullets else ''
+
+    def _v2_subline_affordances(self, member: Dict) -> str:
+        """Small inline Edit/Dismiss links for ONE folded sub-line's underlying
+        action item, so folding never costs a per-row affordance. Mirrors the
+        gating of the full-row links (fix-it + smart dismiss). Fail-open to ''."""
+        try:
+            action_id = (member or {}).get('_action_id') or ''
+            if not action_id:
+                return ''
+            parts = []
+            if self._fix_it_enabled:
+                try:
+                    fix_url = signed_fix_url(self.base_url, self.user_id, 'action', action_id)
+                    if fix_url:
+                        tracked_fix = signed_track_url(
+                            self.base_url, self.user_id, 'action', action_id,
+                            'edit', fix_url, source='digest')
+                        parts.append(
+                            f'<a href="{tracked_fix}" style="font-family:Nunito,sans-serif;'
+                            f'font-size:10px;font-weight:700;color:#4A7AE5;'
+                            f'text-decoration:none;">Edit</a>')
+                except Exception:
+                    pass
+            if self._dismiss_enabled() and self._dismiss_eligible(member):
+                try:
+                    dismiss_url = signed_action_dismiss_url(self.base_url, self.user_id, action_id)
+                    if dismiss_url:
+                        tracked_dismiss = signed_track_url(
+                            self.base_url, self.user_id, 'action', action_id,
+                            'dismiss', dismiss_url, source='digest')
+                        parts.append(
+                            f'<a href="{tracked_dismiss}" style="font-family:Nunito,sans-serif;'
+                            f'font-size:10px;font-weight:700;color:#4A7AE5;'
+                            f'text-decoration:none;">Dismiss</a>')
+                except Exception:
+                    pass
+            if not parts:
+                return ''
+            sep = ('<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'
+                   'font-size:10px;margin:0 4px;">&middot;</span>')
+            return ('&nbsp;&nbsp;<span style="white-space:nowrap;">'
+                    + sep.join(parts) + '</span>')
+        except Exception:
+            return ''
 
     def _v2_attached_actions_html(self, item_dict: Dict) -> str:
         """Render nested to-dos (stored on an item's `_attached_actions` by the
