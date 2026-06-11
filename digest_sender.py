@@ -9433,6 +9433,25 @@ class DigestSender:
         if late_actions:
             _late_ids = {id(a) for a in late_actions}
             rest_actions = [a for a in rest_actions if id(a) not in _late_ids]
+        # 30-day render horizon for far-future to-dos (2026-06-10 QA: a Disney
+        # Cruise item dated Jan 3 — 7 months out — rendered in Looking Ahead
+        # next to June items). EVENTS have had this horizon in _v2_bucket_items
+        # STEP 3 since 2026-06-01; far-future ACTIONS bypassed it because they
+        # are bucketed here, not there. Beyond-horizon to-dos are HELD, never
+        # dropped: they live in the durable action_items store and re-enter the
+        # digest once their deadline crosses into the 30-day window.
+        try:
+            from datetime import timedelta as _td_lah
+            _la_horizon = (today + _td_lah(days=30)).strftime('%Y-%m-%d')
+            _beyond = [a for a in late_actions
+                       if (a.get('deadline') or '')[:10] > _la_horizon]
+            if _beyond:
+                _beyond_ids = {id(a) for a in _beyond}
+                late_actions = [a for a in late_actions if id(a) not in _beyond_ids]
+                print(f"[v2 looking-ahead horizon] held {len(_beyond)} far-future "
+                      f"to-do(s) beyond {_la_horizon} until they enter the window")
+        except Exception as _lah_e:
+            print(f"[v2 looking-ahead horizon] skipped (non-fatal): {_lah_e}")
         # Undated standing to-dos (party RSVPs, forms/sign-ups with no due date)
         # — pull OUT before the dated cap so they never lose a slot to dated
         # items, and render in their own 'Ongoing' section below. Without this
