@@ -281,6 +281,42 @@ class TestDurableStoreIngestion:
         items = temp_db.get_radar_items_for_user(uid, status='active')
         assert len(items) == 1
 
+    def test_store_pass_never_spends_llm_calls(self, temp_db, founder_user,
+                                               capture_send, monkeypatch):
+        """Pre-ship fix (2026-06-10): the first store ingestion can carry
+        ~100 ambiguous rows — one LLM call each. The doc_ref='store' resolve
+        pass must run DETERMINISTICALLY (llm_call=None) even when a real
+        llm_call exists; only the fresh-parse pass keeps the real one."""
+        def sentinel(compact):                       # a "real" llm_call
+            return {}
+        monkeypatch.setattr(radar_preview, 'build_resolver_llm_call',
+                            lambda *a, **k: sentinel)
+        import radar_resolver
+        real = radar_resolver.resolve_run
+        seen = []
+
+        def spy(db, user_id, user_email, parsed_data, today, llm_call=None,
+                doc_ref='body'):
+            seen.append((doc_ref, llm_call))
+            return real(db, user_id, user_email, parsed_data, today,
+                        llm_call=None, doc_ref=doc_ref)
+        monkeypatch.setattr(radar_resolver, 'resolve_run', spy)
+
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        future = _iso_plus(today, 2)
+        temp_db.add_pending_event(event_id='pe-llm-cap',
+                                  title="Daniel's birthday party",
+                                  start_time=f'{future} 15:00',
+                                  user_id=uid, source_email_id='em-pe1')
+        parsed = {'events': [{'title': 'Field day', 'date': today,
+                              'child': 'Jack', 'source_email_id': 'em1'}]}
+        res = run_preview(temp_db, founder_user, parsed, send=False)
+        assert 'error' not in res
+        by_ref = dict(seen)
+        assert by_ref['body'] is sentinel     # fresh parse keeps the real LLM
+        assert by_ref['store'] is None        # store pass is deterministic
+
     def test_store_fetch_failure_is_fail_open(self, temp_db, founder_user,
                                               no_llm, capture_send,
                                               monkeypatch):

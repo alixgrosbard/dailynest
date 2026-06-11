@@ -224,8 +224,14 @@ def run_preview(db, user, parsed_data, send=True) -> dict:
         # duplicating. Store observations are stamped doc_ref='store'.
         store_pd = _load_durable_store(db, user_id, parsed_data)
         if store_pd['events'] or store_pd['action_items']:
+            # llm_call=None ALWAYS: the store pass is deterministic-attach
+            # only. The first ingestion of a populated store can carry ~100
+            # ambiguous rows — one LLM call each (observed 94 sequential
+            # calls in a probe). Deterministic attach is what keeps the
+            # store pass idempotent; ambiguous leftovers just become new
+            # items. Only the fresh-parse pass above spends LLM calls.
             store_resolved = resolve_run(db, user_id, user_email, store_pd,
-                                         today, llm_call=llm_call,
+                                         today, llm_call=None,
                                          doc_ref='store')
             resolved = _merge_resolve_summaries(resolved, store_resolved)
 
