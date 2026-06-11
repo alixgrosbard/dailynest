@@ -1227,6 +1227,38 @@ class DigestSender:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
 
+        # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
+        # Deterministic-only checks on the final base render; on a narrow
+        # CATASTROPHIC verdict the digest is HELD (persisted + founder
+        # alerted with one-click release) instead of sent. Founder/preview
+        # accounts are never held. Fail-open: any gate crash logs
+        # '[safety-gate] skipped (non-fatal)' and the send proceeds.
+        # Kill switch: DIGEST_SAFETY_GATE_ENABLED=0 (read at call time).
+        try:
+            import digest_safety_gate as _dsg
+            _gate_verdict = _dsg.evaluate_and_act(
+                db=self.db,
+                user_id=self.user_id,
+                html=base_html,
+                text_body=base_text,
+                # Stamp the subject here so a released hold threads like a
+                # normal day's digest.
+                subject=self._thread_unique_subject(base_subject),
+                parsed_data=parsed_data,
+                recipients=list(to_emails),
+                base_url=self.base_url,
+            )
+            if (_gate_verdict or {}).get('action') == 'hold':
+                print(f"[safety-gate] digest HELD for user {self.user_id} "
+                      f"(hold_id={(_gate_verdict or {}).get('hold_id')}) — "
+                      "send skipped, founder alerted")
+                # True (not an error): the pipeline treats this run as
+                # complete so catch-up logic doesn't re-fire; the hold record
+                # + founder alert + 2h auto-rerun are the recovery surface.
+                return True
+        except Exception as _gate_err:
+            print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
+
         from email_service import send_email as sendgrid_send
 
         send_count = 0

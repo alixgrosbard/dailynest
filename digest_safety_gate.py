@@ -1,0 +1,640 @@
+"""Pre-send digest safety gate — graduation of the Digest Spot-Check
+deterministic checks from post-send reporter to pre-send gate.
+
+Founder-authorized 2026-06-11 after customers saw broken digests. The
+"reporter now, gate later" seam in digest_qa_checks (pure check fns,
+severity + can_pre_send) is what this module cashes in.
+
+House rules, enforced by construction:
+  - DETERMINISTIC ONLY. Strict firewall: nothing here calls Anthropic, ever.
+    The single gunicorn worker can't afford it and a flaky AI verdict must
+    never decide whether a parent gets her digest.
+  - MILLISECONDS. Pure regex/string work over ~100KB of HTML, with a soft
+    200ms deadline — if the budget is blown, remaining checks are skipped
+    and the digest sends (fail-open).
+  - FAIL-OPEN EVERYWHERE. Any exception in any check, or in the gate
+    itself, resolves to "send". A held digest is a big deal; a crashed
+    gate must cost nothing.
+  - CATASTROPHIC is deliberately NARROW (delivery > delivery-perfect).
+    Only the render-defect classes that are strictly worse than no digest
+    hold: visible raw entities across rows, the unfolded row explosion,
+    a Gmail-clipped email, a hero cut mid-word, a render that swallowed
+    all content. Everything else sends + alerts.
+  - The founder's own + PREVIEW_ALLOWLIST accounts are the TEST BED.
+    They are never held — they get send + alert so testing keeps flowing.
+
+Kill switch: DIGEST_SAFETY_GATE_ENABLED, read at CALL time so a Render
+env-var flip takes effect on the next digest run, no redeploy. Values
+0/false/no/off disable the gate entirely (checks still run for logging).
+Default ON when unset.
+
+Greppable logs: every verdict prints a '[safety-gate]' line.
+"""
+
+from __future__ import annotations
+
+import html as html_mod
+import json
+import os
+import re
+import threading
+import time
+
+from digest_qa_checks import Finding   # the graduation seam's shared shape
+
+# ---------------------------------------------------------------- thresholds
+
+# Gmail clips the on-wire message over ~102KB. The renderer's final byte
+# budget should keep us well under; landing past it anyway means the budget
+# pass failed and the reader WILL get a cut-off email.
+CATASTROPHIC_BYTES = 102_000
+MAJOR_BYTES = 95_000
+
+# Same normalized title, same date, same section:
+TITLE_EXPLOSION_MIN = 3     # catastrophic (the unfolded-explosion class)
+TITLE_REPEAT_MIN = 2        # major
+
+# Structured rows from one source email on one day that didn't fold:
+UNFOLDED_SOURCE_MIN = 6     # major
+
+# The render-swallowed check needs at least this many structured items
+# before "none of them rendered" is meaningful.
+SWALLOWED_MIN_ITEMS = 3
+
+# Soft wall-clock budget for the whole check run.
+CHECK_DEADLINE_SECONDS = 0.2
+
+# Stale-hold sweep: one fresh re-render attempt after this age; a hold this
+# old that survived its re-run attempt is expired (the digest day has
+# passed — tomorrow's run gets a clean slate).
+HOLD_RERUN_AFTER_HOURS = 2
+HOLD_EXPIRE_AFTER_HOURS = 48
+
+FOUNDER_EMAIL = 'alixgrosbard@gmail.com'
+
+
+def _exempt_emails() -> frozenset:
+    """Accounts that are never held: the founder + the preview test bed.
+
+    radar_preview.PREVIEW_ALLOWLIST is the live definition of "friendly
+    test-bed account"; import is guarded so a refactor there can't break
+    the gate (worst case the exemption shrinks to the founder, which only
+    risks holding a friendly — never a customer send).
+    """
+    emails = {FOUNDER_EMAIL}
+    try:
+        from radar_preview import PREVIEW_ALLOWLIST
+        emails |= set(PREVIEW_ALLOWLIST)
+    except Exception:
+        pass
+    return frozenset(e.lower().strip() for e in emails)
+
+
+def is_exempt(user_email) -> bool:
+    return (user_email or '').lower().strip() in _exempt_emails()
+
+
+def gate_enabled() -> bool:
+    """Kill switch, read at call time. Default ON when unset."""
+    v = (os.environ.get('DIGEST_SAFETY_GATE_ENABLED') or '').strip().lower()
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    return True
+
+
+# ============================================================ HTML utilities
+
+_COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
+_STYLE_RE = re.compile(r'<style\b.*?</style>', re.S | re.I)
+_SCRIPT_RE = re.compile(r'<script\b.*?</script>', re.S | re.I)
+_TAG_RE = re.compile(r'<[^>]+>')
+
+# An entity-looking token in DECODED text = the reader literally sees it.
+_ENTITY_RE = re.compile(r'&(?:#\d{2,7}|#x[0-9a-fA-F]{2,6}|[a-zA-Z][a-zA-Z0-9]{1,30});')
+
+# The section eyebrow div (Nunito 12/800/uppercase/2.4px tracking) — the
+# stable marker between digest sections (Today / This Week / Coming Up...).
+_EYEBROW_SPLIT_RE = re.compile(
+    r'<div[^>]*letter-spacing:2\.4px;text-transform:uppercase[^>]*>', re.I)
+
+# A row's date label ("SAT, JUN 13") — scopes title-repeat keys so a
+# recurring weekly class on three different dates never reads as an
+# explosion.
+_DATE_LABEL_RE = re.compile(
+    r'<div[^>]*text-transform:uppercase;margin:0 0 6px 0;[^>]*>([^<]*)</div>',
+    re.I)
+
+# A row title: the Fraunces 17px div (kid pill spans stripped before
+# normalizing). The hero subtitle is a <p> at the same size, so <div
+# anchors keep this row-specific.
+_ROW_TITLE_RE = re.compile(
+    r"<div style=\"font-family:'Fraunces[^\"]*font-size:17px[^\"]*\">(.*?)</div>",
+    re.S)
+
+_HERO_RE = re.compile(
+    r'<h1 class="dn-headline"[^>]*>(.*?)</h1>(?:\s*<p[^>]*>(.*?)</p>)?', re.S)
+
+
+def _strip_invisible(html: str) -> str:
+    """Drop the parts the reader never sees: comments (incl. the founder-only
+    coherence comment), <style>, <script>."""
+    s = _COMMENT_RE.sub(' ', html or '')
+    s = _STYLE_RE.sub(' ', s)
+    return _SCRIPT_RE.sub(' ', s)
+
+
+def _visible_text(html: str) -> str:
+    """What the reader sees: tags stripped, entities decoded once (the email
+    client's single decode)."""
+    return html_mod.unescape(_TAG_RE.sub(' ', _strip_invisible(html)))
+
+
+def _has_visible_entity(text: str) -> bool:
+    """True when decoded text still carries something entity-shaped that
+    would decode further — i.e. the reader sees '&rarr;' / '&#x27;' as
+    literal characters (the double-escape defect class)."""
+    for m in _ENTITY_RE.finditer(text):
+        token = m.group(0)
+        if html_mod.unescape(token) != token:
+            return True
+    return False
+
+
+def _normalize_title(inner_html: str) -> str:
+    """Row-title inner HTML -> comparable key. Kid pills (spans) stripped so
+    'Jack Soccer Practice' and 'Maya Soccer Practice' don't false-collide on
+    pill text, then lowercase alphanumerics only."""
+    no_spans = re.sub(r'<span\b[^>]*>.*?</span>', ' ', inner_html or '', flags=re.S)
+    text = html_mod.unescape(_TAG_RE.sub(' ', no_spans))
+    return ' '.join(re.sub(r'[^a-z0-9 ]+', ' ', text.lower()).split())
+
+
+# ================================================================== checks
+# Every check is a pure function (html, parsed_data) -> list[Finding] and is
+# individually wrapped in try/except by run_checks (fail-open per check).
+
+def check_visible_entities(html, parsed_data=None):
+    """(a) CATASTROPHIC: raw HTML entities visible as text in >=2 distinct
+    rows. One row could be a one-off in source copy; two means a systemic
+    escaping bug across the digest."""
+    cleaned = _strip_invisible(html)
+    rows_hit = 0
+    for chunk in re.split(r'<tr\b', cleaned):
+        if _has_visible_entity(html_mod.unescape(_TAG_RE.sub(' ', chunk))):
+            rows_hit += 1
+            if rows_hit >= 2:
+                return [Finding(
+                    check_id='visible_entities', layer='pre_send',
+                    severity='catastrophic',
+                    message=('Raw HTML entities (like &rarr; or &#x27;) are '
+                             'visible as text in 2+ rows — the reader sees '
+                             'markup instead of words.'),
+                    can_pre_send=True)]
+    return []
+
+
+def _section_title_counts(html):
+    """{(section_idx, date_label, normalized_title): count} over the render."""
+    cleaned = _strip_invisible(html)
+    counts = {}
+    for sec_idx, section in enumerate(_EYEBROW_SPLIT_RE.split(cleaned)):
+        # Walk date labels + titles in document order so each title keys on
+        # the nearest preceding date label inside its section.
+        events = []
+        for m in _DATE_LABEL_RE.finditer(section):
+            events.append((m.start(), 'date', m.group(1).strip().lower()))
+        for m in _ROW_TITLE_RE.finditer(section):
+            events.append((m.start(), 'title', m.group(1)))
+        events.sort(key=lambda t: t[0])
+        current_date = ''
+        for _pos, kind, payload in events:
+            if kind == 'date':
+                current_date = payload
+                continue
+            norm = _normalize_title(payload)
+            if not norm:
+                continue
+            key = (sec_idx, current_date, norm)
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def check_title_repeats(html, parsed_data=None):
+    """(b) CATASTROPHIC at >=3, MAJOR at 2: the same normalized row title on
+    the same date within one section — the unfolded-explosion class (Benny's
+    party rendered five Today rows). Keys include the row's date label so a
+    recurring weekly class on different dates never fires."""
+    findings = []
+    worst = 0
+    worst_title = ''
+    for (_sec, _date, title), n in _section_title_counts(html).items():
+        if n > worst:
+            worst, worst_title = n, title
+    if worst >= TITLE_EXPLOSION_MIN:
+        findings.append(Finding(
+            check_id='title_explosion', layer='pre_send',
+            severity='catastrophic',
+            message=(f'The row "{worst_title[:80]}" appears {worst} times in '
+                     'one section on the same date — an unfolded duplicate '
+                     'explosion.'),
+            can_pre_send=True))
+    elif worst >= TITLE_REPEAT_MIN:
+        findings.append(Finding(
+            check_id='title_repeat', layer='pre_send', severity='major',
+            message=(f'The row "{worst_title[:80]}" appears twice in one '
+                     'section on the same date — a duplicate slipped through '
+                     'the folds.'),
+            can_pre_send=True))
+    return findings
+
+
+def check_size(html, parsed_data=None):
+    """(c) CATASTROPHIC past Gmail's ~102KB clip (the final byte-budget pass
+    failed); MAJOR past 95KB (uncomfortably close)."""
+    size = len((html or '').encode('utf-8'))
+    if size > CATASTROPHIC_BYTES:
+        return [Finding(
+            check_id='gmail_clip', layer='pre_send', severity='catastrophic',
+            message=(f'Final HTML is {size:,} bytes — past Gmail\'s ~102KB '
+                     'clip even after the byte-budget pass. The reader would '
+                     'get a cut-off email.'),
+            can_pre_send=True)]
+    if size > MAJOR_BYTES:
+        return [Finding(
+            check_id='size_warn', layer='pre_send', severity='major',
+            message=f'Final HTML is {size:,} bytes — within 7KB of the Gmail clip.',
+            can_pre_send=True)]
+    return []
+
+
+def check_hero_truncation(html, parsed_data=None):
+    """(d) CATASTROPHIC: the opening hero/summary ends mid-word. Reuses the
+    Spot-Check truncation detector (eval/text_quality.looks_truncated)."""
+    try:
+        from eval.text_quality import looks_truncated
+    except Exception:
+        return []
+    m = _HERO_RE.search(_strip_invisible(html))
+    if not m:
+        return []
+    for part in (m.group(1), m.group(2)):
+        if not part:
+            continue
+        text = ' '.join(html_mod.unescape(_TAG_RE.sub(' ', part)).split())
+        if text and looks_truncated(text):
+            return [Finding(
+                check_id='hero_truncated', layer='pre_send',
+                severity='catastrophic',
+                message=(f'The opening line ends mid-thought: "{text[-80:]}" '
+                         '— reads as a broken email.'),
+                can_pre_send=True)]
+    return []
+
+
+def _structured_items(parsed_data):
+    pd = parsed_data or {}
+    items = []
+    for key, field in (('events', 'title'), ('action_items', 'task'),
+                       ('schedule_changes', 'change')):
+        for it in (pd.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            text = it.get(field) or it.get('title') or it.get('task') or ''
+            if str(text).strip():
+                items.append(str(text))
+    return items
+
+
+def check_render_swallowed(html, parsed_data=None):
+    """(e) CATASTROPHIC: the structured data carried >=3 items but NONE of
+    their titles appear in the visible text — the render swallowed the
+    content. Token match is generous (any 4+ letter word from the title)
+    so title massaging (kid-prefix strip, camp-name prefix, trailing-date
+    strip) can't false-fire; the check only catches total loss."""
+    titles = _structured_items(parsed_data)
+    countable = []
+    for t in titles:
+        tokens = re.findall(r'[a-z]{4,}', t.lower())
+        if tokens:
+            countable.append(tokens)
+    if len(countable) < SWALLOWED_MIN_ITEMS:
+        return []
+    # Exact-word matching (not substring): 'sign' must not count as rendered
+    # because the footer says 'signed up'. Word-level is still generous —
+    # one surviving word from a title marks the whole item as rendered.
+    words = set(re.findall(r'[a-z]{4,}', _visible_text(html).lower()))
+    matched = sum(1 for tokens in countable if any(tok in words for tok in tokens))
+    if matched == 0:
+        return [Finding(
+            check_id='render_swallowed', layer='pre_send',
+            severity='catastrophic',
+            message=(f'{len(countable)} structured items went into the render '
+                     'but none of them appear in the output — the renderer '
+                     'swallowed the content.'),
+            can_pre_send=True)]
+    return []
+
+
+def check_em_dash(html, parsed_data=None):
+    """MAJOR: an em-dash reached customer-visible copy (house rule: the
+    audience reads them as AI; _soften_dashes should have rewritten it,
+    including digit ranges which become plain hyphens)."""
+    if '—' in _visible_text(html):
+        return [Finding(
+            check_id='em_dash', layer='pre_send', severity='major',
+            message='Em-dash reached customer-visible copy (house rule: none, ever).',
+            can_pre_send=True)]
+    return []
+
+
+def check_unfolded_source(html, parsed_data=None):
+    """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
+    fold — the scheduling-thread / camp-guide over-extraction signature."""
+    pd = parsed_data or {}
+    groups = {}
+    for key, date_field in (('events', 'date'), ('action_items', 'deadline')):
+        for it in (pd.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            src = it.get('gmail_id') or it.get('source_email_id') or ''
+            date = str(it.get(date_field) or '')[:10]
+            if not src or not date:
+                continue
+            groups[(src, date)] = groups.get((src, date), 0) + 1
+    worst = max(groups.values()) if groups else 0
+    if worst >= UNFOLDED_SOURCE_MIN:
+        return [Finding(
+            check_id='unfolded_source', layer='pre_send', severity='major',
+            message=(f'{worst} same-day rows from one source email did not '
+                     'fold — likely an over-extraction or failed consolidation.'),
+            can_pre_send=True)]
+    return []
+
+
+_ALL_CHECKS = (
+    check_size,                # cheapest first
+    check_visible_entities,
+    check_title_repeats,
+    check_hero_truncation,
+    check_render_swallowed,
+    check_em_dash,
+    check_unfolded_source,
+)
+
+
+def run_checks(html, parsed_data):
+    """Run every deterministic check against the final rendered HTML + the
+    structured row data. Each check fails open individually; the whole run
+    is timeboxed to ~200ms (remaining checks skipped past the deadline)."""
+    findings = []
+    t0 = time.monotonic()
+    for check in _ALL_CHECKS:
+        if time.monotonic() - t0 > CHECK_DEADLINE_SECONDS:
+            print(f'[safety-gate] deadline hit after {check.__name__ } — '
+                  'remaining checks skipped (fail-open)')
+            break
+        try:
+            findings.extend(check(html, parsed_data) or [])
+        except Exception as e:
+            print(f'[safety-gate] check {check.__name__} failed open: {e}')
+    return findings
+
+
+# ============================================================ alert plumbing
+
+def _admin_key() -> str:
+    return os.environ.get('ADMIN_KEY', '') or ''
+
+
+def _reason_lines(findings):
+    return [f'- [{f.severity.upper()}] {f.check_id}: {f.message}' for f in findings]
+
+
+def _send_founder_alert(subject, body):
+    """Via notifications.send_alert_email (Resend lives on the web service).
+    Import inside the fn so tests can patch notifications.send_alert_email
+    and so an import problem can't take the gate down."""
+    try:
+        import notifications
+        notifications.send_alert_email(subject, body)
+        return True
+    except Exception as e:
+        print(f'[safety-gate] founder alert failed (non-fatal): {e}')
+        return False
+
+
+def _hold_alert_body(user_email, findings, hold_id, base_url):
+    key = _admin_key()
+    release = f'{base_url}/admin/digest-gate/release?key={key}&hold_id={hold_id}'
+    rerun = f'{base_url}/admin/send-digest/{user_email}?key={key}'
+    lines = [
+        f'DailyNest held a digest for {user_email} instead of sending it.',
+        '',
+        'Why:',
+        *_reason_lines(findings),
+        '',
+        f'RELEASE (send the held email as-is): {release}',
+        f'RE-RUN (fresh scan + render): {rerun}',
+        '',
+        f'If nothing happens, the gate retries one fresh render automatically '
+        f'after {HOLD_RERUN_AFTER_HOURS} hours.',
+        '',
+        f'All holds: {base_url}/admin/digest-gate/held?key={key}',
+    ]
+    return '\n'.join(lines)
+
+
+# ========================================================== the gate itself
+
+def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
+                     subject=None, parsed_data=None, recipients=None,
+                     base_url='https://dailynest.io'):
+    """Single entry point, called by digest_sender.generate_and_send right
+    before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
+    raises — any internal failure resolves to {'action': 'send'}.
+
+    Verdicts (all logged with the greppable '[safety-gate]' prefix):
+      - PASS            -> send; auto-release any stale open hold (a fresh
+                           good render supersedes it: released_auto).
+      - MAJOR only      -> send + one batched founder alert, throttled to
+                           <=1 alert email per user per day.
+      - CATASTROPHIC    -> hold: persist held_digests row, alert the founder
+                           with one-click RELEASE + RE-RUN links. Never for
+                           founder/preview accounts (they get send + alert).
+      - gate disabled   -> send (checks still run, log-only).
+    """
+    result = {'action': 'send', 'findings': []}
+    try:
+        user_email = ''
+        try:
+            user = db.get_user(user_id) if (db and user_id) else None
+            user_email = ((user or {}).get('email') or '').lower().strip()
+        except Exception:
+            pass
+
+        findings = run_checks(html, parsed_data)
+        result['findings'] = findings
+        catastrophic = [f for f in findings if f.severity == 'catastrophic']
+        major = [f for f in findings if f.severity == 'major']
+
+        if not gate_enabled():
+            print(f'[safety-gate] DISABLED — bypassed for {user_email or user_id} '
+                  f'({len(catastrophic)} catastrophic, {len(major)} major)')
+            return result
+
+        # Opportunistic stale-hold sweep — piggybacks on every digest run.
+        # Cheap when there are no holds (one indexed SELECT).
+        try:
+            process_stale_holds(db)
+        except Exception as e:
+            print(f'[safety-gate] stale-hold sweep skipped (non-fatal): {e}')
+
+        if catastrophic and not is_exempt(user_email):
+            return _hold(db, user_id, user_email, findings, catastrophic,
+                         html, text_body, subject, recipients, base_url, result)
+
+        if catastrophic or major:
+            # Send + alert (exempt-account catastrophics land here too).
+            tag = 'EXEMPT-CATASTROPHIC' if catastrophic else 'MAJOR'
+            print(f'[safety-gate] SEND+ALERT ({tag}) user={user_email or user_id} '
+                  f'checks={[f.check_id for f in findings]}')
+            try:
+                if not db.gate_alert_sent_today(user_id):
+                    db.record_gate_alert(
+                        user_id, user_email,
+                        json.dumps([f.message for f in findings]))
+                    subj = (f'DailyNest digest sent with issues: {user_email}'
+                            + (' (test-bed account, not held)' if catastrophic else ''))
+                    body = '\n'.join([
+                        f'The digest for {user_email} was SENT, but the '
+                        'pre-send gate flagged:',
+                        '',
+                        *_reason_lines(findings),
+                    ])
+                    _send_founder_alert(subj, body)
+                else:
+                    print(f'[safety-gate] alert throttled (already alerted '
+                          f'today) user={user_email or user_id}')
+            except Exception as e:
+                print(f'[safety-gate] alert path failed (non-fatal): {e}')
+            return result
+
+        # Clean pass — a fresh good render supersedes any open hold.
+        try:
+            open_hold = db.get_open_hold_for_user(user_id)
+            if open_hold:
+                db.update_held_digest_status(open_hold['id'], 'released_auto')
+                print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
+                      f'(fresh render passed) user={user_email or user_id}')
+        except Exception as e:
+            print(f'[safety-gate] auto-release failed (non-fatal): {e}')
+        print(f'[safety-gate] PASS user={user_email or user_id}')
+        return result
+    except Exception as e:
+        print(f'[safety-gate] error (fail-open, sending): {e}')
+        result['error'] = str(e)
+        return result
+
+
+def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
+          subject, recipients, base_url, result):
+    """Persist the hold + alert the founder. Deduped: while an open hold
+    exists for this user, re-runs don't stack rows — they send at most ONE
+    reminder, then stay quiet."""
+    open_hold = db.get_open_hold_for_user(user_id)
+    if open_hold:
+        hold_id = open_hold['id']
+        if not open_hold.get('reminder_sent_at'):
+            db.mark_hold_reminder_sent(hold_id)
+            _send_founder_alert(
+                f'DailyNest digest STILL HELD: {user_email} (hold {hold_id})',
+                '\n'.join([
+                    f'A fresh render for {user_email} failed the gate again — '
+                    f'the digest is still held.',
+                    '',
+                    *_reason_lines(catastrophic),
+                    '',
+                    f'RELEASE: {base_url}/admin/digest-gate/release'
+                    f'?key={_admin_key()}&hold_id={hold_id}',
+                ]))
+        print(f'[safety-gate] HOLD (deduped into hold_id={hold_id}) '
+              f'user={user_email}')
+        result.update(action='hold', hold_id=hold_id)
+        return result
+
+    hold_id = db.create_held_digest(
+        user_id=user_id, user_email=user_email,
+        reasons=json.dumps([f.message for f in catastrophic]),
+        html=html, subject=subject, text_body=text_body,
+        recipients=json.dumps(list(recipients or [])))
+    primary = catastrophic[0]
+    _send_founder_alert(
+        f'DailyNest HELD a digest: {user_email} — {primary.check_id}',
+        _hold_alert_body(user_email, findings, hold_id, base_url))
+    print(f'[safety-gate] HOLD user={user_email} hold_id={hold_id} '
+          f'checks={[f.check_id for f in catastrophic]}')
+    result.update(action='hold', hold_id=hold_id)
+    return result
+
+
+# ======================================================= stale-hold recovery
+
+def _default_rerun(user_id):
+    """One fresh scan + render through the normal pipeline. The re-run goes
+    through the gate again: pass -> it sends and the open hold is marked
+    released_auto by the pass path; fail -> deduped reminder, stays held."""
+    from main import run_digest_for_user
+    run_digest_for_user(user_id)
+
+
+def process_stale_holds(db, rerun_fn=None, threaded=True,
+                        min_age_hours=HOLD_RERUN_AFTER_HOURS):
+    """Auto-expiry: for each hold older than `min_age_hours` still in status
+    'held', attempt ONE fresh re-render (marked first, so a crash can't
+    loop). Holds that already used their re-run get one deduped reminder;
+    holds older than HOLD_EXPIRE_AFTER_HOURS are marked expired so tomorrow
+    starts clean. Called opportunistically from evaluate_and_act on every
+    digest run. Never raises."""
+    try:
+        holds = db.get_stale_holds(min_age_hours=min_age_hours)
+    except Exception as e:
+        print(f'[safety-gate] stale-hold query failed (non-fatal): {e}')
+        return
+    for h in holds or []:
+        try:
+            if (h.get('age_hours') or 0) >= HOLD_EXPIRE_AFTER_HOURS:
+                db.update_held_digest_status(h['id'], 'expired')
+                print(f"[safety-gate] hold_id={h['id']} expired "
+                      f"(>{HOLD_EXPIRE_AFTER_HOURS}h) user={h.get('user_email')}")
+                continue
+            if h.get('rerun_attempted_at'):
+                # Re-run already spent; make sure exactly one reminder went out.
+                if not h.get('reminder_sent_at'):
+                    db.mark_hold_reminder_sent(h['id'])
+                    _send_founder_alert(
+                        f"DailyNest digest STILL HELD: {h.get('user_email')} "
+                        f"(hold {h['id']})",
+                        f"The automatic re-render for {h.get('user_email')} "
+                        f"did not produce a passing digest. Hold {h['id']} "
+                        'needs a manual look.')
+                continue
+            db.mark_hold_rerun_attempted(h['id'])
+            print(f"[safety-gate] hold_id={h['id']} attempting one fresh "
+                  f"re-render user={h.get('user_email')}")
+            fn = rerun_fn or _default_rerun
+            if threaded:
+                threading.Thread(target=_safe_rerun, args=(fn, h['user_id']),
+                                 daemon=True).start()
+            else:
+                _safe_rerun(fn, h['user_id'])
+        except Exception as e:
+            print(f"[safety-gate] stale-hold handling failed for "
+                  f"hold_id={h.get('id')} (non-fatal): {e}")
+
+
+def _safe_rerun(fn, user_id):
+    try:
+        fn(user_id)
+    except Exception as e:
+        print(f'[safety-gate] re-render attempt failed (non-fatal) '
+              f'user={user_id}: {e}')

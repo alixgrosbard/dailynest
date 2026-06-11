@@ -50,10 +50,14 @@ class Finding:
     """One QA observation about one digest (or one household, for coverage).
 
     layer:        'gate' (deterministic) | 'coverage' | 'review' (AI)
-    severity:     'low' | 'medium' | 'high' | 'catastrophic'
+                  | 'pre_send' (digest_safety_gate.py)
+    severity:     'low' | 'medium' | 'high' | 'major' | 'catastrophic'
+                  ('major' is the pre-send gate's send+alert tier)
     bucket:       'known' (matches a catalogued recurring issue) | 'novel'
     can_pre_send: forward-looking — may this check graduate to a pre-send
-                  fail-open gate later? Report-only today regardless.
+                  fail-open gate? GRADUATED 2026-06-11: digest_safety_gate.py
+                  now runs its own pre-send checks with this same Finding
+                  shape; the checks in THIS module remain report-only.
     """
     check_id: str
     layer: str

@@ -18437,6 +18437,106 @@ def admin_learned_senders(email):
     }
 
 
+@app.route('/admin/digest-gate/held')
+def admin_digest_gate_held():
+    """List pre-send safety-gate holds (digest_safety_gate.py). Read-only,
+    light — no HTML snapshots. ?status=held|released|released_auto|expired
+    filters; default shows the full hold lifecycle (throttle-marker
+    'alerted' rows excluded)."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import json
+
+    db = Database()
+    status = (request.args.get('status') or '').strip() or None
+    try:
+        limit = min(max(int(request.args.get('limit', 50)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    rows = db.list_held_digests(status=status, limit=limit)
+    holds = []
+    for r in rows:
+        try:
+            reasons = json.loads(r.get('reasons') or '[]')
+        except (TypeError, ValueError):
+            reasons = [r.get('reasons')] if r.get('reasons') else []
+        holds.append({
+            'id': r.get('id'),
+            'user_email': r.get('user_email'),
+            'created_at': r.get('created_at'),
+            'status': r.get('status'),
+            'reasons': reasons,
+            'rerun_attempted_at': r.get('rerun_attempted_at'),
+            'reminder_sent_at': r.get('reminder_sent_at'),
+            'released_at': r.get('released_at'),
+        })
+    return {'count': len(holds), 'holds': holds}
+
+
+@app.route('/admin/digest-gate/release')
+def admin_digest_gate_release():
+    """One-click release of a held digest: sends the EXACT held HTML snapshot
+    to the originally intended recipients via the normal send path, then
+    marks the hold released. Linked from the gate's founder alert email."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import json
+
+    hold_id = (request.args.get('hold_id') or '').strip()
+    if not hold_id:
+        return {'error': 'hold_id is required'}, 400
+
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold:
+        return {'error': f'hold {hold_id} not found'}, 404
+    if hold.get('status') != 'held':
+        return {'error': f"hold {hold_id} is '{hold.get('status')}' — "
+                         "only 'held' digests can be released"}, 409
+    if not (hold.get('html') or '').strip():
+        return {'error': f'hold {hold_id} has no HTML snapshot'}, 409
+
+    try:
+        recipients = json.loads(hold.get('recipients') or '[]')
+    except (TypeError, ValueError):
+        recipients = []
+    recipients = [r for r in recipients if (r or '').strip()]
+    if not recipients:
+        recipients = [hold.get('user_email')] if hold.get('user_email') else []
+    if not recipients:
+        return {'error': f'hold {hold_id} has no recipients'}, 409
+
+    import email_service
+    sent, errors = [], []
+    for recipient in recipients:
+        try:
+            email_service.send_email(
+                to=recipient,
+                subject=hold.get('subject') or 'Your DailyNest digest',
+                html_body=hold['html'],
+                text_body=hold.get('text_body') or None,
+            )
+            sent.append(recipient)
+        except Exception as e:
+            errors.append({'to': recipient, 'error': str(e)})
+
+    if not sent:
+        return {'error': 'release send failed for every recipient',
+                'details': errors}, 502
+
+    db.update_held_digest_status(hold['id'], 'released')
+    print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
+          f"sent to {sent}")
+    return {'status': 'released', 'hold_id': hold['id'],
+            'sent_to': sent, 'errors': errors}
+
+
 @app.route('/admin/initial-scan/<email>')
 def admin_initial_scan(email):
     """One-time deep scan that backfills pending_events from the user's

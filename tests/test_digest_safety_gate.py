@@ -1,0 +1,610 @@
+"""Pre-send digest safety gate (graduation of the Spot-Check deterministic
+checks from post-send reporter to pre-send gate).
+
+House rules under test:
+  - delivery > delivery-perfect: CATASTROPHIC tier is deliberately narrow,
+    everything else sends + alerts.
+  - fail-open everywhere: a gate crash must never block a send.
+  - founder / PREVIEW_ALLOWLIST accounts are the test bed — never held.
+  - kill switch DIGEST_SAFETY_GATE_ENABLED read at call time.
+  - deterministic only, no AI calls, milliseconds.
+
+Healthy-path assertions run through the REAL v2 renderer; firing-path
+assertions mutate a real render (the production failure classes are render
+bugs, so a healthy renderer can't produce them on demand).
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime, timedelta
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import digest_safety_gate as gate
+from digest_sender import DigestSender
+
+
+# ---------------------------------------------------------------- fixtures
+
+@pytest.fixture
+def tmp():
+    d = tempfile.mkdtemp()
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _sender_with_db(tmp, email='parent@example.com'):
+    from database import Database
+    db = Database(db_path=os.path.join(tmp, 't.db'))
+    uid = db.create_user(email, 'g-1', 'Test Parent')
+    s = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    return s, db, uid
+
+
+def _healthy_parsed(s):
+    today = s._v2_now_local()
+    near = (today + timedelta(days=2)).strftime('%Y-%m-%d')
+    far = (today + timedelta(days=9)).strftime('%Y-%m-%d')
+    return {
+        'summary': 'A busy week ahead with two events for Jack.',
+        'events': [
+            {'title': 'Soccer Practice', 'date': near, 'child': 'Jack'},
+            {'title': 'Science Fair Setup', 'date': far, 'child': 'Jack',
+             'description': 'Bring the poster board.'},
+        ],
+        'action_items': [
+            {'task': 'Sign permission slip', 'deadline': near,
+             'urgency': 'high', 'child': 'Jack'},
+        ],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+
+
+def _healthy_render(tmp):
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    html = s._generate_html_v2(parsed, email_count=3)
+    return s, db, uid, parsed, html
+
+
+def _sev(findings, severity):
+    return [f for f in findings if f.severity == severity]
+
+
+def _ids(findings):
+    return {f.check_id for f in findings}
+
+
+# ------------------------------------------------------- check: healthy pass
+
+def test_healthy_real_render_passes_all_checks(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    findings = gate.run_checks(html, parsed)
+    assert _sev(findings, 'catastrophic') == [], (
+        f'healthy render must not be hold-worthy: {findings}')
+    assert _sev(findings, 'major') == [], (
+        f'healthy render must not alert: {findings}')
+
+
+# -------------------------------------------- check (a): visible raw entities
+
+def test_visible_entities_in_two_rows_is_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    # Double-escaped entities — the reader literally sees '&rarr;' / '&#x27;'.
+    broken = html.replace('Soccer Practice', 'Drop-off &amp;rarr; Pickup', 1)
+    broken = broken.replace('Science Fair Setup', 'Central&amp;#x27;s Fair', 1)
+    findings = gate.run_checks(broken, parsed)
+    assert 'visible_entities' in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_visible_entity_in_one_row_is_not_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    broken = html.replace('Soccer Practice', 'Drop-off &amp;rarr; Pickup', 1)
+    findings = gate.run_checks(broken, parsed)
+    assert 'visible_entities' not in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_correctly_escaped_entities_do_not_fire(tmp):
+    # &#x27; / &amp; in the HTML SOURCE are the CORRECT single-escaped forms —
+    # the reader sees ' and &. They must never trip the check.
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    ok = html.replace('Soccer Practice', 'Central&#x27;s Practice &amp; Picnic', 1)
+    findings = gate.run_checks(ok, parsed)
+    assert 'visible_entities' not in _ids(findings)
+
+
+# ------------------------------------- check (b): same-title row explosion
+
+def _explode_row(html, title, times):
+    """Duplicate the <tr> containing `title` so it appears `times` times —
+    the unfolded-explosion class (Benny's party rendered five Today rows)."""
+    i = html.find(title)
+    assert i > 0, f'{title!r} not in render'
+    start = html.rfind('<tr', 0, i)
+    end = html.find('</tr>', i) + len('</tr>')
+    row = html[start:end]
+    return html[:start] + row * times + html[end:]
+
+
+def test_title_x3_same_section_same_date_is_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    broken = _explode_row(html, 'Soccer Practice', 3)
+    findings = gate.run_checks(broken, parsed)
+    assert 'title_explosion' in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_title_x2_same_section_is_major_not_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    broken = _explode_row(html, 'Soccer Practice', 2)
+    findings = gate.run_checks(broken, parsed)
+    assert 'title_repeat' in _ids(_sev(findings, 'major'))
+    assert 'title_explosion' not in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_recurring_class_on_different_dates_does_not_fire(tmp):
+    # "Swim practice" every Tuesday is legitimate: same title, DIFFERENT
+    # date labels. Title keys are scoped (section, date) so this never holds.
+    s, db, uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    parsed = {
+        'summary': '', 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'events': [
+            {'title': 'Swim Practice', 'child': 'Jack',
+             'date': (today + timedelta(days=d)).strftime('%Y-%m-%d')}
+            for d in (8, 15, 22)
+        ],
+    }
+    html = s._generate_html_v2(parsed, email_count=3)
+    findings = gate.run_checks(html, parsed)
+    assert 'title_explosion' not in _ids(findings)
+    assert 'title_repeat' not in _ids(findings)
+
+
+# ------------------------------------------------- check (c): Gmail clip size
+
+def test_html_over_102k_is_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    fat = html.replace('</body>', '<div>' + ('word ' * 25000) + '</div></body>')
+    assert len(fat.encode('utf-8')) > 102_000
+    findings = gate.run_checks(fat, parsed)
+    assert 'gmail_clip' in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_html_over_95k_under_102k_is_major(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    pad = 97_000 - len(html.encode('utf-8'))
+    fat = html.replace('</body>', '<div>' + ('w' * pad) + '</div></body>')
+    size = len(fat.encode('utf-8'))
+    assert 95_000 < size <= 102_000
+    findings = gate.run_checks(fat, parsed)
+    assert 'size_warn' in _ids(_sev(findings, 'major'))
+    assert 'gmail_clip' not in _ids(_sev(findings, 'catastrophic'))
+
+
+# ------------------------------------------- check (d): hero ends mid-word
+
+def test_truncated_hero_is_catastrophic(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    import re
+    m = re.search(r'(<h1 class="dn-headline"[^>]*>)(.*?)(</h1>)', html, re.S)
+    assert m, 'hero h1 missing from real render'
+    broken = html[:m.start()] + m.group(1) + 'Today is a big one for' + m.group(3) + html[m.end():]
+    findings = gate.run_checks(broken, parsed)
+    assert 'hero_truncated' in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_healthy_hero_does_not_fire(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    findings = gate.run_checks(html, parsed)
+    assert 'hero_truncated' not in _ids(findings)
+
+
+# -------------------------------------- check (e): render swallowed content
+
+def test_zero_rendered_rows_with_3_items_is_catastrophic(tmp):
+    s, _db, _uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    # Render an EMPTY digest but claim 3 structured items — the renderer
+    # swallowed everything.
+    empty_html = s._generate_html_v2(
+        {'summary': '', 'events': [], 'action_items': [],
+         'schedule_changes': [], 'items_to_bring': [], 'coming_up': []},
+        email_count=0)
+    findings = gate.run_checks(empty_html, parsed)
+    assert 'render_swallowed' in _ids(_sev(findings, 'catastrophic'))
+
+
+def test_empty_digest_with_empty_data_does_not_fire(tmp):
+    s, _db, _uid = _sender_with_db(tmp)
+    empty = {'summary': '', 'events': [], 'action_items': [],
+             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+    html = s._generate_html_v2(empty, email_count=0)
+    findings = gate.run_checks(html, empty)
+    assert 'render_swallowed' not in _ids(findings)
+
+
+# ------------------------------------------------- major: em-dash in body
+
+def test_em_dash_in_body_is_major(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    broken = html.replace('Soccer Practice',
+                          'Soccer Practice — do not bring siblings', 1)
+    findings = gate.run_checks(broken, parsed)
+    assert 'em_dash' in _ids(_sev(findings, 'major'))
+
+
+def test_em_dash_in_html_comment_does_not_fire(tmp):
+    _s, _db, _uid, parsed, html = _healthy_render(tmp)
+    ok = html + '<!-- coherence note — founder-only, invisible -->'
+    findings = gate.run_checks(ok, parsed)
+    assert 'em_dash' not in _ids(findings)
+
+
+# ------------------------------- major: same-day same-source rows didn't fold
+
+def test_six_same_day_same_source_rows_is_major(tmp):
+    s, _db, _uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    d = (today + timedelta(days=3)).strftime('%Y-%m-%d')
+    parsed = {
+        'summary': '', 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'events': [
+            {'title': f'Distinct thing number {i} entirely', 'date': d,
+             'child': 'Jack', 'gmail_id': 'msg-1'}
+            for i in range(6)
+        ],
+    }
+    html = s._generate_html_v2(parsed, email_count=6)
+    findings = gate.run_checks(html, parsed)
+    assert 'unfolded_source' in _ids(_sev(findings, 'major'))
+
+
+def test_five_same_day_same_source_rows_does_not_fire(tmp):
+    s, _db, _uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    d = (today + timedelta(days=3)).strftime('%Y-%m-%d')
+    parsed = {
+        'summary': '', 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'events': [
+            {'title': f'Distinct thing number {i} entirely', 'date': d,
+             'child': 'Jack', 'gmail_id': 'msg-1'}
+            for i in range(5)
+        ],
+    }
+    html = s._generate_html_v2(parsed, email_count=5)
+    findings = gate.run_checks(html, parsed)
+    assert 'unfolded_source' not in _ids(findings)
+
+
+# ============================================== hold path through the sender
+
+def _catastrophic_finding():
+    from digest_qa_checks import Finding
+    return Finding(check_id='title_explosion', layer='pre_send',
+                   severity='catastrophic',
+                   message='Same row rendered 5 times in Today.',
+                   can_pre_send=True)
+
+
+def _major_finding():
+    from digest_qa_checks import Finding
+    return Finding(check_id='em_dash', layer='pre_send', severity='major',
+                   message='Em-dash reached customer copy.',
+                   can_pre_send=True)
+
+
+@pytest.fixture
+def sent_emails(monkeypatch):
+    """Capture all customer sends AND all founder alerts."""
+    sends, alerts = [], []
+
+    def fake_send(to, subject, html_body, text_body=None, **kw):
+        sends.append({'to': to, 'subject': subject, 'html': html_body})
+        return {'id': 'fake-resend-id'}
+
+    def fake_alert(subject, body, recipient=None):
+        alerts.append({'subject': subject, 'body': body})
+
+    import email_service, notifications
+    monkeypatch.setattr(email_service, 'send_email', fake_send)
+    monkeypatch.setattr(notifications, 'send_alert_email', fake_alert)
+    return sends, alerts
+
+
+def test_catastrophic_holds_persists_and_alerts(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-123')
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+
+    assert result is True, 'a held digest must not look like a pipeline failure'
+    assert sends == [], 'customer send must NOT happen on a hold'
+    holds = db.list_held_digests()
+    assert len(holds) == 1
+    h = holds[0]
+    assert h['status'] == 'held'
+    assert h['user_email'] == 'parent@example.com'
+    assert 'rendered 5 times' in (h['reasons'] or '')
+    full = db.get_held_digest(h['id'])
+    assert 'Soccer Practice' in (full['html'] or ''), 'html snapshot missing'
+    # founder alert with a working one-click release link + a re-run link
+    assert len(alerts) == 1
+    assert 'HELD a digest' in alerts[0]['subject']
+    assert 'parent@example.com' in alerts[0]['subject']
+    assert f"/admin/digest-gate/release?key=test-admin-key-123&hold_id={h['id']}" \
+        in alerts[0]['body']
+    assert '/admin/send-digest/parent@example.com?key=test-admin-key-123' \
+        in alerts[0]['body']
+
+
+def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp, email='alixgrosbard@gmail.com')
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+
+    result = s.generate_and_send(['alixgrosbard@gmail.com'], parsed, email_count=3)
+
+    assert result is True
+    assert len(sends) == 1, 'founder digest must SEND (test bed keeps flowing)'
+    assert db.list_held_digests(status='held') == []
+    assert len(alerts) == 1, 'founder still gets the alert'
+
+
+def test_preview_allowlist_account_is_never_held(tmp, monkeypatch, sent_emails):
+    sends, _alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp, email='beckykatzdavis@gmail.com')
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+    result = s.generate_and_send(['beckykatzdavis@gmail.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held') == []
+
+
+def test_kill_switch_bypasses_gate(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1, 'kill switch must restore plain sending'
+    assert db.list_held_digests() == []
+    assert alerts == [], 'disabled gate must not alert'
+
+
+def test_gate_crash_fails_open_and_send_proceeds(tmp, monkeypatch, sent_emails):
+    sends, _alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+
+    def boom(**kw):
+        raise RuntimeError('gate exploded')
+    monkeypatch.setattr(gate, 'evaluate_and_act', boom)
+
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1, 'a gate crash must never block the send'
+
+
+def test_major_sends_and_alerts_once_per_day(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
+
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert len(sends) == 1, 'major severity still sends'
+    assert len(alerts) == 1
+    assert 'Em-dash' in alerts[0]['body']
+
+    # Second run the same day: sends again, but the alert is throttled.
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert len(sends) == 2
+    assert len(alerts) == 1, 'second alert in one day must be throttled'
+
+
+def test_clean_pass_sends_normally(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1
+    assert alerts == []
+    assert db.list_held_digests() == []
+
+
+# ============================================= duplicate hold is deduped
+
+def test_second_catastrophic_run_dedupes_into_existing_hold(tmp, monkeypatch,
+                                                            sent_emails):
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks',
+                        lambda html, pd: [_catastrophic_finding()])
+
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+
+    assert sends == []
+    holds = db.list_held_digests(status='held')
+    assert len(holds) == 1, 'a re-run while held must not stack holds'
+    # initial alert + ONE deduped reminder, never more
+    assert len(alerts) == 2
+    assert 'still held' in alerts[1]['subject'].lower() or \
+           'still held' in alerts[1]['body'].lower()
+
+    # third run: no further alert
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert len(alerts) == 2
+
+
+# ====================================================== auto-expiry / re-run
+
+def test_stale_hold_triggers_one_rerun(tmp, monkeypatch, sent_emails):
+    _sends, _alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['broken']), html='<html>x</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    # Backdate past the 2h threshold.
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
+            "WHERE id = ?", (hold_id,))
+
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda user_id: reruns.append(user_id),
+                             threaded=False)
+    assert reruns == [uid], 'exactly one fresh re-render attempt'
+
+    # Sweep again: the re-run is one-shot.
+    gate.process_stale_holds(db, rerun_fn=lambda user_id: reruns.append(user_id),
+                             threaded=False)
+    assert reruns == [uid]
+
+
+def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
+    s, db, uid = _sender_with_db(tmp)
+    db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['broken']), html='<html>x</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+    reruns = []
+    gate.process_stale_holds(db, rerun_fn=lambda u: reruns.append(u),
+                             threaded=False)
+    assert reruns == [], 'holds younger than 2h must wait'
+
+
+def test_passing_rerun_marks_hold_released_auto(tmp, monkeypatch, sent_emails):
+    sends, _alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['broken']), html='<html>x</html>',
+        subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
+
+    # The fresh re-render passes the checks -> sends and releases the hold.
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.get_held_digest(hold_id)['status'] == 'released_auto'
+
+
+# ================================================== admin endpoints (Flask)
+
+@pytest.fixture
+def gate_client(monkeypatch, tmp):
+    """Flask test client wired to a temp DB, with ADMIN_KEY set."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-123')
+    from database import Database
+    db = Database(db_path=os.path.join(tmp, 'web.db'))
+    import web_server
+    monkeypatch.setattr(web_server, 'Database', lambda *a, **kw: db)
+    web_server.app.config['TESTING'] = True
+    return web_server.app.test_client(), db
+
+
+def test_held_list_endpoint_fails_closed_without_key(gate_client):
+    client, _db = gate_client
+    assert client.get('/admin/digest-gate/held').status_code == 404
+    assert client.get('/admin/digest-gate/held?key=wrong').status_code == 404
+
+
+def test_held_list_endpoint_lists_holds(gate_client):
+    client, db = gate_client
+    uid = db.create_user('held@example.com', 'g-2', 'Held User')
+    db.create_held_digest(
+        user_id=uid, user_email='held@example.com',
+        reasons=json.dumps(['Same row rendered 5 times.']),
+        html='<html>snapshot</html>', subject='subj', text_body='txt',
+        recipients=json.dumps(['held@example.com']))
+    resp = client.get('/admin/digest-gate/held?key=test-admin-key-123')
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['count'] == 1
+    assert data['holds'][0]['user_email'] == 'held@example.com'
+    assert data['holds'][0]['status'] == 'held'
+    assert 'html' not in data['holds'][0], 'list endpoint stays light'
+
+
+def test_release_endpoint_sends_exactly_held_html(gate_client, monkeypatch):
+    client, db = gate_client
+    sends = []
+
+    def fake_send(to, subject, html_body, text_body=None, **kw):
+        sends.append({'to': to, 'subject': subject, 'html': html_body})
+        return {'id': 'fake'}
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email', fake_send)
+
+    uid = db.create_user('held2@example.com', 'g-3', 'Held User')
+    held_html = '<html><body>THE EXACT HELD SNAPSHOT</body></html>'
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='held2@example.com',
+        reasons=json.dumps(['r']), html=held_html, subject='Held subject',
+        text_body='text', recipients=json.dumps(['held2@example.com',
+                                                 'coparent@example.com']))
+
+    resp = client.get(
+        f'/admin/digest-gate/release?key=test-admin-key-123&hold_id={hold_id}')
+    assert resp.status_code == 200
+    assert resp.get_json()['status'] == 'released'
+    assert [s['to'] for s in sends] == ['held2@example.com',
+                                        'coparent@example.com']
+    assert all(s['html'] == held_html for s in sends), \
+        'release must send the held HTML as-is'
+    assert db.get_held_digest(hold_id)['status'] == 'released'
+
+    # releasing twice is a no-op
+    resp2 = client.get(
+        f'/admin/digest-gate/release?key=test-admin-key-123&hold_id={hold_id}')
+    assert resp2.status_code != 200 or resp2.get_json().get('status') != 'released'
+    assert len(sends) == 2
+
+
+def test_release_endpoint_fails_closed(gate_client):
+    client, _db = gate_client
+    assert client.get('/admin/digest-gate/release?hold_id=1').status_code == 404
+    assert client.get(
+        '/admin/digest-gate/release?key=wrong&hold_id=1').status_code == 404
+
+
+# ================================================================ kill switch
+
+def test_gate_enabled_default_on(monkeypatch):
+    monkeypatch.delenv('DIGEST_SAFETY_GATE_ENABLED', raising=False)
+    assert gate.gate_enabled() is True
+
+
+@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', 'False', 'OFF'])
+def test_gate_disabled_values(monkeypatch, v):
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', v)
+    assert gate.gate_enabled() is False
+
+
+def test_gate_enabled_truthy(monkeypatch):
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
+    assert gate.gate_enabled() is True

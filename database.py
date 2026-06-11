@@ -2448,6 +2448,38 @@ class Database:
                 "ON radar_run_snapshots(user_id, created_at DESC)"
             )
 
+            # Pre-send digest safety gate (digest_safety_gate.py,
+            # 2026-06-11). One row per held digest (status='held' ->
+            # 'released' | 'released_auto' | 'expired') PLUS throttle-marker
+            # rows for send+alert verdicts (status='alerted', no html).
+            # html/subject/text_body snapshot the EXACT base render so the
+            # founder's one-click RELEASE sends what was held, byte for byte.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS held_digests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT REFERENCES users(id),
+                    user_email TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    reasons TEXT,
+                    html TEXT,
+                    subject TEXT,
+                    text_body TEXT,
+                    recipients TEXT,
+                    status TEXT DEFAULT 'held',
+                    rerun_attempted_at TIMESTAMP,
+                    reminder_sent_at TIMESTAMP,
+                    released_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_held_digests_status "
+                "ON held_digests(status, created_at DESC)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_held_digests_user "
+                "ON held_digests(user_id, status, created_at DESC)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -10055,3 +10087,136 @@ class Database:
         if row is None:
             return None
         return self._deserialize_radar_run_snapshot(dict(row))
+
+    # ============ Pre-send digest safety gate (held_digests) ============
+    # Backing store for digest_safety_gate.py. 'held' rows carry the exact
+    # HTML snapshot for one-click release; 'alerted' rows are lightweight
+    # throttle markers for the send+alert path (no html).
+
+    def create_held_digest(self, user_id: str, user_email: str, reasons: str,
+                           html: str, subject: str = None,
+                           text_body: str = None, recipients: str = None,
+                           status: str = 'held') -> int:
+        """Persist a held digest (or an 'alerted' throttle marker). reasons
+        and recipients are JSON-encoded strings. Returns the new row id."""
+        with self._connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients, status))
+            return cur.lastrowid
+
+    def get_held_digest(self, hold_id) -> Optional[Dict]:
+        """Full row (including the html snapshot) for the release endpoint."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM held_digests WHERE id = ?", (hold_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Newest still-held row for a user (None when nothing is held).
+        Used to dedupe repeat holds and to auto-release on a clean pass."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = ? AND status = 'held' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_held_digests(self, status: str = None, limit: int = 50) -> List[Dict]:
+        """Light listing for /admin/digest-gate/held — no html snapshot.
+        status=None lists hold-lifecycle rows (everything except the
+        'alerted' throttle markers)."""
+        q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
+             "       rerun_attempted_at, reminder_sent_at, released_at "
+             "FROM held_digests ")
+        params: list = []
+        if status:
+            q += "WHERE status = ? "
+            params.append(status)
+        else:
+            q += "WHERE status != 'alerted' "
+        q += "ORDER BY created_at DESC, id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(q, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_held_digest_status(self, hold_id, status: str) -> bool:
+        """Flip a hold's status; release-style statuses also stamp
+        released_at."""
+        with self._connection() as conn:
+            if status in ('released', 'released_auto', 'expired'):
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ?, "
+                    "released_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (status, hold_id))
+            else:
+                cur = conn.execute(
+                    "UPDATE held_digests SET status = ? WHERE id = ?",
+                    (status, hold_id))
+            return cur.rowcount > 0
+
+    def mark_hold_rerun_attempted(self, hold_id) -> bool:
+        """One-shot: stamp BEFORE attempting the fresh re-render so a crash
+        mid-rerun can never loop."""
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET rerun_attempted_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND rerun_attempted_at IS NULL", (hold_id,))
+            return cur.rowcount > 0
+
+    def mark_hold_reminder_sent(self, hold_id) -> bool:
+        with self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET reminder_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND reminder_sent_at IS NULL", (hold_id,))
+            return cur.rowcount > 0
+
+    def get_stale_holds(self, min_age_hours: float = 2) -> List[Dict]:
+        """Still-held rows at least min_age_hours old, with computed
+        age_hours, for the auto-expiry sweep."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, user_id, user_email, created_at, status, "
+                "       rerun_attempted_at, reminder_sent_at, "
+                "       (julianday('now') - julianday(created_at)) * 24.0 "
+                "           AS age_hours "
+                "FROM held_digests WHERE status = 'held' "
+                "  AND (julianday('now') - julianday(created_at)) * 24.0 >= ? "
+                "ORDER BY created_at ASC",
+                (float(min_age_hours),)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_gate_alert(self, user_id: str, user_email: str,
+                          reasons: str) -> int:
+        """Throttle marker for the send+alert path (status='alerted',
+        no html snapshot — it's an audit row, not a recoverable hold)."""
+        return self.create_held_digest(
+            user_id=user_id, user_email=user_email, reasons=reasons,
+            html=None, status='alerted')
+
+    def gate_alert_sent_today(self, user_id: str) -> bool:
+        """True when a send+alert email already went out for this user today
+        (UTC day, matching created_at's CURRENT_TIMESTAMP) — the <=1 alert
+        per user per day throttle."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM held_digests WHERE user_id = ? "
+                "  AND status = 'alerted' "
+                "  AND date(created_at) = date('now') LIMIT 1",
+                (user_id,)
+            ).fetchone()
+        return row is not None
