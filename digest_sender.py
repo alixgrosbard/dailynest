@@ -1339,6 +1339,20 @@ class DigestSender:
             except Exception:
                 idem_key = None
 
+            # Greppable prod truth for the Gmail-clip self-check: the EXACT
+            # byte size of the HTML handed to email_service, per recipient.
+            # 'over_clip=1' marks a send the final byte budget could not get
+            # under Gmail's ~102KB threshold (or a path that bypassed it,
+            # e.g. the v1 fallback render).
+            try:
+                _sent_bytes = len((html_to_send or '').encode('utf-8'))
+                print(f"[digest-bytes] "
+                      f"user={self._cached_user_email or self.user_id} "
+                      f"bytes={_sent_bytes} to={recipient_email}"
+                      f"{' over_clip=1' if _sent_bytes > 102000 else ''}")
+            except Exception:
+                pass
+
             try:
                 resend_response = sendgrid_send(
                     to=recipient_email,
@@ -7341,11 +7355,24 @@ class DigestSender:
         real output bytes.
 
         la_rows is the list of (date_key, exact_rendered_row_html) captured at
-        Looking Ahead render time. Only rows dated beyond today+14d are
-        trimmable (near-term content is NEVER trimmed), farthest-future first.
-        Trimmed rows are replaced by a visible "+N more" signpost — held, not
-        silently dropped: the items live in the durable store and re-enter as
-        their dates approach or volume drops. Fail-open on any error.
+        Looking Ahead render time. Trim ladder (2026-06-11, after 3 accounts
+        STILL shipped >102KB with the original single-tier pass):
+
+          Tier 1: rows dated beyond today+14d, farthest-future first
+                  (the original pass).
+          Tier 2: only if tier 1 wasn't enough — the REMAINING dated Looking
+                  Ahead rows (within 14d but, by section construction, beyond
+                  this calendar week), again farthest-first. Camp season puts
+                  the whole flood inside 14 days, so a pass that refuses to
+                  touch those rows ships a clipped email — and Gmail's clip
+                  silently cuts the BOTTOM (hidden-items footer, unsubscribe),
+                  which is strictly worse than a signposted trim.
+
+        Today / Tomorrow / This Week rows are never in la_rows and so are
+        never trimmed; undated ('9999') rows stay protected too. Trimmed rows
+        are replaced by a visible "+N more" signpost — held, not silently
+        dropped: the items live in the durable store and re-enter as their
+        dates approach or volume drops. Fail-open on any error.
         """
         if budget is None:
             budget = self.FINAL_BYTE_BUDGET
@@ -7359,12 +7386,17 @@ class DigestSender:
                         + _td(days=14)).strftime('%Y-%m-%d')
         except Exception:
             near_cut = today_str
-        # Farthest-future first. Undated rows (key '9999') and near-term
-        # (<=14d) rows are protected.
-        cands = sorted(
-            [(k, row) for k, row in (la_rows or [])
-             if k and k != '9999' and (k or '')[:10] > near_cut and row],
-            key=lambda x: x[0], reverse=True)
+        dated = [(k, row) for k, row in (la_rows or [])
+                 if k and k != '9999' and row]
+        # Tier 1 candidates first (beyond 14d, farthest-future first), then
+        # tier 2 (the remaining dated Looking Ahead rows, farthest-first).
+        # The loop walks them in order, so near-cut rows are only touched
+        # when trimming every far-future row still wasn't enough.
+        far = sorted([c for c in dated if (c[0] or '')[:10] > near_cut],
+                     key=lambda x: x[0], reverse=True)
+        nearer = sorted([c for c in dated if (c[0] or '')[:10] <= near_cut],
+                        key=lambda x: x[0], reverse=True)
+        cands = far + nearer
         placeholder = '<!--dn-final-trim-signpost-->'
         # Once anything is trimmed, the "+N more" signpost is inserted — leave
         # headroom for it so the FINAL size (signpost included) fits the budget.
@@ -7393,7 +7425,8 @@ class DigestSender:
                   f"Looking Ahead row(s); final {size} bytes (budget {budget})")
         if size > budget:
             print(f"[v2 final byte budget] still {size} bytes after trimming "
-                  f"(budget {budget}) — near-term content is never trimmed")
+                  f"(budget {budget}) — Today/This Week and undated rows are "
+                  f"never trimmed")
         return html_out
 
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):

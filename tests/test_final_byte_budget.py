@@ -94,6 +94,128 @@ def test_oversized_precondition_without_enforcement():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _within_14d_flood_parsed(s):
+    """The 2026-06-11 leak shape: a camp-season flood of Looking Ahead rows
+    that are all WITHIN 14 days (days 8-13 — beyond this calendar week, so
+    they land in Looking Ahead, but inside the old trim pass's near_cut
+    protection). The original budget pass refused to touch any of them and
+    shipped >102KB."""
+    rng = random.Random(7)
+    today = s._v2_now_local()
+    near = (today + timedelta(days=2)).strftime('%Y-%m-%d')
+    events = [{'title': 'Soccer Practice Cleats Reminder', 'date': near, 'child': 'Jack'}]
+    for i in range(30):
+        d = (today + timedelta(days=8 + (i % 6))).strftime('%Y-%m-%d')
+        title = ' '.join(_fat_word(rng) for _ in range(40))
+        desc = ' '.join(_fat_word(rng) for _ in range(300)) + '.'
+        events.append({'title': title, 'date': d, 'child': 'Jack',
+                       'description': desc,
+                       'location': ' '.join(_fat_word(rng) for _ in range(12))})
+    actions = []
+    for i in range(25):
+        d = (today + timedelta(days=8 + (i % 6))).strftime('%Y-%m-%d')
+        task = ' '.join(_fat_word(rng) for _ in range(35))
+        desc = ' '.join(_fat_word(rng) for _ in range(300)) + '.'
+        actions.append({'task': task, 'deadline': d, 'urgency': 'low',
+                        'child': 'Jack', 'description': desc})
+    return {'summary': '', 'events': events, 'action_items': actions,
+            'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+
+def test_within_14d_looking_ahead_flood_stays_under_clip():
+    """2026-06-11: digests still shipped >102KB AFTER the final byte budget
+    landed, because every Looking Ahead row sat inside the 14-day protection
+    window (camp season) and the trim ladder had nothing it was allowed to
+    cut. When the protected tier alone overflows, the budget must extend to
+    the rest of the Looking Ahead section (farthest-first) rather than ship
+    a clipped email — Gmail's clip silently cuts the BOTTOM of the email
+    (hidden-items footer, unsubscribe), which is strictly worse than a
+    signposted trim."""
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        parsed = _within_14d_flood_parsed(s)
+        html = s._generate_html_v2(parsed, email_count=31)
+        size = len(html.encode('utf-8'))
+        assert size < 100000, (
+            f'final rendered email is {size} bytes — the within-14d Looking '
+            f'Ahead flood was not trimmed')
+        assert 'more coming up' in html, 'missing the +N more signpost'
+        # This-week content is never trimmed.
+        assert 'Soccer Practice Cleats Reminder' in html
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_per_recipient_rerender_stays_capped_and_snapshot_equals_sent(monkeypatch):
+    """The full send path: every recipient's HTML (base render AND the
+    personalized per-recipient re-render) must be under the budget, the
+    digest_history snapshot must be byte-identical to what the account
+    holder was sent, and the [digest-bytes] log line must record the sent
+    size per recipient (prod truth is one log-grep away)."""
+    import email_service
+
+    tmp = tempfile.mkdtemp()
+    try:
+        monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
+        s = _sender_with_db(tmp)
+        # A named co-parent forces the per-recipient personalization
+        # re-render path for nanny@.
+        s.db.get_user_recipients = lambda uid: [
+            {'email': 'nanny@example.com', 'name': 'Dana Smith'}]
+
+        sent = []  # [(to, html_body)]
+        def _fake_send(to=None, subject=None, html_body=None, text_body=None,
+                       extra_headers=None, idempotency_key=None, **kw):
+            sent.append((to, html_body))
+            return {'id': f'msg-{len(sent)}'}
+        monkeypatch.setattr(email_service, 'send_email', _fake_send)
+
+        parsed = _oversized_parsed(s)
+        ok = s.generate_and_send(['parent@example.com', 'nanny@example.com'],
+                                 parsed, email_count=31)
+        assert ok is True
+        assert len(sent) == 2
+        for to, html in sent:
+            size = len((html or '').encode('utf-8'))
+            assert size < 100000, (
+                f'sent HTML for {to} is {size} bytes — a send path bypassed '
+                f'the final byte budget')
+
+        # digest_history snapshot == the bytes the account holder received,
+        # so the nightly length(digest_content) self-check measures the
+        # real sent email.
+        hist = s.db.get_user_digest_history(s.user_id, 1)
+        assert hist, 'no digest_history row written'
+        parent_html = dict(sent)['parent@example.com']
+        assert hist[0]['digest_content'] == parent_html
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_digest_bytes_log_line_emitted_per_recipient(monkeypatch, capsys):
+    import email_service
+
+    tmp = tempfile.mkdtemp()
+    try:
+        monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
+        s = _sender_with_db(tmp)
+        monkeypatch.setattr(email_service, 'send_email',
+                            lambda **kw: {'id': 'msg-1'})
+        today = s._v2_now_local()
+        near = (today + timedelta(days=2)).strftime('%Y-%m-%d')
+        parsed = {'summary': '', 'events': [
+            {'title': 'Soccer Practice Cleats Reminder', 'date': near,
+             'child': 'Jack'}], 'action_items': [], 'schedule_changes': [],
+            'items_to_bring': [], 'coming_up': []}
+        s.generate_and_send(['parent@example.com'], parsed, email_count=1)
+        out = capsys.readouterr().out
+        assert '[digest-bytes] user=parent@example.com' in out
+        assert 'bytes=' in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_under_budget_render_is_untouched():
     tmp = tempfile.mkdtemp()
     try:
