@@ -74,6 +74,24 @@ def _subtitle_is_foreign_party(subtitle: str, title: str) -> bool:
     return any(h and h.lower() not in title_low for h in honorees)
 
 
+def _unescape_entities(value) -> str:
+    """Decode HTML entities ON TEXT ENTERING from emails/AI, exactly once
+    before render (the render layer re-escapes via _esc).
+
+    Parser output and stored rows sometimes carry entities ('&#x27;',
+    '&rsquo;', '→') from the source email's HTML. Rendering them through
+    _esc double-escapes ('&amp;#x27;') and the reader sees the literal entity
+    (2026-06-10 QA spot-check: "Central&#x27;s" in an item title). Two passes
+    so an already-double-escaped stored value ('&amp;#x27;') heals too.
+    """
+    if value is None:
+        return ''
+    s = str(value)
+    if '&' not in s:
+        return s
+    return html.unescape(html.unescape(s))
+
+
 def _esc(value) -> str:
     """HTML-escape a value for safe interpolation into digest HTML.
 
@@ -1833,7 +1851,7 @@ class DigestSender:
         if more_count > 0:
             more_html = f"""
     <tr><td style="padding: 10px 18px 14px 18px; border-top: 1px solid #F0F0F0;">
-        <a href="{self.base_url}/settings/children" style="font-size: 13px; color: #4A7AE5; text-decoration: underline;">{more_count} more in settings &rarr;</a>
+        <a href="{self.base_url}/settings/children" style="font-size: 13px; color: #4A7AE5; text-decoration: underline;">{more_count} more in settings →</a>
     </td></tr>
 """
 
@@ -3375,7 +3393,7 @@ class DigestSender:
             f'<a href="{add_recipient_url}" style="display:inline-block;background:#4A7AE5;'
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add a recipient &rarr;</a>'
+            f'Add a recipient →</a>'
             f'</div>'
         )
 
@@ -3430,7 +3448,7 @@ class DigestSender:
             f'<a href="{add_kids_url}" style="display:inline-block;background:#4A7AE5;'
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add your kids &rarr;</a>{dismiss_link}'
+            f'Add your kids →</a>{dismiss_link}'
             f'</div>'
         )
 
@@ -3490,7 +3508,7 @@ class DigestSender:
             f'<a href="{add_camps_url}" style="display:inline-block;background:#4A7AE5;'
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add your camps &rarr;</a>'
+            f'Add your camps →</a>'
             f'<a href="{reply_url}" style="font-family:Nunito,sans-serif;font-size:13px;'
             f'color:#4A7AE5;text-decoration:none;margin-left:13px;">or just reply to this email</a>'
             f'{dismiss_link}'
@@ -3643,7 +3661,7 @@ class DigestSender:
                     f'<a href="{self.base_url}/settings/recipients" '
                     f'style="font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
                     f'color:#4A7AE5;text-decoration:none;letter-spacing:0.2px;margin-left:6px;">'
-                    f'&rarr; Add a partner</a></td></tr>'
+                    f'→ Add a partner</a></td></tr>'
                 )
 
         eyebrow = (
@@ -3705,10 +3723,11 @@ class DigestSender:
         # hallucinate, and it's what makes an opaque title like "Summer Loan
         # Program" self-explanatory. Trimmed to one tidy line, and skipped when
         # it's just the title restated.
-        why = (item.get('_why') or '').strip()
+        why = _unescape_entities((item.get('_why') or '').strip())
         if not why:
             import re as _re
-            desc = _re.sub(r'\s+', ' ', (item.get('description') or '').strip())
+            desc = _re.sub(r'\s+', ' ',
+                           _unescape_entities((item.get('description') or '').strip()))
             title_norm = _re.sub(r'[^a-z0-9 ]', '', (item.get('title') or item.get('task') or '').lower()).strip()
             if desc and _re.sub(r'[^a-z0-9 ]', '', desc.lower()).strip() != title_norm:
                 # Lead with the ACTIONABLE sentence — a $ amount, a deadline, an
@@ -3993,6 +4012,10 @@ class DigestSender:
         # sourced and effectively bounded, but this is free insurance for the
         # all-users path).
         t = title.strip()[:500]
+        # Decode HTML entities the parser passed through from the source
+        # email ("Central&#x27;s" -> "Central's") so the render-time _esc
+        # can't double-escape them into reader-visible literals.
+        t = _unescape_entities(t)
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
         t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
@@ -4582,7 +4605,7 @@ class DigestSender:
             f'color:#8A8A94;margin:0;">'
             f'We hid {n} {noun} we didn\'t think belonged in your digest. '
             f'<a href="{review_url}" style="color:#4A7AE5;text-decoration:none;'
-            f'font-weight:700;">Review &rarr;</a>'
+            f'font-weight:700;">Review →</a>'
             f'</p></div>'
         )
 
@@ -7880,7 +7903,7 @@ class DigestSender:
             f'<a href="{answer_url}" style="display:inline-block;background:#4A7AE5;color:white;'
             'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:9px 18px;'
             'border-radius:100px;text-decoration:none;margin-right:10px;">'
-            'Answer in 10 seconds &rarr;</a>'
+            'Answer in 10 seconds →</a>'
             f'<a href="{skip_url}" style="display:inline-block;'
             'font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#8a8a94;'
             'text-decoration:none;padding:9px 6px;">Skip</a>'
@@ -7945,7 +7968,7 @@ class DigestSender:
                     f'<a href="{album_url}" style="display:inline-block;'
                     f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
                     f'color:#4A7AE5;text-decoration:none;letter-spacing:0.3px;">'
-                    f'View the full album &rarr;</a></div>'
+                    f'View the full album →</a></div>'
                 )
 
         # Magazine headline — brand signature: coral regular + italic blue closer.
@@ -7994,7 +8017,7 @@ class DigestSender:
                     f'style="font-family:Nunito,sans-serif;font-size:14px;font-weight:700;'
                     f'color:#4A7AE5;text-decoration:none;border-bottom:1px solid #4A7AE5;'
                     f'padding-bottom:2px;margin-right:18px;">'
-                    f'Read the full update &rarr;</a>'
+                    f'Read the full update →</a>'
                 )
 
             secondary_link_html = ''
@@ -8098,7 +8121,7 @@ class DigestSender:
                     f'<a href="{url}" style="display:inline-block;background:#4A7AE5;color:white;'
                     f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
                     f'padding:9px 18px;border-radius:100px;text-decoration:none;'
-                    f'margin-top:14px;">{_esc(cta_label)} &rarr;</a>'
+                    f'margin-top:14px;">{_esc(cta_label)} →</a>'
                 )
             desc_html = (
                 f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
@@ -8350,7 +8373,7 @@ class DigestSender:
                 f'We added <strong style="color:#1a1a1f;">{label}</strong> to '
                 f'<strong style="color:#1a1a1f;">{_esc(kid_display)}</strong>\'s timeline today. &nbsp;'
                 f'<a href="{href}" style="color:#E8726A;text-decoration:none;font-weight:700;'
-                f'font-family:Nunito,sans-serif;font-size:13px;">View timeline &rarr;</a></div>'
+                f'font-family:Nunito,sans-serif;font-size:13px;">View timeline →</a></div>'
             )
         rows_html = ''.join(rows)
         return (
@@ -8647,7 +8670,7 @@ class DigestSender:
             '<a href="' + self.base_url + '/settings" '
             'style="color:#4A7AE5;font-family:Nunito,sans-serif;font-size:13px;'
             'font-weight:600;text-decoration:none;">'
-            'Turn off &rarr;</a></p>'
+            'Turn off →</a></p>'
             '</div>'
         )
     # ===== End Saturday recap helpers ======================================
@@ -10478,7 +10501,7 @@ class DigestSender:
             '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
             '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
             '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
-            '    We&rsquo;ll learn from it.</td></tr>\n'
+            '    We’ll learn from it.</td></tr>\n'
             # Reply-to-us feedback line (founder ask 2026-06-01) for anything
             # Edit can't fix — a missing item, a wrong day, general feedback.
             # Replies route to the Reply-To set in email_service (hi@dailynest.io).
