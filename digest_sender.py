@@ -2925,6 +2925,91 @@ class DigestSender:
             f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
         )
 
+    # Bare URL inside a task text — http(s) or a www. link.
+    _RENDER_SANITY_URL_RE = re.compile(r'https?://\S+|\bwww\.\S+', re.IGNORECASE)
+
+    def _v2_action_render_sanity_reason(self, action_dict) -> str:
+        """Row sanity check (2026-06-11 QA, beckykatzdavis): a Today row
+        rendered as nothing but a Stripe payment link and instructions
+        starting mid-sentence — no kid, no event context. Returns a reason
+        string when the row should be routed to the recoverable Hidden
+        mechanism instead of rendering raw, '' when the row is fine.
+
+          'empty_title'          — display title empty after the render strips
+          'orphan_link_fragment' — starts lowercase mid-sentence AND carries a
+                                   bare URL AND has no specific kid AND no
+                                   event linkage (ALL four required)
+
+        Deliberately conservative: a terse task ("Bring snacks"), a proper
+        sentence with a URL, a kid-attributed row, or an event-linked row are
+        never touched."""
+        raw = (action_dict.get('task') or '').strip()
+        kid_raw = (action_dict.get('child')
+                   or action_dict.get('child_name') or '').strip()
+        try:
+            disp = self._v2_sanitize_title(self._v2_strip_trailing_date(
+                self._v2_strip_kid_prefix(raw, kid_raw or 'Family')))
+        except Exception:
+            disp = raw
+        if not (disp or '').strip():
+            return 'empty_title'
+        first_alpha = next((c for c in disp if c.isalpha()), '')
+        no_kid = kid_raw.lower() in ('', 'family', 'unknown', 'both')
+        no_event_link = not (action_dict.get('related_event_title') or '').strip()
+        if (first_alpha and first_alpha.islower()
+                and self._RENDER_SANITY_URL_RE.search(raw)
+                and no_kid and no_event_link):
+            return 'orphan_link_fragment'
+        return ''
+
+    def _v2_render_sanity_filter(self, actions: list) -> list:
+        """Route sanity-failing action rows to the existing Hidden mechanism
+        instead of rendering them raw. NEVER a silent drop: the row is marked
+        hidden in the DB (hidden_reason='render_sanity'), so it appears in the
+        Hidden footer count and on the /digest/hidden one-tap-recovery page;
+        when the DB mark isn't possible (no db / no item id) the row is folded
+        into self._qc_hidden, which the Hidden footer already renders.
+        Greppable: [render-sanity]."""
+        kept = []
+        for a in actions or []:
+            if not isinstance(a, dict):
+                kept.append(a)
+                continue
+            try:
+                reason = self._v2_action_render_sanity_reason(a)
+            except Exception:
+                reason = ''
+            if not reason:
+                kept.append(a)
+                continue
+            aid = str(a.get('_action_id') or a.get('item_id') or '').strip()
+            marked = False
+            if self.db and self.user_id and aid:
+                try:
+                    marked = bool(self.db.mark_action_hidden(
+                        self.user_id, aid, 'render_sanity'))
+                except Exception as e:
+                    print(f"[render-sanity] mark_action_hidden failed "
+                          f"for {aid}: {e}")
+            print(f"[render-sanity] hid action row ({reason}) "
+                  f"id={aid or 'none'} marked_in_db={marked} "
+                  f"task={str(a.get('task') or '')[:100]!r}")
+            if not marked:
+                # Fold into the in-memory hidden list (rendered by the Hidden
+                # footer) — dedup so the layout fallback paths, which can
+                # render a section twice, never double-count one row.
+                qc = getattr(self, '_qc_hidden', None)
+                if qc is None:
+                    qc = []
+                    self._qc_hidden = qc
+                already = any(
+                    (aid and str(x.get('_action_id') or x.get('item_id') or '') == aid)
+                    or (not aid and (x.get('task') or '') == (a.get('task') or ''))
+                    for x in qc if isinstance(x, dict))
+                if not already:
+                    qc.append(dict(a))
+        return kept
+
     def _v2_render_sorted_rows(self, actions: list, events: list,
                                row_sink: list = None) -> str:
         """Merge actions + events into a single date-sorted stream and
@@ -2941,6 +3026,14 @@ class DigestSender:
         construction in score_item() — they can never be silently
         hidden regardless of which patterns are active."""
         actions, events = self._lup_filter_for_render(actions or [], events or [])
+        # Render sanity gate (2026-06-11 QA): a garbage action row (empty
+        # display title, or a lowercase mid-sentence fragment with a bare URL
+        # and no kid/event context) is routed to the recoverable Hidden box
+        # instead of rendering raw. This is the single chokepoint every digest
+        # action row flows through; the /digest/hidden recovery page calls
+        # _v2_render_action_row directly and stays un-gated so a hidden row
+        # can always be reviewed + recovered.
+        actions = self._v2_render_sanity_filter(actions)
         # Cross-table nesting: a "Bring: ..." action whose normalized
         # text overlaps with a same-date same-kid event is ATTACHED to
         # that event (rendered as a "Bring: ..." subtitle beneath the
