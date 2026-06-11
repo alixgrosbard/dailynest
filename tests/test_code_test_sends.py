@@ -54,16 +54,19 @@ class TestProcessor:
         assert s['skipped'] == 1 and s['errors'] == 0
 
     def test_runner_error_contained(self, temp_db, monkeypatch):
+        # Two entries for the same (sole) allowlisted account: the first
+        # send_key's runner crash must not block the second entry.
         _seed_founder(temp_db)
-        temp_db.create_user('beckykatzdavis@gmail.com', 'B')
+        calls = []
 
         def boom(uid, recipient_emails=None, job_id=None):
-            if recipient_emails == ['alixgrosbard@gmail.com']:
+            calls.append(1)
+            if len(calls) == 1:
                 raise RuntimeError('boom')
 
         monkeypatch.setattr(cts, 'TEST_SEND_QUEUE',
                             (('t-4a', 'alixgrosbard@gmail.com'),
-                             ('t-4b', 'beckykatzdavis@gmail.com')))
+                             ('t-4b', 'alixgrosbard@gmail.com')))
         s = cts.process_queued_test_sends(db=temp_db, runner=boom)
         assert s['errors'] == 1 and s['sent'] == 1
 
