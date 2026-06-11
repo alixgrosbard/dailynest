@@ -18512,6 +18512,36 @@ def admin_digest_gate_release():
     if not recipients:
         return {'error': f'hold {hold_id} has no recipients'}, 409
 
+    sent, errors = _send_held_digest_snapshot(hold, recipients)
+    if not sent:
+        return {'error': 'release send failed for every recipient',
+                'details': errors}, 502
+
+    db.update_held_digest_status(hold['id'], 'released')
+    print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
+          f"sent to {sent}")
+    return {'status': 'released', 'hold_id': hold['id'],
+            'sent_to': sent, 'errors': errors}
+
+
+def _held_digest_recipients(hold):
+    """Recipient list for a held_digests row: the JSON snapshot, falling
+    back to the user's own address. Empty list when neither exists."""
+    import json
+    try:
+        recipients = json.loads(hold.get('recipients') or '[]')
+    except (TypeError, ValueError):
+        recipients = []
+    recipients = [r for r in recipients if (r or '').strip()]
+    if not recipients:
+        recipients = [hold.get('user_email')] if hold.get('user_email') else []
+    return recipients
+
+
+def _send_held_digest_snapshot(hold, recipients):
+    """Send the EXACT held HTML snapshot to each recipient via the normal
+    send path. Returns (sent, errors). Shared by the admin-keyed release
+    and the signed one-click release from the founder alert email."""
     import email_service
     sent, errors = [], []
     for recipient in recipients:
@@ -18525,16 +18555,72 @@ def admin_digest_gate_release():
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
+    return sent, errors
 
+
+@app.route('/digest-gate/release/<hold_id>')
+def digest_gate_release_signed(hold_id):
+    """One-click release of a held digest from the founder alert email.
+
+    NOT an admin route on purpose: the alert email must carry no ADMIN_KEY
+    (that key was previously compromised via chat exposure — credentials
+    don't belong in an inbox). Instead the link carries an HMAC token that
+    binds (hold_id, user_id) to SECRET_KEY (digest_safety_gate.
+    signed_release_url, same idiom as the digest's signed customer links).
+    Constant-time verify; any mismatch is a plain 404. Idempotent: a second
+    click on an already-released hold confirms without re-sending."""
+    import digest_safety_gate
+
+    token = (request.args.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not digest_safety_gate.verify_release_token(
+            hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    def _page(headline, line):
+        return (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<title>DailyNest</title></head>'
+            '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+            '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center">'
+            '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:10px">'
+            f'{headline}</div>'
+            f'<p style="font-size:15px;line-height:1.6;color:#2A2A33">{line}</p>'
+            '</div></body></html>'
+        )
+
+    status = hold.get('status')
+    if status in ('released', 'released_auto'):
+        # Idempotent: the email link can be clicked twice; never re-send.
+        return _page('Already released.',
+                     'This digest was already released and sent. Nothing to do.')
+    if status != 'held':
+        return _page('Nothing to release.',
+                     f'This hold is marked &quot;{status}&quot; and can no '
+                     'longer be released.')
+    if not (hold.get('html') or '').strip():
+        return _page('Nothing to release.',
+                     'This hold has no saved digest to send.')
+
+    recipients = _held_digest_recipients(hold)
+    if not recipients:
+        return _page('Nothing to release.',
+                     'This hold has no recipients on file.')
+
+    sent, errors = _send_held_digest_snapshot(hold, recipients)
     if not sent:
-        return {'error': 'release send failed for every recipient',
-                'details': errors}, 502
+        print(f"[safety-gate] hold_id={hold['id']} signed release send "
+              f"FAILED for every recipient: {errors}")
+        return _page('Send failed.',
+                     'The release could not be delivered. Try again in a '
+                     'minute, or release it from /admin.'), 502
 
     db.update_held_digest_status(hold['id'], 'released')
-    print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
+    print(f"[safety-gate] hold_id={hold['id']} RELEASED via signed link — "
           f"sent to {sent}")
-    return {'status': 'released', 'hold_id': hold['id'],
-            'sent_to': sent, 'errors': errors}
+    return _page('Digest released and sent.',
+                 'The held digest just went out exactly as reviewed.')
 
 
 @app.route('/admin/initial-scan/<email>')

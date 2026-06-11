@@ -340,14 +340,17 @@ def test_catastrophic_holds_persists_and_alerts(tmp, monkeypatch, sent_emails):
     assert 'rendered 5 times' in (h['reasons'] or '')
     full = db.get_held_digest(h['id'])
     assert 'Soccer Practice' in (full['html'] or ''), 'html snapshot missing'
-    # founder alert with a working one-click release link + a re-run link
+    # founder alert with a working SIGNED one-click release link — and NO
+    # credential anywhere (the ADMIN_KEY was compromised once; never again
+    # does it ride in an inbox).
     assert len(alerts) == 1
     assert 'HELD a digest' in alerts[0]['subject']
     assert 'parent@example.com' in alerts[0]['subject']
-    assert f"/admin/digest-gate/release?key=test-admin-key-123&hold_id={h['id']}" \
+    assert gate.signed_release_url('https://dailynest.io', h['id'], uid) \
         in alerts[0]['body']
-    assert '/admin/send-digest/parent@example.com?key=test-admin-key-123' \
-        in alerts[0]['body']
+    assert 'test-admin-key-123' not in alerts[0]['body']
+    assert 'test-admin-key-123' not in alerts[0]['subject']
+    assert 'key=' not in alerts[0]['body'], 'no keyed URL of any kind'
 
 
 def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
@@ -438,6 +441,7 @@ def test_clean_pass_sends_normally(tmp, monkeypatch, sent_emails):
 def test_second_catastrophic_run_dedupes_into_existing_hold(tmp, monkeypatch,
                                                             sent_emails):
     sends, alerts = sent_emails
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-123')
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(gate, 'run_checks',
@@ -453,6 +457,12 @@ def test_second_catastrophic_run_dedupes_into_existing_hold(tmp, monkeypatch,
     assert len(alerts) == 2
     assert 'still held' in alerts[1]['subject'].lower() or \
            'still held' in alerts[1]['body'].lower()
+    # the STILL HELD reminder carries the signed link, never the admin key
+    assert gate.signed_release_url('https://dailynest.io', holds[0]['id'], uid) \
+        in alerts[1]['body']
+    for a in alerts:
+        assert 'test-admin-key-123' not in a['body']
+        assert 'test-admin-key-123' not in a['subject']
 
     # third run: no further alert
     s.generate_and_send(['parent@example.com'], parsed, email_count=3)
@@ -590,6 +600,86 @@ def test_release_endpoint_fails_closed(gate_client):
     assert client.get('/admin/digest-gate/release?hold_id=1').status_code == 404
     assert client.get(
         '/admin/digest-gate/release?key=wrong&hold_id=1').status_code == 404
+
+
+# ============================== signed (credential-free) release from email
+
+def _held_for_signed(db, email='signed@example.com'):
+    uid = db.create_user(email, f'g-{email}', 'Signed User')
+    held_html = '<html><body>THE EXACT HELD SNAPSHOT</body></html>'
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email=email,
+        reasons=json.dumps(['r']), html=held_html, subject='Held subject',
+        text_body='text', recipients=json.dumps([email]))
+    return uid, hold_id, held_html
+
+
+def _capture_sends(monkeypatch):
+    sends = []
+
+    def fake_send(to, subject, html_body, text_body=None, **kw):
+        sends.append({'to': to, 'subject': subject, 'html': html_body})
+        return {'id': 'fake'}
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email', fake_send)
+    return sends
+
+
+def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid, hold_id, held_html = _held_for_signed(db)
+
+    url = gate.signed_release_url('', hold_id, uid)
+    resp = client.get(url)
+    assert resp.status_code == 200
+    assert 'Digest released and sent' in resp.get_data(as_text=True)
+    assert [s['to'] for s in sends] == ['signed@example.com']
+    assert sends[0]['html'] == held_html, 'must send the held HTML as-is'
+    assert db.get_held_digest(hold_id)['status'] == 'released'
+
+    # Idempotent: a second click confirms but never re-sends.
+    resp2 = client.get(url)
+    assert resp2.status_code == 200
+    assert 'Already released' in resp2.get_data(as_text=True)
+    assert len(sends) == 1
+
+
+def test_signed_release_tampered_token_is_404_and_sends_nothing(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid, hold_id, _html = _held_for_signed(db)
+
+    good = gate.signed_release_url('', hold_id, uid)
+    tampered = good[:-4] + ('0000' if not good.endswith('0000') else 'ffff')
+    assert client.get(tampered).status_code == 404
+    # missing token entirely
+    assert client.get(f'/digest-gate/release/{hold_id}').status_code == 404
+    # a valid token for hold A must not release hold B
+    _uid2, hold_id2, _h2 = _held_for_signed(db, email='other@example.com')
+    token = good.split('t=')[-1]
+    assert client.get(
+        f'/digest-gate/release/{hold_id2}?t={token}').status_code == 404
+    # nonexistent hold
+    assert client.get(f'/digest-gate/release/999999?t={token}').status_code == 404
+
+    assert sends == [], 'a rejected token must never trigger a send'
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+    assert db.get_held_digest(hold_id2)['status'] == 'held'
+
+
+def test_signed_release_route_needs_no_admin_key(gate_client, monkeypatch):
+    """The whole point: the route works while the request carries no key,
+    and a bogus key param changes nothing."""
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid, hold_id, _html = _held_for_signed(db)
+    url = gate.signed_release_url('', hold_id, uid)
+    assert 'key=' not in url
+    resp = client.get(url + '&key=wrong')
+    assert resp.status_code == 200
+    assert len(sends) == 1
 
 
 # ================================================================ kill switch

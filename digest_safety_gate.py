@@ -33,6 +33,8 @@ Greppable logs: every verdict prints a '[safety-gate]' line.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html as html_mod
 import json
 import os
@@ -402,8 +404,31 @@ def run_checks(html, parsed_data):
 
 # ============================================================ alert plumbing
 
-def _admin_key() -> str:
-    return os.environ.get('ADMIN_KEY', '') or ''
+def signed_release_url(base_url: str, hold_id, user_id: str) -> str:
+    """Build a tamper-proof one-click RELEASE link for the founder alert
+    email. Same HMAC idiom as digest_sender.signed_email_url (SECRET_KEY,
+    sha256 hexdigest[:32]) — the email must carry NO credential: the
+    ADMIN_KEY was previously compromised via chat exposure and an inbox is
+    not a safe place for it. The token binds (hold_id, user_id) so a leaked
+    link can only release THIS hold; no expiry needed beyond the hold's own
+    48h lifecycle (expired holds refuse release anyway)."""
+    if not hold_id or not user_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"gate_release:{hold_id}:{user_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/digest-gate/release/{hold_id}?t={sig}"
+
+
+def verify_release_token(hold_id, user_id: str, token: str) -> bool:
+    """Counterpart used by GET /digest-gate/release/<hold_id>. Constant-time
+    compare; False on any missing piece (fail closed)."""
+    if not hold_id or not user_id or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"gate_release:{hold_id}:{user_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
 
 
 def _reason_lines(findings):
@@ -423,10 +448,11 @@ def _send_founder_alert(subject, body):
         return False
 
 
-def _hold_alert_body(user_email, findings, hold_id, base_url):
-    key = _admin_key()
-    release = f'{base_url}/admin/digest-gate/release?key={key}&hold_id={hold_id}'
-    rerun = f'{base_url}/admin/send-digest/{user_email}?key={key}'
+def _hold_alert_body(user_email, findings, hold_id, user_id, base_url):
+    # Deliberately credential-free: the RELEASE link is HMAC-signed (binds
+    # this hold only) and the RE-RUN path is described in words. The
+    # ADMIN_KEY must never sit in an inbox.
+    release = signed_release_url(base_url, hold_id, user_id)
     lines = [
         f'DailyNest held a digest for {user_email} instead of sending it.',
         '',
@@ -434,12 +460,13 @@ def _hold_alert_body(user_email, findings, hold_id, base_url):
         *_reason_lines(findings),
         '',
         f'RELEASE (send the held email as-is): {release}',
-        f'RE-RUN (fresh scan + render): {rerun}',
+        f'RE-RUN (fresh scan + render): trigger a send for {user_email} '
+        'from /admin.',
         '',
         f'If nothing happens, the gate retries one fresh render automatically '
         f'after {HOLD_RERUN_AFTER_HOURS} hours.',
         '',
-        f'All holds: {base_url}/admin/digest-gate/held?key={key}',
+        'All holds: see /admin/digest-gate/held (open it from /admin).',
     ]
     return '\n'.join(lines)
 
@@ -554,8 +581,7 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
                     '',
                     *_reason_lines(catastrophic),
                     '',
-                    f'RELEASE: {base_url}/admin/digest-gate/release'
-                    f'?key={_admin_key()}&hold_id={hold_id}',
+                    f'RELEASE: {signed_release_url(base_url, hold_id, user_id)}',
                 ]))
         print(f'[safety-gate] HOLD (deduped into hold_id={hold_id}) '
               f'user={user_email}')
@@ -570,7 +596,7 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
     primary = catastrophic[0]
     _send_founder_alert(
         f'DailyNest HELD a digest: {user_email} — {primary.check_id}',
-        _hold_alert_body(user_email, findings, hold_id, base_url))
+        _hold_alert_body(user_email, findings, hold_id, user_id, base_url))
     print(f'[safety-gate] HOLD user={user_email} hold_id={hold_id} '
           f'checks={[f.check_id for f in catastrophic]}')
     result.update(action='hold', hold_id=hold_id)
