@@ -24,8 +24,9 @@ AFTERNOON = datetime(2026, 6, 10, 13, 30)
 
 
 def _item(title, kind='dated', d=None, **kw):
-    """Build a radar-item dict in the deserialized DB shape."""
-    return {
+    """Build a radar-item dict in the deserialized DB shape. Leftover kwargs
+    (e.g. the transient `_source_gmail_id`) ride through onto the dict."""
+    it = {
         'item_id': kw.pop('item_id', uuid.uuid4().hex),
         'kind': kind,
         'title': title,
@@ -39,6 +40,8 @@ def _item(title, kind='dated', d=None, **kw):
         'category': kw.pop('category', None),
         'description': kw.pop('description', None),
     }
+    it.update(kw)
+    return it
 
 
 def _build(items, today=TODAY, **kw):
@@ -924,3 +927,211 @@ class TestHouseRules:
                                    'bytes', 'trimmed'}
         assert isinstance(out['section_counts'], dict)
         assert out['bytes'] == len(out['html'].encode('utf-8'))
+
+
+# ============ Camp-notes collapse (founder preview, 2026-06-11) ============
+
+class TestCampNotesCollapse:
+    """Defect B from the founder's June-11 .eml review: generic camp-policy
+    boilerplate ('Administer any medication to your camper...') ranked equal
+    with real to-dos and drowned On your plate. Dateless note-shaped camp
+    lines from one camp-ish source collapse into ONE 'Camp notes: N
+    reminders' row (each note an indented full-text sub-line), sorted LAST
+    on the shelf, counting toward the plate cap as 1. Real dated/deadline
+    camp items never collapse."""
+
+    NOTE_MEDS = ("Administer any medication to your camper according to "
+                 "doctor's instructions")
+    NOTE_DELAYS = ("Anticipate and plan for potential delays in morning "
+                   "pick-up")
+    NOTE_OFFICE = ("Call the camp office if you have further questions "
+                   "regarding the horseback riding program")
+
+    def _notes(self, src='gm-camp-pkt'):
+        return [
+            _item(self.NOTE_MEDS, kind='dateless', _source_gmail_id=src),
+            _item(self.NOTE_DELAYS, kind='dateless', _source_gmail_id=src),
+            _item(self.NOTE_OFFICE, kind='dateless', _source_gmail_id=src),
+        ]
+
+    def test_three_real_notes_collapse_to_one_row(self):
+        out = _build(self._notes())
+        html = out['html']
+        assert 'Camp notes: 3 reminders' in html
+        # Every note's FULL text survives as a sub-line.
+        for note in (self.NOTE_MEDS, self.NOTE_DELAYS, self.NOTE_OFFICE):
+            assert note in html.replace('&#x27;', "'")
+        assert 'Camp notes: 3 reminders' in out['text']
+
+    def test_collapsed_row_sorts_last_on_the_shelf(self):
+        items = self._notes() + [
+            _item('Order the class yearbook', kind='dateless')]
+        out = _build(items)
+        html = out['html']
+        assert html.index('Order the class yearbook') < \
+            html.index('Camp notes: 3 reminders')
+
+    def test_real_dateless_todo_stays_loose(self):
+        # Leads with a one-time action verb, camp context or not: never
+        # swept into the notes row.
+        items = self._notes() + [
+            _item('Pay the camp balance before the first session',
+                  kind='dateless', _source_gmail_id='gm-camp-pkt')]
+        out = _build(items)
+        html = out['html']
+        assert 'Camp notes: 3 reminders' in html
+        assert 'Pay the camp balance before the first session' in html
+        # The real to-do renders BEFORE the collapsed notes row.
+        assert html.index('Pay the camp balance') < html.index('Camp notes:')
+
+    def test_dated_camp_item_never_collapses(self):
+        items = self._notes() + [
+            _item(self.NOTE_MEDS, kind='dated', d='2026-06-12',
+                  _source_gmail_id='gm-camp-pkt')]
+        out = _build(items)
+        assert out['section_counts']['rest_of_week'] == 1
+        assert 'Camp notes: 3 reminders' in out['html']
+
+    def test_overdue_deadline_camp_item_never_collapses(self):
+        items = self._notes() + [
+            _item('Review and return the camp medical form', kind='deadline',
+                  d='2026-06-08', _source_gmail_id='gm-camp-pkt')]
+        out = _build(items)
+        html = out['html']
+        assert 'OVERDUE · was Jun 8' in html
+        assert 'Camp notes: 3 reminders' in html
+
+    def test_single_note_stays_loose(self):
+        out = _build([_item(self.NOTE_MEDS, kind='dateless',
+                            _source_gmail_id='gm-camp-pkt')])
+        assert 'Camp notes' not in out['html']
+        assert self.NOTE_MEDS in out['html'].replace('&#x27;', "'")
+
+    def test_notes_from_different_sources_never_group_without_camp_name(self):
+        # The delays note carries NO camp token of its own: it only rides
+        # along when it shares the SOURCE with a camp-anchored note.
+        items = [
+            _item(self.NOTE_MEDS, kind='dateless', _source_gmail_id='gm-1'),
+            _item(self.NOTE_DELAYS, kind='dateless', _source_gmail_id='gm-2'),
+        ]
+        out = _build(items)
+        assert 'Camp notes' not in out['html']
+
+    def test_named_camp_appears_in_the_label(self):
+        items = [
+            _item('Administer sunscreen to your camper at Camp Ramaquois '
+                  'every morning', kind='dateless', _source_gmail_id='gm-9'),
+            _item('Call the Camp Ramaquois office with any questions',
+                  kind='dateless', _source_gmail_id='gm-9'),
+        ]
+        out = _build(items)
+        assert 'Camp notes (Camp Ramaquois): 2 reminders' in out['html']
+
+    def test_group_counts_as_one_toward_plate_cap(self):
+        # 11 loose dateless rows + 3 camp notes = 14 items but 12 rows:
+        # exactly at the cap, so NO rotate-in signpost.
+        items = [_item(f'Loose task number {i} to do', kind='dateless')
+                 for i in range(11)] + self._notes()
+        out = _build(items)
+        assert 'more on your plate' not in out['html']
+        assert 'Camp notes: 3 reminders' in out['html']
+
+    def test_members_keep_see_email_links(self, monkeypatch):
+        import radar_brief as rb
+        monkeypatch.setattr(
+            rb, '_signed_source_url',
+            lambda item, user_id, base_url:
+                f"https://x/{item.get('_source_gmail_id')}"
+            if item.get('_source_gmail_id') else '')
+        out = _build(self._notes(), user_id='u-1')
+        assert out['html'].count('https://x/gm-camp-pkt') == 3
+
+    def test_no_em_dash_in_collapsed_brief(self):
+        out = _build(self._notes())
+        assert '—' not in out['html'] and '—' not in out['text']
+
+
+# ============ Brief title quality (founder preview, 2026-06-11) ============
+
+class TestBriefTitleQuality:
+    """Defect D: the brief's titles get the same quality pass production
+    shipped on 2026-06-11 (digest_sender 6b8d01c) — reusing the pure
+    logistics_grouping helpers, never forking the logic. (1) imperative-RSVP
+    event titles lead with the party; (2) generic 'Event at <location>'
+    titles promote via the description's honoree; (3) emojis stripped from
+    every brief title."""
+
+    DALTON_TITLE = ('Event at The Dalton School - Physical Education Center, '
+                    '200 E 87th St')
+    DALTON_DESC = ("This is Benny's 7th Birthday Party, running 10:30am-12pm "
+                   'at the Physical Education Center.')
+    RSVP_TITLE = ("RSVP for Daniel's 4th Birthday Party if you haven't "
+                  'done so yet')
+
+    def test_dalton_row_reads_as_the_party(self):
+        out = _build([_item(self.DALTON_TITLE, d='2026-06-14', kids=[],
+                            description=self.DALTON_DESC)])
+        html = out['html'].replace('&#x27;', "'")
+        assert "Benny's 7th Birthday Party" in html
+        assert 'Event at The Dalton School' not in html
+        # The venue survives as a sub-line — never lost.
+        assert ('At The Dalton School - Physical Education Center, '
+                '200 E 87th St') in html
+
+    def test_rsvp_event_title_promotes_to_party_with_nag_facet(self):
+        out = _build([_item(self.RSVP_TITLE, d='2026-06-11')])
+        html = out['html'].replace('&#x27;', "'")
+        assert "Daniel's 4th Birthday Party" in html
+        assert "if you haven't done so yet" not in html
+        assert "RSVP if you haven't yet" in html
+        assert "RSVP if you haven't yet" in out['text'].replace('’', "'")
+
+    def test_rsvp_todo_keeps_task_phrasing(self):
+        out = _build([_item(self.RSVP_TITLE, kind='deadline', d='2026-06-11')])
+        html = out['html'].replace('&#x27;', "'")
+        assert self.RSVP_TITLE in html
+        assert "RSVP if you haven't yet" not in html
+
+    def test_nag_facet_not_duplicated_when_already_present(self):
+        out = _build([_item(self.RSVP_TITLE, d='2026-06-11',
+                            facets=[{'text': "RSVP if you haven't yet"}])])
+        html = out['html'].replace('&#x27;', "'")
+        assert html.count("RSVP if you haven't yet") == 1
+
+    def test_plain_party_title_untouched(self):
+        out = _build([_item("Daniel's 4th Birthday Party", d='2026-06-11')])
+        html = out['html'].replace('&#x27;', "'")
+        assert "Daniel's 4th Birthday Party" in html
+        assert "RSVP if you haven't yet" not in html
+
+    def test_rsvp_without_honoree_party_untouched(self):
+        out = _build([_item('RSVP for the field trip by Friday',
+                            d='2026-06-12')])
+        assert 'RSVP for the field trip by Friday' in out['html']
+
+    def test_generic_title_without_party_description_untouched(self):
+        out = _build([_item(self.DALTON_TITLE, d='2026-06-14', kids=[],
+                            description='Doors open at 10am.')])
+        assert 'Event at The Dalton School' in out['html']
+
+    def test_emoji_stripped_from_titles(self):
+        out = _build([
+            _item('Classes for 9 Months & Up This Summer! \U0001F60E',
+                  d='2026-06-20'),
+            _item('Field Day ☀️ is Friday', d='2026-06-12'),
+        ])
+        for body in (out['html'], out['text']):
+            assert '\U0001F60E' not in body
+            assert '☀' not in body and '️' not in body
+        assert 'Field Day is Friday' in out['html']
+        assert 'Classes for 9 Months &amp; Up This Summer!' in out['html']
+
+    def test_emoji_stripped_on_plate_and_deadline_rows(self):
+        out = _build([
+            _item('Sign the form \U0001F4DD today', kind='deadline',
+                  d='2026-06-12'),
+            _item('Order spirit wear \U0001F389', kind='dateless'),
+        ])
+        assert '\U0001F4DD' not in out['html']
+        assert '\U0001F389' not in out['html']
+        assert 'Sign the form today' in out['html']

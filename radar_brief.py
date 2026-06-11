@@ -49,6 +49,19 @@ import html as _htmlmod
 import re
 from datetime import date, datetime, timedelta
 
+# Pure title-quality helpers shared with production render (digest_sender
+# 6b8d01c shipped the same pass on 2026-06-11) — reused, never forked.
+from logistics_grouping import (
+    _CAMP_WORD_RE,
+    _GENERIC_EVENT_AT,
+    RSVP_NAG_TEXT,
+    camp_display_name,
+    camp_name_tokens,
+    generic_title_location,
+    promoted_party_title,
+    rsvp_promoted_party_title,
+)
+
 BYTE_CAP = 70000
 DESC_LIMIT = 140
 # Budget rebalance (R4 fix 3, 2026-06-11). The June-11 preview trimmed EVERY
@@ -237,6 +250,29 @@ def _soften_dashes(value) -> str:
     return re.sub(r'\s{2,}', ' ', s)
 
 
+# House rule: no emojis in customer-facing body copy. Mirrors
+# digest_sender._EMOJI_RE (same ranges; digest_sender isn't importable here
+# without its dependency surface, so the constant is mirrored — a regex
+# constant, not logic). Ranges: pictographs/emoticons/transport
+# (U+1F000-1FAFF), misc symbols + dingbats (U+2600-27BF), supplemental
+# arrows/stars (U+2B00-2BFF), regional indicator flags, VS-16 + ZWJ.
+_EMOJI_RE = re.compile(
+    '[\U0001F000-\U0001FAFF'
+    '\u2600-\u27BF'
+    '\u2B00-\u2BFF'
+    '\U0001F1E6-\U0001F1FF'
+    '\uFE0F\u200D]'
+)
+
+
+def _strip_emoji(s) -> str:
+    """Remove emoji from a title and collapse the whitespace they leave."""
+    if not s:
+        return s
+    out = _EMOJI_RE.sub('', str(s))
+    return re.sub(r'\s{2,}', ' ', out).strip()
+
+
 _KID_PREFIX_SEP = r'(?:--+|—|–|:)'
 
 
@@ -266,14 +302,47 @@ def _strip_kid_prefix(title: str, kids) -> str:
     return t
 
 
+def _promote_event_title(it, title):
+    """Title-quality pass for EVENT-shaped (kind='dated') rows — the brief's
+    mirror of the production pass digest_sender shipped 2026-06-11 (6b8d01c),
+    built on the same pure logistics_grouping helpers (never forked):
+
+      1. Imperative-RSVP titles naming an honoree party lead with the PARTY
+         ("RSVP for Daniel's 4th Birthday Party if you haven't done so yet"
+         -> "Daniel's 4th Birthday Party"); the nag is demoted to a facet
+         (RSVP_NAG_TEXT) so it's never lost — added only when the row isn't
+         already carrying an RSVP facet (no double nag).
+      2. Generic "Event at <location>" placeholder titles promote via the
+         description's honoree (the Dalton row should have read "Benny's 7th
+         Birthday Party"); the venue survives as an "At <location>" facet.
+
+    A standalone RSVP TO-DO (kind deadline/dateless) keeps its task phrasing.
+    Returns (title, extra_facet_texts)."""
+    party = rsvp_promoted_party_title(title)
+    if party:
+        return party, [RSVP_NAG_TEXT]
+    if _GENERIC_EVENT_AT.match(title):
+        promoted = promoted_party_title(it.get('description') or '')
+        if promoted:
+            loc = generic_title_location(title)
+            return promoted, ([f'At {loc}'] if loc else [])
+    return title, []
+
+
 def _clean_item_text(item) -> dict:
-    """One cleaned shallow copy of an item: entities unescaped once, kid
-    prefix stripped from the title, dashes softened in title / description /
-    facet texts. Pure — the caller's dict is never mutated."""
+    """One cleaned shallow copy of an item: entities unescaped once, emojis
+    stripped (house rule), kid prefix stripped from the title, event titles
+    quality-promoted (RSVP-nag/venue-placeholder rows lead with the party),
+    dashes softened in title / description / facet texts. Pure — the
+    caller's dict is never mutated."""
     it = dict(item)
     kids = [str(k).strip() for k in (it.get('kids') or [])
             if k and str(k).strip()]
     title = _strip_kid_prefix(_unescape_entities(it.get('title')), kids)
+    title = _strip_emoji(title)
+    extra_facets = []
+    if str(it.get('kind') or '').strip().lower() == 'dated':
+        title, extra_facets = _promote_event_title(it, title)
     it['title'] = _soften_dashes(title) or ''
     desc = it.get('description')
     if desc and str(desc).strip():
@@ -284,6 +353,14 @@ def _clean_item_text(item) -> dict:
             f = dict(f)
             f['text'] = _soften_dashes(_unescape_entities(f.get('text'))) or ''
         facets.append(f)
+    existing = {_norm_text(f.get('text')) for f in facets
+                if isinstance(f, dict)}
+    for text in extra_facets:
+        if text == RSVP_NAG_TEXT and any('rsvp' in n for n in existing):
+            continue                        # an RSVP line is already there
+        if _norm_text(text) not in existing:
+            facets.append({'text': _soften_dashes(text) or ''})
+            existing.add(_norm_text(text))
     it['facets'] = facets
     return it
 
@@ -429,6 +506,103 @@ def _group_transport_today(rows, today: date):
     out = rest + [group]
     out.sort(key=lambda r: r['sort'])
     return out
+
+
+# ---- Camp-notes collapse on the On-your-plate shelf (2026-06-11) -----------
+# Founder's June-11 preview: generic camp-policy boilerplate ("Administer any
+# medication to your camper according to doctor's instructions", "Anticipate
+# and plan for potential delays in morning pick-up...", "Call the camp office
+# if you have further questions...") ranked equal with real to-dos and
+# drowned the shelf. Dateless note-shaped lines from one camp-ish source
+# collapse into ONE "Camp notes: N reminders" group row (each note an
+# indented full-text sub-line, See-email kept), sorted LAST on the shelf and
+# counting toward the plate cap as 1. Real dated/deadline camp items never
+# collapse (only WHENEVER rows are candidates); one-time-action to-dos never
+# collapse (closed generic-instruction verb list).
+
+CAMP_NOTES_GROUP_MIN = 2
+_CAMP_NOTE_VERB_RE = re.compile(
+    r'^\s*(?:please\s+)?(?:administer|anticipate|call|refer|review)\b', re.I)
+
+
+def _note_text(row) -> str:
+    item = row['item']
+    return f"{item.get('title') or ''} {item.get('description') or ''}"
+
+
+def _is_camp_note_row(row) -> bool:
+    """Note-shaped plate row: the WHENEVER shelf only (a dated or deadline
+    camp item is real work, never boilerplate) with a generic-instruction
+    verb lead. Camp context is checked at the GROUP level so a same-email
+    note that never says 'camp' ('Anticipate and plan for potential delays
+    in morning pick-up') still rides along."""
+    if row.get('group') or row.get('eyebrow') != 'WHENEVER':
+        return False
+    return bool(_CAMP_NOTE_VERB_RE.match(
+        str(row['item'].get('title') or '')))
+
+
+def _camp_notes_label(members) -> str:
+    name = camp_display_name(*[_note_text(r) for r in members])
+    n = len(members)
+    if name:
+        return f'Camp notes ({name}): {n} reminders'
+    return f'Camp notes: {n} reminders'
+
+
+def _collapse_camp_notes(rows):
+    """Collapse camp-boilerplate notes on the plate. Buckets note-shaped
+    WHENEVER rows by source email id (else by the proper camp name the text
+    carries); a bucket collapses when it holds >= CAMP_NOTES_GROUP_MIN notes
+    AND is provably camp-ish: a shared-source bucket needs at least one
+    member with a camp token; a no-source bucket needs the camp evidence on
+    every member (camp name key, or camp token for the keyless fallback).
+    Everything else passes through untouched; nothing is ever dropped — the
+    group row renders every member's full text + See-email link."""
+    cands, buckets, order = [], {}, []
+    for row in rows:
+        if not _is_camp_note_row(row):
+            continue
+        src = str(row['item'].get('_source_gmail_id') or '').strip()
+        if src:
+            key = ('src', src)
+        else:
+            toks = camp_name_tokens(_note_text(row))
+            if toks:
+                key = ('camp', frozenset(toks))
+            elif _CAMP_WORD_RE.search(_note_text(row)):
+                key = ('generic',)
+            else:
+                continue                   # no source, no camp evidence
+        cands.append(row)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(row)
+
+    grouped_ids, groups = set(), []
+    for key in order:
+        members = buckets[key]
+        if len(members) < CAMP_NOTES_GROUP_MIN:
+            continue
+        if key[0] == 'src' and not any(
+                _CAMP_WORD_RE.search(_note_text(r)) for r in members):
+            continue                       # shared source but not camp-ish
+        grouped_ids |= {id(r) for r in members}
+        groups.append({
+            'group': True,
+            'item': {'title': _camp_notes_label(members), 'facets': []},
+            'eyebrow': 'WHENEVER',
+            'title': _camp_notes_label(members),
+            'members': members,            # full rows: text/facets/See-email
+            'sort': ('2',),                # sorts last; kept for determinism
+            'see_url': '',
+            'facet_texts': [],
+        })
+    if not groups:
+        return rows
+    out = [r for r in rows if id(r) not in grouped_ids]
+    return out + groups                    # collapsed rows sort LAST
 
 
 def _greeting_phrase(now) -> str:
@@ -976,6 +1150,10 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
                 row['see_url'] = _signed_source_url(row['item'], user_id,
                                                     base_url)
     buckets['today'] = _group_transport_today(buckets['today'], today_d)
+    # Camp-boilerplate collapse (2026-06-11): runs AFTER See-email signing so
+    # grouped members keep their links; the group counts toward the plate
+    # cap as ONE row and sorts last on the shelf.
+    buckets['on_your_plate'] = _collapse_camp_notes(buckets['on_your_plate'])
     section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
     section_counts['earlier_today'] = len(earlier_rows)
