@@ -92,6 +92,30 @@ def _unescape_entities(value) -> str:
     return html.unescape(html.unescape(s))
 
 
+def _soften_dashes(value) -> str:
+    """Replace mid-sentence em/en-dashes (and AI '--') in CUSTOMER-VISIBLE
+    text with ', ' — house rule: no em-dashes in customer-facing copy, the
+    audience reads them as AI (2026-06-10: 'class size constraints — do not
+    bring siblings' shipped verbatim from extracted email text; the hero said
+    'Today is a big one -- ...'). Deterministic, conservative:
+      ' — ' / '—' / ' – ' / ' -- ' -> ', '
+    A bare en-dash with no spaces ('3–5 PM') is a range and is left alone.
+    Leading/trailing dashes are stripped rather than turned into commas."""
+    if not value:
+        return value
+    s = str(value)
+    if '—' not in s and '–' not in s and '--' not in s:
+        return s
+    # Strip dashes that LEAD or TRAIL the text (no sentence to join).
+    s = re.sub(r'^[\s]*(?:—|–|--)[\s]*', '', s)
+    s = re.sub(r'[\s]*(?:—|–|--)[\s]*$', '', s)
+    # Mid-sentence: em-dash (spaced or not), spaced en-dash, double-hyphen.
+    s = re.sub(r'\s*—\s*', ', ', s)
+    s = re.sub(r'\s+–\s+', ', ', s)
+    s = re.sub(r'\s*--+\s*', ', ', s)
+    return re.sub(r'\s{2,}', ' ', s)
+
+
 def _esc(value) -> str:
     """HTML-escape a value for safe interpolation into digest HTML.
 
@@ -7877,6 +7901,30 @@ class DigestSender:
                     r'|came through|slow day)', first_sentence))
                 and bool(this_week or coming_up)
             )
+            # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
+            # said "Today is a big one -- make sure you're at 79th St." about
+            # bus pickups that ended hours earlier. On an evening send where
+            # today's items have ALL elapsed, the AI summary described a day
+            # that's over — never ship it; the deterministic forward-looking
+            # fallback below takes over. Same _v2_marquee_still_live predicate
+            # as the hero/subject/rows, so every surface agrees.
+            if first_sentence and self._v2_evening_actual():
+                try:
+                    _now_nar = self._v2_now_local()
+                    _today_nar = _now_nar.strftime('%Y-%m-%d')
+                    _today_items = (
+                        [(a, False) for a in (actions or [])
+                         if (a.get('deadline') or '')[:10] == _today_nar]
+                        + [(e, True) for e in (this_week or [])
+                           if (e.get('date') or '')[:10] == _today_nar])
+                    if _today_items and not any(
+                            self._v2_marquee_still_live(it, is_ev, _now_nar)
+                            for it, is_ev in _today_items):
+                        print("[narrative] evening veto: all today items "
+                              "elapsed; dropping AI summary for the fallback")
+                        first_sentence = ''
+                except Exception as _nv_e:
+                    print(f"[narrative] evening stale-today guard skipped: {_nv_e}")
             if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
                     and not _false_quiet):
                 text = first_sentence
@@ -7909,6 +7957,10 @@ class DigestSender:
                             else "Quiet morning. Here's what's still ahead from earlier emails.")
                 else:
                     text = "All clear. Nothing new, nothing on the calendar."
+        # AI narrative sometimes ships '--' or an em-dash despite the prompt
+        # rules (2026-06-10: "Today is a big one -- ..."). Sanitize at the
+        # render chokepoint so no dash variant ever reaches a customer.
+        text = _soften_dashes(text)
         return (
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
             f'font-size:17px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'

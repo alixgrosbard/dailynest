@@ -39,6 +39,54 @@ _DEADLINE_CTX_RE = re.compile(
 _EVENT_CUE_RE = re.compile(r'\b(party|celebrat|join\s+us|birthday|invit|honor)', re.I)
 
 
+def _summary_item_elapsed(raw_date: str, now) -> bool:
+    """True when an item is dated TODAY with a confident timed component that
+    has already passed (15-min grace) in the user's local time. Mirrors the
+    row renderer's _has_passed_today semantics so the narrative summary can
+    never describe items the body has already demoted (2026-06-10: the 9:15 PM
+    hero said 'make sure you're at 79th St.' about 8 AM bus pickups).
+    Date-only, ambiguous-time, future, and non-today values return False."""
+    s = (raw_date or '').strip()
+    if len(s) < 11:
+        return False                       # empty or date-only -> keep
+    if s[:10] != now.strftime('%Y-%m-%d'):
+        return False                       # not today -> bucket logic handles it
+    time_part = s[10:].strip().lstrip('Tt').strip()
+    m = re.match(r'^(\d{1,2}):(\d{2})\b', time_part)
+    if not m:
+        return False                       # ambiguous time -> fail open (keep)
+    try:
+        hh, mm = int(m.group(1)), int(m.group(2))
+        low = time_part.lower()
+        if 'pm' in low and hh < 12:
+            hh += 12
+        elif 'am' in low and hh == 12:
+            hh = 0
+        if hh > 23 or mm > 59:
+            return False
+        ev_local = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return ev_local + timedelta(minutes=15) < now
+    except Exception:
+        return False
+
+
+def filter_elapsed_today_items(results: Dict, now) -> Dict:
+    """Return a copy of the parsed results with elapsed timed TODAY items
+    removed — the input set for the conversational summary, matching what the
+    row renderer will actually show. Never mutates the input."""
+    out = dict(results or {})
+    out['events'] = [e for e in (results.get('events') or [])
+                     if not _summary_item_elapsed(e.get('date'), now)]
+    out['action_items'] = [a for a in (results.get('action_items') or [])
+                           if not _summary_item_elapsed(a.get('deadline'), now)]
+    out['schedule_changes'] = [c for c in (results.get('schedule_changes') or [])
+                               if not _summary_item_elapsed(c.get('date'), now)]
+    out['items_to_bring'] = [b for b in (results.get('items_to_bring') or [])
+                             if not _summary_item_elapsed(
+                                 b.get('date_needed') or b.get('date'), now)]
+    return out
+
+
 def _is_party_invite(email: Dict) -> bool:
     # Only known invite PLATFORMS. Synthesizing from an arbitrary sender on a
     # subject keyword fabricates events from marketing / newsletters / webinars.
@@ -4001,6 +4049,15 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         the model never has to compute weekday-from-date (a known LLM weakness
         that previously produced "Family Friday coming up next Thursday").
         """
+        # Exclude elapsed timed TODAY items from the summary input — the row
+        # renderer already demotes them, so the narrative must not reference
+        # them either (2026-06-10: 9:15 PM hero told the founder to be at
+        # 79th St. for bus pickups that ended hours earlier). Fail-open.
+        try:
+            results = filter_elapsed_today_items(
+                results, local_now(self.timezone))
+        except Exception as _fe:
+            print(f"[summary] elapsed-item filter skipped (non-fatal): {_fe}")
         events = results.get('events', [])
         actions = results.get('action_items', [])
         changes = results.get('schedule_changes', [])
