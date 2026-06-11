@@ -3770,7 +3770,7 @@ class DigestSender:
             out += (
                 '<div style="font-family:Nunito,-apple-system,sans-serif;'
                 'font-size:12px;line-height:1.4;color:#E8726A;font-weight:700;'
-                'margin:5px 0 0 0;">You’d hidden this — showing it because '
+                'margin:5px 0 0 0;">You’d hidden this. Showing it because '
                 'it’s coming up.</div>'
             )
         # Prefer the synthesized grounded why; otherwise fall back to the
@@ -3816,6 +3816,10 @@ class DigestSender:
         # to both the synthesized _why and the parser description paths.
         if why and _subtitle_is_foreign_party(why, item.get('title') or item.get('task') or ''):
             why = ''
+        # No em-dashes in customer-visible text — the why/description is
+        # verbatim extracted email copy and must pass the same dash rule
+        # as titles (2026-06-10).
+        why = _soften_dashes(why)
         if why:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
@@ -3957,6 +3961,7 @@ class DigestSender:
                 member = None
             if not text:
                 continue
+            text = _soften_dashes(text)   # no em-dashes reach a customer
             links = self._v2_subline_affordances(member) if member else ''
             bullets += (
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
@@ -4204,6 +4209,12 @@ class DigestSender:
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
         t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
+        # House rule: no em-dashes in customer-facing copy. Extracted email
+        # text flows through here verbatim ('class size constraints — do not
+        # bring siblings', 2026-06-10) — soften mid-sentence dashes to ', '.
+        # Runs AFTER the suffix strips above, which key on dash separators
+        # ('Picnic – updated date').
+        t = _soften_dashes(t)
 
         tokens = t.split(' ')
 
