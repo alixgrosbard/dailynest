@@ -76,6 +76,67 @@ def _field(it, name):
     return it.get(name) if isinstance(it, dict) else getattr(it, name, None)
 
 
+# ---- Camp first-day prep fold (2026-06-10) -------------------------------
+# Ramapo's packing email exploded into 6+ near-identical same-day rows
+# ("Label ALL of your child's belongings...", "Pack 2 towels...", "Send child
+# to camp on first day wearing..."). Fold task-shaped camp-prep items into one
+# display group. Strict trigger: >=3 items sharing the SAME date AND kid AND
+# source (email id / sender), each matching a prep verb + prep context. The
+# distinctive-token lesson applies: different dates (theme days!), kids, or
+# senders never fold.
+
+_CAMP_PREP_VERB = re.compile(
+    r"^\s*(?:please\s+)?(?:pack|label|send|bring|wear|have|ensure|apply|put)\b",
+    re.I,
+)
+_CAMP_PREP_CONTEXT = re.compile(
+    r"\b(?:camp|camper|belongings|backpacks?|bags?|towels?|sunscreen"
+    r"|bathing\s*suits?|swimsuits?|pool\s*shoes|water\s*bottles?"
+    r"|wear(?:ing)?|label(?:ed|ing)?|change\s+of\s+clothes|lunch(?:es)?"
+    r"|socks|sneakers|goggles|sweatshirts?|sweatpants?)\b",
+    re.I,
+)
+
+
+def is_camp_prep_task(title: str) -> bool:
+    """Task-shaped camp-prep line: leads with a prep verb (pack/label/send/
+    wear/bring/ensure/...) AND mentions a camp/packing context token."""
+    t = _normalize_quotes(title or "")
+    return bool(_CAMP_PREP_VERB.search(t) and _CAMP_PREP_CONTEXT.search(t))
+
+
+def group_camp_prep(items: list) -> list:
+    """Cluster same-day, same-kid, same-source camp-prep tasks. Items are
+    shaped {'title', 'date', 'kid', 'source'}. Returns groups (lists of the
+    original items, input order); a bucket only folds when it holds >= 3 prep
+    items; everything else passes through as singletons. Never drops.
+    Undated or source-less items never fold (can't prove same event)."""
+    buckets = {}      # (date, kid, source) -> [items]
+    order = []
+    singles = []
+    for it in items:
+        date = (_field(it, "date") or "")[:10]
+        kid = (_field(it, "kid") or "").strip().lower()
+        source = (_field(it, "source") or "").strip()
+        if (date and kid and source
+                and is_camp_prep_task(_field(it, "title") or "")):
+            key = (date, kid, source)
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(it)
+        else:
+            singles.append([it])
+    groups = []
+    for k in order:
+        grp = buckets[k]
+        if len(grp) >= 3:
+            groups.append(grp)
+        else:
+            groups.extend([m] for m in grp)
+    return groups + singles
+
+
 def group_logistics(items: list) -> list:
     """Cluster logistics lines about the same party (same honoree), with a date
     guard so two different same-honoree events on different dates don't fold.

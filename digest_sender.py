@@ -3869,6 +3869,51 @@ class DigestSender:
             print(f"[Digest] logistics-fold skipped (non-fatal): {_fe}")
             return actions
 
+    def _v2_fold_camp_prep(self, actions):
+        """Fold a camp first-day packing list (>=3 same-day, same-kid,
+        same-source task-shaped prep rows) into ONE display row + full-text
+        sub-lines, each keeping its own Edit/Dismiss links. Tonight's
+        (2026-06-10) Ramapo packing email rendered as 6+ near-identical
+        MON JUN 29 [Lucie] rows. Display grouping only — never drops a task.
+        Shares the LOGISTICS_FOLD_DISABLED kill switch with the party fold so
+        one env flip rolls back all display folding."""
+        import os as _os
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in ('1', 'true', 'yes', 'on'):
+            return actions
+        try:
+            import logistics_grouping as _lg
+            shaped = [{'_a': a,
+                       'title': a.get('task') or '',
+                       'date': a.get('deadline') or '',
+                       'kid': a.get('child') or '',
+                       'source': (a.get('gmail_id') or a.get('source_email_id')
+                                  or (a.get('source_sender') or '').strip().lower())}
+                      for a in (actions or [])]
+            out = []
+            for g in _lg.group_camp_prep(shaped):
+                if len(g) <= 1:
+                    out.append(g[0]['_a'])
+                    continue
+                members = [s['_a'] for s in g]
+                rep = dict(members[0])
+                base = ('First day of camp prep list'
+                        if any('first day' in (m.get('task') or '').lower()
+                               for m in members)
+                        else 'Camp prep list')
+                org = self._v2_extract_org_name(
+                    next((m.get('source_sender') for m in members
+                          if m.get('source_sender')), '') or '')
+                rep['task'] = f'{base} ({org})' if org else base
+                # Sub-lines keep the FULL task text (they're short) — the
+                # headline is synthetic, so nothing may be paraphrased away.
+                rep['_sublines'] = [{'text': (m.get('task') or '').strip(),
+                                     'action': m} for m in members]
+                out.append(rep)
+            return out
+        except Exception as _fe:
+            print(f"[Digest] camp-prep-fold skipped (non-fatal): {_fe}")
+            return actions
+
     def _v2_sublines_html(self, action_dict: Dict) -> str:
         """Muted bullet list of a folded row's logistics sub-lines (Benny grouping).
         Display-only; empty string when the row isn't a fold. Sub-lines are
@@ -5250,6 +5295,7 @@ class DigestSender:
         #   items_to_bring: "A dollar or two for bracelet purchase"
         actions = self._v2_dedup_actions(actions)
         actions = self._v2_fold_logistics(actions)
+        actions = self._v2_fold_camp_prep(actions)
 
         def action_sort_key(a):
             d = a.get('deadline') or ''
