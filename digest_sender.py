@@ -837,6 +837,16 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
     title = '' if title is None else str(title)
     start = '' if start is None else str(start)
     end = None if end is None else (end if isinstance(end, str) else str(end))
+    # Coercion alone isn't enough for end (2026-06-10 follow-up): end=123
+    # coerced to '123' yields dates=20260621/123 — a MALFORMED range Google
+    # rejects, while the primary build "succeeds" so the row renderer's clean
+    # minimal retry never fires. Only use end if its date prefix parses as a
+    # real YYYY-MM-DD; otherwise treat as absent (single-day / +1h fallbacks).
+    if end is not None:
+        try:
+            datetime.strptime(end.strip()[:10], '%Y-%m-%d')
+        except Exception:
+            end = None
     if description is not None and not isinstance(description, str):
         try:
             description = str(description)
