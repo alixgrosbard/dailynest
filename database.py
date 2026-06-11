@@ -2490,6 +2490,25 @@ class Database:
                 "ON radar_run_snapshots(user_id, created_at DESC)"
             )
 
+            # radar_compare_results — one row per account per daily
+            # old-vs-new comparator run (radar_comparator.py, joins the
+            # Spot-Check QA email). result_json is the per-account result
+            # dict (matched/missing/extra/... + titles) so week-over-week
+            # trend is queryable. Tiny by design (~5 rows/day).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS radar_compare_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_date TEXT NOT NULL,
+                    user_email TEXT NOT NULL,
+                    result_json TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_radar_compare_results_email "
+                "ON radar_compare_results(user_email, created_at DESC)"
+            )
+
             # Pre-send digest safety gate (digest_safety_gate.py,
             # 2026-06-11). One row per held digest (status='held' ->
             # 'released' | 'released_auto' | 'expired') PLUS throttle-marker
@@ -10154,6 +10173,48 @@ class Database:
         if row is None:
             return None
         return self._deserialize_radar_run_snapshot(dict(row))
+
+    # ---- radar_compare_results (old-vs-new comparator trend store) ----
+
+    def add_radar_compare_result(self, run_date: str, user_email: str,
+                                 result) -> None:
+        """Append one account's daily old-vs-new comparator result
+        (radar_comparator.compare_account dict, serialised to JSON)."""
+        if not isinstance(result, str):
+            result = json.dumps(result)
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO radar_compare_results "
+                "(run_date, user_email, result_json) VALUES (?, ?, ?)",
+                (run_date, (user_email or '').strip().lower(), result)
+            )
+
+    def get_radar_compare_results(self, user_email: str = None,
+                                  days: int = 30) -> List[Dict]:
+        """Comparator trend rows (newest first), optionally for one email,
+        within the last `days` days. result_json comes back deserialised."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            params = [f'-{int(days)} days']
+            where = "WHERE created_at >= datetime('now', ?)"
+            if user_email:
+                where += " AND user_email = ?"
+                params.append((user_email or '').strip().lower())
+            rows = conn.execute(
+                f"SELECT * FROM radar_compare_results {where} "
+                "ORDER BY created_at DESC, rowid DESC",
+                params
+            ).fetchall()
+        out = []
+        for r in rows:
+            row = dict(r)
+            try:
+                row['result_json'] = json.loads(row.get('result_json') or 'null')
+            except (ValueError, TypeError):
+                print(f"[radar-compare] bad JSON in result_json row {row.get('id')}")
+                row['result_json'] = None
+            out.append(row)
+        return out
 
     # ============ Pre-send digest safety gate (held_digests) ============
     # Backing store for digest_safety_gate.py. 'held' rows carry the exact

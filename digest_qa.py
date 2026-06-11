@@ -112,9 +112,32 @@ def _estimate_cost(token_usage):
     return it / 1_000_000 * _PRICE_IN_PER_M + ot / 1_000_000 * _PRICE_OUT_PER_M
 
 
+def _comparator_needs_eyes(radar_comparison):
+    """Fail-open wrapper around radar_comparator.comparison_needs_eyes."""
+    if not radar_comparison:
+        return False
+    try:
+        from radar_comparator import comparison_needs_eyes
+        return comparison_needs_eyes(radar_comparison)
+    except Exception as e:
+        print(f"[digest_qa] comparator status check failed: {e}")
+        return False
+
+
+def _comparator_lines(radar_comparison):
+    """Fail-open wrapper around radar_comparator.render_comparator_section."""
+    try:
+        from radar_comparator import render_comparator_section
+        return render_comparator_section(radar_comparison)
+    except Exception as e:
+        print(f"[digest_qa] comparator render failed: {e}")
+        return ["Old vs new engine (the test accounts):",
+                "  - the comparison section errored while rendering."]
+
+
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
-                    stale_users=None):
+                    stale_users=None, radar_comparison=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -128,6 +151,12 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  None when nothing was ever sent). Excluded from content
                  review; listed in their own section because "this account
                  stopped getting digests" is itself the finding.
+    radar_comparison: result of radar_comparator.run_radar_comparison (or its
+                 {'error': ...} fail-open form), rendered as the "Old vs new
+                 engine" section between camp coverage and self-checks. A
+                 non-GREEN roll-up counts as a finding; GREEN keeps a clean
+                 day clean (section still rides along when an email goes out
+                 for other reasons).
 
     Built for a busy, non-technical reader: NEW findings first, known second,
     camp coverage in its own block, severity-ordered, volume-capped, with a
@@ -153,24 +182,28 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     cov = list(coverage_findings or [])
     has_findings = bool(novel or known or cov)
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
+    comp_alert = _comparator_needs_eyes(radar_comparison)
 
     # --- Subject ---
-    if not has_findings and not reg_failing and not stale:
+    if not has_findings and not reg_failing and not stale and not comp_alert:
         subject = f"Digest spot-check: all clear ({n_read} read)"
     elif novel:
         subject = f"Digest spot-check: {len(novel)} new to look at ({n_read} read)"
-    elif not has_findings and not reg_failing:
+    elif has_findings or reg_failing:
+        n_issues = len(known) + len(cov) + reg_failing
+        subject = f"Digest spot-check: {n_issues} to review ({n_read} read)"
+    elif stale:
         subject = (f"Digest spot-check: {len(stale)} accounts with no recent "
                    f"digest ({n_read} read)")
     else:
-        n_issues = len(known) + len(cov) + reg_failing
-        subject = f"Digest spot-check: {n_issues} to review ({n_read} read)"
+        subject = (f"Digest spot-check: old vs new engine needs a look "
+                   f"({n_read} read)")
 
     # --- Body ---
     cost = _estimate_cost(token_usage)
     footer = f"Checked by AI. Cost today: about ${cost:.2f}."
 
-    if not has_findings and not reg_failing and not stale:
+    if not has_findings and not reg_failing and not stale and not comp_alert:
         body = "\n".join([
             f"Digest spot-check - {date_str}", "",
             f"Read {n_read} digests. All looked clean today.", "",
@@ -217,6 +250,10 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         if kids_without_camp_count:
             lines.append(f"  ({kids_without_camp_count} kids have no camp on file, "
                          "so we couldn't check those.)")
+        lines.append("")
+
+    if radar_comparison:
+        lines += _comparator_lines(radar_comparison)
         lines.append("")
 
     if reg_failing:
@@ -449,20 +486,40 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             camp_sender_domains=camp_sender_domains)
         kids_without_camp += count_kids_without_camp(children)
 
+    # --- Old vs new engine comparator (radar_comparator) ---
+    # Cheap local-DB diff of the NEW Radar engine's view vs what production
+    # actually shipped, for the 5 preview accounts. Fail-open: a crash
+    # becomes an errored section, never a blocked QA email. Fake DBs without
+    # the radar accessors (tests) skip the section entirely.
+    radar_comparison = None
+    if (hasattr(db, "get_latest_radar_run_snapshot")
+            and hasattr(db, "get_radar_items_for_user")):
+        try:
+            import radar_comparator
+            radar_comparison = radar_comparator.run_radar_comparison(
+                db, now_utc=now)
+        except Exception as e:
+            print(f"[digest_qa] old-vs-new comparator failed (fail-open): {e}")
+            radar_comparison = {"error": f"{type(e).__name__}: {e}"}
+
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
-                                    stale_users=stale_users)
+                                    stale_users=stale_users,
+                                    radar_comparison=radar_comparison)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,
     # a failing system self-check, or an account that stopped getting digests
     # (the stale list IS a finding — "heather hasn't gotten one since May 29").
     # (kids-without-camp alone is not a problem.)
+    # A non-GREEN old-vs-new comparison (missing/merged items, nothing
+    # compared, or an errored run) is a finding too; GREEN stays silent.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     has_digest_findings = any(r["findings"] for r in reviewed)
     should_send = bool(has_digest_findings or coverage or reg_failing
-                       or stale_users)
+                       or stale_users
+                       or _comparator_needs_eyes(radar_comparison))
     sent = False
     if should_send:
         try:
@@ -478,6 +535,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         "coverage_gaps": len(coverage),
         "kids_without_camp": kids_without_camp,
         "skipped_stale": len(stale_users),
+        "radar_compare": ({"error": radar_comparison.get("error")}
+                          if radar_comparison and radar_comparison.get("error")
+                          else (radar_comparison or {}).get("rollup")),
         "tokens": usage_total,
         "subject": subject,
         "sent": sent,
