@@ -54,6 +54,13 @@ def test_curly_apostrophe_does_not_defeat_the_honoree_key():
     assert len(groups) == 1 and len(groups[0]) == 3
 
 
+def test_html_entity_apostrophe_does_not_defeat_the_honoree_key():
+    # Same defeat class as the curly quote: stored rows sometimes carry the
+    # source email's HTML entities verbatim ("Benny&#x27;s").
+    assert event_key("Wear Knicks gear to Benny&#x27;s birthday party") == "benny"
+    assert event_key("Wear Knicks gear to Benny&rsquo;s birthday party") == "benny"
+
+
 def test_keyless_row_from_a_DIFFERENT_email_is_not_absorbed():
     items = _items()
     items[1]["source_email_id"] = "some-other-email"

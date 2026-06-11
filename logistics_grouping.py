@@ -36,11 +36,17 @@ _GENERIC_EVENT_REF = re.compile(
 
 
 def _normalize_quotes(text: str) -> str:
-    """ASCII-fy curly/typographic apostrophes so the possessive regex matches
-    parser-extracted email text verbatim. "Benny’s" (U+2019) defeated the
-    whole fold in the 2026-06-10 production digest — none of the three rows
-    got a key, so nothing grouped."""
-    return (text or "").replace("’", "'").replace("‘", "'").replace("`", "'")
+    """ASCII-fy curly/typographic/HTML-entity apostrophes so the possessive
+    regex matches parser-extracted email text verbatim. "Benny’s" (U+2019)
+    defeated the whole fold in the 2026-06-10 production digest — none of the
+    three rows got a key, so nothing grouped. Entity forms ("Benny&#x27;s")
+    are the same defeat class: stored rows sometimes carry them (see
+    digest_sender._unescape_entities)."""
+    s = text or ""
+    if "&" in s:
+        import html as _html
+        s = _html.unescape(_html.unescape(s))
+    return s.replace("’", "'").replace("‘", "'").replace("`", "'")
 
 
 def event_key(title: str):
