@@ -239,10 +239,20 @@ def run_preview(db, user, parsed_data, send=True) -> dict:
         except Exception:                   # noqa: BLE001 — roster is cosmetic
             kid_names = []
 
+        # User-tz clock for the brief's greeting + elapsed-Today handling
+        # (Failure-2 fix, 2026-06-10). Fail-open: a broken clock read just
+        # means the date-only brief (the pre-`now` behavior).
+        now_local = None
+        try:
+            import time_utils
+            now_local = time_utils.local_now(user_tz)
+        except Exception as e:              # noqa: BLE001 — cosmetic, fail-open
+            print(f"[radar-preview] clock read failed (date-only brief): {e}")
+
         from radar_brief import build_brief
         brief = build_brief(items, today, user_first_name=first_name,
                             kid_names=kid_names, user_id=user_id,
-                            base_url='https://dailynest.io')
+                            base_url='https://dailynest.io', now=now_local)
 
         sent = False
         if send:

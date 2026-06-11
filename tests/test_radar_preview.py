@@ -302,6 +302,45 @@ class TestDurableStoreIngestion:
         assert len(items) == 1
 
 
+# ============ user-tz now wiring (Failure-2 fix, 2026-06-10) ============
+
+class TestUserTzNowWiring:
+    """run_preview passes the user-tz clock into build_brief so an evening
+    trigger gets an evening greeting and elapsed-item handling."""
+
+    def test_evening_clock_yields_evening_greeting(
+            self, temp_db, founder_user, no_llm, capture_send, monkeypatch):
+        from datetime import datetime, time as dtime
+        import time_utils
+        today = _today_for(founder_user)
+        evening = datetime.combine(date.fromisoformat(today), dtime(21, 15))
+        monkeypatch.setattr(time_utils, 'local_now',
+                            lambda tz_name=None, now=None: evening)
+        res = run_preview(temp_db, founder_user, {}, send=True)
+        assert 'error' not in res
+        assert 'Good evening' in capture_send[0]['html']
+        assert 'Good morning' not in capture_send[0]['html']
+
+    def test_clock_failure_is_fail_open(self, temp_db, founder_user, no_llm,
+                                        capture_send, monkeypatch):
+        import time_utils
+        real_local_now = time_utils.local_now
+
+        def flaky(tz_name=None, now=None):
+            # today_iso (derives `today`) must keep working; only the
+            # run_preview now-read explodes.
+            import traceback
+            stack = ''.join(traceback.format_stack())
+            if 'today_iso' in stack:
+                return real_local_now(tz_name, now)
+            raise RuntimeError('clock broke')
+
+        monkeypatch.setattr(time_utils, 'local_now', flaky)
+        res = run_preview(temp_db, founder_user, {}, send=True)
+        assert 'error' not in res
+        assert len(capture_send) == 1      # brief still ships (date-only mode)
+
+
 # ============ _source_gmail_id enrichment ============
 
 class TestSourceGmailEnrichment:

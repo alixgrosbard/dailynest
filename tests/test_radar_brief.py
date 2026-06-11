@@ -9,7 +9,7 @@ Sunday 2026-06-14. 2026-06-13 is a SATURDAY (week-boundary case).
 """
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -18,6 +18,9 @@ from radar_brief import build_brief
 
 TODAY = date(2026, 6, 10)          # Wednesday
 SATURDAY = date(2026, 6, 13)       # week-boundary case
+EVENING = datetime(2026, 6, 10, 21, 15)   # the failed founder send: 9:15 PM
+MORNING = datetime(2026, 6, 10, 7, 0)
+AFTERNOON = datetime(2026, 6, 10, 13, 30)
 
 
 def _item(title, kind='dated', d=None, **kw):
@@ -285,6 +288,131 @@ class TestSubject:
         out = _build([_item('A', d='2026-06-10')], today='2026-06-10')
         assert out['subject'] == 'NEW · Wednesday preview · Jun 10'
         assert out['section_counts']['today'] == 1
+
+
+# ============ Time-of-day awareness (Failure-2 fix, 2026-06-10) ============
+
+class TestGreeting:
+    """The 9:15 PM founder send said 'Good morning'. Greeting follows the
+    caller-passed user-tz `now`; default None keeps the old behavior."""
+
+    def test_evening_greeting_at_915_pm(self):
+        out = _build([_item('A', d='2026-06-10')], now=EVENING,
+                     user_first_name='Alix')
+        assert 'Good evening, Alix.' in out['html']
+        assert 'Good evening' in out['text']
+        assert 'Good morning' not in out['html']
+        assert 'Good morning' not in out['text']
+
+    def test_afternoon_greeting(self):
+        out = _build([_item('A', d='2026-06-10')], now=AFTERNOON)
+        assert 'Good afternoon' in out['html']
+
+    def test_morning_greeting(self):
+        out = _build([_item('A', d='2026-06-10')], now=MORNING)
+        assert 'Good morning' in out['html']
+
+    def test_default_no_now_keeps_morning(self):
+        out = _build([_item('A', d='2026-06-10')])
+        assert 'Good morning' in out['html']
+
+    def test_subject_unchanged_by_now(self):
+        out = _build([], now=EVENING)
+        assert out['subject'] == 'NEW · Wednesday preview · Jun 10'
+
+
+class TestEarlierToday:
+    """Timed Today items whose time has passed (>=1h grace) move to a muted
+    'Earlier today' section at the BOTTOM — never silently dropped, never
+    leading the email."""
+
+    def _bus_day(self):
+        # The real failed-send shape: bus rows long past at 9:15 PM, one
+        # future-timed row, one untimed row.
+        return [
+            _item('Bus pickup at 79th St and Riverside',
+                  d='2026-06-10', time='8:00 AM'),
+            _item("Lucie's Mini-Day early move", d='2026-06-10', time='14:50'),
+            _item('Evening recital', d='2026-06-10', time='22:00'),
+            _item('Untimed today thing', d='2026-06-10'),
+        ]
+
+    def test_elapsed_items_move_to_earlier_today(self):
+        out = _build(self._bus_day(), now=EVENING)
+        assert out['section_counts']['today'] == 2          # recital + untimed
+        assert out['section_counts']['earlier_today'] == 2
+        assert 'EARLIER TODAY' in out['html']
+        assert 'EARLIER TODAY' in out['text']
+        # Never silently dropped: every title still present in both bodies.
+        for t in ('Bus pickup at 79th St', "Lucie's Mini-Day early move",
+                  'Evening recital', 'Untimed today thing'):
+            assert t in out['html']
+            assert t in out['text']
+
+    def test_earlier_today_renders_at_the_bottom(self):
+        out = _build(self._bus_day() + [_item('Order yearbook',
+                                              kind='dateless')],
+                     now=EVENING)
+        html = out['html']
+        # The elapsed bus row renders AFTER the live Today row and AFTER
+        # On your plate — it never leads the email.
+        assert html.index('Evening recital') < html.index('Bus pickup')
+        assert html.index('Order yearbook') < html.index('Bus pickup')
+
+    def test_future_timed_today_item_stays_in_today(self):
+        out = _build([_item('Evening recital', d='2026-06-10', time='22:00')],
+                     now=EVENING)
+        assert out['section_counts']['today'] == 1
+        assert out['section_counts']['earlier_today'] == 0
+        assert 'EARLIER TODAY' not in out['html']
+
+    def test_one_hour_grace(self):
+        items = [
+            _item('Just finished pickup at school', d='2026-06-10',
+                  time='8:45 PM'),       # 30 min ago at 9:15 -> stays (grace)
+            _item('Long done thing', d='2026-06-10', time='7:45 PM'),
+        ]                                 # 90 min ago -> earlier today
+        out = _build(items, now=EVENING)
+        assert out['section_counts']['today'] == 1
+        assert out['section_counts']['earlier_today'] == 1
+        assert 'Just finished' not in out['text'].split('EARLIER TODAY')[-1]
+
+    def test_morning_send_unchanged(self):
+        out = _build(self._bus_day(), now=MORNING)
+        assert out['section_counts']['today'] == 4
+        assert out['section_counts']['earlier_today'] == 0
+        assert 'EARLIER TODAY' not in out['html']
+
+    def test_no_now_means_no_earlier_today(self):
+        out = _build(self._bus_day())
+        assert out['section_counts']['today'] == 4
+        assert out['section_counts'].get('earlier_today', 0) == 0
+
+    def test_earlier_today_rows_are_small_no_buttons(self):
+        item = _item('Bus pickup at 79th St', d='2026-06-10', time='8:00 AM',
+                     description='Full instructions here',
+                     facets=[{'text': 'wear sneakers'}])
+        item['_source_gmail_id'] = 'gid9'
+        out = _build([item], now=EVENING, user_id='user-1')
+        # No See-email affordance, no facet chips, no description on the
+        # muted earlier rows; the title + time stay (never silently dropped).
+        assert 'See email' not in out['html']
+        assert 'wear sneakers' not in out['html']
+        assert 'Full instructions here' not in out['html']
+        assert 'Bus pickup at 79th St' in out['html']
+        assert '8:00 AM' in out['html']
+
+    def test_untimed_today_item_never_moves(self):
+        out = _build([_item('Untimed today thing', d='2026-06-10')],
+                     now=EVENING)
+        assert out['section_counts']['today'] == 1
+        assert out['section_counts']['earlier_today'] == 0
+
+    def test_no_em_dash_in_evening_brief(self):
+        out = _build(self._bus_day(), now=EVENING, user_first_name='Alix')
+        for body in (out['html'], out['text'], out['subject']):
+            assert '—' not in body
+            assert '&mdash;' not in body
 
 
 # ============ Byte cap ============

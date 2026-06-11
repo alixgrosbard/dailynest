@@ -235,6 +235,45 @@ def _make_row(item, eyebrow, sort_key, see_url=''):
             'see_url': see_url}
 
 
+def _greeting_phrase(now) -> str:
+    """'Good morning/afternoon/evening' from the caller-passed user-tz `now`.
+    Time-of-day BUCKETING is presentation, so it lives here (the renderer
+    still computes nothing semantic). None keeps the legacy morning copy."""
+    if isinstance(now, datetime):
+        h = now.hour
+        if h < 12:
+            return 'Good morning'
+        if h < 17:
+            return 'Good afternoon'
+        return 'Good evening'
+    return 'Good morning'
+
+
+def _split_elapsed_today(rows, now, today: date):
+    """Presentation split of the Today bucket: timed rows whose clock time
+    passed at least an hour ago (1h grace) move to the muted 'Earlier today'
+    shelf at the BOTTOM of the email — never silently dropped, never leading
+    it. Untimed rows (and THROUGH in-progress ranges, which carry no time)
+    always stay in Today. Applies only when `now` is a datetime on the same
+    day as `today`; otherwise (no clock passed, or a skewed caller) the
+    date-only behavior is unchanged. Returns (live_rows, earlier_rows)."""
+    if not isinstance(now, datetime) or now.date() != today:
+        return rows, []
+    now_min = now.hour * 60 + now.minute
+    live, earlier = [], []
+    for row in rows:
+        key = _time_sort_key(row['item'].get('time'))
+        if key == '99:99':                 # untimed/unparseable: never moves
+            live.append(row)
+            continue
+        h, m = key.split(':')
+        if int(h) * 60 + int(m) + 60 <= now_min:
+            earlier.append(row)
+        else:
+            live.append(row)
+    return live, earlier
+
+
 def _bucket(radar_items, today: date):
     """Split active items into sections; count hidden. Returns
     (buckets dict, hidden_count)."""
@@ -401,11 +440,38 @@ def _hidden_line_copy(n: int) -> str:
     return f'{n} items hidden. They stay recoverable.'
 
 
+def _earlier_row_label(row) -> str:
+    """'8:00 AM · Bus pickup at 79th St' — the compact one-liner for a muted
+    Earlier-today row. Rows only land here when they HAVE a parseable time."""
+    item = row['item']
+    title = str(item.get('title') or '').strip() or 'Untitled item'
+    t = _format_time(item.get('time'))
+    return f'{t} · {title}' if t else title
+
+
+def _earlier_section_html(earlier) -> str:
+    """Muted, collapsed 'Earlier today' shelf: small rows, no pills, no
+    facets, no descriptions, no See-email affordance."""
+    if not earlier:
+        return ''
+    header = (
+        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        f'font-weight:800;color:{TEXT_MUTE};letter-spacing:2.4px;'
+        f'text-transform:uppercase;margin:26px 0 8px 2px;">EARLIER TODAY</div>')
+    lines = ''.join(
+        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        f'color:{TEXT_MUTE};line-height:1.7;margin:0 0 2px 2px;">'
+        f'{_esc(_earlier_row_label(row))}</div>'
+        for row in earlier)
+    return header + lines
+
+
 def _render_html(shown, hidden: int, more: int, today: date,
-                 first_name, canon: dict) -> str:
+                 first_name, canon: dict, greeting_phrase='Good morning',
+                 earlier=()) -> str:
     weekday = today.strftime('%A')
     safe_first = _esc(str(first_name).strip()) if first_name and str(first_name).strip() else ''
-    greeting = f'Good morning{", " + safe_first if safe_first else ""}.'
+    greeting = f'{greeting_phrase}{", " + safe_first if safe_first else ""}.'
 
     sections_html = []
     for key, label in SECTIONS:
@@ -414,6 +480,8 @@ def _render_html(shown, hidden: int, more: int, today: date,
         if not rows and not section_more:
             continue
         sections_html.append(_section_html(label, rows, canon, more=section_more))
+
+    earlier_html = _earlier_section_html(earlier)
 
     hidden_html = ''
     if hidden:
@@ -467,6 +535,7 @@ def _render_html(shown, hidden: int, more: int, today: date,
 </h1>
 
 {''.join(sections_html)}
+{earlier_html}
 {hidden_html}
 
 <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 20px;">&nbsp;</div>
@@ -485,10 +554,11 @@ def _render_html(shown, hidden: int, more: int, today: date,
 # ============ plain-text rendering ============
 
 def _render_text(shown, hidden: int, more: int, today: date,
-                 first_name, canon: dict) -> str:
+                 first_name, canon: dict, greeting_phrase='Good morning',
+                 earlier=()) -> str:
     weekday = today.strftime('%A')
     first = str(first_name).strip() if first_name and str(first_name).strip() else ''
-    greeting = f'Good morning{", " + first if first else ""}. Here\'s {weekday} at a glance.'
+    greeting = f'{greeting_phrase}{", " + first if first else ""}. Here\'s {weekday} at a glance.'
 
     lines = ['DailyNest · New engine preview', '', NOTICE_COPY, '', greeting, '']
 
@@ -523,6 +593,12 @@ def _render_text(shown, hidden: int, more: int, today: date,
             lines.append(f'+{section_more} more further out')
         lines.append('')
 
+    if earlier:
+        lines.append('EARLIER TODAY')
+        for row in earlier:
+            lines.append(f'- {_earlier_row_label(row)}')
+        lines.append('')
+
     if hidden:
         lines.append(_hidden_line_copy(hidden))
         lines.append('')
@@ -534,7 +610,8 @@ def _render_text(shown, hidden: int, more: int, today: date,
 # ============ public entry ============
 
 def build_brief(radar_items, today, user_first_name=None, kid_names=None,
-                user_id=None, base_url='https://dailynest.io') -> dict:
+                user_id=None, base_url='https://dailynest.io',
+                now=None) -> dict:
     """Render the radar preview email.
 
     Args:
@@ -551,6 +628,11 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         user_id: optional; required for See-email links (the HMAC signs
             user_id + gmail_id, same threat model as production).
         base_url: link base for See-email URLs.
+        now: optional user-tz datetime (caller-passed, never read from the
+            clock here). Drives the greeting (morning/afternoon/evening) and
+            moves already-elapsed timed Today rows (1h grace) to a muted
+            'Earlier today' shelf at the bottom. None = date-only behavior,
+            byte-identical to before the param existed.
 
     Returns dict:
         subject: per-day unique 'NEW · {Weekday} preview · {Mon D}'
@@ -566,6 +648,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
              for k in (kid_names or []) if k and str(k).strip()}
 
     buckets, hidden = _bucket(radar_items, today_d)
+    buckets['today'], earlier_rows = _split_elapsed_today(
+        buckets['today'], now, today_d)
+    greeting_phrase = _greeting_phrase(now)
     if user_id:
         for rows in buckets.values():
             for row in rows:
@@ -573,6 +658,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
                                                     base_url)
     section_counts = {key: len(rows) for key, rows in buckets.items()}
     section_counts['hidden'] = hidden
+    section_counts['earlier_today'] = len(earlier_rows)
 
     total_coming = len(buckets['coming_up'])
 
@@ -581,7 +667,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         shown['coming_up'] = buckets['coming_up'][:keep]
         more = total_coming - keep
         return _render_html(shown, hidden, more, today_d,
-                            user_first_name, canon), shown, more
+                            user_first_name, canon,
+                            greeting_phrase=greeting_phrase,
+                            earlier=earlier_rows), shown, more
 
     html_out, shown, more = render(total_coming)
     trimmed = 0
@@ -603,7 +691,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         trimmed = total_coming - best
 
     text_out = _render_text(shown, hidden, more, today_d,
-                            user_first_name, canon)
+                            user_first_name, canon,
+                            greeting_phrase=greeting_phrase,
+                            earlier=earlier_rows)
     subject = (f"NEW · {today_d.strftime('%A')} preview · "
                f"{today_d.strftime('%b')} {today_d.day}")
 
