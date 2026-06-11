@@ -41,6 +41,7 @@ from event_consolidation import (          # noqa: F401 (re-exported semantics)
     _RESCHEDULE_RE,
     _is_placeholder_title,
     _title_overlap,
+    _title_tokens,
 )
 from logistics_grouping import (
     _GENERIC_EVENT_REF,
@@ -59,6 +60,8 @@ from semantic_reconciliation import _days_apart, _kid_compatible
 
 PARSE_VERSION = 1
 TITLE_OVERLAP_MIN = 0.6        # same threshold as event_consolidation
+TODO_FUZZY_OVERLAP_MIN = 0.75  # containment overlap for dateless to-do twins
+TODO_FUZZY_MIN_TOKENS = 3      # smaller side needs >=3 distinctive tokens
 BRING_OVERLAP_MIN = 0.2        # looser floor for bring->facet target picking
 HONOREE_WINDOW_DAYS = 45       # honoree-key attach only into near-term items
 LLM_WINDOW_DAYS = 5            # +/- window for "plausible" LLM candidates
@@ -392,6 +395,21 @@ def _identity(title, description=None):
     return promoted_party_title(description or '') or t
 
 
+def _todo_containment(a, b):
+    """Containment-style title overlap for dateless to-do twins (R4 fix 4):
+    shared distinctive tokens relative to the SHORTER title, after the
+    stopword strip. Jaccard misses the real-world pair ('Collect student
+    signatures on teacher thank-you cards for class 1S' vs the reprinted-
+    cards restatement) because extra detail tokens dilute the union; the
+    shorter side being almost entirely contained in the longer is the
+    signal. 0.0 when the shorter side has fewer than TODO_FUZZY_MIN_TOKENS
+    distinctive tokens (tiny titles are too generic to prove identity)."""
+    ta, tb = _title_tokens(a), _title_tokens(b)
+    if min(len(ta), len(tb)) < TODO_FUZZY_MIN_TOKENS:
+        return 0.0
+    return len(ta & tb) / min(len(ta), len(tb))
+
+
 def _deterministic_candidates(view, active, today):
     """(survivors, blocked_any): candidates matching the deterministic rules,
     guard-filtered. Order: title-overlap matches (best first), then honoree-key
@@ -404,13 +422,22 @@ def _deterministic_candidates(view, active, today):
     matches run the guard over IDENTITIES with clock times stripped, so
     '10:30am' can't read as a session number against the party's '7th'.
     Overlap matches keep the raw-title guard (clock-time differences ARE a
-    real split signal for same-day transport rows)."""
+    real split signal for same-day transport rows).
+
+    Dateless to-do twins (R4 fix 4): a to-do observation where the view or
+    the item lacks a date ALSO matches on containment-style overlap
+    (>= TODO_FUZZY_OVERLAP_MIN after stopword strip) with the SAME kid —
+    restatements of one task across emails ('reprinted thank-you cards')
+    attach instead of duplicating; the richer text wins in _attach. Scoped
+    to to-dos with a strict kid match; both-dated pairs on different days
+    keep splitting (a real deadline difference is a split signal)."""
     hk = cross_bin_event_key(view['title'], view.get('description'))
     view_identity = _identity(view['title'], view.get('description'))
     view_is_parent = is_party_parent(view['title'],
                                      view.get('description') or '',
                                      view['day'] or '')
-    overlap_matches, honoree_matches = [], []
+    view_kid_norm = (view['kid'] or 'Family').strip().lower()
+    overlap_matches, fuzzy_matches, honoree_matches = [], [], []
     for item in active:
         if item.get('status') != 'active':
             continue
@@ -434,10 +461,20 @@ def _deterministic_candidates(view, active, today):
                 # the instructions beneath it instead.
                 continue
             honoree_matches.append((score, item, True))
+            continue
+        if (view['entity'] == 'todo'
+                and (view['day'] is None or item_day is None)
+                and view_kid_norm == (_item_kid(item)
+                                      or 'Family').strip().lower()):
+            containment = _todo_containment(view['title'], item.get('title'))
+            if containment >= TODO_FUZZY_OVERLAP_MIN:
+                fuzzy_matches.append((containment, item, False))
     overlap_matches.sort(key=lambda p: -p[0])
+    fuzzy_matches.sort(key=lambda p: -p[0])
     honoree_matches.sort(key=lambda p: -p[0])
     ordered, seen = [], set()
-    for score, item, via_honoree in overlap_matches + honoree_matches:
+    for score, item, via_honoree in (overlap_matches + fuzzy_matches
+                                     + honoree_matches):
         if id(item) not in seen:
             seen.add(id(item))
             ordered.append((score, item, via_honoree))

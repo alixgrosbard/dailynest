@@ -726,6 +726,133 @@ class TestDocRef:
         assert items[0]['time'] == '14:00'
 
 
+class TestDatelessNearDuplicates:
+    """R4 fix 4 (2026-06-11): the June-11 preview rendered the SAME dateless
+    to-do twice ('Collect student signatures on reprinted thank-you cards for
+    class 1S teachers (coordinate at drop-off...)' AND 'Collect student
+    signatures on teacher thank-you cards for class 1S' — two source emails).
+    Jaccard title overlap missed it (extra detail tokens dilute the union).
+    Dateless/deadline to-dos with the same kid now also attach on
+    containment-style overlap >= 0.75 after stopword strip; the
+    distinctive-conflict guard still splits numbers/honoree differences."""
+
+    LONG = ('Collect student signatures on reprinted thank-you cards for '
+            'class 1S teachers (coordinate at drop-off or pickup)')
+    SHORT = ('Collect student signatures on teacher thank-you cards for '
+             'class 1S')
+
+    def _todo(self, task, kid='Lucie', deadline=None, source='em1'):
+        return {'task': task, 'deadline': deadline, 'child': kid,
+                'source_email_id': source}
+
+    def test_exact_observed_pair_attaches_richer_text_wins(self, temp_db, user):
+        s1 = _run(temp_db, user, {'action_items': [
+            self._todo(self.SHORT, source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo(self.LONG, source='em2')]})
+        assert s1['items_created'] == 1
+        assert s2['items_created'] == 0
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['title'] == self.LONG       # richer text wins
+        # Both observations linked to the one item.
+        links = temp_db.get_obs_links_for_item(items[0]['item_id'])
+        assert len(links) == 2
+        assert {l['decision'] for l in links} == {'new_item', 'attach'}
+
+    def test_pair_attaches_in_either_order(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            self._todo(self.LONG, source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo(self.SHORT, source='em2')]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['title'] == self.LONG       # never downgraded
+
+    def test_dateless_attaches_to_deadline_twin_and_keeps_date(self, temp_db,
+                                                               user):
+        _run(temp_db, user, {'action_items': [
+            self._todo(self.SHORT, deadline='2026-06-12', source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo(self.LONG, source='em2')]})
+        assert s2['items_attached'] == 1
+        items = _items(temp_db, user)
+        assert len(items) == 1
+        assert items[0]['date'] == '2026-06-12'
+        assert items[0]['kind'] == 'deadline'
+
+    def test_number_difference_still_splits(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            self._todo('Collect student signatures on thank-you cards for '
+                       'class 1S', source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo('Collect student signatures on thank-you cards for '
+                       'class 2B', source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_honoree_difference_still_splits(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            self._todo("Wrap a gift for Benny's party", source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo("Wrap a gift for Gabe's party", source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_different_kid_never_attaches(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            self._todo(self.SHORT, kid='Lucie', source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo(self.LONG, kid='Jack', source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_two_dated_deadlines_on_different_days_stay_split(self, temp_db,
+                                                              user):
+        # Both sides dated, different days: a real deadline difference is a
+        # split signal — the fuzzy rule requires a dateless side.
+        _run(temp_db, user, {'action_items': [
+            self._todo(self.SHORT, deadline='2026-06-12', source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo(self.LONG, deadline='2026-06-20', source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_low_overlap_todos_stay_split(self, temp_db, user):
+        _run(temp_db, user, {'action_items': [
+            self._todo('Collect student signatures on thank-you cards',
+                       source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo('Return the signed permission slip to school',
+                       source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_tiny_titles_never_fuzzy_match(self, temp_db, user):
+        # Fewer than 3 distinctive tokens on the shorter side: too generic
+        # to prove identity.
+        _run(temp_db, user, {'action_items': [
+            self._todo('Sign form', source='em1')]})
+        s2 = _run(temp_db, user, {'action_items': [
+            self._todo('Sign form tonight ok', source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+    def test_events_do_not_get_the_fuzzy_rule(self, temp_db, user):
+        # A dateless EVENT pair that clears the containment threshold but
+        # not the Jaccard one stays split — the rule is scoped to to-dos
+        # (the known subset-title residual documented in the module header).
+        _run(temp_db, user, {'events': [
+            _event('Spring concert rehearsal in the main auditorium '
+                   'building', None, source='em1')]})
+        s2 = _run(temp_db, user, {'events': [
+            _event('Spring concert rehearsal', None, source='em2')]})
+        assert s2['items_attached'] == 0
+        assert len(_items(temp_db, user)) == 2
+
+
 class TestHonoreeConsolidation:
     """R4 fix 1 (2026-06-11): the founder's June-11 preview showed Benny's
     party as FIVE separate radar items — the new engine's copy of the two-bin
