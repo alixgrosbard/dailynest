@@ -6459,7 +6459,22 @@ class DigestSender:
         (kept_list, trimmed_count); trimmed_count feeds the "+N more on your
         family timeline" overflow link, and near-term (<=14d) items are re-added
         by the completeness floor regardless, so this never costs a real
-        near-term event. Fail-open: any error returns the input unchanged."""
+        near-term event. Fail-open: any error returns the input unchanged.
+
+        NEUTRALIZED 2026-06-10 — superseded by the final byte-budget pass
+        (_v2_enforce_final_byte_budget) after a reviewer caught this soft cap
+        trimming NEAR-TERM (~5 days out) coming-up rows with NO signpost: when
+        today+rest bytes alone exceeded the 72KB budget it trimmed all but the
+        first coming-up row, the "+N more" overflow link had been retired
+        (_v2_overflow_link returns ''), and the completeness floor only rescues
+        items mirrored in parsed_data['coming_up']. The docstring's promises
+        above were no longer true. The final pass measures the REAL shipped
+        bytes, protects everything <=14d, trims farthest-first with an accurate
+        signpost, and fails open — making this earlier guess-based pass
+        redundant and unsafe. Kept as a no-op (function + call sites intact)
+        for one release as the rollback seam; the legacy body is preserved
+        unreachable below. Retire fully next release."""
+        return (list(coming_up_capped) if coming_up_capped else []), 0
         try:
             if not coming_up_capped:
                 return list(coming_up_capped), 0
