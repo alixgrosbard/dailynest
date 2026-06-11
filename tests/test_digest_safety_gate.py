@@ -370,11 +370,13 @@ def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
 
 def test_preview_allowlist_account_is_never_held(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
-    s, db, uid = _sender_with_db(tmp, email='beckykatzdavis@gmail.com')
+    # Founder is the remaining test-bed account (friends paused 2026-06-11;
+    # as real accounts they are now protected by holds like any customer).
+    s, db, uid = _sender_with_db(tmp, email='alixgrosbard@gmail.com')
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(gate, 'run_checks',
                         lambda html, pd: [_catastrophic_finding()])
-    result = s.generate_and_send(['beckykatzdavis@gmail.com'], parsed, email_count=3)
+    result = s.generate_and_send(['alixgrosbard@gmail.com'], parsed, email_count=3)
     assert result is True
     assert len(sends) == 1
     assert db.list_held_digests(status='held') == []
