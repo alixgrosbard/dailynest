@@ -2877,6 +2877,61 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] family-noise guard skipped (non-fatal): {_e}")
 
+                # (B3.2) Legal/ToS-boilerplate guard (2026-06-12, jpkafenbaum
+                # SchoolDoc defect): a vendor's terms-of-service clauses stored
+                # as kid to-dos/events ("opt out of the arbitration agreement",
+                # "abide by all copyright notices, trademark rules...") never
+                # render as parental tasks. Deterministic only (no LLM), applies
+                # regardless of kid attribution (the SchoolDoc clauses were
+                # kid-attributed). Dropped rows are MARKED HIDDEN with reason
+                # 'legal_boilerplate' so they stay recoverable in the Hidden
+                # footer; a row with no persisted id is KEPT (never silently
+                # dropped). The durable read-filters in get_open_action_items /
+                # get_week_ahead_events already stop them rendering — this pass
+                # makes the hide durable + auditable on the stored row.
+                try:
+                    from family_filters import apply_legal_boilerplate_guard
+                    for _key, _kind, _is_event in (
+                        ('events', 'event', True), ('coming_up', 'event', True),
+                        ('action_items', 'action', False),
+                        ('items_to_bring', 'action', False),
+                    ):
+                        _lst = parsed_data.get(_key)
+                        if not (isinstance(_lst, list) and _lst):
+                            continue
+                        _kept, _legal = apply_legal_boilerplate_guard(
+                            _lst, item_kind=_kind)
+                        if not _legal:
+                            continue
+                        _hid = 0
+                        for _it in _legal:
+                            _pid = (_it.get('event_id') or _it.get('_action_id')
+                                    or _it.get('item_id') or '')
+                            if not _pid:
+                                _kept.append(_it)  # can't make recoverable → keep
+                                continue
+                            try:
+                                if _is_event:
+                                    _ok = db.mark_event_hidden(
+                                        user_id, _pid, 'legal_boilerplate')
+                                else:
+                                    _ok = db.mark_action_hidden(
+                                        user_id, _pid, 'legal_boilerplate')
+                                if _ok:
+                                    _hid += 1
+                                else:
+                                    _kept.append(_it)  # user recovered it → honor that
+                            except Exception as _mh:
+                                _kept.append(_it)  # mark failed → keep, never lose
+                                print(f"[canonical] legal-boilerplate mark_hidden "
+                                      f"failed for {_pid}: {_mh}")
+                        parsed_data[_key] = _kept
+                        if _hid:
+                            print(f"[canonical] legal-boilerplate hid {_hid} {_key} "
+                                  f"row(s) for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] legal-boilerplate guard skipped (non-fatal): {_e}")
+
                 # (B4) Membership-org content filter — SHADOW-FIRST. Affiliation
                 # orgs (JCC, synagogue, school education foundation, Girl Scouts
                 # council) mix GENERAL marketing (galas, council news, fundraisers,

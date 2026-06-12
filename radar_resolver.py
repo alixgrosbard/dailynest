@@ -722,6 +722,35 @@ def _resolve_calendar_boilerplate(db, user_id, obs_id, view, active, summary):
     return item
 
 
+def _resolve_legal_boilerplate(db, user_id, obs_id, view, active, summary):
+    """An observation whose title is a legal/terms-of-service clause ("Send
+    written notice to opt out of the arbitration agreement...") is never a
+    THING (2026-06-12 jpkafenbaum: a SchoolDoc email's ToS rendered as 14
+    same-day to-dos). Stored and immediately dismissed
+    (status_reason='legal_boilerplate') — recoverable, never deleted, never
+    rendered. No facet-nesting: contract text adds nothing to a real item."""
+    summary['legal_boilerplate'] = summary.get('legal_boilerplate', 0) + 1
+    item = _new_item(db, user_id, obs_id, view, active, summary)
+    try:
+        db.update_radar_item_status(item['item_id'], 'dismissed',
+                                    reason='legal_boilerplate')
+        item['status'] = 'dismissed'
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] legal-boilerplate dismiss failed for "
+              f"{item['item_id']}: {e}")
+    return item
+
+
+def _is_legal_boilerplate(title) -> bool:
+    """Guarded wrapper so a family_filters import problem can never take the
+    resolver down (fail-open: not boilerplate)."""
+    try:
+        from family_filters import is_legal_boilerplate_task
+        return is_legal_boilerplate_task(title)
+    except Exception:                       # noqa: BLE001 — fail-open
+        return False
+
+
 def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
                          today):
     """Find a home for one observation: deterministic attach -> guard -> LLM
@@ -729,6 +758,9 @@ def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
     if is_calendar_boilerplate_title(view.get('title')):
         return _resolve_calendar_boilerplate(db, user_id, obs_id, view,
                                              active, summary)
+    if _is_legal_boilerplate(view.get('title')):
+        return _resolve_legal_boilerplate(db, user_id, obs_id, view,
+                                          active, summary)
     survivors, blocked_any = _deterministic_candidates(view, active, today)
     if survivors:
         score, item = survivors[0]

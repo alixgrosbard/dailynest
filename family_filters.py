@@ -162,6 +162,110 @@ def is_package_pickup_noise(text: str) -> bool:
     return bool(_PKG_PICKUP_VERB_RE.search(t) and _PKG_PICKUP_CORROB_RE.search(t))
 
 
+# ---- Legal / terms-of-service boilerplate (2026-06-12, jpkafenbaum) --------
+# A SchoolDoc "profile incomplete" email carried DocNetwork's FULL terms of
+# service, and the parser extracted 14 legal clauses as same-day parental
+# to-dos ("Send written notice to opt out of the arbitration agreement...",
+# "Abide by all copyright notices, trademark rules..."). Legal/ToS text is
+# NEVER a thing a parent does for their kid. High-precision by construction:
+# >= 1 STRONG signal (vocabulary that only exists inside contract text) or
+# >= 2 WEAK signals (contract-flavored but individually too common to act on).
+# Conservative on purpose — "Sign the permission slip and review the
+# field-trip policy", "Update your contact information in Magnus Health" and
+# "Complete Julian's SchoolDoc profile" must never match.
+_LEGAL_STRONG_RES = (
+    # Arbitration clauses ("opt out of the arbitration agreement").
+    re.compile(r'\barbitration\b', re.IGNORECASE),
+    # Copyright dispute policy / copyright notices as the task object.
+    re.compile(r'\bcopyright\b', re.IGNORECASE),
+    # The contract itself as the object: terms of service / terms and
+    # conditions. ("the terms of the bus contract" stays lowercase-generic
+    # and does NOT match.)
+    re.compile(r'\bterms\s+(?:of\s+(?:service|use)|and\s+conditions)\b',
+               re.IGNORECASE),
+    # Privacy policy as the object of the task.
+    re.compile(r'\bprivacy\s+policy\b', re.IGNORECASE),
+    # ToS defined terms that never appear in real school/camp tasks.
+    re.compile(r'\buser\s+submissions?\b', re.IGNORECASE),
+    re.compile(r'\bcompany\s+user\s+id\b', re.IGNORECASE),
+    re.compile(r'\btrademark\s+rules?\b', re.IGNORECASE),
+    # Vendor legal/privacy contact instructions ("Contact DocNetwork at
+    # legal@docnetwork.org...", "Contact privacy@docnetwork.org if...").
+    re.compile(r'\b(?:legal|privacy)@[\w.-]+', re.IGNORECASE),
+    # Carrier rates/charges consultation ("Consult with your wireless
+    # carrier to determine what rates, charges, fees, or costs...").
+    re.compile(r'\bwireless\s+carrier\b[^.?!\n]{0,80}\b(?:rates?|charges?|fees?|costs?)\b',
+               re.IGNORECASE),
+)
+# support@ is only a legal-boilerplate tell next to vendor ACCOUNT language
+# ("Contact support@docnetwork.org immediately if you deleted your account").
+_LEGAL_SUPPORT_RE = re.compile(r'\bsupport@[\w.-]+', re.IGNORECASE)
+_LEGAL_ACCOUNT_CTX_RE = re.compile(
+    r'\baccounts?\b|\bpasswords?\b|\blog[\s-]?in\b|\bsubscriptions?\b',
+    re.IGNORECASE)
+_LEGAL_WEAK_RES = (
+    # "the Services" as a capital-S defined term (case-sensitive on purpose:
+    # a synagogue's "join us for services" must not count).
+    re.compile(r'\bthe\s+Services\b'),
+    # "...agree to the Terms on your behalf" phrasing (capital-T Terms).
+    re.compile(r'\bthe\s+Terms\b'),
+    re.compile(r'\bon\s+your\s+behalf\b', re.IGNORECASE),
+    # Account-registration-accuracy clause phrasing.
+    re.compile(r'\baccount\s+registration\s+information\b', re.IGNORECASE),
+    # "...for whom you provide a wireless phone number has consented".
+    re.compile(r'\bwireless\s+(?:phone\s+)?numbers?\b', re.IGNORECASE),
+    # Third-party-website disclaimer phrasing.
+    re.compile(r'\bthird[\s-]?party\s+(?:web)?sites?\b', re.IGNORECASE),
+)
+
+
+def is_legal_boilerplate_task(text) -> bool:
+    """True when `text` (a to-do/task/event title) is a legal / terms-of-
+    service clause extracted as if it were a parental task. >= 1 strong
+    signal or >= 2 distinct weak signals. Pure + deterministic."""
+    t = str(text or '')
+    if not t.strip():
+        return False
+    for rx in _LEGAL_STRONG_RES:
+        if rx.search(t):
+            return True
+    if _LEGAL_SUPPORT_RE.search(t) and _LEGAL_ACCOUNT_CTX_RE.search(t):
+        return True
+    weak = sum(1 for rx in _LEGAL_WEAK_RES if rx.search(t))
+    return weak >= 2
+
+
+def apply_legal_boilerplate_guard(
+    items: Optional[List[Dict]],
+    item_kind: str = 'action',
+) -> Tuple[List[Dict], List[Dict]]:
+    """Split items into (kept, filtered) on is_legal_boilerplate_task over
+    the display text. Mirrors the (kept, filtered) contract of
+    apply_family_noise_guard so callers persist the drops RECOVERABLY
+    (hidden_reason='legal_boilerplate' -> the Hidden footer). Deterministic
+    only — no LLM — and applies regardless of kid attribution (the SchoolDoc
+    clauses were kid-attributed). Already-hidden rows are kept (caller owns
+    them). Fail-open: any per-item error keeps the item."""
+    items = items or []
+    kept: List[Dict] = []
+    filtered: List[Dict] = []
+    for it in items:
+        if not isinstance(it, dict):
+            kept.append(it)
+            continue
+        try:
+            if (not it.get('hidden_at')
+                    and not it.get('user_unhidden_at')  # explicit recovery wins
+                    and is_legal_boilerplate_task(_title_of(it, item_kind))):
+                it['_filter_reason'] = 'legal_boilerplate'
+                filtered.append(it)
+                continue
+        except Exception:
+            pass
+        kept.append(it)
+    return kept, filtered
+
+
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.

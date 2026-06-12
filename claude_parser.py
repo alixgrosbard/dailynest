@@ -1967,6 +1967,34 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] grade-mismatch guard failed: {e}")
 
+        # 6b.2. Legal/ToS-boilerplate validator (2026-06-12, jpkafenbaum
+        #       SchoolDoc defect): a vendor's terms-of-service text extracted
+        #       as parental tasks ("Send written notice to opt out of the
+        #       arbitration agreement...", "Abide by all copyright notices,
+        #       trademark rules...") never reaches the digest as a to-do or
+        #       event. Routed to the hidden sidecars (persisted with
+        #       hidden_reason='legal_boilerplate') so the drop stays
+        #       recoverable in the Hidden footer — never a silent delete.
+        try:
+            from family_filters import apply_legal_boilerplate_guard
+            for _lb_key, _lb_kind, _lb_sidecar in (
+                ('events', 'event', '_hidden_events'),
+                ('action_items', 'action', '_hidden_actions'),
+                ('items_to_bring', 'action', '_hidden_brings'),
+            ):
+                _lb_lst = all_results.get(_lb_key)
+                if not (isinstance(_lb_lst, list) and _lb_lst):
+                    continue
+                _lb_kept, _lb_filtered = apply_legal_boilerplate_guard(
+                    _lb_lst, item_kind=_lb_kind)
+                if _lb_filtered:
+                    all_results[_lb_key] = _lb_kept
+                    all_results.setdefault(_lb_sidecar, []).extend(_lb_filtered)
+                    print(f"[parser] legal-boilerplate hid "
+                          f"{len(_lb_filtered)} {_lb_key} row(s)")
+        except Exception as e:
+            print(f"[parser] legal-boilerplate guard failed: {e}")
+
         # 6c. All-school routing + marketing-sender suppression (B-18).
         #     Anchor: Neha Ruch's 2026-05-29 audit showed 11:1 Bodie:Lyla
         #     attribution. Most Bodie-tagged ECFS events were school-wide

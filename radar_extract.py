@@ -76,6 +76,7 @@ KIDS & AUDIENCE:
 ALWAYS capture "org": the school / camp / studio / practice / organization behind this email, from the sender or the text.
 
 Skip pure marketing and promotional content entirely. Skip casual parent-to-parent chatter.
+Skip legal/terms-of-service text entirely — terms of service, terms and conditions, privacy policies, copyright/trademark/arbitration notices, account-security and carrier-rates boilerplate are NEVER a thing, even when phrased as instructions.
 
 Return ONLY this JSON, no commentary:
 {{"things": [{{"title": str, "kind": "dated"|"deadline"|"dateless", "date": "YYYY-MM-DD"|null, "time": "HH:MM"|null, "end_date": "YYYY-MM-DD"|null, "kids": [str], "audience": "kid"|"adult", "org": str|null, "location": str|null, "details": [{{"text": str, "span": str|null}}], "rsvp": {{"required": bool, "by": "YYYY-MM-DD"|null, "span": str|null}}|null, "span": str|null}}]}}

@@ -5105,6 +5105,21 @@ class Database:
 
             deduped = [e for e in deduped if keep_event(e)]
 
+        # Legal/ToS boilerplate (2026-06-12, jpkafenbaum SchoolDoc defect):
+        # the parser stored a vendor's terms-of-service clauses as
+        # pending_events too ("Abide by all copyright notices, trademark
+        # rules..." dated the profile deadline). Same durable read-filter as
+        # get_open_action_items so committed rows stop rendering fleet-wide;
+        # rows remain in the store and the next pipeline run marks them
+        # hidden_reason='legal_boilerplate' (recoverable via the Hidden box).
+        try:
+            from family_filters import is_legal_boilerplate_task as _legal
+            deduped = [e for e in deduped
+                       if e.get('user_unhidden_at')  # user's explicit recovery wins
+                       or not _legal(e.get('title') or '')]
+        except Exception as _le:
+            print(f"[DB] legal-boilerplate event filter skipped: {_le}")
+
         return deduped
 
     def confirm_event(self, event_id: str, calendar_event_id: str):
@@ -5554,6 +5569,20 @@ class Database:
                                     r.get('source_subject') or '')]
         except Exception as _fe:
             print(f"[DB] festival-marketing filter skipped: {_fe}")
+        # Legal/ToS boilerplate (2026-06-12, jpkafenbaum SchoolDoc defect): a
+        # vendor's terms-of-service clauses stored as to-dos ("opt out of the
+        # arbitration agreement", "abide by all copyright notices") never
+        # surface as tasks. Same durable chokepoint as the package filter, so
+        # already-committed rows disappear fleet-wide without a re-parse. The
+        # rows stay in the store (recoverable; the next pipeline run marks
+        # them hidden_reason='legal_boilerplate' for the Hidden footer).
+        try:
+            from family_filters import is_legal_boilerplate_task as _legal
+            deduped = [r for r in deduped
+                       if r.get('user_unhidden_at')  # user's explicit recovery wins
+                       or not _legal(r.get('task') or '')]
+        except Exception as _le:
+            print(f"[DB] legal-boilerplate filter skipped: {_le}")
         return deduped
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,
