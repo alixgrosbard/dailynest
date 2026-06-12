@@ -481,6 +481,16 @@ def _start_scheduler():
         # so boot can never be affected.
         def _run_code_test_sends():
             try:
+                # Test-environment kill switch (set in tests/conftest.py):
+                # route tests reload this module, and the boot thread's
+                # digest attempts against per-test temp DBs raced later
+                # fixtures ("database is locked"). Never set in production.
+                _kill = (os.environ.get('CODE_TEST_SENDS_DISABLED')
+                         or '').strip().lower()
+                if _kill in ('1', 'true', 'yes', 'on'):
+                    print("[code-test-send] disabled via "
+                          "CODE_TEST_SENDS_DISABLED")
+                    return
                 from code_test_sends import process_queued_test_sends
                 process_queued_test_sends()
             except Exception as e:  # noqa: BLE001

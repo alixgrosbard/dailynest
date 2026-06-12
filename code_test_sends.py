@@ -34,6 +34,10 @@ TEST_SEND_QUEUE = (
     # guard, Coming-Up fold, Benny one-email-one-row, past-row filter,
     # calendar-boilerplate strip).
     ('founder-2026-06-12-b', 'alixgrosbard@gmail.com'),
+    # Extract-powered rebuild validation (2026-06-12): on deploy boot the
+    # one-time radar reset fires, the 14-day backfill extracts her real
+    # mail, the resolver builds the store, and BOTH emails send to her.
+    ('founder-2026-06-12-c', 'alixgrosbard@gmail.com'),
 )
 
 

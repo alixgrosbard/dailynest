@@ -384,14 +384,16 @@ def _new_item(db, user_id, obs_id, view, active, summary,
     item_id = str(uuid.uuid4())
     kids = _view_kid_names(view) or None
     item_kind = kind or view['kind']
+    end_date = _day(view.get('end_date'))
     db.add_radar_item(item_id=item_id, user_id=user_id, kind=item_kind,
                       title=view['title'], date=view['day'], time=view['time'],
+                      end_date=end_date,
                       kids=kids, category=view['category'],
                       description=view.get('description'))
     _link(db, obs_id, item_id, 'new_item', 1.0, decided_by,
           'blocked' if guard_blocked else None)
     item = {'item_id': item_id, 'kind': item_kind, 'title': view['title'],
-            'date': view['day'], 'time': view['time'], 'end_date': None,
+            'date': view['day'], 'time': view['time'], 'end_date': end_date,
             'kids': kids or [], 'facets': [], 'status': 'active',
             'category': view['category'],
             'description': view.get('description')}
@@ -421,6 +423,8 @@ def _attach(db, item, obs_id, view, summary, decided_by, confidence):
         updates['date'] = new_day        # genuine reschedule: the new date wins
     if not item.get('time') and view['time']:
         updates['time'] = view['time']
+    if not item.get('end_date') and _day(view.get('end_date')):
+        updates['end_date'] = _day(view.get('end_date'))
     new_desc = (view.get('description') or '').strip()
     old_desc = (item.get('description') or '').strip()
     if new_desc and len(new_desc) > len(old_desc):
@@ -1475,6 +1479,182 @@ def sync_status_from_legacy(db, user_id):
     return synced
 
 
+# --- shared post-resolution passes --------------------------------------------
+
+def _post_resolution_passes(db, user_id, today, summary):
+    """The shared tail of every resolve entry point: legacy status sync, then
+    honoree / deadline-twin / same-source consolidations over the ACTIVE
+    store. Each pass is independently fail-open into summary['errors']."""
+    try:
+        summary['status_synced'] = sync_status_from_legacy(db, user_id)
+    except Exception as e:                  # noqa: BLE001
+        summary['errors'] += 1
+        print(f"[radar-resolver] status sync pass failed: {e}")
+    # R4 fix 1 (2026-06-11): same-date honoree consolidation over the
+    # final active store — five Benny's-party rows become one parent with
+    # facets. Runs AFTER status sync so legacy-dismissed rows never fold.
+    try:
+        folds, absorbed = consolidate_honoree_items(db, user_id, today)
+        summary['honoree_folds'] = folds
+        summary['honoree_absorbed'] = absorbed
+    except Exception as e:                  # noqa: BLE001
+        summary['errors'] += 1
+        print(f"[radar-resolver] honoree consolidation failed: {e}")
+    # Defect A fix (2026-06-11): parser double-emission of one RSVP as a
+    # dated event AND a deadline to-do (same source email, same date)
+    # folds to one row — the deadline becomes a 'RSVP by Sun Jun 14'
+    # facet on the event. Runs after the honoree pass so already-absorbed
+    # rows never fold twice.
+    try:
+        summary['deadline_folds'] = \
+            consolidate_event_deadline_twins(db, user_id)
+    except Exception as e:                  # noqa: BLE001
+        summary['errors'] += 1
+        print(f"[radar-resolver] deadline-twin consolidation failed: {e}")
+    # Defect 4, new engine (2026-06-11): same-source same-day one-thing
+    # buckets merge into their anchor even when honoree keys are absent
+    # (the desc-less Dalton venue row + siblings note + drop-off DUE).
+    # Runs LAST so the honoree + deadline folds take precedence.
+    try:
+        s_folds, s_absorbed = consolidate_same_source_items(
+            db, user_id, today)
+        summary['source_folds'] = s_folds
+        summary['source_absorbed'] = s_absorbed
+    except Exception as e:                  # noqa: BLE001
+        summary['errors'] += 1
+        print(f"[radar-resolver] source consolidation failed: {e}")
+
+
+# --- extracted-thing resolution (extract-powered pipeline, 2026-06-12) --------
+
+def _facet_day_label(day):
+    """'Sun Jun 14' from 'YYYY-MM-DD'; falls back to the raw value."""
+    try:
+        d = datetime.strptime(str(day).strip()[:10], '%Y-%m-%d').date()
+        return f"{d.strftime('%a')} {d.strftime('%b')} {d.day}"
+    except (ValueError, TypeError):
+        return str(day)
+
+
+def _thing_view(thing, doc):
+    """A radar_extract thing -> the resolver's normalized view. dated things
+    are event-shaped; deadline/dateless things are to-do-shaped. Multiple
+    kids ride through kids_multi so _view_kid_names unions them."""
+    title = str(thing.get('title') or '').strip()
+    if not title:
+        raise ValueError('no_title')
+    kind = thing.get('kind')
+    day = _day(thing.get('date'))
+    if kind not in ('dated', 'deadline', 'dateless'):
+        kind = 'dated' if day else 'dateless'
+    if not day and kind in ('dated', 'deadline'):
+        kind = 'dateless'
+    kids = [str(k).strip() for k in (thing.get('kids') or [])
+            if k and str(k).strip()]
+    view = {
+        'entity': 'event' if kind == 'dated' else 'todo',
+        'title': title,
+        'day': day,
+        'time': (str(thing['time']).strip() if thing.get('time') else None),
+        'kid': kids[0] if kids else None,
+        'category': None,
+        'kind': kind,
+        'description': None,
+        'source_id': (str(doc.get('id')) if doc.get('id') else None),
+        'subject': doc.get('subject') or '',
+        'spans': thing.get('span'),
+        'end_date': _day(thing.get('end_date')),
+    }
+    if len(kids) >= 2:
+        view['kids_multi'] = kids
+    return view
+
+
+def _thing_facet_texts(thing):
+    """The facets a thing carries AT CREATION: its location ('At <loc>'),
+    every details[] text, and the RSVP property ('RSVP by Sun Jun 14' when
+    dated, 'RSVP' when merely required). Never the thing's own title."""
+    facets = []
+    loc = (str(thing.get('location') or '')).strip()
+    if loc:
+        facets.append(f'At {loc}')
+    for d in (thing.get('details') or []):
+        if isinstance(d, dict):
+            text = str(d.get('text') or '').strip()
+        else:
+            text = str(d or '').strip()
+        if text:
+            facets.append(text)
+    rsvp = thing.get('rsvp')
+    if isinstance(rsvp, dict):
+        by = _day(rsvp.get('by'))
+        if by:
+            facets.append(f'RSVP by {_facet_day_label(by)}')
+        elif rsvp.get('required'):
+            facets.append('RSVP')
+    return facets
+
+
+def resolve_things(db, user_id, user_email, extracted_docs, today,
+                   llm_call=None):
+    """Resolve radar_extract output into the radar store — the extract-
+    powered pipeline's ONLY write path (read -> resolve -> render; the old
+    parser's stored fragments never feed the radar for extract-powered
+    accounts).
+
+    ``extracted_docs``: list of (doc, things) pairs, where doc is the source
+    email dict ({id, sender, subject, date, body}) and things is
+    radar_extract.extract_document(...)['things'].
+
+    Per thing: one immutable observation (doc_ref='extract'), then the SAME
+    deterministic-attach -> guard -> LLM-fallback -> new-item path as
+    resolve_run — daily re-extraction of an unchanged thing ATTACHES (title/
+    date/kid identity), never duplicates. details[]/rsvp/location become
+    facets at creation (deduped on normalized text, so re-runs are stable).
+    A thing whose entire title is calendar boilerplate nests or is dismissed
+    recoverably (_resolve_calendar_boilerplate). Ends with the shared
+    post-resolution passes. Defensive: a bad thing increments errors, never
+    kills the run. Returns a summary dict."""
+    summary = {'observations': 0, 'items_created': 0, 'items_attached': 0,
+               'facets_added': 0, 'facet_rejects': 0, 'llm_used': 0,
+               'guard_blocks': 0, 'status_synced': 0,
+               'honoree_folds': 0, 'honoree_absorbed': 0,
+               'deadline_folds': 0, 'errors': 0,
+               'docs': 0, 'things': 0,
+               'status': 'ok', 'user_email': user_email or '',
+               'today': str(today or '')}
+    try:
+        active = db.get_radar_items_for_user(user_id, status='active')
+        for item in active:
+            if item.get('kids') is None:
+                item['kids'] = []
+            if item.get('facets') is None:
+                item['facets'] = []
+        for doc, things in (extracted_docs or []):
+            summary['docs'] += 1
+            for thing in (things or []):
+                try:
+                    view = _thing_view(thing, doc or {})
+                    summary['things'] += 1
+                    obs_id = _write_observation(db, user_id, thing, view,
+                                                summary, doc_ref='extract')
+                    item = _resolve_observation(db, user_id, obs_id, view,
+                                                active, summary, llm_call,
+                                                today)
+                    if item is not None:
+                        for text in _thing_facet_texts(thing):
+                            _add_facet(db, item, obs_id, text, summary)
+                except Exception as e:      # noqa: BLE001
+                    summary['errors'] += 1
+                    print(f"[radar-resolver] thing failed: {e}")
+        _post_resolution_passes(db, user_id, today, summary)
+    except Exception as e:                  # noqa: BLE001
+        summary['status'] = 'error'
+        summary['error'] = str(e)
+        print(f"[radar-resolver] resolve_things failed: {e}")
+    return summary
+
+
 # --- public entry ------------------------------------------------------------
 
 def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
@@ -1521,44 +1701,7 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
                 except Exception as e:      # noqa: BLE001
                     summary['errors'] += 1
                     print(f"[radar-resolver] entry failed in {source_key}: {e}")
-        try:
-            summary['status_synced'] = sync_status_from_legacy(db, user_id)
-        except Exception as e:              # noqa: BLE001
-            summary['errors'] += 1
-            print(f"[radar-resolver] status sync pass failed: {e}")
-        # R4 fix 1 (2026-06-11): same-date honoree consolidation over the
-        # final active store — five Benny's-party rows become one parent with
-        # facets. Runs AFTER status sync so legacy-dismissed rows never fold.
-        try:
-            folds, absorbed = consolidate_honoree_items(db, user_id, today)
-            summary['honoree_folds'] = folds
-            summary['honoree_absorbed'] = absorbed
-        except Exception as e:              # noqa: BLE001
-            summary['errors'] += 1
-            print(f"[radar-resolver] honoree consolidation failed: {e}")
-        # Defect A fix (2026-06-11): parser double-emission of one RSVP as a
-        # dated event AND a deadline to-do (same source email, same date)
-        # folds to one row — the deadline becomes a 'RSVP by Sun Jun 14'
-        # facet on the event. Runs after the honoree pass so already-absorbed
-        # rows never fold twice.
-        try:
-            summary['deadline_folds'] = \
-                consolidate_event_deadline_twins(db, user_id)
-        except Exception as e:              # noqa: BLE001
-            summary['errors'] += 1
-            print(f"[radar-resolver] deadline-twin consolidation failed: {e}")
-        # Defect 4, new engine (2026-06-11): same-source same-day one-thing
-        # buckets merge into their anchor even when honoree keys are absent
-        # (the desc-less Dalton venue row + siblings note + drop-off DUE).
-        # Runs LAST so the honoree + deadline folds take precedence.
-        try:
-            s_folds, s_absorbed = consolidate_same_source_items(
-                db, user_id, today)
-            summary['source_folds'] = s_folds
-            summary['source_absorbed'] = s_absorbed
-        except Exception as e:              # noqa: BLE001
-            summary['errors'] += 1
-            print(f"[radar-resolver] source consolidation failed: {e}")
+        _post_resolution_passes(db, user_id, today, summary)
     except Exception as e:                  # noqa: BLE001
         summary['status'] = 'error'
         summary['error'] = str(e)

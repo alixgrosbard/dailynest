@@ -31,6 +31,15 @@ FOUNDER = 'alixgrosbard@gmail.com'
 TODAY = date(2026, 6, 10)          # Wednesday (matches test_radar_brief)
 
 
+@pytest.fixture(autouse=True)
+def legacy_engine(monkeypatch):
+    """This file pins the LEGACY (pre-extract) ingestion path, kept for
+    rollback behind EXTRACT_POWERED=False. The extract-powered pipeline
+    (production default) has its own suite:
+    tests/test_extract_powered_preview.py."""
+    monkeypatch.setattr(radar_preview, 'EXTRACT_POWERED', False)
+
+
 # ============ gate logic ============
 
 class TestPreviewEnabled:
@@ -556,7 +565,8 @@ class TestMainWiring:
         monkeypatch.setattr(radar_preview, 'run_preview', boom)
 
         ns = {'user': {'id': 'u1', 'email': FOUNDER},
-              'db': object(), 'parsed_data': {}}
+              'db': object(), 'parsed_data': {},
+              'emails': [], 'gmail_client': object()}
         # Must not raise — the digest already shipped by this point.
         exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
         out = capsys.readouterr().out
@@ -568,7 +578,8 @@ class TestMainWiring:
         monkeypatch.setattr(radar_preview, 'run_preview',
                             lambda *a, **k: {'error': 'soft failure'})
         ns = {'user': {'id': 'u1', 'email': FOUNDER},
-              'db': object(), 'parsed_data': {}}
+              'db': object(), 'parsed_data': {},
+              'emails': [], 'gmail_client': object()}
         exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
         assert 'soft failure' in capsys.readouterr().out
 
@@ -579,7 +590,8 @@ class TestMainWiring:
                             lambda *a, **k: called.append(1) or {'sent': True,
                                                                  'brief': {}})
         ns = {'user': {'id': 'u1', 'email': 'random@example.com'},
-              'db': object(), 'parsed_data': {}}
+              'db': object(), 'parsed_data': {},
+              'emails': [], 'gmail_client': object()}
         exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
         assert called == []
 

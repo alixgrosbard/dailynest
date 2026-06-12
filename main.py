@@ -3039,7 +3039,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             from radar_preview import preview_enabled, run_preview
             _rp_email = (user.get('email') or '') if user else ''
             if preview_enabled(_rp_email):
-                _rp = run_preview(db, user, parsed_data, send=True)
+                # Extract-powered (2026-06-12): the preview reads THIS run's
+                # scanned email dicts itself (radar_extract) — parsed_data
+                # rides along only for the legacy path / summaries.
+                _rp = run_preview(db, user, parsed_data, send=True,
+                                  emails=emails, gmail_client=gmail_client)
                 if _rp.get('error'):
                     print(f"[radar-preview] skipped (non-fatal): "
                           f"{_rp['error']}")

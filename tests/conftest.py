@@ -13,6 +13,14 @@ import shutil
 
 import pytest
 
+# Route tests reload web_server, whose boot hook spawns a daemon thread that
+# processes TEST_SEND_QUEUE against whatever DATABASE_PATH the test set —
+# racing later fixtures' Database init ("database is locked" flakes). The
+# hook honors this kill switch (web_server._run_code_test_sends); production
+# never sets it. Direct tests of code_test_sends.process_queued_test_sends
+# are unaffected (the gate lives in the boot hook, not the processor).
+os.environ.setdefault('CODE_TEST_SENDS_DISABLED', '1')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
