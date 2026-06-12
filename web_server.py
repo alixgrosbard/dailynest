@@ -508,6 +508,14 @@ def _start_scheduler():
                 process_queued_diagnostics()
             except Exception as e:  # noqa: BLE001
                 print(f"[account-diag] boot hook failed (non-fatal): {e}")
+            # Preview probes (instrumented run_preview + failure-trail email
+            # to the founder; see account_diagnostics.PREVIEW_PROBE_QUEUE).
+            # Separate try so a diagnostics failure never starves the probe.
+            try:
+                from account_diagnostics import process_queued_preview_probes
+                process_queued_preview_probes()
+            except Exception as e:  # noqa: BLE001
+                print(f"[preview-probe] boot hook failed (non-fatal): {e}")
         threading.Thread(target=_run_account_diagnostics, daemon=True,
                          name='account-diagnostics').start()
 
