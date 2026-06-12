@@ -18250,6 +18250,103 @@ def admin_radar_preview():
                     'poll': f'/admin/radar/preview?key=...&token={job_token}'})
 
 
+_RADAR_EXTRACT_SHADOW_JOBS = {}   # token -> {status, result}
+
+
+@app.route('/admin/radar/extract-shadow')
+def admin_radar_extract_shadow():
+    """Phase 3 (Understand) shadow harness — READ + REPORT ONLY. Re-runs a
+    user's last N processed emails through the NEW single-shape extractor
+    (radar_extract) and diffs against what the OLD parser produced for the
+    same emails (counts: things vs rows, double-emissions folded, dates with
+    receipts %, org coverage). NO writes to pending_events / action_items /
+    radar_items; full results land in an untracked scratch/ JSON. Runs
+    OFF-WORKER (background thread + poll token — one Sonnet call per email,
+    single gunicorn worker). Usage:
+      dry:    /admin/radar/extract-shadow?key=...&email=<user>            -> what it would do
+      start:  /admin/radar/extract-shadow?key=...&email=<user>&execute=1[&limit=20] -> {token}
+      poll:   /admin/radar/extract-shadow?key=...&token=<token>           -> status/summary
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    token = (request.args.get('token') or '').strip()
+    if token:
+        job = _RADAR_EXTRACT_SHADOW_JOBS.get(token)
+        if not job:
+            return {'error': 'unknown token'}, 404
+        return jsonify(job)
+
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'email parameter required'}, 400
+    try:
+        limit = int(request.args.get('limit', '20'))
+    except (TypeError, ValueError):
+        limit = 20
+    from radar_extract_shadow import MAX_LIMIT as _XS_MAX
+    limit = max(1, min(limit, _XS_MAX))
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user found with email {email}'}, 404
+
+    if request.args.get('execute') != '1':
+        from radar_extract_shadow import fetch_recent_processed
+        avail = fetch_recent_processed(db, user['id'], limit)
+        return jsonify({
+            'dry_run': True,
+            'user': email,
+            'would_process': len(avail),
+            'limit': limit,
+            'cost_note': 'one claude-sonnet-4-6 call per email',
+            'writes': 'none (read+report only; full results -> scratch/ JSON)',
+            'start': f'/admin/radar/extract-shadow?key=...&email={email}'
+                     f'&execute=1&limit={limit}',
+        })
+
+    job_token = secrets.token_urlsafe(8)
+    _RADAR_EXTRACT_SHADOW_JOBS[job_token] = {'status': 'running',
+                                             'user': email, 'limit': limit}
+
+    def _run(uemail, tok, lim):
+        try:
+            from auth import get_user_credentials as _gcreds
+            from main import _build_gmail_client_from_creds as _gbuild
+            from radar_extract import build_llm_call as _xllm
+            from radar_extract_shadow import run_extract_shadow as _xs_run
+            jdb = Database()
+            juser = jdb.get_user_by_email(uemail)
+            if not juser:
+                _RADAR_EXTRACT_SHADOW_JOBS[tok] = {
+                    'status': 'error', 'user': uemail, 'error': 'user vanished'}
+                return
+            creds = _gcreds(juser['id'])
+            if not creds:
+                _RADAR_EXTRACT_SHADOW_JOBS[tok] = {
+                    'status': 'error', 'user': uemail,
+                    'error': 'no OAuth credentials (re-authenticate?)'}
+                return
+            gmail = _gbuild(creds)
+            summary = _xs_run(jdb, juser, gmail, _xllm(), limit=lim,
+                              scratch_dir='scratch')
+            _RADAR_EXTRACT_SHADOW_JOBS[tok] = {'status': 'done',
+                                               'user': uemail,
+                                               'summary': summary}
+        except Exception as _e:             # noqa: BLE001
+            _RADAR_EXTRACT_SHADOW_JOBS[tok] = {'status': 'error',
+                                               'user': uemail,
+                                               'error': str(_e)}
+
+    threading.Thread(target=_run, args=(email, job_token, limit),
+                     daemon=True).start()
+    return jsonify({'token': job_token, 'status': 'running', 'limit': limit,
+                    'poll': f'/admin/radar/extract-shadow?key=...&token={job_token}'})
+
+
 @app.route('/admin/camp-recall-audit')
 def admin_camp_recall_audit():
     """Read-only: measure the camp-recall scanner tier against the REAL fleet.

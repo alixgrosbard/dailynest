@@ -97,21 +97,61 @@ def _print_human(summary: dict) -> None:
     print()
 
 
+def extract_v2_report(cases, llm_call=None):
+    """ADVISORY extract_v2 column (Phase 3 shadow extraction): run each
+    case's email fixtures through radar_extract where the case carries real
+    bodies. Live Claude calls — requires ANTHROPIC_API_KEY (or an injected
+    ``llm_call`` for tests). Returns per-case rows, or None when no key is
+    available. NEVER gates: results are reported, not scored."""
+    from radar_extract_shadow import eval_extract_v2
+
+    if llm_call is None:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            return None
+        from radar_extract import build_llm_call
+        llm_call = build_llm_call()
+    return eval_extract_v2(cases, llm_call)
+
+
+def _print_extract_v2(rows) -> None:
+    if rows is None:
+        print("  extract_v2: skipped (no ANTHROPIC_API_KEY)\n")
+        return
+    print("  extract_v2 (ADVISORY — Phase 3 shadow extraction, not a gate):")
+    for r in rows:
+        if r.get("skipped"):
+            print(f"   [n/a ] {r['case_id']}  (no email bodies)")
+            continue
+        rp = r.get("receipts_pct")
+        print(f"   [info] {r['case_id']}  things={r['things']} "
+              f"expected_visible={r['expected_visible']} "
+              f"receipts={'-' if rp is None else f'{rp}%'} "
+              f"errors={r['errors']}")
+    print()
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     as_json = "--json" in argv
-    argv = [a for a in argv if a != "--json"]
+    with_extract_v2 = "--extract-v2" in argv
+    argv = [a for a in argv if a not in ("--json", "--extract-v2")]
     path = argv[0] if argv else DEFAULT_GOLDEN_DIR
 
     cases = load_cases(path)
     summary = summarize(cases)
+    xv2 = extract_v2_report(cases) if with_extract_v2 else None
     if as_json:
         out = {k: v for k, v in summary.items() if k != "_scores"}
+        if with_extract_v2:
+            out["extract_v2"] = xv2
         print(json.dumps(out, indent=2))
     else:
         _print_human(summary)
+        if with_extract_v2:
+            _print_extract_v2(xv2)
 
     # Non-zero exit if any hard gate failed (advisory until gate_ready).
+    # extract_v2 NEVER affects the exit code.
     return 0 if summary["failed_hard_gates"] == 0 else 1
 
 
