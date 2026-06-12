@@ -1160,6 +1160,77 @@ _TITLE_PROMO_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---- General same-source same-day fold (2026-06-12) -------------------------
+# ONE email that yields a pile of same-day rows renders as ONE parent row.
+# Threshold: below this, rows are fine standing alone. The safety gate's
+# unfolded_source MAJOR fires at 6 — 4 here keeps every foldable bucket well
+# under it.
+SAME_SOURCE_FOLD_MIN = 4
+
+# "Re:/Fwd:" reply prefixes on a subject reused as a fold-parent title.
+_FOLD_SUBJECT_PREFIX_RE = re.compile(r'^\s*(?:(?:re|fwd?|fw)\s*:\s*)+', re.I)
+_FOLD_SUBJECT_MAX_LEN = 70
+
+# Subjects made ONLY of these words say nothing about WHAT the email is
+# ("Weekly Update", "Reminder", "This Week's News") — the sender org's name
+# gets prefixed so the fold-parent row still tells the parent who it's from.
+_FOLD_GENERIC_SUBJECT_WORDS = frozenset({
+    'reminder', 'reminders', 'update', 'updates', 'updated', 'newsletter',
+    'newsletters', 'news', 'notes', 'note', 'announcement', 'announcements',
+    'important', 'info', 'information', 'weekly', 'daily', 'monthly',
+    'this', 'week', 'weeks', 'weekend', 'today', 'tomorrow', 'upcoming',
+    'the', 'a', 'an', 'for', 'of', 'and', 'in', 'on', 'at', 'to', 'from',
+    'your', 'our', 'you', 'all', 's', 'happening', 'whats', 'what',
+    'hello', 'hi', 'hey', 'digest', 'bulletin', 'recap', 'edition',
+    'issue', 'vol', 'volume', 'events', 'event', 'calendar', 'schedule',
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+    'sunday', 'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
+    'families', 'family', 'parents', 'parent', '2025', '2026', '2027',
+})
+
+
+def _clean_fold_subject(subject, max_len: int = _FOLD_SUBJECT_MAX_LEN) -> str:
+    """An email subject -> a presentable fold-parent row title: entities
+    decoded, emoji stripped (house rule), dashes softened (house rule),
+    Re:/Fwd: prefixes dropped, whitespace collapsed, word-boundary
+    truncated around `max_len`."""
+    s = _unescape_entities(subject)
+    s = _EMOJI_RE.sub('', s)
+    s = _soften_dashes(s) or ''
+    s = _FOLD_SUBJECT_PREFIX_RE.sub('', s)
+    s = re.sub(r'\s{2,}', ' ', s).strip().strip(' .,;:-')
+    if len(s) > max_len:
+        cut = s[:max_len + 1]
+        sp = cut.rfind(' ')
+        s = (cut[:sp] if sp > 0 else s[:max_len]).rstrip(' .,;:-') + '...'
+    return s
+
+
+def _fold_subject_is_generic(subject) -> bool:
+    """True when a (cleaned) subject carries no distinctive word — every
+    token is boilerplate ('Weekly Update', 'Reminder'). Empty counts as
+    generic so callers fall through to the org/count title."""
+    words = re.findall(r'[a-z0-9]+', (subject or '').lower())
+    if not words:
+        return True
+    return all(w in _FOLD_GENERIC_SUBJECT_WORDS for w in words)
+
+
+def fold_source_marker(source_id, date) -> str:
+    """Deterministic per-(source email, day) token stamped as a data
+    attribute on a folded parent row's sub-line block. The pre-send safety
+    gate's `unfolded_source` check recomputes it from parsed_data and treats
+    its presence in the rendered HTML as proof the same-source same-day pile
+    rendered FOLDED (one parent + sub-lines), not as an explosion.
+    Mirrored import-free in digest_safety_gate._fold_marker (the gate stays
+    dependency-light); drift is guarded by
+    tests/test_same_source_day_fold.py::test_fold_marker_matches_gate_mirror."""
+    import hashlib as _hl
+    return ('dn-fold:'
+            + _hl.sha1(str(source_id or '').encode('utf-8')).hexdigest()[:12]
+            + ':' + str(date or '')[:10])
+
 
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
@@ -3099,6 +3170,12 @@ class DigestSender:
         # Ramapo Jun-29 digest). Runs AFTER the honoree fold so party rows
         # are already claimed — the camp bucket can never eat them.
         actions, events = self._v2_fold_camp_firstday_cross_bin(actions, events)
+        # GENERAL SAME-SOURCE SAME-DAY FOLD (2026-06-12): the step-back that
+        # replaces shape-specific whack-a-mole. Runs LAST so the two specific
+        # folds above take precedence (their parents are exempt); any
+        # remaining pile of >= 4 same-day rows from ONE source email renders
+        # as one parent row with full-text sub-lines.
+        actions, events = self._v2_fold_same_source_day(actions, events)
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -4391,6 +4468,15 @@ class DigestSender:
                 elif len(kids) > 1:
                     new_parent['child'] = 'Family'
 
+                # Fold markers for the gate's unfolded_source check: every
+                # (member source email, day) this parent absorbed.
+                _mk = {fold_source_marker(r['src'], r['date'])
+                       for r in ([parent] + members)
+                       if r.get('src') and r.get('date')}
+                if _mk:
+                    new_parent['_fold_markers'] = sorted(
+                        set(new_parent.get('_fold_markers') or []) | _mk)
+
                 events[parent['idx']] = new_parent
                 for m in members:
                     (drop_event_idx if m['kind'] == 'event'
@@ -4684,6 +4770,14 @@ class DigestSender:
                     elif len(kids) > 1:
                         new_parent['child'] = 'Family'
 
+                    # Fold markers for the gate's unfolded_source check.
+                    _mk = {fold_source_marker(r['src'], r['date'])
+                           for r in ([parent] + members)
+                           if r.get('src') and r.get('date')}
+                    if _mk:
+                        new_parent['_fold_markers'] = sorted(
+                            set(new_parent.get('_fold_markers') or []) | _mk)
+
                     events[parent['idx']] = new_parent
                     for m in members:
                         (drop_event_idx if m['kind'] == 'event'
@@ -4699,6 +4793,220 @@ class DigestSender:
             return actions, events
         except Exception as _fe:
             print(f"[v2 camp-fold] skipped (non-fatal): {_fe}")
+            return actions, events
+
+    def _v2_fold_same_source_day(self, actions: list, events: list) -> tuple:
+        """GENERAL SAME-SOURCE SAME-DAY FOLD (2026-06-12). The founder-mandated
+        step-back: the safety gate's `unfolded_source` MAJOR check flagged 5+
+        customer digests in one night carrying 6-16 same-day rows exploded
+        from ONE source email (nehaleelaruch 6, rachel.senio 6, anne.s.bruder
+        16, samanthasrappaport 13). The specific folds (honoree party, camp
+        first-day prep) each cover one shape; this is the general rule that
+        replaces the whack-a-mole: ONE email that yields a pile of same-day
+        rows renders as ONE row.
+
+        Runs at section render, AFTER the honoree + camp cross-bin folds —
+        they take precedence, and any row they parented (carries `_sublines`)
+        is exempt here, both as a parent candidate and as an absorbable
+        member. Bucketing: same DAY (strictly) + same source email id
+        (gmail_id/source_email_id; exact source_subject+sender fallback when
+        ids are missing — never across sources). A bucket folds at
+        >= SAME_SOURCE_FOLD_MIN rows.
+
+        The parent row is SYNTHETIC: title from the source email subject
+        (cleaned via _clean_fold_subject; org-prefixed when the subject is
+        generic), else "{Org}: {N} items for {date}". Every member — the
+        anchor included — becomes a full-text sub-line with its own signed
+        affordances; member descriptions / folded lines / attached to-dos
+        survive as extra sub-lines. Folding is presentation only: nothing
+        is ever dropped.
+
+        Guards: `reconcile_guard.distinctive_conflict` deliberately does NOT
+        block within a bucket (one email = one context) — EXCEPT two
+        different party honorees: when a bucket names >= 2 distinct
+        honorees, those keyed rows stay loose and the rest still fold. Kid
+        pill: the single non-Family kid when exactly one, else Family. The
+        parent carries `_fold_markers` so the gate's unfolded_source check
+        recognizes the render as folded. Shares the LOGISTICS_FOLD_DISABLED
+        kill switch; fail-open with a greppable [v2 source-fold] log."""
+        import os as _os
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in (
+                '1', 'true', 'yes', 'on'):
+            return actions, events
+        try:
+            import logistics_grouping as _lg
+            from collections import defaultdict as _dd
+
+            actions = list(actions or [])
+            events = list(events or [])
+            if len(actions) + len(events) < SAME_SOURCE_FOLD_MIN:
+                return actions, events
+
+            def _bucket_key(row, kind):
+                date = ((row.get('date') if kind == 'event'
+                         else row.get('deadline')) or '')[:10]
+                if not date:
+                    return None
+                src = row.get('gmail_id') or row.get('source_email_id') or ''
+                if src:
+                    return (('id', str(src)), date)
+                subj = (row.get('source_subject_full')
+                        or row.get('source_subject') or '').strip().lower()
+                sender = (row.get('source_sender') or '').strip().lower()
+                if subj and sender:
+                    return (('meta', subj + '|' + sender), date)
+                return None              # no provable source — never fold
+
+            recs = []
+            for i, e in enumerate(events):
+                if e.get('_sublines'):
+                    continue             # already a fold parent — exempt
+                key = _bucket_key(e, 'event')
+                if not key:
+                    continue
+                title = e.get('title') or ''
+                desc = (e.get('description')
+                        if isinstance(e.get('description'), str) else '')
+                recs.append({'kind': 'event', 'idx': i, 'row': e,
+                             'text': title, 'desc': desc, 'bucket': key,
+                             'honoree': _lg.cross_bin_event_key(title, desc)})
+            for i, a in enumerate(actions):
+                if a.get('_sublines'):
+                    continue             # bucket-time fold rep — exempt
+                key = _bucket_key(a, 'action')
+                if not key:
+                    continue
+                task = a.get('task') or ''
+                recs.append({'kind': 'action', 'idx': i, 'row': a,
+                             'text': task, 'desc': '', 'bucket': key,
+                             'honoree': _lg.event_key(task)})
+
+            buckets = _dd(list)
+            order = []
+            for r in recs:
+                if r['bucket'] not in buckets:
+                    order.append(r['bucket'])
+                buckets[r['bucket']].append(r)
+
+            drop_event_idx: set = set()
+            drop_action_idx: set = set()
+
+            for bkey in order:
+                members = buckets[bkey]
+                if len(members) < SAME_SOURCE_FOLD_MIN:
+                    continue
+                (_src_kind, src_val), date = bkey
+
+                # One email = one context — EXCEPT two different parties:
+                # >= 2 distinct honoree keys leave their rows loose; the
+                # rest of the pile still folds.
+                honorees = {m['honoree'] for m in members if m['honoree']}
+                if len(honorees) >= 2:
+                    foldable = [m for m in members if not m['honoree']]
+                else:
+                    foldable = list(members)
+                if len(foldable) < 2:
+                    continue
+
+                # Anchor: an event member when one exists (the parent then
+                # renders in the events bin with the day's date), else the
+                # first action.
+                anchor = next((m for m in foldable if m['kind'] == 'event'),
+                              foldable[0])
+                parent = dict(anchor['row'])
+                # The parent is synthetic: the anchor itself renders as a
+                # sub-line with its own identity/affordances, so the parent
+                # must not duplicate them or restate the anchor's text.
+                for f in ('id', '_event_id', 'event_id', '_action_id',
+                          'item_id', 'description', 'location',
+                          '_folded_lines', '_attached_actions',
+                          '_attached_brings', '_honoree_subtitle',
+                          '_honoree_promoted'):
+                    parent.pop(f, None)
+
+                # ---- Title: cleaned subject > org-prefixed generic subject
+                # > "{Org}: {N} items for {date}" > "{N} items for {date}".
+                subj = next(
+                    ((m['row'].get('source_subject_full')
+                      or m['row'].get('source_subject') or '').strip()
+                     for m in members
+                     if (m['row'].get('source_subject_full')
+                         or m['row'].get('source_subject') or '').strip()),
+                    '')
+                sender = next(
+                    ((m['row'].get('source_sender') or '').strip()
+                     for m in members
+                     if (m['row'].get('source_sender') or '').strip()), '')
+                org = self._v2_extract_org_name(sender)
+                cleaned = _clean_fold_subject(subj)
+                n = len(foldable)
+                try:
+                    _d = datetime.strptime(date, '%Y-%m-%d')
+                    date_label = f"{_d.strftime('%b')} {_d.day}"
+                except Exception:
+                    date_label = date
+                if cleaned and not _fold_subject_is_generic(cleaned):
+                    title = cleaned
+                elif cleaned and org:
+                    title = f'{org}: {cleaned}'
+                elif org:
+                    title = f'{org}: {n} items for {date_label}'
+                else:
+                    title = f'{n} items for {date_label}'
+
+                # ---- Sub-lines: every member's FULL text with its own
+                # signed links; descriptions / folded lines / attached
+                # to-dos ride along so no text is lost.
+                sub = []
+                for m in foldable:
+                    sub.append({'text': (m['text'] or '').strip(),
+                                'action': m['row'], 'kind': m['kind']})
+                    if (m['desc'] or '').strip():
+                        sub.append({'text': m['desc'].strip(),
+                                    'action': None, 'kind': m['kind']})
+                    for fl in (m['row'].get('_folded_lines') or []):
+                        fl = (fl if isinstance(fl, str) else str(fl or '')).strip()
+                        if fl:
+                            sub.append({'text': fl, 'action': None,
+                                        'kind': 'action'})
+                    for aa in (m['row'].get('_attached_actions') or []):
+                        if isinstance(aa, dict) and (aa.get('task') or '').strip():
+                            sub.append({'text': aa['task'].strip(),
+                                        'action': aa, 'kind': 'action'})
+                parent['_sublines'] = sub
+                parent['_fold_markers'] = [fold_source_marker(src_val, date)]
+
+                # Kid pill: the single specific kid in the bucket, else Family.
+                kids = {(m['row'].get('child') or '').strip() for m in foldable}
+                kids = {k for k in kids
+                        if k and k.lower() not in ('family', 'unknown', 'both')}
+                parent['child'] = (next(iter(kids)) if len(kids) == 1
+                                   else 'Family')
+
+                if anchor['kind'] == 'event':
+                    parent['title'] = title
+                    events[anchor['idx']] = parent
+                else:
+                    parent['task'] = title
+                    parent['deadline'] = parent.get('deadline') or date
+                    actions[anchor['idx']] = parent
+                for m in foldable:
+                    if m is anchor:
+                        continue
+                    (drop_event_idx if m['kind'] == 'event'
+                     else drop_action_idx).add(m['idx'])
+                print(f"[v2 source-fold] folded {n} same-day row(s) from one "
+                      f"source under {title[:60]!r} "
+                      f"(src={str(src_val)[:24]!r} date={date})")
+
+            if drop_event_idx or drop_action_idx:
+                events = [e for i, e in enumerate(events)
+                          if i not in drop_event_idx]
+                actions = [a for i, a in enumerate(actions)
+                           if i not in drop_action_idx]
+            return actions, events
+        except Exception as _fe:
+            print(f"[v2 source-fold] skipped (non-fatal): {_fe}")
             return actions, events
 
     def _v2_sublines_html(self, action_dict: Dict) -> str:
@@ -4737,7 +5045,18 @@ class DigestSender:
                 f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
                 f'&middot;&nbsp;{_esc(text)}{links}</div>'
             )
-        return f'<div style="margin-top:8px;">{bullets}</div>' if bullets else ''
+        if not bullets:
+            return ''
+        # Fold marker (2026-06-12): a deterministic per-(source email, day)
+        # token consumed by the safety gate's unfolded_source check — its
+        # presence in the rendered HTML proves the same-source pile rendered
+        # FOLDED. Email clients ignore data attributes.
+        attr = ''
+        markers = action_dict.get('_fold_markers') or []
+        if markers:
+            attr = (' data-dn-fold="'
+                    + _esc(' '.join(str(m) for m in markers)) + '"')
+        return f'<div{attr} style="margin-top:8px;">{bullets}</div>'
 
     def _v2_subline_affordances(self, member: Dict, kind: str = 'action') -> str:
         """Small inline Edit/Dismiss links for ONE folded sub-line's underlying

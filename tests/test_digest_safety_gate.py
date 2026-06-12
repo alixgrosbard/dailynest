@@ -267,6 +267,42 @@ def test_six_same_day_same_source_rows_is_major(tmp):
     assert 'unfolded_source' in _ids(_sev(findings, 'major'))
 
 
+def test_folded_same_source_pile_passes_the_full_render(tmp):
+    """General same-source same-day fold (2026-06-12): a 7-row one-email pile
+    renders FOLDED (one parent + sub-lines, data-dn-fold marker) through the
+    full v2 render — run_checks recognizes the marker and the same pile that
+    used to fire unfolded_source now passes."""
+    s, _db, _uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    d = (today + timedelta(days=2)).strftime('%Y-%m-%d')
+    titles = [
+        'Bake sale table opens at the gym entrance',
+        'Dunk tank fundraiser behind the cafeteria',
+        'Face painting booth in the art room',
+        'Silent auction closes in the library',
+        'Raffle drawing on the main stage',
+        'Used book swap in the front courtyard',
+        'Petting zoo visit on the lower field',
+    ]
+    parsed = {
+        'summary': 'Fair day.', 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+        'events': [
+            {'title': t, 'date': d, 'child': 'Jack', 'gmail_id': 'fair-1',
+             'source_subject_full': 'Spring Fair Volunteer & Schedule Details',
+             'source_sender': 'Maple Street PTA <pta@maplestreetpta.org>'}
+            for t in titles
+        ],
+    }
+    html = s._generate_html_v2(parsed, email_count=7)
+    assert 'dn-fold:' in html, 'folded parent must carry the gate marker'
+    findings = gate.run_checks(html, parsed)
+    assert 'unfolded_source' not in _ids(findings)
+    # Folding is presentation only — every member text still renders.
+    for t in titles:
+        assert t.split(' at ')[0].split(' on ')[0] in html
+
+
 def test_five_same_day_same_source_rows_does_not_fire(tmp):
     s, _db, _uid = _sender_with_db(tmp)
     today = s._v2_now_local()

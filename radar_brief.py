@@ -57,6 +57,7 @@ from logistics_grouping import (
     RSVP_NAG_TEXT,
     camp_display_name,
     camp_name_tokens,
+    event_key,
     generic_title_location,
     promoted_party_title,
     rsvp_promoted_party_title,
@@ -504,6 +505,93 @@ def _group_transport_today(rows, today: date):
         'facet_texts': [],
     }
     out = rest + [group]
+    out.sort(key=lambda r: r['sort'])
+    return out
+
+
+# ---- General same-source same-day group (2026-06-12) -----------------------
+# The brief's mirror of production's _v2_fold_same_source_day: ONE email that
+# yields a pile of same-day rows renders as ONE group row. The June-11 gate
+# audit found 5+ customer digests with 6-16 same-day rows exploded from a
+# single source email; the specific folds (party honoree, camp prep) each
+# covered one shape — this is the general rule. Presentation-only and pure:
+# every member renders as a full sub-block (description, facets, See-email),
+# nothing is dropped.
+
+SOURCE_GROUP_MIN = 4
+
+
+def _source_group_label(members) -> str:
+    """'Camp Ramapo: 4 updates' when the member texts name a proper camp,
+    else the honest generic 'N updates from one email'."""
+    texts = []
+    for r in members:
+        item = r['item']
+        texts.append(str(item.get('title') or ''))
+        if item.get('description'):
+            texts.append(str(item.get('description')))
+    name = camp_display_name(*texts)
+    n = len(members)
+    if name:
+        return f'{name}: {n} updates'
+    return f'{n} updates from one email'
+
+
+def _group_same_source_day(rows):
+    """When >= SOURCE_GROUP_MIN rows in one section share a DAY and a
+    `_source_gmail_id`, render them as ONE group row (the transport-group
+    pattern: full member rows as sub-blocks). Guards: never across sources
+    or days; rows already grouped (transport) are exempt; two DIFFERENT
+    party honorees never ride in one group — when a bucket names >= 2
+    honorees, the honoree-titled rows stay loose and the rest still group.
+    Pure, deterministic, never drops a member's content."""
+    buckets, order = {}, []
+    for row in rows:
+        if row.get('group'):
+            continue                       # transport group — exempt
+        src = str(row['item'].get('_source_gmail_id') or '').strip()
+        if not src:
+            continue
+        day = str(row['sort'][0] or '') if row.get('sort') else ''
+        if not day:
+            continue
+        key = (src, day)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(row)
+
+    grouped_ids, groups = set(), []
+    for key in order:
+        members = buckets[key]
+        if len(members) < SOURCE_GROUP_MIN:
+            continue
+        honorees = {h for h in (event_key(str(r['item'].get('title') or ''))
+                                for r in members) if h}
+        if len(honorees) >= 2:
+            # Two distinct parties in one email: their rows stay loose.
+            members = [r for r in members
+                       if not event_key(str(r['item'].get('title') or ''))]
+            if len(members) < 2:
+                continue
+        day = _parse_day(key[1])
+        label = _source_group_label(members)
+        grouped_ids |= {id(r) for r in members}
+        groups.append({
+            'group': True,
+            'item': {'title': label, 'facets': []},
+            'eyebrow': _fmt_day_eyebrow(day) if day else members[0]['eyebrow'],
+            'title': label,
+            # Full member ROWS (not flattened labels): descriptions, facets
+            # and See-email links all survive the grouping.
+            'members': members,
+            'sort': min(r['sort'] for r in members),
+            'see_url': '',
+            'facet_texts': [],
+        })
+    if not groups:
+        return rows
+    out = [r for r in rows if id(r) not in grouped_ids] + groups
     out.sort(key=lambda r: r['sort'])
     return out
 
@@ -1150,6 +1238,12 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
                 row['see_url'] = _signed_source_url(row['item'], user_id,
                                                     base_url)
     buckets['today'] = _group_transport_today(buckets['today'], today_d)
+    # General same-source same-day group (2026-06-12): one email's pile of
+    # same-day rows renders as one group row. Runs AFTER transport grouping
+    # (transport takes precedence; its grouped rows are exempt) and AFTER
+    # See-email signing so members keep their links.
+    for _sec in ('today', 'tomorrow', 'rest_of_week'):
+        buckets[_sec] = _group_same_source_day(buckets[_sec])
     # Camp-boilerplate collapse (2026-06-11): runs AFTER See-email signing so
     # grouped members keep their links; the group counts toward the plate
     # cap as ONE row and sorts last on the shelf.

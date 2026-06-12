@@ -357,9 +357,23 @@ def check_em_dash(html, parsed_data=None):
     return []
 
 
+def _fold_marker(src, date) -> str:
+    """Import-free mirror of digest_sender.fold_source_marker (the gate stays
+    dependency-light). The render-time folds stamp this token as a
+    data-dn-fold attribute on a folded parent's sub-line block; finding it in
+    the HTML proves the same-source same-day pile rendered FOLDED. Drift is
+    guarded by tests/test_same_source_day_fold.py."""
+    return ('dn-fold:'
+            + hashlib.sha1(str(src or '').encode('utf-8')).hexdigest()[:12]
+            + ':' + str(date or '')[:10])
+
+
 def check_unfolded_source(html, parsed_data=None):
     """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
-    fold — the scheduling-thread / camp-guide over-extraction signature."""
+    fold — the scheduling-thread / camp-guide over-extraction signature.
+    A group whose fold marker appears in the rendered HTML DID fold (the
+    general same-source fold, or the honoree/camp folds, rendered it as one
+    parent row + sub-lines) and is exempt."""
     pd = parsed_data or {}
     groups = {}
     for key, date_field in (('events', 'date'), ('action_items', 'deadline')):
@@ -371,8 +385,14 @@ def check_unfolded_source(html, parsed_data=None):
             if not src or not date:
                 continue
             groups[(src, date)] = groups.get((src, date), 0) + 1
-    worst = max(groups.values()) if groups else 0
-    if worst >= UNFOLDED_SOURCE_MIN:
+    worst = 0
+    for (src, date), n in groups.items():
+        if n < UNFOLDED_SOURCE_MIN:
+            continue
+        if html and _fold_marker(src, date) in html:
+            continue                      # rendered folded — not an explosion
+        worst = max(worst, n)
+    if worst:
         return [Finding(
             check_id='unfolded_source', layer='pre_send', severity='major',
             message=(f'{worst} same-day rows from one source email did not '
