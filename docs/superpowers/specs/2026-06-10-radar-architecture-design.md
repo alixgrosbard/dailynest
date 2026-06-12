@@ -108,6 +108,14 @@ a query.
    rollback (already built and proven on real data) gate every resolver decision.
 5. **The renderer computes nothing semantic.** One row component; sort, cap, present.
    If the digest is wrong, the radar is wrong — one place to look.
+6. **Group, don't collapse, distinct things (founder rule, 2026-06-11).** Collapsing
+   to one row is permitted ONLY for the one-thing shape: a single anchor plus its
+   restatements/logistics. A pile of DISTINCT events (a newsletter listing 10
+   different things) renders as a source-group banner + every event as its own full
+   row with its own affordances. Hiding distinct events inside a sub-line list is
+   the silent-drop sin wearing a fold costume. The shared classifier is
+   `logistics_grouping.classify_same_source_bucket` — one implementation for both
+   engines, never forked.
 
 ### Stage 1 — Capture (recall-first)
 
