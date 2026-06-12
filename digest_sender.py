@@ -3143,6 +3143,21 @@ class DigestSender:
             disp = raw
         if not (disp or '').strip():
             return 'empty_title'
+        # Orphan person-name row (2026-06-12 spot-check, karina.rousou): a
+        # row rendering just "Carolyn Capizzi" + Edit/Dismiss — a staff name
+        # the parser stored as a task. When the WHOLE display title is a bare
+        # person-name shape and the row has no deadline and no description,
+        # there's nothing actionable to show: route it to the recoverable
+        # Hidden mechanism. Conservative: event-noun titles ("Field Day",
+        # "Picture Day") can never match — see title_utils.is_person_name_only.
+        try:
+            from title_utils import is_person_name_only
+            if (is_person_name_only(disp)
+                    and not (action_dict.get('deadline') or '').strip()
+                    and not (action_dict.get('description') or '').strip()):
+                return 'person_name_only'
+        except Exception:
+            pass
         first_alpha = next((c for c in disp if c.isalpha()), '')
         no_kid = kid_raw.lower() in ('', 'family', 'unknown', 'both')
         no_event_link = not (action_dict.get('related_event_title') or '').strip()
@@ -4463,9 +4478,26 @@ class DigestSender:
                         if any('first day' in (m.get('task') or '').lower()
                                for m in members)
                         else 'Camp prep list')
-                org = self._v2_extract_org_name(
-                    next((m.get('source_sender') for m in members
-                          if m.get('source_sender')), '') or '')
+                sender = next((m.get('source_sender') for m in members
+                               if m.get('source_sender')), '') or ''
+                org = self._v2_extract_org_name(sender)
+                # Defect 4 (2026-06-12 spot-check, karina.rousou): the
+                # sender's display name can be a PERSON ("Carolyn Capizzi
+                # <cc@school.org>") — a staff member, never the camp. The
+                # parenthetical must be an org/camp name: refuse a bare
+                # person-name shape and fall back to a proper camp name
+                # found in the member texts, else the plain headline.
+                try:
+                    from title_utils import is_person_name_only
+                    if org and is_person_name_only(org):
+                        print(f"[camp-prep-fold] refused person-name org "
+                              f"label {org!r} from sender {sender!r}")
+                        org = ''
+                except Exception:
+                    pass
+                if not org:
+                    org = _lg.camp_display_name(
+                        *[m.get('task') or '' for m in members]) or ''
                 rep['task'] = f'{base} ({org})' if org else base
                 # Sub-lines keep the FULL task text (they're short) — the
                 # headline is synthetic, so nothing may be paraphrased away.
@@ -5384,6 +5416,7 @@ class DigestSender:
                 isinstance(s, dict) and s.get('kind') for s in sublines):
             return ''
         bullet_list = []
+        _subline_seen = set()  # exact-twin belt (2026-06-12 spot-check)
         for s in sublines:
             if isinstance(s, dict):
                 text = (s.get('text') or '').strip()
@@ -5404,6 +5437,25 @@ class DigestSender:
                 pass
             if not text:
                 continue
+            # Stale relative day-words ("...for school tomorrow" on the
+            # day-of) resolved against the member's own date — sub-lines
+            # keep full task text and bypass the row-title chokepoint, so
+            # they need their own pass (defect 1, 2026-06-12 spot-check).
+            _sub_date = ''
+            if isinstance(member, dict):
+                _sub_date = (member.get('deadline') or member.get('date')
+                             or '')
+            if not _sub_date:
+                _sub_date = (action_dict.get('deadline')
+                             or action_dict.get('date') or '')
+            text = self._v2_resolve_relative_daywords(text, _sub_date)
+            # Exact-twin sub-lines (reminder-spam rows folded under one
+            # parent) render ONCE — the later twin adds nothing but noise.
+            _sub_key = self._v2_normalize_text(text)
+            if _sub_key and _sub_key in _subline_seen:
+                continue
+            if _sub_key:
+                _subline_seen.add(_sub_key)
             links = self._v2_subline_affordances(member, kind) if member else ''
             bullet_list.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
@@ -5589,6 +5641,10 @@ class DigestSender:
         task = self._v2_strip_trailing_date(task)
         task = self._v2_sanitize_title(task)
         deadline = action_dict.get('deadline') or ''
+        # Stale relative day-words ("...for school tomorrow" rendering ON the
+        # deadline day) rewritten to agree with the render date. Defect 1,
+        # 2026-06-12 spot-check.
+        task = self._v2_resolve_relative_daywords(task, deadline)
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = action_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
@@ -5700,6 +5756,75 @@ class DigestSender:
             f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
+
+    # Standalone relative day-words the parser copies verbatim from email
+    # prose ("Apply sunblock ... before they leave home tomorrow"). Word-
+    # boundary so "Tomorrowland" never matches.
+    _RELATIVE_DAYWORD_RE = re.compile(r'\b(tomorrow|today|tonight)\b',
+                                      re.IGNORECASE)
+    # Double-quoted spans (straight + curly). Words inside a quoted name or
+    # title ("Tomorrow Land") are content, never a date reference we resolve.
+    _QUOTED_SPAN_RE = re.compile(r'["“][^"“”]*["”]')
+
+    def _v2_resolve_relative_daywords(self, text: str, row_date_iso: str) -> str:
+        """Defect 1 (2026-06-12 spot-check, karina.rousou): a task written in
+        a Jun-11 email said "tomorrow", was stored with deadline Jun 12, and
+        rendered ON Jun 12 still saying "tomorrow" — wrong by a day for the
+        reader. Render-time fix at the title chokepoint: when the text carries
+        a bare relative day-word (tomorrow/today/tonight) AND the row has a
+        resolved date, rewrite the word to agree with the RENDER day:
+
+          * consistent with the row date as of today -> kept as-is
+          * row date == render-today                 -> "today"
+          * row date == render-tomorrow              -> "tomorrow"
+          * within the next 6 days                   -> "on <Dayname>"
+          * anything else (incl. past)               -> "on <Mon D>"
+
+        Conservative: standalone words only (case-insensitive, word-bounded),
+        matches inside double-quoted names are never touched, and rows
+        without a parseable date are returned unchanged. Fail-open."""
+        try:
+            if not text or not row_date_iso:
+                return text
+            if not self._RELATIVE_DAYWORD_RE.search(text):
+                return text
+            row_date = datetime.strptime(
+                (row_date_iso or '').strip()[:10], '%Y-%m-%d').date()
+            today = self._v2_now_local().date()
+            delta = (row_date - today).days
+
+            quoted_spans = [(m.start(), m.end())
+                            for m in self._QUOTED_SPAN_RE.finditer(text)]
+
+            def _consistent(word_lower: str) -> bool:
+                if word_lower == 'tomorrow':
+                    return delta == 1
+                return delta == 0  # today / tonight
+
+            def _replacement() -> str:
+                if delta == 0:
+                    return 'today'
+                if delta == 1:
+                    return 'tomorrow'
+                if 1 < delta <= 6:
+                    return 'on ' + row_date.strftime('%A')
+                return 'on ' + row_date.strftime('%b ') + str(row_date.day)
+
+            def _sub(m):
+                if any(s <= m.start() < e for s, e in quoted_spans):
+                    return m.group(0)
+                word = m.group(0)
+                if _consistent(word.lower()):
+                    return word
+                rep = _replacement()
+                if word[0].isupper():
+                    rep = rep[0].upper() + rep[1:]
+                return rep
+
+            return self._RELATIVE_DAYWORD_RE.sub(_sub, text)
+        except Exception as exc:
+            print(f"[v2 dayword-resolve] skipped (non-fatal): {exc}")
+            return text
 
     @staticmethod
     def _v2_sanitize_title(title: str) -> str:
@@ -5842,6 +5967,10 @@ class DigestSender:
         # cases (RSVP by Tuesday stays intact).
         title = self._v2_strip_trailing_date(title)
         title = self._v2_sanitize_title(title)
+        # Stale relative day-words rewritten to agree with the render date
+        # (defect 1, 2026-06-12 spot-check) — same chokepoint as action rows.
+        title = self._v2_resolve_relative_daywords(
+            title, event_dict.get('date') or '')
         # Part 3 (2026-06-05): prefix the camp's name on a bare theme-day title
         # ("World Cup Jersey Day" -> "Hampton Country Day World Cup Jersey Day") so
         # a parent with kids at multiple camps knows which is which. No-op for
@@ -7081,6 +7210,82 @@ class DigestSender:
                         kept.append(ev)
                 all_events = kept
 
+            # Same-SOURCE banner-vs-row dedup (defect 5, 2026-06-12
+            # spot-check, allisonrothbart): a photo-permission notice
+            # rendered TWICE — once as the red-flag schedule-change banner
+            # at the top, once as a Today/Family row from the SAME email.
+            # The date-keyed pass above misses the pair when the banner row
+            # carries no date or the word overlap dips below its bar, and it
+            # never looks at ACTIONS at all. This pass keys on the shared
+            # source email id + >= 0.7 token containment (overlap relative
+            # to the shorter side) and suppresses the ROW — the banner is
+            # the more prominent surface, and the same-digest content still
+            # ships. Same suppression class as the date-keyed pass above.
+            # Actions are filtered here; events are filtered AFTER the
+            # DB-loaded coming_up rows join all_events below, so a stored
+            # same-email twin is covered too.
+            sc_by_src = {}
+            for sc in schedule_changes:
+                src = (sc.get('gmail_id') or sc.get('source_email_id')
+                       or '').strip()
+                if not src:
+                    continue
+                ws = _word_set(sc.get('change') or sc.get('title') or '')
+                if ws:
+                    sc_by_src.setdefault(src, []).append(ws)
+
+            if sc_by_src:
+                def _banner_covers(text, src):
+                    if not src or src not in sc_by_src:
+                        return False
+                    ws = _word_set(text or '')
+                    if len(ws) < 2:
+                        return False
+                    for sc_words in sc_by_src[src]:
+                        shorter = min(len(ws), len(sc_words))
+                        if shorter < 2:
+                            continue
+                        if len(ws & sc_words) / shorter >= 0.7:
+                            return True
+                    return False
+
+                def _src_of(item):
+                    return (item.get('gmail_id')
+                            or item.get('source_email_id') or '').strip()
+
+                _banner_covers_fn = _banner_covers
+                _banner_src_fn = _src_of
+
+                # Record suppressed ids so the today_safety re-injection
+                # below treats these as deliberate drops, not silent ones —
+                # otherwise a today-dated suppressed row comes right back.
+                _banner_dropped_actions = getattr(
+                    self, '_v2_canonical_dropped_action_ids', None)
+                if _banner_dropped_actions is None:
+                    _banner_dropped_actions = set()
+                    self._v2_canonical_dropped_action_ids = _banner_dropped_actions
+
+                kept_actions = []
+                for a in actions:
+                    if _banner_covers(a.get('task'), _src_of(a)):
+                        aid = str(a.get('_action_id')
+                                  or a.get('item_id') or '').strip()
+                        if aid:
+                            _banner_dropped_actions.add(aid)
+                        print(f"[v2 banner/row dedup] suppressed ACTION row "
+                              f"duplicating a schedule-change banner from "
+                              f"the same email: "
+                              f"{str(a.get('task') or '')[:80]!r}")
+                        continue
+                    kept_actions.append(a)
+                actions = kept_actions
+            else:
+                _banner_covers_fn = None
+                _banner_src_fn = None
+        else:
+            _banner_covers_fn = None
+            _banner_src_fn = None
+
         # Persisted historical events from pending_events. main.py loads these
         # into parsed_data['coming_up'] using the pending_events table schema:
         # start_time, child_name, end_time, source_email_id (different field
@@ -7104,6 +7309,30 @@ class DigestSender:
             if 'end_date' not in ev:
                 ev['end_date'] = cu.get('end_time') or None
             all_events.append(ev)
+
+        # Same-SOURCE banner-vs-row dedup, EVENT side (defect 5 continued):
+        # runs after the DB-loaded coming_up rows joined all_events so a
+        # stored same-email twin of a banner is suppressed too.
+        if _banner_covers_fn is not None:
+            _banner_dropped_events = getattr(
+                self, '_v2_canonical_dropped_event_ids', None)
+            if _banner_dropped_events is None:
+                _banner_dropped_events = set()
+                self._v2_canonical_dropped_event_ids = _banner_dropped_events
+            kept_events = []
+            for ev in all_events:
+                if _banner_covers_fn(ev.get('title'), _banner_src_fn(ev)):
+                    eid = str(ev.get('event_id') or ev.get('_event_id')
+                              or ev.get('id') or '').strip()
+                    if eid:
+                        _banner_dropped_events.add(eid)
+                    print(f"[v2 banner/row dedup] suppressed EVENT row "
+                          f"duplicating a schedule-change banner from "
+                          f"the same email: "
+                          f"{str(ev.get('title') or '')[:80]!r}")
+                    continue
+                kept_events.append(ev)
+            all_events = kept_events
 
         # STEP 1 — collect events that have a renderable date. Empty-date
         # events can't surface anywhere, drop them now.
@@ -8220,8 +8449,38 @@ class DigestSender:
         }
         seen = []  # (kid_lower, word_set, distinctive_set)
         deduped = []
+        # EXACT-text belt (2026-06-12 spot-check, karina.rousou x5 reminder
+        # spam): five daily reminder emails stored the same task verbatim,
+        # and when their kid attribution drifted (some rows 'Elias', some
+        # 'Family') the same-kid fuzzy pass below kept every copy. Two rows
+        # whose FULL normalized text + deadline date are identical are the
+        # same to-do when their kids match OR one side is generic
+        # (Family/empty/unknown) — collapse, keeping the specific kid on the
+        # survivor. Two DIFFERENT specific kids with the same text stay
+        # separate (a per-kid task is per-kid).
+        _GENERIC_KIDS = ('', 'family', 'unknown', 'both')
+        exact_seen = {}  # (norm_text, deadline_date) -> list of kept dicts
+        def _exact_dup(a, kid):
+            key = (self._v2_normalize_text(a.get('task') or ''),
+                   (a.get('deadline') or '')[:10])
+            if not key[0]:
+                return False
+            for prev in exact_seen.get(key, []):
+                prev_kid = ((prev.get('child') or '') or 'family').lower()
+                if prev_kid == kid:
+                    return True
+                if kid in _GENERIC_KIDS:
+                    return True
+                if prev_kid in _GENERIC_KIDS:
+                    # survivor inherits the specific kid attribution
+                    prev['child'] = a.get('child')
+                    return True
+            exact_seen.setdefault(key, []).append(a)
+            return False
         for a in actions:
             kid = ((a.get('child') or '') or 'family').lower()
+            if _exact_dup(a, kid):
+                continue
             # Drop single-char LETTER tokens: a possessive ("Mia's") normalizes
             # to "mia s", and the orphan "s" is a shared distinctive token that
             # defeats the different-subject guard below. KEEP single DIGITS —

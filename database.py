@@ -5210,6 +5210,41 @@ class Database:
                 if existing:
                     return existing['item_id']
 
+            # Stage 2b — EXACT-text twin dedup across source emails
+            # (2026-06-12 spot-check, karina.rousou: five daily reminder
+            # emails each re-stored 'Bring: Water shoes (if possible)' /
+            # 'Dress child in bathing suit for school tomorrow' verbatim,
+            # rendering x5). Stage 2 below requires a deadline AND the same
+            # item_type, so dateless twins and action-vs-bring twins slipped
+            # through. This stage matches on normalized-EXACT task text +
+            # same kid + same deadline date (both-empty counts as same),
+            # regardless of source email AND item_type. Exact text + kid +
+            # date is a strong enough key that cross-type false merges are
+            # not a real risk. The FIRST row wins (provenance = first email);
+            # a prior Dismiss on it stays honored.
+            if user_id and task:
+                normalized_exact = _normalize_event_title(task)
+                if normalized_exact:
+                    date_part = (deadline or '')[:10]
+                    kid_part = (child_name or '').strip().lower()
+                    cursor.execute(
+                        """SELECT item_id, task FROM action_items
+                           WHERE user_id = ?
+                             AND lower(trim(coalesce(child_name, ''))) = ?
+                             AND substr(coalesce(deadline, ''), 1, 10) = ?""",
+                        (user_id, kid_part, date_part),
+                    )
+                    for row in cursor.fetchall():
+                        if _normalize_event_title(row['task'] or '') == normalized_exact:
+                            print(
+                                f"[add_action_item] exact-twin dedup: "
+                                f"new task={task!r} (kid={kid_part!r}, "
+                                f"deadline={date_part!r}) -> existing "
+                                f"item_id={row['item_id']} - returning "
+                                f"existing to prevent reminder-spam dups"
+                            )
+                            return row['item_id']
+
             # Stage 2
             if user_id and task and deadline:
                 normalized_new = _normalize_event_title(task)

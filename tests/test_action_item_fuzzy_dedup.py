@@ -134,18 +134,22 @@ def test_exact_source_email_id_match_still_wins(temp_db):
 
 
 def test_no_deadline_no_fuzzy_dedup(temp_db):
-    """Conservative — no deadline = no fuzzy dedup."""
+    """Conservative — no deadline = no FUZZY dedup. Near-duplicate (not
+    exact) text on purpose: normalized-EXACT twins now collapse via Stage 2b
+    regardless of deadline (2026-06-12 reminder-spam fix, see
+    test_action_exact_twin_dedup.py); this test guards that the looser
+    40%-overlap fuzzy match stays gated on a deadline."""
     uid = temp_db.create_user('nodate@x.com', 'g-nodate', 'N')
     item_a = temp_db.add_action_item(
         item_id=str(uuid.uuid4()),
-        task='Buy supplies',
+        task='Buy supplies for the art project',
         user_id=uid,
         deadline=None,
         source_email_id='no-date-a',
     )
     item_b = temp_db.add_action_item(
         item_id=str(uuid.uuid4()),
-        task='Buy supplies',
+        task='Buy supplies before the art class',
         user_id=uid,
         deadline=None,
         source_email_id='no-date-b',
@@ -154,11 +158,15 @@ def test_no_deadline_no_fuzzy_dedup(temp_db):
 
 
 def test_different_item_types_dont_merge(temp_db):
-    """An action and a bring-item on the same deadline stay distinct."""
+    """An action and a bring-item on the same deadline stay distinct under
+    the FUZZY pass. Near-duplicate (not exact) text on purpose: normalized-
+    EXACT twins now collapse across item_types via Stage 2b (2026-06-12
+    reminder-spam fix); this test guards that the looser fuzzy match still
+    respects item_type."""
     uid = temp_db.create_user('types@x.com', 'g-types', 'T')
     item_a = temp_db.add_action_item(
         item_id=str(uuid.uuid4()),
-        task='Bring water bottle',
+        task='Bring water bottle for the field trip',
         user_id=uid,
         deadline='2026-06-05',
         source_email_id='action-a',
@@ -166,7 +174,7 @@ def test_different_item_types_dont_merge(temp_db):
     )
     item_b = temp_db.add_action_item(
         item_id=str(uuid.uuid4()),
-        task='Bring water bottle',
+        task='Bring water bottle and sunscreen lotion',
         user_id=uid,
         deadline='2026-06-05',
         source_email_id='bring-b',

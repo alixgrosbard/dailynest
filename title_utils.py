@@ -251,6 +251,70 @@ _CAL_BOILERPLATE_RES = (
 )
 
 
+# ---- Bare person-name detector (defects 3+4, 2026-06-12 spot-check) --------
+# karina.rousou's digest shipped (a) an orphan row whose ENTIRE title was
+# "Carolyn Capizzi" (a staff name with Edit/Dismiss affordances and no task)
+# and (b) a camp-prep fold titled "Camp prep list (Carolyn Capizzi)" because
+# the org-label extractor took the sender DISPLAY name, which was a person.
+# This detector answers "is this text NOTHING BUT a person's name?" — used by
+# the digest render-sanity filter (hide the orphan row recoverably) and the
+# camp-prep fold's org-label guard (never parenthesize a bare person name).
+#
+# Conservative by construction: 2-3 capitalized name-shaped words, < 30 chars,
+# and NO word from the task/event vocabulary below. "Field Day" and "Picture
+# Day" carry event nouns, so they can never read as a person.
+
+# Words that prove the text is a task/event, not a bare person name. Lowercase.
+_NON_NAME_TOKENS = frozenset({
+    # event nouns
+    'day', 'days', 'night', 'week', 'morning', 'afternoon', 'evening',
+    'party', 'picnic', 'field', 'picture', 'photo', 'photos', 'spirit',
+    'pajama', 'crazy', 'hat', 'fair', 'show', 'showcase', 'camp', 'camps',
+    'trip', 'concert', 'recital', 'play', 'performance', 'assembly',
+    'celebration', 'ceremony', 'graduation', 'fundraiser', 'drive', 'sale',
+    'social', 'dance', 'gala', 'breakfast', 'lunch', 'dinner', 'snack',
+    'meeting', 'conference', 'conferences', 'orientation', 'registration',
+    'game', 'games', 'practice', 'rehearsal', 'meet', 'match', 'tournament',
+    'playdate', 'birthday', 'holiday', 'vacation', 'break', 'visit',
+    'session', 'class', 'classes', 'club', 'team', 'lesson', 'lessons',
+    'school', 'preschool', 'kindergarten', 'grade', 'pta', 'bus',
+    'yearbook', 'library', 'book', 'books', 'event', 'carnival', 'parade',
+    'festival', 'bake', 'swim', 'soccer', 'baseball', 'basketball',
+    'tennis', 'dismissal', 'pickup', 'dropoff', 'curriculum', 'science',
+    'art', 'music', 'gym', 'recess', 'closed', 'closure', 'reminder',
+    'update', 'news', 'newsletter', 'deadline', 'due', 'final', 'last',
+    'first', 'early', 'late', 'spring', 'summer', 'fall', 'winter',
+    # task verbs
+    'bring', 'send', 'sign', 'pay', 'wear', 'pack', 'return', 'submit',
+    'register', 'signup', 'buy', 'order', 'complete', 'apply', 'dress',
+    'donate', 'volunteer', 'read', 'rsvp', 'confirm', 'fill', 'pick',
+    'drop', 'label', 'review', 'schedule', 'reply', 'respond',
+})
+
+# One name-shaped word: capitalized, then lowercase letters (apostrophes /
+# hyphens allowed: O'Brien, Smith-Jones via the hyphen split below).
+_NAME_WORD_RE = re.compile(r"^[A-Z][a-z'’]+(?:-[A-Z][a-z'’]+)?\.?$")
+
+
+def is_person_name_only(text: Optional[str]) -> bool:
+    """True when `text` is nothing but a bare person-name shape: 2-3
+    capitalized name-shaped words, under 30 chars, none of them task/event
+    vocabulary. Single words are deliberately NOT matched (any capitalized
+    noun would over-fire); real orphan rows ship first+last names."""
+    t = (text or '').strip().rstrip('.').strip()
+    if not t or len(t) >= 30:
+        return False
+    words = t.split()
+    if not 2 <= len(words) <= 3:
+        return False
+    for w in words:
+        if not _NAME_WORD_RE.match(w):
+            return False
+        if w.rstrip('.').lower() in _NON_NAME_TOKENS:
+            return False
+    return True
+
+
 def strip_calendar_boilerplate(text: Optional[str]) -> str:
     """Remove calendar-invite chrome from customer-visible text. Returns ''
     when nothing but boilerplate remains. Real sentences around the chrome
