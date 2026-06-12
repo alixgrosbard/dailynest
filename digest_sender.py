@@ -7143,9 +7143,15 @@ class DigestSender:
             # today_strict: today's events whose start time is still in
             # the future (past-time filter already ran above; this is
             # the same set, just labeled clearly).
+            # An IN-PROGRESS multi-day range (start < today <= end_date)
+            # counts as today — it's happening today. Without this the
+            # state machine read a digest holding only an in-progress
+            # range as "empty" and rendered nothing (defect 5 follow-on).
             today_strict_events = [
                 e for e in this_week_events
                 if (e.get('date') or '')[:10] == today_str
+                or ((e.get('date') or '')[:10] < today_str
+                    and ((e.get('end_date') or '')[:10] or '') >= today_str)
             ]
             today_strict_actions = [
                 a for a in actions
@@ -11223,6 +11229,34 @@ class DigestSender:
         today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
         rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_str]
         rest_this_week = [e for e in this_week if (e.get('date') or '')[:10] != today_str]
+        # Defect 5 (2026-06-11 founder test send): a PAST-dated to-do must
+        # never render in the forward-looking sections. The durable store
+        # already refuses past deadlines (get_open_action_items, no grace) —
+        # this guards the fresh-parse path that bypasses it ("NYC Elite June
+        # Awards Week: Wednesday, June 10" rendered the day after). Render
+        # filter only: the stored row is untouched. Anchored on the same
+        # user-tz today as everything else (defect 1).
+        _past_a = [a for a in rest_actions
+                   if (a.get('deadline') or '')[:10]
+                   and (a.get('deadline') or '')[:10] < today_str]
+        if _past_a:
+            _past_ids = {id(a) for a in _past_a}
+            rest_actions = [a for a in rest_actions if id(a) not in _past_ids]
+            print(f"[v2 past-filter] excluded {len(_past_a)} past-dated "
+                  f"to-do(s) from render (today={today_str})")
+        # An IN-PROGRESS multi-day range (start < today <= end_date) survived
+        # _v2_bucket_items by design, but matched none of the v3 sub-buckets
+        # (not today / not tomorrow / not after-tomorrow) and rendered
+        # NOWHERE. It's happening today — route it to the Today bucket, same
+        # call radar_brief makes for in-progress camp weeks.
+        _in_progress = [e for e in rest_this_week
+                        if (e.get('date') or '')[:10]
+                        and (e.get('date') or '')[:10] < today_str
+                        and (e.get('end_date') or '')[:10] >= today_str]
+        if _in_progress:
+            _ip_ids = {id(e) for e in _in_progress}
+            rest_this_week = [e for e in rest_this_week if id(e) not in _ip_ids]
+            today_events = today_events + _in_progress
         # Far-future to-dos (deadline BEYOND end-of-week) are pulled OUT of the
         # week buckets here and rendered in Coming Up, sorted with the events,
         # so a Jun-30 form never sits above a Jun-8 item (the 2026-06-02
@@ -11308,6 +11342,17 @@ class DigestSender:
         # earlier-dated family items filled the 8 slots. Rescue near-term kid
         # events into the kept set, then display chronologically.
         coming_up_capped = self._v2_promote_near_term_kids(coming_up, COMING_UP_CAP)
+        # Defect 5 belt (2026-06-11): whatever path injected it, a fully-past
+        # event never renders under Coming Up. Reads date OR the store's
+        # start_time; in-progress ranges (end >= today) keep rendering.
+        # Render filter only — never destructive.
+        coming_up_capped = [
+            e for e in coming_up_capped
+            if not self._event_is_fully_past(
+                {'date': (e.get('date') or e.get('start_time') or ''),
+                 'end_date': (e.get('end_date') or e.get('end_time') or '')},
+                today_str)
+        ]
 
         # Retired 2026-06-05 (founder: "No one will click on that"). The "+N more
         # on your family timeline" overflow link is gone; items are either shown or
