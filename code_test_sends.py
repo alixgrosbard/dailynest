@@ -25,6 +25,11 @@ from __future__ import annotations
 # any later cleanup pass; leaving them here is harmless (claims are durable).
 TEST_SEND_QUEUE = (
     ('founder-2026-06-11-a', 'alixgrosbard@gmail.com'),
+    # Before-morning validation for the 2026-06-12 overnight batch (general
+    # same-source fold + one-thing/banner correction): when the deploy boots,
+    # the founder gets BOTH emails (old digest self-only + NEW preview)
+    # before the 7 AM fleet.
+    ('founder-2026-06-12-a', 'alixgrosbard@gmail.com'),
 )
 
 
