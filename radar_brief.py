@@ -218,6 +218,17 @@ def _truncate(s: str, limit: int = DESC_LIMIT) -> str:
 # once per item at the _bucket chokepoint, so every renderer (rows, groups,
 # earlier-today, text mirror) sees clean text.
 
+def _strip_cal_boilerplate(value) -> str:
+    """Calendar-invite chrome stripper — shared with production via
+    title_utils.strip_calendar_boilerplate (dependency-light, never forked).
+    Fail-open to the input."""
+    try:
+        from title_utils import strip_calendar_boilerplate
+        return strip_calendar_boilerplate(value if value is not None else '')
+    except Exception:
+        return '' if value is None else str(value)
+
+
 def _unescape_entities(value) -> str:
     """Decode HTML entities exactly once on text entering from emails/AI —
     same idiom as digest_sender._unescape_entities (the render layer
@@ -347,12 +358,21 @@ def _clean_item_text(item) -> dict:
     it['title'] = _soften_dashes(title) or ''
     desc = it.get('description')
     if desc and str(desc).strip():
-        it['description'] = _soften_dashes(_unescape_entities(desc))
+        # Defect 6 (2026-06-11): calendar-invite chrome ("Add event on ...
+        # to your calendar", "Going? Yes/No/Maybe", "view on Google
+        # Calendar") is machine boilerplate, never content — stripped at
+        # this chokepoint alongside entities/dashes.
+        it['description'] = _soften_dashes(
+            _strip_cal_boilerplate(_unescape_entities(desc)))
     facets = []
     for f in it.get('facets') or []:
         if isinstance(f, dict):
             f = dict(f)
-            f['text'] = _soften_dashes(_unescape_entities(f.get('text'))) or ''
+            cleaned = _soften_dashes(
+                _strip_cal_boilerplate(_unescape_entities(f.get('text')))) or ''
+            if not cleaned.strip():
+                continue                  # pure calendar chrome — never a facet
+            f['text'] = cleaned
         facets.append(f)
     existing = {_norm_text(f.get('text')) for f in facets
                 if isinstance(f, dict)}

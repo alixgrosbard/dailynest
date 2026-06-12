@@ -219,3 +219,47 @@ def truncate_at_word(text: Optional[str], limit: int, ellipsis: str = '…') -> 
     if not cut:
         cut = t[:max(0, limit - len(ellipsis))]
     return cut + ellipsis
+
+
+# ---- Calendar-invite boilerplate (defect 6, 2026-06-11 founder screenshot) --
+# Google-Calendar/.ics invite emails carry machine chrome that is NOT content:
+# "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar",
+# "Going? Yes/No/Maybe", "view on Google Calendar". The parser sometimes
+# stores these verbatim in descriptions; they then render as detail lines.
+# Stripped at the same sanitize chokepoints as entities/dashes (digest why-
+# subtitle / sub-lines / folded lines, radar_brief._clean_item_text) so no
+# renderer ships them. Pure text-in/text-out; conservative patterns only.
+_CAL_BOILERPLATE_RES = (
+    # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar" — the date
+    # portion carries dots ("Fri. Jun. 12"), so the span may cross periods
+    # but never ?/!/newline, and is bounded at 80 chars.
+    re.compile(r'add\s+(?:this\s+)?event(?:\s+on\b[^!?\n]{0,80}?)?\s+to\s+'
+               r'your\s+calendar[.!]?', re.I),
+    # "Going? Yes/No/Maybe" (any subset/order, any of / , - separators)
+    re.compile(r'going\s*\?\s*(?:(?:yes|no|maybe)\s*(?:[/,·–—-]\s*)?){1,3}'
+               r'[?.!]?', re.I),
+    # "view on Google Calendar" / "view it on Google Calendar"
+    re.compile(r'view\s+(?:it\s+|this\s+event\s+)?on\s+google\s+calendar'
+               r'[.!]?', re.I),
+    # bare "more details »" link text that rides along with invite chrome
+    re.compile(r'\bmore\s+details\s*(?:»|>>)', re.I),
+)
+
+
+def strip_calendar_boilerplate(text: Optional[str]) -> str:
+    """Remove calendar-invite chrome from customer-visible text. Returns ''
+    when nothing but boilerplate remains. Real sentences around the chrome
+    survive untouched (whitespace re-collapsed, orphan separators trimmed)."""
+    if not text:
+        return '' if text is None else text
+    s = str(text)
+    low = s.lower()
+    if ('calendar' not in low and 'going' not in low
+            and 'more details' not in low):
+        return s
+    for rx in _CAL_BOILERPLATE_RES:
+        s = rx.sub(' ', s)
+    s = re.sub(r'\s{2,}', ' ', s).strip()
+    # Orphan separators the removal left behind ("· ·", leading "- ")
+    s = re.sub(r'^[\s·•,;:/–—-]+|[\s·•,;:/–—-]+$', '', s)
+    return s

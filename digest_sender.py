@@ -117,6 +117,24 @@ def _unescape_entities(value) -> str:
     return html.unescape(html.unescape(s))
 
 
+def _near_identical_text(a, b, min_len: int = 20) -> bool:
+    """Defect 6 (2026-06-11): is `a` the same line as `b` for render-dedup
+    purposes? Normalized equality, or containment when the contained text is
+    substantial (>= min_len chars — 'gear' inside 'wear Knicks gear' is not a
+    duplicate; a full RSVP nag inside a longer description is)."""
+    an = ' '.join(str(a or '').lower().split())
+    bn = ' '.join(str(b or '').lower().split())
+    if not an or not bn:
+        return False
+    if an == bn:
+        return True
+    if len(an) >= min_len and an in bn:
+        return True
+    if len(bn) >= min_len and bn in an:
+        return True
+    return False
+
+
 def _soften_dashes(value) -> str:
     """Replace mid-sentence em/en-dashes (and AI '--') in CUSTOMER-VISIBLE
     text with ', ' — house rule: no em-dashes in customer-facing copy, the
@@ -4130,7 +4148,8 @@ class DigestSender:
             return title
 
     @staticmethod
-    def _v2_why_subtitle(item: dict, source_org: str = '') -> str:
+    def _v2_why_subtitle(item: dict, source_org: str = '',
+                         suppress_texts=None) -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
         synthesis-enabled users, and is byte-identical to today otherwise.
@@ -4153,15 +4172,22 @@ class DigestSender:
         # hallucinate, and it's what makes an opaque title like "Summer Loan
         # Program" self-explanatory. Trimmed to one tidy line, and skipped when
         # it's just the title restated.
+        # Defect 6 (2026-06-11): calendar-invite chrome ("Add event on Fri.
+        # Jun. 12 ... to your calendar", "Going? Yes/No/Maybe", "view on
+        # Google Calendar") is machine boilerplate, never content. Stripped
+        # here — the same sanitize chokepoint as entities/dashes — so it
+        # can't become the description line.
+        from title_utils import strip_calendar_boilerplate as _strip_cal
         _why_raw = item.get('_why')
-        why = _unescape_entities((_why_raw if isinstance(_why_raw, str) else '').strip())
+        why = _strip_cal(_unescape_entities(
+            (_why_raw if isinstance(_why_raw, str) else '').strip())).strip()
         if not why:
             import re as _re
             # Non-string description (malformed parser output) renders nothing
             # rather than raising and taking the whole row's affordances down.
             _desc_raw = item.get('description')
-            desc = _re.sub(r'\s+', ' ', _unescape_entities(
-                (_desc_raw if isinstance(_desc_raw, str) else '').strip()))
+            desc = _re.sub(r'\s+', ' ', _strip_cal(_unescape_entities(
+                (_desc_raw if isinstance(_desc_raw, str) else '').strip())))
             title_norm = _re.sub(r'[^a-z0-9 ]', '', (item.get('title') or item.get('task') or '').lower()).strip()
             if desc and _re.sub(r'[^a-z0-9 ]', '', desc.lower()).strip() != title_norm:
                 # Lead with the ACTIONABLE sentence — a $ amount, a deadline, an
@@ -4195,6 +4221,13 @@ class DigestSender:
         # verbatim extracted email copy and must pass the same dash rule
         # as titles (2026-06-10).
         why = _soften_dashes(why)
+        # Defect 6 (b): when this row's SUB-LINES already carry this text
+        # (near-identical), render it once — the sub-line wins, it has its
+        # own signed affordances. The founder screenshot showed the RSVP
+        # nag as a description line AND a sub-line on one row.
+        if why and suppress_texts:
+            if any(_near_identical_text(why, t) for t in suppress_texts):
+                why = ''
         if why:
             out += (
                 f'<div style="font-family:Nunito,-apple-system,sans-serif;'
@@ -5164,6 +5197,14 @@ class DigestSender:
             if not text:
                 continue
             text = _soften_dashes(text)   # no em-dashes reach a customer
+            # Defect 6: calendar-invite chrome never ships as a sub-line.
+            try:
+                from title_utils import strip_calendar_boilerplate as _scb
+                text = _scb(text).strip()
+            except Exception:
+                pass
+            if not text:
+                continue
             links = self._v2_subline_affordances(member, kind) if member else ''
             bullets += (
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
@@ -5454,7 +5495,7 @@ class DigestSender:
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
             f'{self._v2_sublines_html(action_dict)}'
             f'{self._v2_attached_actions_html(action_dict)}'
-            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""))}'
+            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -5779,8 +5820,13 @@ class DigestSender:
         if _folded_lines:
             _seen_fl: set = set()
             _fl_clean: list = []
+            try:
+                from title_utils import strip_calendar_boilerplate as _scb_fl
+            except Exception:
+                _scb_fl = lambda x: x
             for _ln in _folded_lines:
-                _t = (_ln or '').strip()
+                # Defect 6: calendar-invite chrome never ships as a folded line.
+                _t = _scb_fl((_ln or '').strip()).strip()
                 if not _t or _t.lower() in _seen_fl:
                     continue
                 _seen_fl.add(_t.lower())
@@ -5828,6 +5874,23 @@ class DigestSender:
             )
             time_label = ''
         fold_sublines_html = self._v2_sublines_html(event_dict)
+        # Defect 6 (b): texts already rendering as sub-lines on this row —
+        # the why/description line dedups against them (sub-line wins, it
+        # carries affordances).
+        _subline_texts = [
+            ((sl.get('text') if isinstance(sl, dict) else sl) or '')
+            for sl in (event_dict.get('_sublines') or [])
+        ]
+        if _rsvp_promoted:
+            try:
+                _subline_texts.append(_lg_rsvp.RSVP_NAG_TEXT)
+            except Exception:
+                pass
+        why_subtitle_html = (
+            '' if (event_dict.get('_honoree_promoted') or _rsvp_promoted
+                   or getattr(self, '_render_variant', 'prod') == 'old')
+            else self._v2_why_subtitle(event_dict,
+                                       suppress_texts=_subline_texts))
         # RSVP-promoted party row: the demoted nag renders as a sub-line so
         # the chore is secondary but never lost.
         if _rsvp_promoted:
@@ -6013,7 +6076,7 @@ class DigestSender:
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
             f'{honoree_subtitle_html}'
-            f'{"" if (event_dict.get("_honoree_promoted") or _rsvp_promoted or getattr(self, "_render_variant", "prod") == "old") else self._v2_why_subtitle(event_dict)}'
+            f'{why_subtitle_html}'
             f'{folded_lines_html}'
             f'{attached_brings_html}'
             f'{attached_actions_html}'
