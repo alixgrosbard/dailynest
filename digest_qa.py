@@ -135,9 +135,30 @@ def _comparator_lines(radar_comparison):
                 "  - the comparison section errored while rendering."]
 
 
+def quality_topline(gate_stats):
+    """The measurable certification line for the founder's "100% sure of
+    the quality" bar (strict gate mode, 2026-06-12):
+
+        Quality pass rate: X of Y digests sent clean yesterday;
+        H held (strict), R released.
+
+    X = sent - flagged (gate 'alerted' markers), clamped at 0. When this
+    reads 100% (X == Y, 0 held) for a stretch, quality is proven — by
+    numbers, not vibes. Returns None when no stats are available."""
+    if not gate_stats:
+        return None
+    sent = int(gate_stats.get("sent", 0) or 0)
+    flagged = int(gate_stats.get("alerted", 0) or 0)
+    held = int(gate_stats.get("held", 0) or 0)
+    released = int(gate_stats.get("released", 0) or 0)
+    clean = max(sent - flagged, 0)
+    return (f"Quality pass rate: {clean} of {sent} digests sent clean "
+            f"yesterday; {held} held (strict), {released} released.")
+
+
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
-                    stale_users=None, radar_comparison=None):
+                    stale_users=None, radar_comparison=None, gate_stats=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -157,6 +178,10 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  non-GREEN roll-up counts as a finding; GREEN keeps a clean
                  day clean (section still rides along when an email goes out
                  for other reasons).
+    gate_stats:  yesterday's pre-send safety-gate outcomes
+                 ({sent, alerted, held, released} from db.gate_day_stats),
+                 rendered as the "Quality pass rate" topline right under the
+                 header. None (fake DBs, stats read failed) -> no topline.
 
     Built for a busy, non-technical reader: NEW findings first, known second,
     camp coverage in its own block, severity-ordered, volume-capped, with a
@@ -203,15 +228,18 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     cost = _estimate_cost(token_usage)
     footer = f"Checked by AI. Cost today: about ${cost:.2f}."
 
+    topline = quality_topline(gate_stats)
+
     if not has_findings and not reg_failing and not stale and not comp_alert:
-        body = "\n".join([
-            f"Digest spot-check - {date_str}", "",
-            f"Read {n_read} digests. All looked clean today.", "",
-            footer,
-        ])
+        body = "\n".join(
+            [f"Digest spot-check - {date_str}", ""]
+            + ([topline, ""] if topline else [])
+            + [f"Read {n_read} digests. All looked clean today.", "", footer])
         return subject, body
 
     lines = [f"Digest spot-check - {date_str}", ""]
+    if topline:
+        lines += [topline, ""]
     n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
     lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
                  f"within the last {MAX_DIGEST_AGE_HOURS} hours. "
@@ -502,11 +530,23 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             print(f"[digest_qa] old-vs-new comparator failed (fail-open): {e}")
             radar_comparison = {"error": f"{type(e).__name__}: {e}"}
 
+    # --- Yesterday's safety-gate outcomes (the "Quality pass rate" topline)
+    # Fail-open: fake DBs without the accessor, or a failed read, just mean
+    # no topline — never a blocked QA email.
+    gate_stats = None
+    if hasattr(db, "gate_day_stats"):
+        try:
+            yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+            gate_stats = db.gate_day_stats(yesterday)
+        except Exception as e:
+            print(f"[digest_qa] gate stats read failed (fail-open): {e}")
+
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
                                     stale_users=stale_users,
-                                    radar_comparison=radar_comparison)
+                                    radar_comparison=radar_comparison,
+                                    gate_stats=gate_stats)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,

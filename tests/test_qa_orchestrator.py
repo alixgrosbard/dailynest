@@ -155,3 +155,35 @@ class TestRunDigestQA:
             pass
         summary = run_digest_qa(_make_db(), None, send_fn, today_iso="2026-06-06", now_utc=NOW)
         assert summary["reviewed"] == 2
+
+
+class TestGateStatsWiring:
+    """run_digest_qa pulls yesterday's gate stats (db.gate_day_stats) into
+    the topline; fake DBs without the accessor skip it (fail-open)."""
+
+    def test_topline_rides_in_qa_email(self):
+        class _StatsDB(_FakeDB):
+            def gate_day_stats(self, day_iso=None):
+                self.asked_day = day_iso
+                return {"sent": 4, "alerted": 1, "held": 2, "released": 1}
+
+        db = _StatsDB(
+            users=[{"id": "u1", "email": "alix@e.com",
+                    "created_at": "2025-01-01 00:00:00"}],
+            digests={"u1": []},   # stale -> forces a send
+            children={}, events={}, actions={})
+        sent = {}
+        run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
+                      today_iso="2026-06-06", now_utc=NOW)
+        assert ("Quality pass rate: 3 of 4 digests sent clean yesterday; "
+                "2 held (strict), 1 released.") in sent["body"]
+        assert db.asked_day == "2026-06-05"   # yesterday relative to NOW
+
+    def test_db_without_stats_accessor_is_fine(self):
+        # The plain _FakeDB has no gate_day_stats — run must not crash and
+        # the topline simply doesn't appear.
+        sent = {}
+        db = _make_db(digests={"u1": [], "u2": []})  # stale -> forces a send
+        run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
+                      today_iso="2026-06-06", now_utc=NOW)
+        assert "Quality pass rate" not in sent.get("body", "")

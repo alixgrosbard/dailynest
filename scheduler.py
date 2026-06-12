@@ -215,6 +215,18 @@ class MultiUserScheduler:
                     continue
                 email_for_log = primary.get('email', primary_uid)
 
+                # FULL-PAUSE SWITCH (DIGESTS_PAUSED, 2026-06-12): while the
+                # pause is on, don't catch up non-test-bed households at all
+                # — no job row, no thread, no '[digests-paused]' spam every
+                # 30-min reload (the run itself would just return early).
+                # The moment the env flag is unset, the next interval pass
+                # catches everyone up: un-pausing resumes WITH today's
+                # digest, not without it.
+                import digest_safety_gate as _dsg
+                if (_dsg.digests_paused()
+                        and not _dsg.is_exempt(primary.get('email'))):
+                    continue
+
                 # Only explicit cancellations skip catch-up. Trial-expired,
                 # past-due, and never-finished-Stripe-Checkout users still
                 # get their digest — we'd rather over-send than gate value

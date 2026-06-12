@@ -112,6 +112,31 @@ def gate_enabled() -> bool:
     return True
 
 
+def strict_mode_enabled() -> bool:
+    """STRICT GATE MODE (founder directive 2026-06-12: "pause all the emails
+    until we are 100% sure of the quality"). Read at call time; default ON
+    when unset. In strict mode ANY finding — MAJOR or CATASTROPHIC — on a
+    non-test-bed account HOLDS the digest (same held_digests flow: founder
+    alert with signed release link, 2h auto-rerun, deploy re-arm, 48h
+    expiry). Test-bed accounts keep send+alert; digests passing ALL checks
+    send normally. 0/false/no/off restores catastrophic-only holding."""
+    v = (os.environ.get('DIGEST_GATE_STRICT') or '').strip().lower()
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    return True
+
+
+def digests_paused() -> bool:
+    """Literal full-pause switch (same 2026-06-12 directive). Read at call
+    time; default OFF when unset. When on, main.run_digest_for_user returns
+    early BEFORE scanning/sending for every non-test-bed account (job marked
+    'paused'); founder/test-bed accounts keep running so the quality loop
+    stays observable. Digests ONLY — drips and transactional email are
+    untouched."""
+    v = (os.environ.get('DIGESTS_PAUSED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # ============================================================ HTML utilities
 
 _COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
@@ -537,6 +562,39 @@ def _hold_alert_body(user_email, findings, hold_id, user_id, base_url):
     return '\n'.join(lines)
 
 
+def record_pause_skip(db, user_id, user_email):
+    """Called by main.run_digest_for_user AFTER it marks a job 'paused'
+    under DIGESTS_PAUSED. Sends ONE founder alert the FIRST time the pause
+    skips anyone in a day ("DailyNest digests are PAUSED — N skipped
+    today"), never per-user spam. The daily marker is a lightweight
+    held_digests row (status='pause_alert', no html) so it survives worker
+    restarts. Never raises."""
+    try:
+        if db.pause_alert_sent_today():
+            return
+        try:
+            n = db.count_paused_digest_jobs_today()
+        except Exception:
+            n = 1
+        db.record_pause_alert()
+        _send_founder_alert(
+            f'DailyNest digests are PAUSED — {n} skipped today',
+            '\n'.join([
+                'DIGESTS_PAUSED is on: scheduled digests are being skipped '
+                'for every non-test-bed account.',
+                '',
+                f'First skip today: {user_email or user_id}. '
+                f'{n} skipped so far; every further skip today is logged '
+                "('[digests-paused]' lines) but not emailed.",
+                '',
+                'Founder/test-bed digests still send so quality can be '
+                'verified. To resume everyone: unset DIGESTS_PAUSED in the '
+                'Render env vars (read at call time, no redeploy needed).',
+            ]))
+    except Exception as e:
+        print(f'[digests-paused] pause alert failed (non-fatal): {e}')
+
+
 # ========================================================== the gate itself
 
 def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
@@ -549,8 +607,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
                            good render supersedes it: released_auto).
-      - MAJOR only      -> send + one batched founder alert, throttled to
-                           <=1 alert email per user per day.
+      - MAJOR only      -> STRICT MODE (default, see strict_mode_enabled):
+                           hold, exactly like a catastrophic.
+                           Non-strict (DIGEST_GATE_STRICT=0): send + one
+                           batched founder alert, <=1 alert/user/day.
       - CATASTROPHIC    -> hold: persist held_digests row, alert the founder
                            with one-click RELEASE + RE-RUN links. Never for
                            founder/preview accounts (they get send + alert).
@@ -582,9 +642,14 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception as e:
             print(f'[safety-gate] stale-hold sweep skipped (non-fatal): {e}')
 
-        if catastrophic and not is_exempt(user_email):
-            return _hold(db, user_id, user_email, findings, catastrophic,
-                         html, text_body, subject, recipients, base_url, result)
+        # In STRICT mode any finding is hold-worthy; otherwise only the
+        # narrow catastrophic tier holds. Test-bed accounts are never held.
+        hold_findings = (catastrophic + major if strict_mode_enabled()
+                         else catastrophic)
+        if hold_findings and not is_exempt(user_email):
+            return _hold(db, user_id, user_email, findings, hold_findings,
+                         html, text_body, subject, recipients, base_url,
+                         result, strict_major=not catastrophic)
 
         if catastrophic or major:
             # Send + alert (exempt-account catastrophics land here too).
@@ -629,11 +694,16 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         return result
 
 
-def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
-          subject, recipients, base_url, result):
+def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
+          subject, recipients, base_url, result, strict_major=False):
     """Persist the hold + alert the founder. Deduped: while an open hold
     exists for this user, re-runs don't stack rows — they send at most ONE
-    reminder, then stay quiet."""
+    reminder, then stay quiet (the per-user-per-day throttle).
+
+    strict_major: this hold exists ONLY because strict mode promoted MAJOR
+    findings (no catastrophic present) — the alert subject says so, so the
+    founder can tell a would-have-sent-anyway hold from a true catastrophe.
+    """
     open_hold = db.get_open_hold_for_user(user_id)
     if open_hold:
         hold_id = open_hold['id']
@@ -641,7 +711,7 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
         # the sweep's reminder reports what's wrong NOW (non-fatal).
         try:
             db.update_held_digest_reasons(
-                hold_id, json.dumps([f.message for f in catastrophic]))
+                hold_id, json.dumps([f.message for f in hold_findings]))
         except Exception as e:
             print(f'[safety-gate] reasons refresh failed (non-fatal): {e}')
         if not open_hold.get('reminder_sent_at'):
@@ -657,7 +727,7 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
                     f'(the [digest-bytes] figure; Gmail clips at ~102,000).',
                     '',
                     'Why (latest attempt):',
-                    *_reason_lines(catastrophic),
+                    *_reason_lines(hold_findings),
                     '',
                     f'RELEASE: {signed_release_url(base_url, hold_id, user_id)}',
                 ]))
@@ -668,15 +738,22 @@ def _hold(db, user_id, user_email, findings, catastrophic, html, text_body,
 
     hold_id = db.create_held_digest(
         user_id=user_id, user_email=user_email,
-        reasons=json.dumps([f.message for f in catastrophic]),
+        reasons=json.dumps([f.message for f in hold_findings]),
         html=html, subject=subject, text_body=text_body,
         recipients=json.dumps(list(recipients or [])))
-    primary = catastrophic[0]
+    if strict_major:
+        checks = ', '.join(f.check_id for f in hold_findings)
+        alert_subject = (f'DailyNest held a digest (strict mode): '
+                         f'{user_email} — {checks}')
+    else:
+        alert_subject = (f'DailyNest HELD a digest: {user_email} — '
+                         f'{hold_findings[0].check_id}')
     _send_founder_alert(
-        f'DailyNest HELD a digest: {user_email} — {primary.check_id}',
+        alert_subject,
         _hold_alert_body(user_email, findings, hold_id, user_id, base_url))
-    print(f'[safety-gate] HOLD user={user_email} hold_id={hold_id} '
-          f'checks={[f.check_id for f in catastrophic]}')
+    print(f'[safety-gate] HOLD{" (strict)" if strict_major else ""} '
+          f'user={user_email} hold_id={hold_id} '
+          f'checks={[f.check_id for f in hold_findings]}')
     result.update(action='hold', hold_id=hold_id)
     return result
 

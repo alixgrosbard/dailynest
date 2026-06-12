@@ -106,3 +106,48 @@ class TestBuildQaReport:
             reviewed=[_rev("u@e.com", 9, [_f("a fresh problem", bucket="novel")])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
         assert "all clear" not in subject.lower()
+
+
+class TestQualityTopline:
+    """'Quality pass rate: X of Y digests sent clean yesterday; H held
+    (strict), R released.' — the measurable certification line for the
+    founder's '100% sure of the quality' bar (strict gate mode, 2026-06-12).
+    """
+
+    GATE = {"sent": 5, "alerted": 2, "held": 2, "released": 1}
+
+    def test_topline_math_on_findings_day(self):
+        reviewed = [_rev("u@e.com", 9, [_f("a fresh problem", bucket="novel")])]
+        _, body = build_qa_report(
+            "2026-06-12", reviewed, coverage_findings=[],
+            kids_without_camp_count=0, token_usage=USAGE,
+            gate_stats=self.GATE)
+        assert ("Quality pass rate: 3 of 5 digests sent clean yesterday; "
+                "2 held (strict), 1 released.") in body
+
+    def test_topline_present_on_all_clear_day(self):
+        # The certification ("this line reads 100% for a stretch") must be
+        # visible on clean days too, whenever the email goes out.
+        _, body = build_qa_report(
+            "2026-06-12", reviewed=[_rev("a@e.com", 5, [])],
+            coverage_findings=[], kids_without_camp_count=0,
+            token_usage=USAGE, gate_stats=self.GATE)
+        assert "Quality pass rate:" in body
+
+    def test_no_gate_stats_no_topline(self):
+        _, body = build_qa_report(
+            "2026-06-12",
+            reviewed=[_rev("u@e.com", 9, [_f("a problem", bucket="novel")])],
+            coverage_findings=[], kids_without_camp_count=0,
+            token_usage=USAGE)
+        assert "Quality pass rate" not in body
+
+    def test_clean_never_negative_when_alerts_exceed_sends(self):
+        # alerted markers can outnumber history rows on a weird day (e.g.
+        # exempt-account alert with the send later failing) — clamp at 0.
+        _, body = build_qa_report(
+            "2026-06-12", reviewed=[],
+            coverage_findings=[], kids_without_camp_count=0,
+            token_usage=USAGE,
+            gate_stats={"sent": 1, "alerted": 3, "held": 0, "released": 0})
+        assert "Quality pass rate: 0 of 1" in body

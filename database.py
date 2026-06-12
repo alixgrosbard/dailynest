@@ -10402,7 +10402,8 @@ class Database:
             q += "WHERE status = ? "
             params.append(status)
         else:
-            q += "WHERE status != 'alerted' "
+            # 'alerted' and 'pause_alert' are throttle markers, not holds.
+            q += "WHERE status NOT IN ('alerted', 'pause_alert') "
         q += "ORDER BY created_at DESC, id DESC LIMIT ?"
         params.append(int(limit))
         with self._connection() as conn:
@@ -10496,3 +10497,72 @@ class Database:
                 (user_id,)
             ).fetchone()
         return row is not None
+
+    # -------- DIGESTS_PAUSED full-pause switch (founder directive 2026-06-12)
+
+    def count_paused_digest_jobs_today(self) -> int:
+        """Distinct users whose digest was skipped by DIGESTS_PAUSED today
+        (UTC day) — the N in the once-a-day founder pause alert."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM digest_jobs "
+                "WHERE status = 'paused' AND date(created_at) = date('now')"
+            ).fetchone()
+        return int(row[0] if row else 0)
+
+    def pause_alert_sent_today(self) -> bool:
+        """True when the once-a-day 'digests are PAUSED' founder alert
+        already went out today (UTC day)."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM held_digests WHERE status = 'pause_alert' "
+                "  AND date(created_at) = date('now') LIMIT 1"
+            ).fetchone()
+        return row is not None
+
+    def record_pause_alert(self) -> int:
+        """Daily marker row for the pause alert (status='pause_alert',
+        no html — a throttle marker like 'alerted', never a hold)."""
+        return self.create_held_digest(
+            user_id='system', user_email='digests-paused',
+            reasons='DIGESTS_PAUSED daily founder alert marker',
+            html=None, status='pause_alert')
+
+    # ------------------- QA topline (Quality pass rate) backing math
+
+    def gate_day_stats(self, day_iso: str = None) -> Dict:
+        """Inputs for the daily QA email's 'Quality pass rate' topline, for
+        one UTC day (default: yesterday).
+
+          sent     — digests actually delivered (digest_history rows that
+                     day; a held digest never writes history, so this counts
+                     true sends only)
+          alerted  — sends the gate flagged but let through (status='alerted'
+                     markers; throttled to <=1/user/day, so this counts
+                     flagged users). clean = sent - alerted.
+          held     — holds created that day (strict-promoted majors and
+                     catastrophics alike), whatever happened to them later
+          released — holds released that day (founder one-click or the
+                     auto-release on a passing fresh render)
+        """
+        if not day_iso:
+            # UTC, matching the CURRENT_TIMESTAMP stamps these rows carry.
+            day_iso = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
+        with self._connection() as conn:
+            sent = conn.execute(
+                "SELECT COUNT(*) FROM digest_history "
+                "WHERE date(sent_at) = ?", (day_iso,)).fetchone()[0]
+            alerted = conn.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status = 'alerted' AND date(created_at) = ?",
+                (day_iso,)).fetchone()[0]
+            held = conn.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status NOT IN ('alerted', 'pause_alert') "
+                "  AND date(created_at) = ?", (day_iso,)).fetchone()[0]
+            released = conn.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status IN ('released', 'released_auto') "
+                "  AND date(released_at) = ?", (day_iso,)).fetchone()[0]
+        return {'sent': int(sent), 'alerted': int(alerted),
+                'held': int(held), 'released': int(released)}

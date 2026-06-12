@@ -1646,6 +1646,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # failing the whole digest. (Regression introduced with event-consolidation.)
         user_email = user.get('email')
 
+        # FULL-PAUSE SWITCH (DIGESTS_PAUSED, founder directive 2026-06-12:
+        # "pause all the emails until we are 100% sure of the quality").
+        # Read at call time, so a Render env-var flip takes effect on the
+        # next run. Skips scanning AND sending for every non-test-bed
+        # account BEFORE any Gmail/Anthropic work; founder/test-bed accounts
+        # keep running so quality verification keeps flowing. Digests only —
+        # drips and transactional email are untouched.
+        import digest_safety_gate as _dn_gate
+        if _dn_gate.digests_paused() and not _dn_gate.is_exempt(user_email):
+            print(f"[digests-paused] skipping digest for "
+                  f"{user_email or user_id} (job {job_id}) — "
+                  f"DIGESTS_PAUSED is on")
+            try:
+                db.complete_digest_job(job_id, status='paused',
+                                       error='skipped: DIGESTS_PAUSED')
+            except Exception as _pause_err:
+                print(f"[digests-paused] job mark failed (non-fatal): "
+                      f"{_pause_err}")
+            _dn_gate.record_pause_skip(db, user_id, user_email)
+            return None
+
         # Defensive pre-binding (2026-06-12): gmail_client and emails are
         # read far below by the radar-preview hook (and gmail_client by
         # DigestSender). Both scan-stage branches assign them today, but a
@@ -3314,6 +3335,27 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
             job_id=job_id,
             force_saturday_recap=force_saturday_recap,
         )
+
+    # FULL-PAUSE SWITCH (DIGESTS_PAUSED): the paired path scans EVERY member
+    # inbox before delegating, so the pause must short-circuit here — ahead
+    # of the scans — not just inside run_digest_for_user. Households with a
+    # test-bed member keep running (the per-user gate still owns the send
+    # decision).
+    import digest_safety_gate as _dn_gate
+    if (_dn_gate.digests_paused()
+            and not any(_dn_gate.is_exempt(m.get('email')) for m in members)):
+        skip_user_id = members[0]['id']
+        if not job_id:
+            job_id = db.create_digest_job(skip_user_id, trigger_source='direct')
+        print(f"[digests-paused] skipping household digest for "
+              f"household {household_id} (job {job_id}) — DIGESTS_PAUSED is on")
+        try:
+            db.complete_digest_job(job_id, status='paused',
+                                   error='skipped: DIGESTS_PAUSED')
+        except Exception as _pause_err:
+            print(f"[digests-paused] job mark failed (non-fatal): {_pause_err}")
+        _dn_gate.record_pause_skip(db, skip_user_id, members[0].get('email'))
+        return None
 
     # Paired (2+ member) household → merge-then-extract path.
     merged_emails, _members, primary_user_id = _collect_household_raw_emails(
