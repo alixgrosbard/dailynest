@@ -30,6 +30,10 @@ TEST_SEND_QUEUE = (
     # the founder gets BOTH emails (old digest self-only + NEW preview)
     # before the 7 AM fleet.
     ('founder-2026-06-12-a', 'alixgrosbard@gmail.com'),
+    # Final pre-fleet validation: the six-defect batch (tz anchor, festival
+    # guard, Coming-Up fold, Benny one-email-one-row, past-row filter,
+    # calendar-boilerplate strip).
+    ('founder-2026-06-12-b', 'alixgrosbard@gmail.com'),
 )
 
 
