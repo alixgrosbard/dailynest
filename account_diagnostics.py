@@ -474,6 +474,415 @@ def compose_probe_email(probe: dict):
     return subject, "\n".join(lines)
 
 
+# --- render probe -------------------------------------------------------------
+#
+# Verifies ON REAL DATA whether the d851685 same-source fold (gate and fold
+# sharing ONE source_identity keyer; General School piles grouped under a
+# marker-carrying source line) actually folds a user's real same-day pile —
+# WITHOUT sending the customer anything.
+#
+# Render-without-send mechanism: DigestSender.generate_and_send(dry_run=True)
+# (digest_sender.py — the dry-run return sits AFTER the full base render but
+# BEFORE the safety gate call and BEFORE the send loop), the exact lane
+# /admin/render-digest uses. No email, no digest_history row, no held_digests
+# row, no gate alert. The probe then runs digest_safety_gate.run_checks
+# itself (pure functions — no DB writes, no alerts) and emails ONE report to
+# the founder.
+
+RENDER_PROBE_QUEUE = (
+    # 2026-06-12: the founder challenged an unverified "fixed" claim about
+    # jpkafenbaum's 17-row General School pile (gate unfolded_source MAJOR
+    # on his 8 AM digest). This probe is the proof mechanism for d851685.
+    ('render-probe-jp-2026-06-12-a', 'jpkafenbaum@gmail.com'),
+    # Founder control: her own digest, plus verdict booleans for the
+    # Through-eyebrow + preheader fixes (6dd4b29).
+    ('render-probe-alix-2026-06-12-a', 'alixgrosbard@gmail.com'),
+)
+
+_RENDER_PROBE_FOUNDER = 'alixgrosbard@gmail.com'
+
+
+def _default_render_probe_runner(db, user):
+    """Render the user's CURRENT digest from the DURABLE STORE with no scan
+    and no send — byte-for-byte the /admin/render-digest dry-run lane
+    (web_server.admin_render_digest): parsed_data is get_week_ahead_events
+    (Coming Up shape) + get_open_action_items, and generate_and_send is
+    called with dry_run=True, which returns the assembled HTML before the
+    safety gate and before the send loop ever run."""
+    import os as _os
+    from digest_sender import DigestSender
+    uid = user['id']
+    coming_up = db.get_week_ahead_events(uid) or []
+    actions = db.get_open_action_items(uid) or []
+    parsed_data = {'events': [], 'coming_up': coming_up,
+                   'action_items': actions, 'items_to_bring': [],
+                   'schedule_changes': []}
+    base_url = _os.environ.get('BASE_URL', 'https://dailynest.io')
+    # gmail_client=None: only stored, never called on the render path
+    # (same as the admin route).
+    sender = DigestSender(None, base_url, db, user_id=uid)
+    result = sender.generate_and_send([user.get('email')], parsed_data,
+                                      len(coming_up), dry_run=True) or {}
+    return {'html': result.get('html', '') if isinstance(result, dict) else '',
+            'subject': (result.get('subject', '')
+                        if isinstance(result, dict) else ''),
+            'coming_up': coming_up, 'actions': actions}
+
+
+def _render_probe_groups(coming_up, actions):
+    """{(source_identity, day): [rows]} over the durable rows, using THE
+    shared keyer (digest_safety_gate.source_identity / source_day) so the
+    probe counts piles exactly the way the gate and the fold do."""
+    from digest_safety_gate import source_identity, source_day
+    groups = {}
+    for rows, kind in ((coming_up, 'event'), (actions, 'action')):
+        for it in (rows or []):
+            if not isinstance(it, dict):
+                continue
+            src = source_identity(it)
+            day = source_day(it, kind)
+            if not src or not day:
+                continue
+            groups.setdefault((src, day), []).append(it)
+    return groups
+
+
+def _classify_fold_site(html, marker):
+    """(fold_path_label, banner_text) for the element carrying this
+    data-dn-fold marker in the render; ('', '') when the marker is absent.
+    The three stamp sites are style-distinguishable:
+      td + letter-spacing:1.8px  -> source banner above full member rows
+      div + letter-spacing:1.2px -> General School pile source line (d851685)
+      div + margin-top:8px       -> collapsed parent + sub-lines fold
+    """
+    import re as _re
+    if not html or not marker or marker not in html:
+        return '', ''
+    m = _re.search(r'<(td|div)\b[^>]*data-dn-fold="[^"]*'
+                   + _re.escape(marker) + r'[^"]*"[^>]*>', html)
+    if not m:
+        return 'marker present (carrying element not located)', ''
+    tag = m.group(0)
+    name = m.group(1).lower()
+    # Visible text right after the carrying tag (the banner/source line).
+    chunk = html[m.end():m.end() + 600]
+    text = ' '.join(_re.sub(r'<[^>]+>', ' ', chunk).split())[:140]
+    if name == 'td':
+        path = ('source banner above full member rows '
+                '(_v2_source_group_banner_html)')
+    elif 'letter-spacing:1.2px' in tag:
+        path = ('General School pile grouping '
+                '(_v2_render_one_gs_block source line, d851685)')
+    elif 'margin-top:8px' in tag:
+        path = ('collapsed parent + sub-lines fold '
+                '(_v2_fold_same_source_day)')
+    else:
+        path = 'unclassified data-dn-fold element'
+    return path, text
+
+
+def _extract_preheader(html):
+    """The hidden inbox-preview line (the display:none div the v2 layout
+    emits first). '' when absent."""
+    import re as _re
+    m = _re.search(r'<div style="display:none;[^"]*">(.*?)</div>', html or '',
+                   _re.S)
+    if not m:
+        return ''
+    return _re.sub(r'&nbsp;|<[^>]+>', '', m.group(1)).strip()
+
+
+def _founder_control_checks(html, actions):
+    """The three founder-control booleans for the Through-eyebrow +
+    preheader fixes (6dd4b29), computed against the REAL render."""
+    low = (html or '').lower()
+    ph = _extract_preheader(html)
+    controls = {
+        'wed_jun_10_absent': 'wed, jun 10' not in low,
+        'through_jun_14_present': 'through jun 14' in low,
+        'preheader_text': ph,
+        'preheader_party_title': None,
+    }
+    party = None
+    try:
+        from logistics_grouping import rsvp_promoted_party_title
+        for a in (actions or []):
+            t = rsvp_promoted_party_title((a or {}).get('task') or '')
+            if t and ph.lower().startswith(t.lower()):
+                party = t
+                break
+    except Exception:                       # noqa: BLE001 — booleans degrade
+        pass
+    controls['preheader_party_title'] = party
+    # Leads-with-party: either we matched a promoted party phrase at the
+    # start, or at minimum the preheader is NOT the raw RSVP imperative nag.
+    controls['preheader_leads_with_party'] = bool(party) or (
+        bool(ph) and not ph.lower().startswith('rsvp for'))
+    return controls
+
+
+def gather_render_probe(db, email, render_runner=None) -> dict:
+    """Render-only probe for one account: dry-run render from the durable
+    store, gate checks over (html, rows), pile analysis via the shared
+    keyer. Never sends to the customer; never raises."""
+    from digest_safety_gate import (run_checks, _fold_marker,
+                                    UNFOLDED_SOURCE_MIN)
+    norm = (email or '').lower().strip()
+    probe = {
+        'queried_email': norm,
+        'user_found': False,
+        'matched_email': None,
+        'variants_tried': [],
+        'render_error': None,
+        'render_traceback': None,
+        'render_bytes': 0,
+        'render_subject': '',
+        'findings': [],
+        'pile': None,
+        'other_piles': [],
+        'largest_group_n': 0,
+        'pile_threshold': UNFOLDED_SOURCE_MIN,
+        'is_founder_control': norm == _RENDER_PROBE_FOUNDER,
+        'founder_controls': None,
+        'verdict': '',
+    }
+    user, matched, tried = _find_user(db, email)
+    probe['variants_tried'] = tried
+    if not user:
+        probe['verdict'] = (
+            f"PROBE FAILED: user not found for {norm}"
+            + (f" (variants tried: {', '.join(tried)})" if tried else ''))
+        return probe
+    probe['user_found'] = True
+    probe['matched_email'] = matched
+
+    if render_runner is None:
+        render_runner = _default_render_probe_runner
+    try:
+        run = render_runner(db, user) or {}
+    except Exception as e:                  # noqa: BLE001 — report, don't die
+        import traceback as _tb
+        probe['render_error'] = str(e)
+        probe['render_traceback'] = _tb.format_exc()
+        probe['verdict'] = f"PROBE FAILED: render raised: {e}"
+        return probe
+
+    html = run.get('html') or ''
+    coming_up = run.get('coming_up') or []
+    actions = run.get('actions') or []
+    probe['render_bytes'] = len(html.encode('utf-8'))
+    probe['render_subject'] = run.get('subject') or ''
+
+    # Gate checks. NOTE (honesty): the durable Coming Up rows are exposed to
+    # the gate under 'events' (source_day reads their start_time — the shape
+    # it was built for) so the pile is ALWAYS counted. This is strictly
+    # MORE demanding than the production gate call, which only keys today's
+    # freshly-parsed events + the merged action items.
+    gate_view = {'events': coming_up, 'action_items': actions,
+                 'schedule_changes': []}
+    try:
+        probe['findings'] = [
+            {'check_id': f.check_id, 'severity': f.severity,
+             'message': f.message}
+            for f in (run_checks(html, gate_view) or [])]
+    except Exception as e:                  # noqa: BLE001
+        probe['findings_error'] = str(e)
+
+    # Pile analysis via the shared keyer — same math as check_unfolded_source,
+    # but keeping the members so the report can show WHAT the rows are.
+    groups = _render_probe_groups(coming_up, actions)
+    probe['largest_group_n'] = max((len(v) for v in groups.values()),
+                                   default=0)
+    qualifying = {k: v for k, v in groups.items()
+                  if len(v) >= UNFOLDED_SOURCE_MIN}
+
+    def _pile_dict(key, members):
+        src, day = key
+        marker = _fold_marker(src, day)
+        found = bool(html) and marker in html
+        path, banner = _classify_fold_site(html, marker)
+        subj = next(((m.get('source_subject_full')
+                      or m.get('source_subject') or '').strip()
+                     for m in members
+                     if (m.get('source_subject_full')
+                         or m.get('source_subject') or '').strip()), '')
+        sender = next(((m.get('source_sender') or '').strip()
+                       for m in members
+                       if (m.get('source_sender') or '').strip()), '')
+        return {
+            'n': len(members), 'day': day,
+            'source_subject': subj, 'source_sender': sender,
+            'titles': [str((m.get('title') or m.get('task') or '')).strip()[:90]
+                       for m in members],
+            'marker': marker, 'marker_found': found,
+            'fold_path': path, 'banner_text': banner,
+        }
+
+    piles = [_pile_dict(k, v) for k, v in qualifying.items()]
+    piles.sort(key=lambda p: (p['marker_found'], -p['n']))
+    if piles:
+        probe['pile'] = piles[0]    # largest UNMARKED first, else largest
+        probe['other_piles'] = [
+            {'n': p['n'], 'day': p['day'],
+             'source_subject': p['source_subject'],
+             'marker_found': p['marker_found']}
+            for p in piles[1:]]
+
+    unmarked = [p for p in piles if not p['marker_found']]
+    if not piles:
+        probe['verdict'] = (
+            f"NO QUALIFYING PILE: largest same-day group from one source in "
+            f"the durable store is {probe['largest_group_n']} row(s) (gate "
+            f"threshold {UNFOLDED_SOURCE_MIN}) — unfolded_source passes "
+            f"vacuously; there is nothing to fold right now, so this run "
+            f"neither proves nor disproves the fix.")
+    elif unmarked:
+        worst = max(p['n'] for p in unmarked)
+        probe['verdict'] = (
+            f"STILL FAILS: {worst} same-day rows from one source rendered "
+            f"with no fold marker (gate unfolded_source fires).")
+    else:
+        top = piles[0]
+        probe['verdict'] = (
+            f"unfolded_source now PASSES (pile folds) — {top['n']} same-day "
+            f"rows from one source carry the fold marker via "
+            f"{top['fold_path'] or 'a marker-carrying element'}.")
+
+    if probe['is_founder_control']:
+        try:
+            probe['founder_controls'] = _founder_control_checks(html, actions)
+        except Exception as e:              # noqa: BLE001
+            probe['founder_controls'] = {'error': str(e)}
+    return probe
+
+
+def compose_render_probe_email(probe: dict):
+    """(subject, plain-text body). VERDICT first line, then the pile, the
+    row titles, the fold path, render stats, every gate finding, the
+    founder-control booleans (founder entry only), and the honesty notes."""
+    email = probe['queried_email']
+    subject = f"Render probe: {email}"
+    lines = [f"VERDICT: {probe['verdict']}", ""]
+
+    pile = probe.get('pile')
+    if pile:
+        lines.append("THE PILE (largest same-source same-day group)")
+        lines.append(f"  rows: {pile['n']}  day: {pile['day']}")
+        lines.append(f"  source subject: {pile['source_subject'] or '(none stored)'}")
+        lines.append(f"  source sender:  {pile['source_sender'] or '(none stored)'}")
+        lines.append("")
+        lines.append("  ROW TITLES")
+        for t in pile['titles']:
+            lines.append(f"    - {t or '(untitled)'}")
+        lines.append("")
+        lines.append("  FOLD")
+        lines.append(f"    marker: {pile['marker']}")
+        lines.append(f"    marker found in render: "
+                     f"{'YES' if pile['marker_found'] else 'NO'}")
+        if pile['fold_path']:
+            lines.append(f"    fold path: {pile['fold_path']}")
+        if pile['banner_text']:
+            lines.append(f"    banner line: {pile['banner_text']}")
+        lines.append("")
+    elif probe.get('user_found') and not probe.get('render_error'):
+        lines.append(f"THE PILE: none at or above the gate threshold "
+                     f"({probe.get('pile_threshold')}); largest group is "
+                     f"{probe.get('largest_group_n')} row(s).")
+        lines.append("")
+    for p in probe.get('other_piles') or []:
+        lines.append(f"  other pile: {p['n']} rows on {p['day']} "
+                     f"({(p['source_subject'] or '')[:60]!r}) — marker "
+                     f"{'found' if p['marker_found'] else 'MISSING'}")
+    if probe.get('other_piles'):
+        lines.append("")
+
+    if probe.get('user_found') and not probe.get('render_error'):
+        lines.append(f"RENDER: {probe['render_bytes']:,} bytes "
+                     f"(Gmail clips at ~102,000); subject: "
+                     f"{probe['render_subject']!r}")
+        lines.append("")
+        lines.append("ALL GATE FINDINGS (digest_safety_gate.run_checks)")
+        if probe.get('findings'):
+            for f in probe['findings']:
+                lines.append(f"  - [{f['severity'].upper()}] {f['check_id']}: "
+                             f"{f['message']}")
+        elif probe.get('findings_error'):
+            lines.append(f"  (checks failed open: {probe['findings_error']})")
+        else:
+            lines.append("  (none — every check passes)")
+        lines.append("")
+
+    fc = probe.get('founder_controls')
+    if fc is not None:
+        lines.append("FOUNDER CONTROLS (Through-eyebrow + preheader fixes)")
+        if fc.get('error'):
+            lines.append(f"  (controls failed open: {fc['error']})")
+        else:
+            lines.append(f"  'Wed, Jun 10' absent:      "
+                         f"{fc['wed_jun_10_absent']}")
+            lines.append(f"  'Through Jun 14' present:  "
+                         f"{fc['through_jun_14_present']}")
+            lines.append(f"  preheader leads with party: "
+                         f"{fc['preheader_leads_with_party']}"
+                         + (f" (matched {fc['preheader_party_title']!r})"
+                            if fc.get('preheader_party_title') else ''))
+            lines.append(f"  preheader text: {fc['preheader_text']!r}")
+        lines.append("")
+
+    lines.append("NOTES")
+    lines.append("  - Render-only: dry_run=True returns the assembled HTML "
+                 "before the safety gate and before the send loop. No email "
+                 "was sent to the customer; no digest_history row was "
+                 "written.")
+    lines.append("  - Gate view: durable Coming Up rows are counted under "
+                 "'events' so the pile is always keyed — strictly more "
+                 "demanding than the production gate call.")
+    lines.append("  - Rendered from the durable store (no fresh scan), the "
+                 "same lane as /admin/render-digest.")
+    if probe.get('render_traceback'):
+        lines.append("")
+        lines.append("RENDER TRACEBACK")
+        lines.append(probe['render_traceback'])
+    return subject, "\n".join(lines)
+
+
+def process_queued_render_probes(db=None, send=None, render_runner=None):
+    """Run every unclaimed RENDER_PROBE_QUEUE entry exactly once (same
+    'diag:'-namespaced durable claim as the diagnostics lane). The ONLY
+    email this lane ever produces is the founder report via `send`
+    (production: notifications.send_alert_email) — the customer gets
+    nothing. Fail-open per entry and wholesale."""
+    summary = {'sent': 0, 'skipped': 0, 'errors': 0}
+    try:
+        if db is None:
+            from database import Database
+            db = Database()
+        for probe_key, email in RENDER_PROBE_QUEUE:
+            try:
+                norm = (email or '').lower().strip()
+                if not db.claim_code_test_send(f'diag:{probe_key}', norm):
+                    summary['skipped'] += 1
+                    continue
+                print(f"[render-probe] {probe_key}: probing {norm}")
+                probe = gather_render_probe(db, norm,
+                                            render_runner=render_runner)
+                subject, body = compose_render_probe_email(probe)
+                if send is None:
+                    from notifications import send_alert_email
+                    send = send_alert_email
+                send(subject, body)
+                summary['sent'] += 1
+            except Exception as e:    # noqa: BLE001 — fail-open per entry
+                import traceback as _tb
+                print(f"[render-probe] {probe_key} failed (non-fatal): "
+                      f"{e}\n{_tb.format_exc()}")
+                summary['errors'] += 1
+    except Exception as e:            # noqa: BLE001 — fail-open wholesale
+        print(f"[render-probe] processor failed (non-fatal): {e}")
+        summary['errors'] += 1
+    return summary
+
+
 def process_queued_preview_probes(db=None, send=None, preview_runner=None,
                                   gmail_client_factory=None):
     """Run every unclaimed PREVIEW_PROBE_QUEUE entry exactly once (same

@@ -516,6 +516,24 @@ def _start_scheduler():
                 process_queued_preview_probes()
             except Exception as e:  # noqa: BLE001
                 print(f"[preview-probe] boot hook failed (non-fatal): {e}")
+            # Render probes (dry-run render from the durable store + gate
+            # checks + founder report; NEVER emails the customer — see
+            # account_diagnostics.RENDER_PROBE_QUEUE). Separate try so the
+            # other lanes never starve it. Kill switch mirrors
+            # CODE_TEST_SENDS_DISABLED: route tests reload web_server and
+            # this lane's claim writes + dry-run render would race their
+            # temp-DB fixtures ("database is locked" flakes); production
+            # never sets it.
+            try:
+                _rp_kill = os.environ.get('RENDER_PROBES_DISABLED', '').lower()
+                if _rp_kill in ('1', 'true', 'yes', 'on'):
+                    print("[render-probe] disabled via RENDER_PROBES_DISABLED")
+                else:
+                    from account_diagnostics import (
+                        process_queued_render_probes)
+                    process_queued_render_probes()
+            except Exception as e:  # noqa: BLE001
+                print(f"[render-probe] boot hook failed (non-fatal): {e}")
         threading.Thread(target=_run_account_diagnostics, daemon=True,
                          name='account-diagnostics').start()
 

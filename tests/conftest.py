@@ -21,6 +21,13 @@ import pytest
 # are unaffected (the gate lives in the boot hook, not the processor).
 os.environ.setdefault('CODE_TEST_SENDS_DISABLED', '1')
 
+# Same race for the render-probe boot lane (account_diagnostics.
+# RENDER_PROBE_QUEUE): its claim writes + dry-run render in the boot daemon
+# thread race route-test temp DBs. Honored by the web_server boot hook only;
+# direct tests of account_diagnostics.process_queued_render_probes are
+# unaffected. Production never sets it.
+os.environ.setdefault('RENDER_PROBES_DISABLED', '1')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
