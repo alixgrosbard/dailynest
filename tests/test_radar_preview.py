@@ -147,7 +147,9 @@ class TestRunPreview:
             raise RuntimeError('resolver exploded')
         monkeypatch.setattr(radar_resolver, 'resolve_run', boom)
         res = run_preview(temp_db, founder_user, {'events': []}, send=True)
-        assert res == {'error': 'resolver exploded'}
+        assert res['error'] == 'resolver exploded'
+        # 2026-06-12 instrumentation: failures carry the full traceback.
+        assert 'RuntimeError' in res['traceback']
         assert capture_send == []          # never sends on failure
 
     def test_missing_user_fields_returns_error(self, temp_db, no_llm):
@@ -161,7 +163,8 @@ class TestRunPreview:
             raise RuntimeError('resend down')
         monkeypatch.setattr(email_service, 'send_email', boom)
         res = run_preview(temp_db, founder_user, {}, send=True)
-        assert res == {'error': 'resend down'}
+        assert res['error'] == 'resend down'
+        assert 'RuntimeError' in res['traceback']
 
 
 # ============ durable-store ingestion (Failure-1 fix, 2026-06-10) ============
@@ -542,7 +545,10 @@ _MAIN_PATH = os.path.join(os.path.dirname(__file__), '..', 'main.py')
 
 
 def _extract_preview_block():
-    """The exact [radar-preview] try/except block as shipped in main.py."""
+    """The exact [radar-preview] call site as shipped in main.py (since the
+    2026-06-12 hardening it is a call to the never-raising helper
+    main._radar_preview_hook; the helper itself is tested in
+    tests/test_radar_preview_hook.py)."""
     with open(_MAIN_PATH) as f:
         lines = f.read().splitlines()
     i0 = i1 = None
@@ -556,7 +562,18 @@ def _extract_preview_block():
     return textwrap.dedent('\n'.join(lines[i0:i1]))
 
 
+def _main_hook():
+    import main
+    return main._radar_preview_hook
+
+
 class TestMainWiring:
+    def _ns(self, email=FOUNDER):
+        return {'user': {'id': 'u1', 'email': email},
+                'db': object(), 'parsed_data': {},
+                'emails': [], 'gmail_client': object(),
+                '_radar_preview_hook': _main_hook()}
+
     def test_preview_failure_does_not_propagate(self, monkeypatch, capsys):
         monkeypatch.delenv('RADAR_PREVIEW_ENABLED', raising=False)
 
@@ -564,23 +581,21 @@ class TestMainWiring:
             raise RuntimeError('kaboom')
         monkeypatch.setattr(radar_preview, 'run_preview', boom)
 
-        ns = {'user': {'id': 'u1', 'email': FOUNDER},
-              'db': object(), 'parsed_data': {},
-              'emails': [], 'gmail_client': object()}
         # Must not raise — the digest already shipped by this point.
-        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
+        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'),
+             self._ns())
         out = capsys.readouterr().out
         assert 'skipped (non-fatal)' in out
         assert 'kaboom' in out
+        # 2026-06-12 instrumentation: the swallowed exception is loud.
+        assert 'Traceback' in out
 
     def test_error_result_logged_not_raised(self, monkeypatch, capsys):
         monkeypatch.delenv('RADAR_PREVIEW_ENABLED', raising=False)
         monkeypatch.setattr(radar_preview, 'run_preview',
                             lambda *a, **k: {'error': 'soft failure'})
-        ns = {'user': {'id': 'u1', 'email': FOUNDER},
-              'db': object(), 'parsed_data': {},
-              'emails': [], 'gmail_client': object()}
-        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
+        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'),
+             self._ns())
         assert 'soft failure' in capsys.readouterr().out
 
     def test_non_allowlisted_user_never_runs_preview(self, monkeypatch):
@@ -589,10 +604,8 @@ class TestMainWiring:
         monkeypatch.setattr(radar_preview, 'run_preview',
                             lambda *a, **k: called.append(1) or {'sent': True,
                                                                  'brief': {}})
-        ns = {'user': {'id': 'u1', 'email': 'random@example.com'},
-              'db': object(), 'parsed_data': {},
-              'emails': [], 'gmail_client': object()}
-        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'), ns)
+        exec(compile(_extract_preview_block(), 'main_preview_block', 'exec'),
+             self._ns(email='random@example.com'))
         assert called == []
 
 

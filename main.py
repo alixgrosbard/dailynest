@@ -332,6 +332,42 @@ def _build_gmail_client_from_creds(creds):
     return gmail_client
 
 
+def _radar_preview_hook(db, user, parsed_data, emails=None,
+                        gmail_client=None):
+    """Radar side-by-side preview (Task R3): founder-only second email built
+    from the persistent radar store (read -> resolve -> brief -> send to the
+    user's OWN address only).
+
+    NEVER raises and tolerates emails=None / gmail_client=None (a run that
+    never built a Gmail client still gets a preview from the existing
+    store). The production digest has already shipped by the time this is
+    called; any failure here is logged LOUDLY (with traceback) and never
+    propagates.
+    """
+    try:
+        from radar_preview import preview_enabled, run_preview
+        _rp_email = (user.get('email') or '') if user else ''
+        if not preview_enabled(_rp_email):
+            return
+        # Extract-powered (2026-06-12): the preview reads THIS run's
+        # scanned email dicts itself (radar_extract) — parsed_data rides
+        # along only for the legacy path / summaries.
+        _rp = run_preview(db, user, parsed_data, send=True,
+                          emails=emails, gmail_client=gmail_client)
+        if _rp.get('error'):
+            print(f"[radar-preview] skipped (non-fatal): {_rp['error']}")
+            if _rp.get('traceback'):
+                print(f"[radar-preview] traceback:\n{_rp['traceback']}")
+        else:
+            _rp_brief = _rp.get('brief') or {}
+            print(f"[radar-preview] sent: {_rp_brief.get('subject')} "
+                  f"({_rp_brief.get('bytes')}b)")
+    except Exception as _rpe:               # noqa: BLE001 — fully fail-open
+        import traceback as _tb
+        print(f"[radar-preview] skipped (non-fatal): {_rpe}\n"
+              f"{_tb.format_exc()}")
+
+
 def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     """Scan every active member's inbox and return the merged + deduped
     pool of kid-related raw emails for the household.
@@ -1609,6 +1645,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # left it unbound and tripped UnboundLocalError at the consolidation gate,
         # failing the whole digest. (Regression introduced with event-consolidation.)
         user_email = user.get('email')
+
+        # Defensive pre-binding (2026-06-12): gmail_client and emails are
+        # read far below by the radar-preview hook (and gmail_client by
+        # DigestSender). Both scan-stage branches assign them today, but a
+        # future branch that skips the scan must never turn the hook into an
+        # UnboundLocalError — bind safe defaults up front so they are ALWAYS
+        # defined. (Same regression class as the user_email binding above.)
+        gmail_client = None
+        emails = []
 
         # Build recipient list
         if not recipient_emails:
@@ -3032,27 +3077,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Radar side-by-side preview (Task R3): founder-only second email
         # built from the persistent radar store (resolve -> brief -> send to
-        # the user's OWN address only). Fully fail-open and self-contained:
-        # the production digest already shipped above, so ANY error here is
-        # logged and never propagates.
-        try:
-            from radar_preview import preview_enabled, run_preview
-            _rp_email = (user.get('email') or '') if user else ''
-            if preview_enabled(_rp_email):
-                # Extract-powered (2026-06-12): the preview reads THIS run's
-                # scanned email dicts itself (radar_extract) — parsed_data
-                # rides along only for the legacy path / summaries.
-                _rp = run_preview(db, user, parsed_data, send=True,
-                                  emails=emails, gmail_client=gmail_client)
-                if _rp.get('error'):
-                    print(f"[radar-preview] skipped (non-fatal): "
-                          f"{_rp['error']}")
-                else:
-                    _rp_brief = _rp.get('brief') or {}
-                    print(f"[radar-preview] sent: {_rp_brief.get('subject')} "
-                          f"({_rp_brief.get('bytes')}b)")
-        except Exception as _rpe:
-            print(f"[radar-preview] skipped (non-fatal): {_rpe}")
+        # the user's OWN address only). Fully fail-open and self-contained
+        # (see _radar_preview_hook): the production digest already shipped
+        # above, so ANY error here is logged (with traceback) and never
+        # propagates. emails/gmail_client are pre-bound near the top of this
+        # function, so the hook can never NameError even on a branch that
+        # skipped the scan stage.
+        _radar_preview_hook(db, user, parsed_data, emails=emails,
+                            gmail_client=gmail_client)
 
         # Founder A/B (2026-05-31): alongside the normal scheduled digest, also
         # send the NEW-system holistic briefing so the founder gets BOTH at her

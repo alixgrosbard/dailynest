@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import traceback
 
 PREVIEW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',         # founder ONLY — friends paused 2026-06-11
@@ -67,6 +68,25 @@ BACKFILL_CAP = 60
 # retiring claude-sonnet-4-20250514 (retired June 15, 2026) along with all
 # other callers; keep in sync with config.yaml's claude.model.
 RESOLVER_MODEL = 'claude-sonnet-4-6'
+
+
+def _trace(trace, stage, exc=None, note=None):
+    """Append a probe-trail entry when the caller passed a ``trace`` list
+    (the preview probe does; the normal hook passes None — zero overhead).
+    With ``exc`` the entry carries str(exc) + the FULL traceback.format_exc()
+    so silent fail-open paths become readable in the probe email."""
+    if trace is None:
+        return
+    entry = {'stage': stage}
+    if note is not None:
+        entry['note'] = str(note)
+    if exc is not None:
+        entry['error'] = str(exc)
+        entry['traceback'] = traceback.format_exc()
+    try:
+        trace.append(entry)
+    except Exception:                       # noqa: BLE001 — trace is best-effort
+        pass
 
 
 def preview_enabled(user_email) -> bool:
@@ -146,7 +166,8 @@ def _enrich_source_ids(db, user_id, items):
         obs_by_id = {o.get('obs_id'): o
                      for o in db.get_observations_for_user(user_id)}
     except Exception as e:                  # noqa: BLE001
-        print(f"[radar-preview] observation read failed (no links): {e}")
+        print(f"[radar-preview] observation read failed (no links): {e}\n"
+              f"{traceback.format_exc()}")
         return items
     for item in items:
         try:
@@ -189,12 +210,14 @@ def _load_durable_store(db, user_id, parsed_data):
         try:
             events = db.get_week_ahead_events(user_id) or []
         except Exception as e:              # noqa: BLE001 — fail-open
-            print(f"[radar-preview] store events fetch failed (fail-open): {e}")
+            print(f"[radar-preview] store events fetch failed (fail-open): "
+                  f"{e}\n{traceback.format_exc()}")
             events = []
     try:
         actions = db.get_open_action_items(user_id) or []
     except Exception as e:                  # noqa: BLE001 — fail-open
-        print(f"[radar-preview] store actions fetch failed (fail-open): {e}")
+        print(f"[radar-preview] store actions fetch failed (fail-open): "
+              f"{e}\n{traceback.format_exc()}")
         actions = []
     return {'events': list(events), 'action_items': list(actions)}
 
@@ -213,6 +236,53 @@ def _merge_resolve_summaries(fresh, store):
 
 
 # --- extract-powered pipeline (2026-06-12 rebuild) ------------------------------
+
+def _claim_exists(db, send_key):
+    """True when a code_test_sends claim row already exists for this key.
+    Read-only; False on any failure (callers fall back to the v1 key)."""
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM code_test_sends WHERE send_key = ?",
+            (send_key,)).fetchone()
+    return row is not None
+
+
+def _count_extract_observations(db, user_id):
+    """How many doc_ref='extract' observations this user has — the proof
+    that the extract pipeline ever completed a write for them."""
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM observations "
+            "WHERE user_id = ? AND doc_ref = 'extract'",
+            (user_id,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _migration_claim_key(db, user_id, v1_key):
+    """The claim key to actually use for a one-time migration step.
+
+    Normally the v1 key. Bumped to ':v2' ONLY when the v1 claim was BURNED
+    WITHOUT COMPLETING: the v1 claim row exists but the user has ZERO
+    doc_ref='extract' observations (the 2026-06-12 boot-send failure mode —
+    claims taken, store wiped, then the pipeline died before extraction
+    wrote anything). Once any extraction completes (extract observations
+    exist), this returns the v1 key forever and v2 is never claimed.
+
+    Fail-open: any read failure returns the v1 key (the safe, no-rearm
+    behavior)."""
+    try:
+        if not _claim_exists(db, v1_key):
+            return v1_key
+        if _count_extract_observations(db, user_id) > 0:
+            return v1_key
+        if v1_key.endswith(':v1'):
+            return v1_key[:-3] + ':v2'
+        return v1_key + ':v2'
+    except Exception as e:                  # noqa: BLE001 — fail-open to v1
+        print(f"[radar-preview] re-arm check failed (using v1): {e}\n"
+              f"{traceback.format_exc()}")
+        return v1_key
+
 
 def _reset_radar_store(db, user_id):
     """One-time wipe of the contaminated (old-parser-fed) radar store: every
@@ -233,7 +303,8 @@ def _reset_radar_store(db, user_id):
                 print(f"[radar-preview] reset failed for "
                       f"{item.get('item_id')}: {e}")
     except Exception as e:                  # noqa: BLE001
-        print(f"[radar-preview] reset read failed: {e}")
+        print(f"[radar-preview] reset read failed: {e}\n"
+              f"{traceback.format_exc()}")
     return n
 
 
@@ -256,7 +327,8 @@ def _backfill_processed_rows(db, user_id, days=BACKFILL_DAYS,
                 rows.append({'email_id': r[0], 'subject': r[1],
                              'sender': r[2]})
     except Exception as e:                  # noqa: BLE001 — fail-open
-        print(f"[radar-preview] backfill query failed: {e}")
+        print(f"[radar-preview] backfill query failed: {e}\n"
+              f"{traceback.format_exc()}")
     return rows
 
 
@@ -273,7 +345,8 @@ def _backfill_docs(db, user_id, gmail_client, exclude_ids):
         try:
             details = gmail_client._get_email_details(gid)
         except Exception as e:              # noqa: BLE001 — keep going
-            print(f"[radar-preview] backfill fetch failed for {gid}: {e}")
+            print(f"[radar-preview] backfill fetch failed for {gid}: {e}\n"
+                  f"{traceback.format_exc()}")
             details = None
         if not details:
             continue
@@ -318,7 +391,7 @@ def _run_doc(email):
 
 
 def _run_extract_pipeline(db, user, today, emails, gmail_client,
-                          extract_llm_call, resolver_llm_call):
+                          extract_llm_call, resolver_llm_call, trace=None):
     """read -> resolve: extract THIS run's scanned emails (plus the one-time
     backfill) with radar_extract, then resolve the things into the radar
     store via radar_resolver.resolve_things. The one-time store reset claim
@@ -338,20 +411,33 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
             extract_llm_call = build_llm_call()
         except Exception as e:              # noqa: BLE001 — fail-open
             print(f"[radar-preview] extract llm unavailable "
-                  f"(render-only run): {e}")
+                  f"(render-only run): {e}\n{traceback.format_exc()}")
+            _trace(trace, 'extract-llm', exc=e)
             extract_llm_call = None
     if extract_llm_call is None:
+        _trace(trace, 'extract-llm', note='unavailable — render-only run, '
+                                          'no claims taken')
         return {'status': 'skipped', 'reason': 'no_extract_llm'}
 
     # 1. One-time contaminated-store wipe (BEFORE the backfill).
-    reset_key = RESET_CLAIM_FMT.format(email=user_email)
+    # _migration_claim_key re-arms a ':v2' key when the v1 claim was burned
+    # without the extraction ever completing (zero extract observations) —
+    # the 2026-06-12 boot-send failure left exactly that state behind.
+    reset_key = _migration_claim_key(
+        db, user_id, RESET_CLAIM_FMT.format(email=user_email))
+    _trace(trace, 'reset-key', note=reset_key)
     try:
         if db.claim_code_test_send(reset_key, user_email):
             n = _reset_radar_store(db, user_id)
-            print(f"[radar-preview] reset: dismissed {n} pre-extract radar "
-                  f"item(s) for {user_email} (superseded_by_extract_v1)")
+            print(f"[radar-preview] reset ({reset_key}): dismissed {n} "
+                  f"pre-extract radar item(s) for {user_email} "
+                  f"(superseded_by_extract_v1)")
+            _trace(trace, 'reset', note=f'claimed {reset_key}; '
+                                        f'dismissed {n} item(s)')
     except Exception as e:                  # noqa: BLE001
-        print(f"[radar-preview] reset claim failed (non-fatal): {e}")
+        print(f"[radar-preview] reset claim failed (non-fatal): {e}\n"
+              f"{traceback.format_exc()}")
+        _trace(trace, 'reset', exc=e)
 
     # 2. This run's docs + the one-time 14-day backfill.
     docs = []
@@ -362,27 +448,51 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
             seen_ids.add(doc['id'])
             docs.append(doc)
     if gmail_client is not None:
-        bf_key = BACKFILL_CLAIM_FMT.format(email=user_email)
+        bf_key = _migration_claim_key(
+            db, user_id, BACKFILL_CLAIM_FMT.format(email=user_email))
+        _trace(trace, 'backfill-key', note=bf_key)
         try:
             if db.claim_code_test_send(bf_key, user_email):
                 bf = _backfill_docs(db, user_id, gmail_client, seen_ids)
-                print(f"[radar-preview] backfill: extracted corpus of "
-                      f"{len(bf)} email(s) for {user_email}")
+                print(f"[radar-preview] backfill ({bf_key}): extracted "
+                      f"corpus of {len(bf)} email(s) for {user_email}")
+                _trace(trace, 'backfill', note=f'claimed {bf_key}; '
+                                               f'{len(bf)} doc(s) fetched')
                 docs.extend(bf)
         except Exception as e:              # noqa: BLE001
-            print(f"[radar-preview] backfill claim failed (non-fatal): {e}")
+            print(f"[radar-preview] backfill claim failed (non-fatal): {e}\n"
+                  f"{traceback.format_exc()}")
+            _trace(trace, 'backfill', exc=e)
+    else:
+        _trace(trace, 'backfill', note='no gmail client — backfill claim '
+                                       'not taken')
 
-    # 3. Extract (one Claude call per doc) -> resolve.
+    # 3. Extract (one Claude call per doc) -> resolve. Per-doc fail-open:
+    # one bad doc (or an SDK exception extract_document didn't swallow)
+    # never kills the rest of the corpus.
     from radar_extract import extract_document
     roster = _extract_roster(db, user_id)
     extracted = []
     extract_errors = 0
     for doc in docs:
-        res = extract_document(doc, roster, extract_llm_call, today=today)
+        try:
+            res = extract_document(doc, roster, extract_llm_call,
+                                   today=today)
+        except Exception as e:              # noqa: BLE001 — keep going
+            extract_errors += 1
+            print(f"[radar-preview] extract crashed for {doc.get('id')}: "
+                  f"{e}\n{traceback.format_exc()}")
+            _trace(trace, f"extract:{doc.get('id')}", exc=e)
+            continue
         if res['meta'].get('error'):
             extract_errors += 1
+            _trace(trace, f"extract:{doc.get('id')}",
+                   note=f"meta.error: {res['meta']['error']}")
         if res['things']:
             extracted.append((doc, res['things']))
+    _trace(trace, 'extract',
+           note=f'{len(docs)} doc(s), {len(extracted)} with things, '
+                f'{extract_errors} error(s)')
 
     from radar_resolver import resolve_things
     summary = resolve_things(db, user_id, user_email, extracted, today,
@@ -395,14 +505,19 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
 # --- public entry ---------------------------------------------------------------
 
 def run_preview(db, user, parsed_data, send=True, emails=None,
-                gmail_client=None, extract_llm_call=None) -> dict:
+                gmail_client=None, extract_llm_call=None,
+                trace=None) -> dict:
     """Resolve this run's parsed_data into the radar store, build the brief,
     and (optionally) email it to the user's OWN address.
 
     Persists nothing beyond what resolve_run writes (observations / items /
     links). Returns {'resolved': ..., 'brief': {subject, bytes,
-    section_counts, trimmed}, 'sent': bool} or {'error': ...} on any failure.
-    Never raises.
+    section_counts, trimmed}, 'sent': bool} or {'error': ..., 'traceback':
+    ...} on any failure. Never raises.
+
+    ``trace`` (probe mode): pass a list and every stage checkpoint + every
+    captured exception (WITH full traceback) is appended to it — the preview
+    probe emails that trail to the founder. None (the default) costs nothing.
     """
     try:
         user = user or {}
@@ -426,7 +541,7 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
             # radar vs the shipped-old snapshot elsewhere (digest_qa).
             resolved = _run_extract_pipeline(
                 db, user, today, emails, gmail_client,
-                extract_llm_call, llm_call)
+                extract_llm_call, llm_call, trace=trace)
         else:
             from radar_resolver import resolve_run
             # resolve_run internally finishes with sync_status_from_legacy
@@ -456,6 +571,10 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
                                              doc_ref='store')
                 resolved = _merge_resolve_summaries(resolved, store_resolved)
 
+        _trace(trace, 'resolve',
+               note=json.dumps({k: v for k, v in (resolved or {}).items()
+                                if not isinstance(v, dict)}, default=str))
+
         items = db.get_radar_items_for_user(user_id, status='active')
         _enrich_source_ids(db, user_id, items)
 
@@ -480,6 +599,9 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
         brief = build_brief(items, today, user_first_name=first_name,
                             kid_names=kid_names, user_id=user_id,
                             base_url='https://dailynest.io', now=now_local)
+        _trace(trace, 'brief',
+               note=f"subject={brief.get('subject')!r} "
+                    f"bytes={brief.get('bytes')} items={len(items)}")
 
         sent = False
         if send:
@@ -499,6 +621,7 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
                 },
             )
             sent = True
+            _trace(trace, 'send', note=f'ok -> {user_email}')
 
         return {
             'resolved': resolved,
@@ -511,5 +634,7 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
             'sent': sent,
         }
     except Exception as e:                  # noqa: BLE001 — callers treat as non-fatal
-        print(f"[radar-preview] run_preview failed: {e}")
-        return {'error': str(e)}
+        tb = traceback.format_exc()
+        print(f"[radar-preview] run_preview failed: {e}\n{tb}")
+        _trace(trace, 'run_preview', exc=e)
+        return {'error': str(e), 'traceback': tb}

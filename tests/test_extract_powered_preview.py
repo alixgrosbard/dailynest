@@ -254,11 +254,16 @@ class TestOldRowsNeverFeedTheRadar:
 class TestResetClaim:
     def test_reset_fires_exactly_once(self, temp_db, founder_user,
                                       no_resolver_llm, capture_send):
+        """Once a run COMPLETES (extract observations exist), the reset
+        never re-fires — not even via the burned-claim :v2 re-arm (which
+        only triggers when v1 was claimed but NOTHING was ever extracted;
+        see test_preview_probe.TestClaimRearm)."""
         import uuid
         uid = founder_user['id']
         today = _today_for(founder_user)
         _seed_contaminated_store(temp_db, uid, today)
-        run_preview(temp_db, founder_user, {}, send=False, emails=[],
+        run_preview(temp_db, founder_user, {}, send=False,
+                    emails=run_emails(today),
                     gmail_client=None, extract_llm_call=make_stub_llm(today))
         # A NEW item created after the first run must survive the second
         # run untouched — the reset never re-fires.
