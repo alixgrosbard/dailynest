@@ -3063,6 +3063,15 @@ class DigestSender:
         raw = (action_dict.get('task') or '').strip()
         kid_raw = (action_dict.get('child')
                    or action_dict.get('child_name') or '').strip()
+        # Whole-title calendar boilerplate ("Add the June 12 event to your
+        # calendar") is machine chrome, never a task (2026-06-12 rebuild,
+        # task 3). Routed to the recoverable Hidden path.
+        try:
+            from logistics_grouping import is_calendar_boilerplate_title
+            if is_calendar_boilerplate_title(raw):
+                return 'calendar_boilerplate'
+        except Exception:
+            pass
         try:
             disp = self._v2_sanitize_title(self._v2_strip_trailing_date(
                 self._v2_strip_kid_prefix(raw, kid_raw or 'Family')))
@@ -3127,6 +3136,56 @@ class DigestSender:
                     qc.append(dict(a))
         return kept
 
+    def _v2_event_render_sanity_filter(self, events: list) -> list:
+        """Event-side render sanity (2026-06-12 rebuild, task 3): a pending
+        event whose ENTIRE title is calendar-invite chrome ("Add the June 12
+        event to your calendar") is routed to the recoverable Hidden
+        mechanism instead of rendering as a row. NEVER a silent drop: marked
+        hidden in the DB (hidden_reason='render_sanity') when possible, else
+        folded into self._qc_hidden which the Hidden footer renders.
+        Greppable: [render-sanity]."""
+        kept = []
+        for e in events or []:
+            if not isinstance(e, dict):
+                kept.append(e)
+                continue
+            try:
+                from logistics_grouping import is_calendar_boilerplate_title
+                boiler = is_calendar_boilerplate_title(
+                    (e.get('title') or '').strip())
+            except Exception:
+                boiler = False
+            if not boiler:
+                kept.append(e)
+                continue
+            eid = str(e.get('id') or e.get('_event_id')
+                      or e.get('event_id') or '').strip()
+            marked = False
+            if self.db and self.user_id and eid:
+                try:
+                    marked = bool(self.db.mark_event_hidden(
+                        self.user_id, eid, 'render_sanity'))
+                except Exception as ex:
+                    print(f"[render-sanity] mark_event_hidden failed "
+                          f"for {eid}: {ex}")
+            print(f"[render-sanity] hid event row (calendar_boilerplate) "
+                  f"id={eid or 'none'} marked_in_db={marked} "
+                  f"title={str(e.get('title') or '')[:100]!r}")
+            if not marked:
+                qc = getattr(self, '_qc_hidden', None)
+                if qc is None:
+                    qc = []
+                    self._qc_hidden = qc
+                already = any(
+                    (eid and str(x.get('id') or x.get('_event_id')
+                                 or x.get('event_id') or '') == eid)
+                    or (not eid
+                        and (x.get('title') or '') == (e.get('title') or ''))
+                    for x in qc if isinstance(x, dict))
+                if not already:
+                    qc.append(dict(e))
+        return kept
+
     def _v2_render_sorted_rows(self, actions: list, events: list,
                                row_sink: list = None) -> str:
         """Merge actions + events into a single date-sorted stream and
@@ -3151,6 +3210,9 @@ class DigestSender:
         # _v2_render_action_row directly and stays un-gated so a hidden row
         # can always be reviewed + recovered.
         actions = self._v2_render_sanity_filter(actions)
+        # Event-side render sanity (2026-06-12): whole-title calendar
+        # boilerplate never ships as an event row — recoverable Hidden.
+        events = self._v2_event_render_sanity_filter(events)
         # Cross-table nesting: a "Bring: ..." action whose normalized
         # text overlaps with a same-date same-kid event is ATTACHED to
         # that event (rendered as a "Bring: ..." subtitle beneath the
@@ -5113,9 +5175,18 @@ class DigestSender:
                     continue
 
                 # ---- ONE-THING cluster -> collapse to one synthetic parent.
+                # Seat the parent on the CLASSIFIER-ELECTED anchor (anchor
+                # hardening 2026-06-12): a detail-marker / boilerplate /
+                # placeholder row never becomes the seat. The classifier
+                # guarantees a valid index whenever one_thing is True.
                 foldable = list(members)
-                anchor = next((m for m in foldable if m['kind'] == 'event'),
-                              foldable[0])
+                _a_idx = cls.get('anchor')
+                if isinstance(_a_idx, int) and 0 <= _a_idx < len(foldable):
+                    anchor = foldable[_a_idx]
+                else:
+                    anchor = next(
+                        (m for m in foldable if m['kind'] == 'event'),
+                        foldable[0])
                 parent = dict(anchor['row'])
                 # The parent is synthetic: the anchor itself renders as a
                 # sub-line with its own identity/affordances, so the parent
@@ -5273,7 +5344,13 @@ class DigestSender:
         if markers:
             attr = (' data-dn-fold="'
                     + _esc(' '.join(str(m) for m in markers)) + '"')
-        return f'<div{attr} style="margin-top:8px;">{bullets}</div>'
+        # Hairline divider between the last sub-line and the parent
+        # affordance row (2026-06-12 founder screenshot fix): without it the
+        # sub-line links and the parent's + Calendar/Edit/Dismiss read as one
+        # doubled button row. --line token #E4DCD0, inline for email clients.
+        divider = ('<div style="height:1px;line-height:1px;font-size:0;'
+                   'background:#E4DCD0;margin:10px 0 0 0;">&nbsp;</div>')
+        return f'<div{attr} style="margin-top:8px;">{bullets}{divider}</div>'
 
     def _v2_subline_affordances(self, member: Dict, kind: str = 'action') -> str:
         """Small inline Edit/Dismiss links for ONE folded sub-line's underlying
@@ -5324,10 +5401,13 @@ class DigestSender:
             return ''
 
     def _v2_event_subline_affordances(self, member: Dict) -> str:
-        """Inline + Cal/Edit/Dismiss links for a folded EVENT-bin sub-line
+        """Inline Edit/Dismiss links for a folded EVENT-bin sub-line
         (cross-bin honoree fold) so nesting an event under the party parent
         never costs its affordances. Same gating as the full event row.
-        Fail-open to ''."""
+        Sub-lines carry ONLY the compact Edit · Dismiss pair (2026-06-12
+        founder screenshot fix): the per-sub-line '+ Cal' stacked against
+        the parent's '+ Calendar' read as doubled buttons — the parent's
+        + Calendar covers the thing. Fail-open to ''."""
         try:
             member = member or {}
             event_id = (member.get('id') or member.get('_event_id')
@@ -5335,21 +5415,6 @@ class DigestSender:
             parts = []
             _style = ('font-family:Nunito,sans-serif;font-size:10px;'
                       'font-weight:700;color:#4A7AE5;text-decoration:none;')
-            try:
-                cal_url = _gcal_url(
-                    title=str(member.get('title') or 'Event'),
-                    start=str(member.get('date') or ''),
-                    all_day=True)
-                if cal_url:
-                    tracked_cal = signed_track_url(
-                        self.base_url, self.user_id, 'event', event_id,
-                        'add_to_calendar', cal_url, source='digest',
-                        embed_dest=False,
-                    ) if event_id else cal_url
-                    parts.append(f'<a href="{tracked_cal}" style="{_style}">'
-                                 f'+ Cal</a>')
-            except Exception:
-                pass
             if event_id and self._fix_it_enabled:
                 try:
                     fix_url = signed_fix_url(self.base_url, self.user_id,

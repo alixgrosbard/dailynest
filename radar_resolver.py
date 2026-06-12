@@ -51,6 +51,8 @@ from logistics_grouping import (
     cross_bin_event_key,
     event_headline,
     event_key,
+    is_calendar_boilerplate_title,
+    is_detail_marker_lead,
     is_generic_event_title,
     is_logistic_lead,
     is_party_parent,
@@ -266,6 +268,10 @@ def _richer_title(new, old):
         return False
     if old_ph and not new_ph:
         return True
+    # Anchor hardening (2026-06-12): a detail-marker lead ("Note: ...",
+    # "Alternatively, ...") never replaces a real title, however long.
+    if is_detail_marker_lead(new) and not is_detail_marker_lead(old):
+        return False
     if event_key(old):
         if not event_key(new):
             return False
@@ -670,10 +676,55 @@ def _bring_target(view, active, today):
 
 # --- per-entry processing ----------------------------------------------------
 
+def _calendar_boilerplate_home(view, active):
+    """The same-day same-kid DATED active item a whole-title calendar-
+    boilerplate observation nests onto, or None."""
+    if not view.get('day'):
+        return None
+    for item in active:
+        if item.get('status') != 'active':
+            continue
+        if item.get('kind') != 'dated':
+            continue
+        if _day(item.get('date')) != view['day']:
+            continue
+        if not _kid_compatible(view.get('kid') or 'Family',
+                               _item_kid(item) or 'Family'):
+            continue
+        return item
+    return None
+
+
+def _resolve_calendar_boilerplate(db, user_id, obs_id, view, active, summary):
+    """An observation whose ENTIRE title is calendar-invite chrome ("Add the
+    June 12 event to your calendar") is never a THING (2026-06-12 founder
+    preview: it rendered as a standalone TOMORROW item). It nests as a facet
+    onto a same-day same-kid dated item when one exists; otherwise it is
+    stored and immediately dismissed (status_reason='calendar_boilerplate')
+    — recoverable, never deleted, never rendered."""
+    summary['calendar_boilerplate'] = summary.get('calendar_boilerplate', 0) + 1
+    target = _calendar_boilerplate_home(view, active)
+    if target is not None:
+        _add_facet(db, target, obs_id, view['title'], summary)
+        return target
+    item = _new_item(db, user_id, obs_id, view, active, summary)
+    try:
+        db.update_radar_item_status(item['item_id'], 'dismissed',
+                                    reason='calendar_boilerplate')
+        item['status'] = 'dismissed'
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] boilerplate dismiss failed for "
+              f"{item['item_id']}: {e}")
+    return item
+
+
 def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
                          today):
     """Find a home for one observation: deterministic attach -> guard -> LLM
     fallback -> new item. Returns the radar item the observation landed on."""
+    if is_calendar_boilerplate_title(view.get('title')):
+        return _resolve_calendar_boilerplate(db, user_id, obs_id, view,
+                                             active, summary)
     survivors, blocked_any = _deterministic_candidates(view, active, today)
     if survivors:
         score, item = survivors[0]
@@ -1270,7 +1321,10 @@ def consolidate_same_source_items(db, user_id, today):
             for it in live])
         if not cls.get('one_thing'):
             continue                        # distinct things — never collapse
-        anchor = live[cls.get('anchor') or 0]
+        _a_idx = cls.get('anchor')
+        if not isinstance(_a_idx, int) or not (0 <= _a_idx < len(live)):
+            continue                        # no valid anchor — never invert
+        anchor = live[_a_idx]
         p_title = anchor.get('title') or ''
         p_desc = anchor.get('description') or ''
         p_identity = _identity(p_title, p_desc)

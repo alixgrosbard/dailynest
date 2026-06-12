@@ -489,6 +489,93 @@ def is_instruction_lead(text) -> bool:
     return bool(_INSTRUCTION_LEAD_RE.match(_normalize_quotes(text or "")))
 
 
+# Detail-marker lead (anchor hardening, 2026-06-12): a line that ANNOUNCES
+# itself as a side-note about something else. Observed inversions: "Note:
+# siblings cannot be accommodated..." rendered as the ITEM with the party
+# venue as its sub-line; "Alternatively, mail a check..." anchored a tuition
+# row. These shapes can NEVER anchor a fold, in any engine.
+_DETAIL_MARKER_LEAD_RE = re.compile(
+    r"^\s*(?:note\s*:|alternatively\b|if\s+you\b|otherwise\b|"
+    r"reminder\s*:|p\.?\s?s\.?(?:\s|:|$)|also\s*,|fyi\b)",
+    re.I,
+)
+
+# Actionable imperative that names real work with stakes: Pay/Submit/Complete
+# leading a title that carries a dollar amount or a deadline. The one
+# instruction shape that may anchor ABOVE "anything else" when a bucket has
+# no event-shaped row ("Pay the Tuition Refund Plan charge of $640 by
+# June 15" anchors the TRP pile; "Alternatively, mail a check" never does).
+_ACTIONABLE_IMPERATIVE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:pay|submit|complete)\b", re.I)
+_AMOUNT_OR_DEADLINE_RE = re.compile(
+    r"\$\s?\d|\bdue\b|\bdeadline\b|"
+    r"\bby\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|"
+    r"mon|tue|wed|thu|fri|sat|sun|\d)",
+    re.I,
+)
+
+
+def is_detail_marker_lead(text) -> bool:
+    """True when the title leads with a detail marker (Note:/Alternatively,/
+    If you/Otherwise/Reminder:/P.S./Also,/FYI): a side-note about a thing,
+    never the thing itself. Such a row can NEVER anchor a fold."""
+    return bool(_DETAIL_MARKER_LEAD_RE.match(_normalize_quotes(text or "")))
+
+
+def is_calendar_boilerplate_title(text) -> bool:
+    """True when the ENTIRE title is calendar-invite chrome ("Add the June 12
+    event to your calendar", "Going? Yes/No/Maybe") — stripping the chrome
+    (title_utils.strip_calendar_boilerplate, the shared production stripper)
+    leaves fewer than 4 characters. Such a row never anchors; in the
+    resolver it nests or is dismissed recoverably."""
+    s = _normalize_quotes(str(text or "")).strip()
+    if not s:
+        return False
+    try:
+        from title_utils import strip_calendar_boilerplate
+    except Exception:                       # noqa: BLE001 — fail-open
+        return False
+    return len(strip_calendar_boilerplate(s).strip()) < 4
+
+
+def _never_anchors(text) -> bool:
+    """Detail-marker lead or whole-title calendar boilerplate: ineligible to
+    anchor under ALL circumstances (a placeholder at least names a venue;
+    these name nothing)."""
+    return is_detail_marker_lead(text) or is_calendar_boilerplate_title(text)
+
+
+def elect_fallback_anchor(texts):
+    """Anchor election for a bucket with NO phase-1 (event-shaped) anchor.
+    Preference order (anchor hardening, 2026-06-12):
+      1. actionable imperative with an amount/deadline (Pay/Submit/Complete);
+      2. anything else that is not a detail marker / calendar boilerplate /
+         venue placeholder;
+      3. a venue placeholder ("Event at ...") as last resort — downstream
+         promotes it via its description's honoree;
+      4. None: no valid anchor — the caller must NOT collapse the bucket.
+    """
+    eligible, placeholders = [], []
+    for i, raw in enumerate(texts):
+        t = _normalize_quotes(str(raw or ""))
+        if _never_anchors(t):
+            continue
+        if _GENERIC_EVENT_AT.match(t):
+            placeholders.append(i)
+            continue
+        eligible.append(i)
+    for i in eligible:
+        t = _normalize_quotes(str(texts[i] or ""))
+        if _ACTIONABLE_IMPERATIVE_RE.match(t) and \
+                _AMOUNT_OR_DEADLINE_RE.search(t):
+            return i
+    if eligible:
+        return eligible[0]
+    if placeholders:
+        return placeholders[0]
+    return None
+
+
 def title_distinctive_tokens(text) -> set:
     """The tokens that distinguish a title from boilerplate: lowercased,
     clock times stripped, common words and bare numbers dropped."""
@@ -562,18 +649,24 @@ def classify_same_source_bucket(members):
     kinds = [str((m or {}).get("kind") or "") for m in members]
     n = len(members)
 
-    # Logistics-shaped members can never anchor: imperative instructions,
-    # and (defect 4, 2026-06-12) the generic "Event at <location>" venue
-    # placeholder — it names no event of its own, only where one happens
+    # Logistics-shaped members can never anchor in phase 1: imperative
+    # instructions, detail-marker leads (Note:/Alternatively,/... — anchor
+    # hardening 2026-06-12), whole-title calendar boilerplate, and the
+    # generic "Event at <location>" venue placeholder (defect 4,
+    # 2026-06-12) — it names no event of its own, only where one happens
     # (the Dalton row in the Benny five-row scatter).
     logistics = [i for i in range(n)
                  if is_instruction_lead(texts[i])
+                 or _never_anchors(texts[i])
                  or _GENERIC_EVENT_AT.match(_normalize_quotes(texts[i]))]
     logistics_set = set(logistics)
     nonlog = [i for i in range(n) if i not in logistics_set]
-    # Events make better anchors than to-dos: consider them first.
-    cand_order = ([i for i in nonlog if kinds[i] == "event"]
-                  + [i for i in nonlog if kinds[i] != "event"])
+    # Events make better anchors than to-dos, and a TIMED event beats an
+    # untimed one (anchor preference order, 2026-06-12).
+    cand_order = sorted(
+        nonlog,
+        key=lambda i: ((0 if clocks[i] else 1) if kinds[i] == "event" else 2,
+                       i))
 
     anchors: list = []
     attach: dict = {}
@@ -592,8 +685,15 @@ def classify_same_source_bucket(members):
 
     honorees = {h for h in (event_key(t) for t in texts) if h}
     if len(anchors) <= 1 and len(honorees) < 2:
-        anchor = anchors[0] if anchors else next(
-            (i for i in range(n) if kinds[i] == "event"), 0)
+        # Anchor hardening (2026-06-12): a phase-1 anchor wins; otherwise
+        # the preference-ordered fallback election (actionable imperative
+        # with stakes > anything else > venue placeholder). If NO valid
+        # anchor exists (every row a detail marker / calendar boilerplate),
+        # the bucket does NOT collapse — rows stay loose, never inverted.
+        anchor = anchors[0] if anchors else elect_fallback_anchor(texts)
+        if anchor is None:
+            return {"one_thing": False, "anchor": None,
+                    "anchors": [], "attach": {}, "loose": list(range(n))}
         return {"one_thing": True, "anchor": anchor,
                 "anchors": anchors, "attach": attach, "loose": []}
 

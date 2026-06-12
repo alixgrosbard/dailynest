@@ -232,8 +232,13 @@ def truncate_at_word(text: Optional[str], limit: int, ellipsis: str = '…') -> 
 _CAL_BOILERPLATE_RES = (
     # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar" — the date
     # portion carries dots ("Fri. Jun. 12"), so the span may cross periods
-    # but never ?/!/newline, and is bounded at 80 chars.
-    re.compile(r'add\s+(?:this\s+)?event(?:\s+on\b[^!?\n]{0,80}?)?\s+to\s+'
+    # but never ?/!/newline, and is bounded at 80 chars. The lead also
+    # tolerates a short qualifier between "add" and "event" ("Add the
+    # June 12 event to your calendar" — observed as a whole stored TITLE,
+    # 2026-06-12); the mandatory trailing "to your calendar" keeps real
+    # sentences ("Add Lucie to the carpool list ...") untouched.
+    re.compile(r'add\s+(?:[^!?\n]{0,40}?\s+)?event'
+               r'(?:\s+on\b[^!?\n]{0,80}?)?\s+to\s+'
                r'your\s+calendar[.!]?', re.I),
     # "Going? Yes/No/Maybe" (any subset/order, any of / , - separators)
     re.compile(r'going\s*\?\s*(?:(?:yes|no|maybe)\s*(?:[/,·–—-]\s*)?){1,3}'
