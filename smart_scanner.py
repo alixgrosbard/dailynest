@@ -1540,6 +1540,21 @@ Return ONLY the JSON, no other text."""
             return (False, '')
         if not _looks_like_camp(sender, subject, snippet):
             return (False, '')
+        # Entertainment-festival guard (defect 2, 2026-06-11): "Camp Flog
+        # Gnaw Carnival" — a music festival — matched the camp gate on the
+        # word "Camp" and got force-included as 5 kid rows. When festival/
+        # ticketing signals dominate (>= 2 distinct of festival|carnival|
+        # lineup|passes|GA|VIP|sold out|waitlist|hotel package|presale) AND
+        # there is no school/kid context, this tier must NOT fire. The email
+        # still flows through the normal tiers (where the marketing drops
+        # handle it); a real day camp's "Carnival Day" email carries campers/
+        # drop-off/counselor context and is untouched. Fail-open.
+        try:
+            from family_filters import is_entertainment_festival_noise
+            if is_entertainment_festival_noise(subject, snippet):
+                return (False, '')
+        except Exception:
+            pass
         if SmartScanner._is_camp_sender(sender):
             return (True, 'sender')
         if camp_compressed_forms:

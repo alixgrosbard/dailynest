@@ -5542,6 +5542,18 @@ class Database:
             deduped = [r for r in deduped if not _pkg_noise(r.get('task') or '')]
         except Exception as _pe:
             print(f"[DB] package-pickup filter skipped: {_pe}")
+        # Entertainment-festival marketing (defect 2, 2026-06-11): a music
+        # festival's ticketing rows ("Camp Flog Gnaw Hotel Package") are not
+        # kid to-dos. Same durable chokepoint as the package filter; the
+        # detector needs >= 2 distinct festival signals across task + source
+        # subject and zero kid/school context, so real camp/school rows pass.
+        try:
+            from family_filters import is_entertainment_festival_noise as _fest
+            deduped = [r for r in deduped
+                       if not _fest(r.get('task') or '',
+                                    r.get('source_subject') or '')]
+        except Exception as _fe:
+            print(f"[DB] festival-marketing filter skipped: {_fe}")
         return deduped
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,

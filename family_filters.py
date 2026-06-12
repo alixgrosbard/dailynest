@@ -86,6 +86,59 @@ _REGISTRATION_PROMO_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---- Entertainment-festival marketing (defect 2, 2026-06-11) ---------------
+# "Camp Flog Gnaw Carnival" — a music festival — rode the scanner's camp
+# force-include tier ("Camp" in the sender) into FIVE kid rows (Day-2 event,
+# advance-sale passes, hotel package, waitlist, SMS sign-up). The tell is
+# ticketing/festival vocabulary with ZERO school/kid context. Two distinct
+# signal TYPES are required (a school "Spring Carnival" or a pool-passes
+# reminder has one at most), and any kid/school-context token vetoes the
+# match — a real day camp's "Carnival Day" email always carries
+# campers/drop-off/counselor language.
+_FESTIVAL_SIGNAL_RES = (
+    re.compile(r'\bfestival\b', re.IGNORECASE),
+    re.compile(r'\bcarnival\b', re.IGNORECASE),
+    re.compile(r'\bline-?up\b', re.IGNORECASE),
+    re.compile(r'\b(?:pre-?sale|advance\s+sale)\b', re.IGNORECASE),
+    re.compile(r'\bpasses\b', re.IGNORECASE),
+    re.compile(r'\bgeneral\s+admission\b', re.IGNORECASE),
+    re.compile(r'\bvip\b', re.IGNORECASE),
+    re.compile(r'\bsold\s*out\b|\bsell\s+out\b', re.IGNORECASE),
+    re.compile(r'\bwait-?list\b', re.IGNORECASE),
+    re.compile(r'\bhotel\s+package\b', re.IGNORECASE),
+    re.compile(r'\bheadliners?\b', re.IGNORECASE),
+)
+_KID_SCHOOL_CONTEXT_RE = re.compile(
+    r'\bcampers?\b|\bschool\b|\bgrades?\s*[k\d]|\bclassroom\b|\bteachers?\b'
+    r'|\bcounselors?\b|\bbunk\b|\bcabin\b|\bpacking\s+list\b'
+    r'|\bpermission\s+slip\b|\bdrop-?off\b|\bpick-?up\b|\bpta\b'
+    r'|\byour\s+(?:child|kid|son|daughter|camper)\b|\bafter-?school\b'
+    r'|\bstudents?\b|\bauditorium\b|\brecess\b',
+    re.IGNORECASE,
+)
+
+
+def festival_signal_count(text: str) -> int:
+    """How many DISTINCT festival/ticketing signal types appear in `text`."""
+    t = str(text or '')
+    if not t:
+        return 0
+    return sum(1 for rx in _FESTIVAL_SIGNAL_RES if rx.search(t))
+
+
+def is_entertainment_festival_noise(*texts) -> bool:
+    """True when entertainment-festival marketing signals DOMINATE the
+    combined texts (title + description + source subject/sender as
+    available): >= 2 distinct signal types AND no kid/school context.
+    High-precision by construction; a single weak token never matches."""
+    combined = ' '.join(str(t) for t in texts if t and isinstance(t, str))
+    if not combined.strip():
+        return False
+    if festival_signal_count(combined) < 2:
+        return False
+    return not _KID_SCHOOL_CONTEXT_RE.search(combined)
+
+
 # Building / mailroom PACKAGE-PICKUP notices (BuildingLink-style): "Pick up
 # FedEx/Amazon packages from building lobby ... (Tracking: O0000056158)". Pure
 # household logistics, not a kid/school/camp event. Require BOTH a retrieve-verb
@@ -275,6 +328,18 @@ def apply_family_noise_guard(
     for it in items:
         if not isinstance(it, dict):
             kept.append(it)
+            continue
+        # Entertainment-festival marketing (defect 2) hides REGARDLESS of kid
+        # attribution — "Camp Flog Gnaw" rows were kid-attributed, and the
+        # signal test is high-precision (>= 2 distinct ticketing signals,
+        # zero kid/school context). Recoverable like every family_noise drop.
+        if not it.get('hidden_at') and is_entertainment_festival_noise(
+                _title_of(it, item_kind),
+                it.get('description') if isinstance(it.get('description'), str) else '',
+                it.get('source_subject') or it.get('source_subject_full') or '',
+        ):
+            it['_filter_reason'] = 'family_noise'
+            deterministic_drops.append(it)
             continue
         # kid-attributed OR already-hidden → not our business here. (Grouping
         # now runs AFTER this filter, on survivors, so there's no group-survivor
