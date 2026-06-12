@@ -4457,8 +4457,17 @@ class DigestSender:
                         # the reconcile guard must clear it (clock-times
                         # stripped so '10:30am' can't read as a session
                         # number vs the party's '7th').
-                        if r['key'] != h_key or r['date'] != h_date:
+                        if r['key'] != h_key:
                             continue
+                        if r['date'] != h_date:
+                            # Defect 4 (2026-06-11 pm): an UNDATED to-do
+                            # naming the same honoree from the SAME email
+                            # (the Benny RSVP / Knicks-gear rows carried no
+                            # deadline) is the same party — absorb it. A
+                            # dated MISMATCH still never folds.
+                            if r['date'] or not r['src'] \
+                                    or r['src'] != parent['src']:
+                                continue
                         if _dconf(_lg.strip_clock_times(p_identity),
                                   _lg.strip_clock_times(r['text'])):
                             print(f"[v2 honoree-fold] guard blocked member "
@@ -4468,13 +4477,17 @@ class DigestSender:
                         # Keyless member: 477ad57 absorption rule — same
                         # source email as exactly ONE honoree bucket, a
                         # generic event reference in the text, and (here)
-                        # the same day as the party.
+                        # the same day as the party. The "Event at
+                        # <location>" venue placeholder (defect 4: the
+                        # Dalton row carried no honoree anywhere) counts
+                        # as a generic event reference too.
                         if not r['src'] or src_to_keys.get(r['src']) != {h_key}:
                             continue
                         if r['date'] and r['date'] != h_date:
                             continue
-                        if not _lg._GENERIC_EVENT_REF.search(
-                                _lg._normalize_quotes(r['text'])):
+                        _r_norm = _lg._normalize_quotes(r['text'])
+                        if not (_lg._GENERIC_EVENT_REF.search(_r_norm)
+                                or _lg._GENERIC_EVENT_AT.match(_r_norm)):
                             continue
                     members.append(r)
 
@@ -4924,24 +4937,31 @@ class DigestSender:
             if len(actions) + len(events) < SAME_SOURCE_FOLD_MIN:
                 return actions, events
 
-            def _bucket_key(row, kind):
-                # Events read date OR the durable store's start_time —
-                # Coming Up rows arrive in the pending_events shape and
-                # used to fall out of the fold entirely (defect 3).
-                date = (((row.get('date') or row.get('start_time'))
-                         if kind == 'event'
-                         else row.get('deadline')) or '')[:10]
-                if not date:
-                    return None
+            def _src_key(row):
                 src = row.get('gmail_id') or row.get('source_email_id') or ''
                 if src:
-                    return (('id', str(src)), date)
+                    return ('id', str(src))
                 subj = (row.get('source_subject_full')
                         or row.get('source_subject') or '').strip().lower()
                 sender = (row.get('source_sender') or '').strip().lower()
                 if subj and sender:
-                    return (('meta', subj + '|' + sender), date)
+                    return ('meta', subj + '|' + sender)
                 return None              # no provable source — never fold
+
+            def _row_day(row, kind):
+                # Events read date OR the durable store's start_time —
+                # Coming Up rows arrive in the pending_events shape and
+                # used to fall out of the fold entirely (defect 3).
+                return (((row.get('date') or row.get('start_time'))
+                         if kind == 'event'
+                         else row.get('deadline')) or '')[:10]
+
+            def _bucket_key(row, kind):
+                date = _row_day(row, kind)
+                if not date:
+                    return None
+                sk = _src_key(row)
+                return (sk, date) if sk else None
 
             def _rec_clock(row, kind):
                 val = (((row.get('date') or row.get('start_time'))
@@ -4952,28 +4972,33 @@ class DigestSender:
                 return ''
 
             recs = []
+            undated_by_src = _dd(list)
             for i, e in enumerate(events):
                 if e.get('_sublines'):
                     continue             # already a fold parent — exempt
                 key = _bucket_key(e, 'event')
-                if not key:
-                    continue
                 title = e.get('title') or ''
                 desc = (e.get('description')
                         if isinstance(e.get('description'), str) else '')
-                recs.append({'kind': 'event', 'idx': i, 'row': e,
-                             'text': title, 'desc': desc, 'bucket': key,
-                             'clock': _rec_clock(e, 'event')})
+                rec = {'kind': 'event', 'idx': i, 'row': e,
+                       'text': title, 'desc': desc, 'bucket': key,
+                       'clock': _rec_clock(e, 'event')}
+                if key:
+                    recs.append(rec)
+                elif not _row_day(e, 'event') and _src_key(e):
+                    undated_by_src[_src_key(e)].append(rec)
             for i, a in enumerate(actions):
                 if a.get('_sublines'):
                     continue             # bucket-time fold rep — exempt
                 key = _bucket_key(a, 'action')
-                if not key:
-                    continue
                 task = a.get('task') or ''
-                recs.append({'kind': 'action', 'idx': i, 'row': a,
-                             'text': task, 'desc': '', 'bucket': key,
-                             'clock': _rec_clock(a, 'action')})
+                rec = {'kind': 'action', 'idx': i, 'row': a,
+                       'text': task, 'desc': '', 'bucket': key,
+                       'clock': _rec_clock(a, 'action')}
+                if key:
+                    recs.append(rec)
+                elif not _row_day(a, 'action') and _src_key(a):
+                    undated_by_src[_src_key(a)].append(rec)
 
             buckets = _dd(list)
             order = []
@@ -4981,6 +5006,26 @@ class DigestSender:
                 if r['bucket'] not in buckets:
                     order.append(r['bucket'])
                 buckets[r['bucket']].append(r)
+
+            # UNDATED-member absorption (defect 4, 2026-06-11 pm): an email's
+            # undated companion rows (RSVPs / prep to-dos with no deadline)
+            # fell out of the strictly-by-day buckets, leaving the dated
+            # remainder under the fold threshold — the Benny scatter. When a
+            # source email has EXACTLY ONE dated bucket, its undated rows
+            # belong to that day's pile. Two dated days from one email stay
+            # ambiguous — the undated rows are left alone (never guessed).
+            if undated_by_src:
+                days_per_src = _dd(set)
+                for (sk, day) in buckets.keys():
+                    days_per_src[sk].add(day)
+                for sk, u_recs in undated_by_src.items():
+                    days = days_per_src.get(sk) or set()
+                    if len(days) != 1:
+                        continue
+                    bkey = (sk, next(iter(days)))
+                    for rec in u_recs:
+                        rec['bucket'] = bkey
+                        buckets[bkey].append(rec)
 
             drop_event_idx: set = set()
             drop_action_idx: set = set()

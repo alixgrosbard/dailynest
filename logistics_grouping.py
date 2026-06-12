@@ -562,7 +562,13 @@ def classify_same_source_bucket(members):
     kinds = [str((m or {}).get("kind") or "") for m in members]
     n = len(members)
 
-    logistics = [i for i in range(n) if is_instruction_lead(texts[i])]
+    # Logistics-shaped members can never anchor: imperative instructions,
+    # and (defect 4, 2026-06-12) the generic "Event at <location>" venue
+    # placeholder — it names no event of its own, only where one happens
+    # (the Dalton row in the Benny five-row scatter).
+    logistics = [i for i in range(n)
+                 if is_instruction_lead(texts[i])
+                 or _GENERIC_EVENT_AT.match(_normalize_quotes(texts[i]))]
     logistics_set = set(logistics)
     nonlog = [i for i in range(n) if i not in logistics_set]
     # Events make better anchors than to-dos: consider them first.
