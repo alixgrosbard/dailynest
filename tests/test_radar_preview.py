@@ -682,10 +682,12 @@ class TestAdminRadarPreviewRoute:
                                                 monkeypatch):
         calls = {}
 
-        def fake_run_preview(db, user, parsed_data, send=True):
+        def fake_run_preview(db, user, parsed_data, send=True,
+                             send_dedup=True):
             calls['email'] = (user or {}).get('email')
             calls['parsed_data'] = parsed_data
             calls['send'] = send
+            calls['send_dedup'] = send_dedup
             return {'resolved': {'status': 'ok'},
                     'brief': {'subject': 'NEW · Wednesday preview · Jun 10',
                               'bytes': 1234, 'section_counts': {'today': 1},
@@ -704,12 +706,15 @@ class TestAdminRadarPreviewRoute:
         assert job['brief']['subject'].startswith('NEW')
         assert job['brief']['bytes'] == 1234
         assert job['brief']['section_counts'] == {'today': 1}
-        assert calls == {'email': FOUNDER, 'parsed_data': {}, 'send': False}
+        # send_dedup=False: the explicit admin trigger must always send,
+        # even when the daily NEW email already went out via a boot lane.
+        assert calls == {'email': FOUNDER, 'parsed_data': {}, 'send': False,
+                         'send_dedup': False}
 
     def test_send_flag_passes_through(self, client, admin_key, monkeypatch):
         monkeypatch.setattr(
             radar_preview, 'run_preview',
-            lambda db, user, parsed_data, send=True: {
+            lambda db, user, parsed_data, send=True, send_dedup=True: {
                 'resolved': {}, 'brief': {'subject': 's', 'bytes': 1,
                                           'section_counts': {}, 'trimmed': 0},
                 'sent': send})

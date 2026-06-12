@@ -63,6 +63,20 @@ BACKFILL_CLAIM_FMT = 'extract-backfill:{email}:v1'
 BACKFILL_DAYS = 14
 BACKFILL_CAP = 60
 
+# Per-(email, user-local-day) NEW-email send claim (same durable claim
+# table). Two boot lanes can both reach run_preview(send=True) for the same
+# account on the same boot — the code-test-send digest run (via
+# main._radar_preview_hook) and the preview probe — and they race in
+# separate daemon threads. The claim makes the FIRST send win atomically
+# (INSERT OR IGNORE on the shared-disk DB, so it also holds across the
+# rolling-deploy instance overlap); the second run still resolves and
+# builds (the store is deterministically idempotent) but returns
+# sent=False, send_deduped=True. Semantics: at most ONE NEW email per
+# user-day on the dedup'd paths. The founder's explicit /admin/radar/preview
+# trigger passes send_dedup=False — her mid-day "send me one now" always
+# sends. A failed send releases the claim so a retry can still deliver.
+SEND_CLAIM_FMT = 'preview-send:{email}:{day}'
+
 # Same model constant as semantic_reconciliation.build_llm_call — the Tier B
 # call shape this resolver fallback mirrors. Migrated 2026-06-10 off the
 # retiring claude-sonnet-4-20250514 (retired June 15, 2026) along with all
@@ -245,6 +259,33 @@ def _claim_exists(db, send_key):
             "SELECT 1 FROM code_test_sends WHERE send_key = ?",
             (send_key,)).fetchone()
     return row is not None
+
+
+def _release_send_claim(db, send_key):
+    """Best-effort release of a burned per-day send claim (the send itself
+    failed after the claim was taken) so a same-day retry can still send."""
+    try:
+        with db._connection() as conn:
+            conn.execute("DELETE FROM code_test_sends WHERE send_key = ?",
+                         (send_key,))
+    except Exception as e:                  # noqa: BLE001 — best-effort
+        print(f"[radar-preview] send-claim release failed for "
+              f"{send_key}: {e}")
+
+
+def _claim_daily_send(db, user_email, today):
+    """(claimed, claim_key). Atomic first-sender-wins claim for today's NEW
+    email. Fail-OPEN: when the claim machinery itself breaks, we send (a
+    rare duplicate beats a missing preview) and return no key."""
+    claim_key = SEND_CLAIM_FMT.format(
+        email=(user_email or '').lower().strip(), day=today)
+    try:
+        return db.claim_code_test_send(
+            claim_key, (user_email or '').lower().strip()), claim_key
+    except Exception as e:                  # noqa: BLE001 — fail-open to send
+        print(f"[radar-preview] send-dedup claim failed (sending anyway): "
+              f"{e}\n{traceback.format_exc()}")
+        return True, None
 
 
 def _count_extract_observations(db, user_id):
@@ -506,14 +547,21 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
 
 def run_preview(db, user, parsed_data, send=True, emails=None,
                 gmail_client=None, extract_llm_call=None,
-                trace=None) -> dict:
+                trace=None, send_dedup=True) -> dict:
     """Resolve this run's parsed_data into the radar store, build the brief,
     and (optionally) email it to the user's OWN address.
 
     Persists nothing beyond what resolve_run writes (observations / items /
     links). Returns {'resolved': ..., 'brief': {subject, bytes,
-    section_counts, trimmed}, 'sent': bool} or {'error': ..., 'traceback':
-    ...} on any failure. Never raises.
+    section_counts, trimmed}, 'sent': bool, 'send_deduped': bool} or
+    {'error': ..., 'traceback': ...} on any failure. Never raises.
+
+    ``send_dedup`` (default True): take the per-(email, user-local-day)
+    send claim before sending, so two same-boot lanes (the digest-run hook
+    and the preview probe) can never both email the NEW digest — the first
+    one wins, the second builds without sending (sent=False,
+    send_deduped=True). Pass False for the founder's explicit
+    /admin/radar/preview trigger, which must always send.
 
     ``trace`` (probe mode): pass a list and every stage checkpoint + every
     captured exception (WITH full traceback) is appended to it — the preview
@@ -604,24 +652,48 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
                     f"bytes={brief.get('bytes')} items={len(items)}")
 
         sent = False
+        send_deduped = False
         if send:
-            # Same send function + from-address idiom as the production
-            # digest (email_service.send_email, default digest@dailynest.io
-            # sender). Recipient is the user's OWN address ONLY — never
-            # digest_recipients / co-parents.
-            from email_service import send_email as sendgrid_send
-            sendgrid_send(
-                to=user_email,
-                subject=brief['subject'],
-                html_body=brief['html'],
-                text_body=brief['text'],
-                extra_headers={
-                    'List-Unsubscribe': '<https://dailynest.io/settings>',
-                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                },
-            )
-            sent = True
-            _trace(trace, 'send', note=f'ok -> {user_email}')
+            claim_key = None
+            if send_dedup:
+                claimed, claim_key = _claim_daily_send(db, user_email, today)
+                if not claimed:
+                    # Another lane already sent today's NEW email (the
+                    # same-boot race: digest-run hook vs preview probe).
+                    # The store work above still ran (deterministic attach,
+                    # no dup); only the duplicate email is suppressed.
+                    send_deduped = True
+                    _trace(trace, 'send',
+                           note=f'deduped — NEW email already sent today '
+                                f'({claim_key}); no duplicate sent')
+                    print(f"[radar-preview] send deduped for {user_email}: "
+                          f"today's NEW email already sent ({claim_key})")
+            if not send_deduped:
+                # Same send function + from-address idiom as the production
+                # digest (email_service.send_email, default
+                # digest@dailynest.io sender). Recipient is the user's OWN
+                # address ONLY — never digest_recipients / co-parents.
+                from email_service import send_email as sendgrid_send
+                try:
+                    sendgrid_send(
+                        to=user_email,
+                        subject=brief['subject'],
+                        html_body=brief['html'],
+                        text_body=brief['text'],
+                        extra_headers={
+                            'List-Unsubscribe': '<https://dailynest.io/settings>',
+                            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                        },
+                    )
+                except Exception:
+                    # The claim was taken but no email went out — release it
+                    # so a same-day retry can still deliver, then let the
+                    # outer handler report the failure.
+                    if claim_key:
+                        _release_send_claim(db, claim_key)
+                    raise
+                sent = True
+                _trace(trace, 'send', note=f'ok -> {user_email}')
 
         return {
             'resolved': resolved,
@@ -632,6 +704,7 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
                 'trimmed': brief['trimmed'],
             },
             'sent': sent,
+            'send_deduped': send_deduped,
         }
     except Exception as e:                  # noqa: BLE001 — callers treat as non-fatal
         tb = traceback.format_exc()

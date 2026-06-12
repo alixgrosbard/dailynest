@@ -358,6 +358,10 @@ def _radar_preview_hook(db, user, parsed_data, emails=None,
             print(f"[radar-preview] skipped (non-fatal): {_rp['error']}")
             if _rp.get('traceback'):
                 print(f"[radar-preview] traceback:\n{_rp['traceback']}")
+        elif _rp.get('send_deduped'):
+            _rp_brief = _rp.get('brief') or {}
+            print(f"[radar-preview] send deduped (already sent today): "
+                  f"{_rp_brief.get('subject')} ({_rp_brief.get('bytes')}b)")
         else:
             _rp_brief = _rp.get('brief') or {}
             print(f"[radar-preview] sent: {_rp_brief.get('subject')} "

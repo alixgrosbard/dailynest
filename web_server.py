@@ -18287,7 +18287,10 @@ def admin_radar_preview():
             # runs inside resolve_run, then the brief renders the current
             # radar store. That is exactly what QA needs before the morning
             # runs (the morning hook in main.py passes the real parsed_data).
-            res = _rpj.run_preview(jdb, juser, {}, send=send_flag)
+            # send_dedup=False: this is the founder's EXPLICIT trigger — it
+            # always sends, even when the daily NEW email already went out.
+            res = _rpj.run_preview(jdb, juser, {}, send=send_flag,
+                                   send_dedup=False)
             if res.get('error'):
                 _RADAR_PREVIEW_JOBS[tok] = {'status': 'error', 'user': uemail,
                                             'error': res['error']}

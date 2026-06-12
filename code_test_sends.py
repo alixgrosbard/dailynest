@@ -38,6 +38,14 @@ TEST_SEND_QUEUE = (
     # one-time radar reset fires, the 14-day backfill extracts her real
     # mail, the resolver builds the store, and BOTH emails send to her.
     ('founder-2026-06-12-c', 'alixgrosbard@gmail.com'),
+    # Stage 0 of the new-engine rollout (founder authorized "do a test send
+    # tonight whenever the architecture is tested and ready"): both emails
+    # on the current architecture, paired with the preview probe entry
+    # preview-probe-2026-06-13-a in account_diagnostics so the send arrives
+    # WITH the full-trace verification report. The per-day send claim
+    # (radar_preview.SEND_CLAIM_FMT) guarantees exactly one NEW email even
+    # though both lanes call run_preview on the same boot.
+    ('founder-2026-06-13-a', 'alixgrosbard@gmail.com'),
 )
 
 

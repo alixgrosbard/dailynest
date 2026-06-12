@@ -46,6 +46,13 @@ PREVIEW_PROBE_QUEUE = (
     # digest arrived, NEW preview never did; all errors were swallowed by
     # fail-open prints nobody can read).
     ('preview-probe-2026-06-12-a', 'alixgrosbard@gmail.com'),
+    # Stage 0 validation-send verification (pairs with TEST_SEND_QUEUE
+    # founder-2026-06-13-a): the SUCCESS line + stage checkpoints land in
+    # her inbox alongside the send — the "tested and ready" evidence. The
+    # per-day send claim in run_preview means whichever lane reaches the
+    # send first delivers the ONE NEW email; the other reports the
+    # deferral instead of duplicating it.
+    ('preview-probe-2026-06-13-a', 'alixgrosbard@gmail.com'),
 )
 
 # users-row fields safe + useful to surface. NEVER widen this to a SELECT *
@@ -406,6 +413,13 @@ def compose_probe_email(probe: dict):
         lines.append("RESULT: preview run never started — see trail below.")
     elif result.get('error'):
         lines.append(f"RESULT: FAILED — {result['error']}")
+    elif result.get('send_deduped'):
+        brief = result.get('brief') or {}
+        lines.append(
+            f"RESULT: SUCCESS — brief built and verified "
+            f"(subject {brief.get('subject')!r}, {brief.get('bytes')} "
+            f"bytes); today's NEW email was already sent by another lane "
+            f"(the test-send digest run), so this probe sent no duplicate.")
     else:
         brief = result.get('brief') or {}
         lines.append(
