@@ -57,7 +57,7 @@ from logistics_grouping import (
     RSVP_NAG_TEXT,
     camp_display_name,
     camp_name_tokens,
-    event_key,
+    classify_same_source_bucket,
     generic_title_location,
     promoted_party_title,
     rsvp_promoted_party_title,
@@ -510,13 +510,19 @@ def _group_transport_today(rows, today: date):
 
 
 # ---- General same-source same-day group (2026-06-12) -----------------------
-# The brief's mirror of production's _v2_fold_same_source_day: ONE email that
-# yields a pile of same-day rows renders as ONE group row. The June-11 gate
-# audit found 5+ customer digests with 6-16 same-day rows exploded from a
-# single source email; the specific folds (party honoree, camp prep) each
-# covered one shape — this is the general rule. Presentation-only and pure:
-# every member renders as a full sub-block (description, facets, See-email),
-# nothing is dropped.
+# The brief's mirror of production's _v2_fold_same_source_day, including the
+# founder's correction ("what if it's a school email with 10 different
+# events?"). Each >= 4-row same-day same-source bucket runs the one-thing
+# test (logistics_grouping.classify_same_source_bucket — shared with
+# production, never forked):
+#   * ONE-THING cluster -> ONE collapsed group row (the transport-group
+#     pattern: full member sub-blocks, descriptions/facets/See-email kept).
+#   * DISTINCT-EVENTS pile -> a SOURCE-BANNER group: one muted banner line,
+#     then EVERY member as its own FULL row (pills, description, facets,
+#     See-email — the normal renderer). Nothing demoted to sub-lines.
+#   * MIXED -> logistics members that match an anchor attach to it as facet
+#     sub-lines; the rest stay full rows under the banner.
+# Presentation-only and pure: nothing is ever dropped.
 
 SOURCE_GROUP_MIN = 4
 
@@ -537,14 +543,38 @@ def _source_group_label(members) -> str:
     return f'{n} updates from one email'
 
 
+def _source_banner_label(members) -> str:
+    """The muted banner above a DISTINCT-EVENTS pile. Radar items carry no
+    source subject/sender, so the org slot uses the proper camp name when
+    the texts carry one, else the honest 'From one email'."""
+    texts = []
+    for r in members:
+        item = r['item']
+        texts.append(str(item.get('title') or ''))
+        if item.get('description'):
+            texts.append(str(item.get('description')))
+    name = camp_display_name(*texts)
+    n = len(members)
+    if name:
+        return f'From {name}: {n} items'
+    return f'From one email: {n} items'
+
+
+def _row_clock(item) -> str:
+    key = _time_sort_key(item.get('time'))
+    return '' if key == '99:99' else key
+
+
 def _group_same_source_day(rows):
     """When >= SOURCE_GROUP_MIN rows in one section share a DAY and a
-    `_source_gmail_id`, render them as ONE group row (the transport-group
-    pattern: full member rows as sub-blocks). Guards: never across sources
-    or days; rows already grouped (transport) are exempt; two DIFFERENT
-    party honorees never ride in one group — when a bucket names >= 2
-    honorees, the honoree-titled rows stay loose and the rest still group.
-    Pure, deterministic, never drops a member's content."""
+    `_source_gmail_id`, run the one-thing test: a one-thing cluster renders
+    as ONE collapsed group row; a distinct-events pile renders as a source
+    BANNER group (banner line + every member as its own full row); mixed
+    buckets attach matching logistics to their anchor as facet sub-lines.
+    Guards: never across sources or days; rows already grouped (transport)
+    are exempt; >= 2 distinct party honorees force the banner (never-
+    collapsed) shape inside the classifier. Pure, deterministic, never
+    drops a member's content."""
     buckets, order = {}, []
     for row in rows:
         if row.get('group'):
@@ -566,26 +596,64 @@ def _group_same_source_day(rows):
         members = buckets[key]
         if len(members) < SOURCE_GROUP_MIN:
             continue
-        honorees = {h for h in (event_key(str(r['item'].get('title') or ''))
-                                for r in members) if h}
-        if len(honorees) >= 2:
-            # Two distinct parties in one email: their rows stay loose.
-            members = [r for r in members
-                       if not event_key(str(r['item'].get('title') or ''))]
-            if len(members) < 2:
-                continue
+        cls = classify_same_source_bucket([
+            {'text': str(r['item'].get('title') or ''),
+             'clock': _row_clock(r['item']),
+             'kind': ('event' if str(r['item'].get('kind') or '')
+                      .strip().lower() == 'dated' else 'action')}
+            for r in members])
         day = _parse_day(key[1])
-        label = _source_group_label(members)
         grouped_ids |= {id(r) for r in members}
+
+        if cls.get('one_thing'):
+            label = _source_group_label(members)
+            groups.append({
+                'group': True,
+                'item': {'title': label, 'facets': []},
+                'eyebrow': (_fmt_day_eyebrow(day) if day
+                            else members[0]['eyebrow']),
+                'title': label,
+                # Full member ROWS (not flattened labels): descriptions,
+                # facets and See-email links all survive the grouping.
+                'members': members,
+                'sort': min(r['sort'] for r in members),
+                'see_url': '',
+                'facet_texts': [],
+            })
+            continue
+
+        # DISTINCT-EVENTS pile. Matching logistics attach to their anchor
+        # as facet sub-lines (their See-email would point at the same
+        # message the anchor's link opens); everything else keeps its
+        # full row under the banner.
+        for a_i, att in (cls.get('attach') or {}).items():
+            if not att:
+                continue
+            tgt = members[a_i]
+            base = tgt['facet_texts'] if 'facet_texts' in tgt \
+                else _facet_texts(tgt['item'])
+            extra = []
+            for j in att:
+                m_item = members[j]['item']
+                t = str(m_item.get('title') or '').strip()
+                if t:
+                    extra.append(t)
+                d = m_item.get('description')
+                if d and str(d).strip():
+                    extra.append(_truncate(d))
+            tgt['facet_texts'] = list(base) + extra
+        kept = [members[i] for i in sorted((cls.get('anchors') or [])
+                                           + (cls.get('loose') or []))]
         groups.append({
             'group': True,
-            'item': {'title': label, 'facets': []},
-            'eyebrow': _fmt_day_eyebrow(day) if day else members[0]['eyebrow'],
-            'title': label,
-            # Full member ROWS (not flattened labels): descriptions, facets
-            # and See-email links all survive the grouping.
-            'members': members,
-            'sort': min(r['sort'] for r in members),
+            'banner_group': True,
+            'item': {'title': _source_banner_label(kept), 'facets': []},
+            'eyebrow': _fmt_day_eyebrow(day) if day else kept[0]['eyebrow'],
+            'title': _source_banner_label(kept),
+            # Full member ROWS rendered by the NORMAL row renderer — every
+            # affordance, pill, description and facet stays.
+            'members': kept,
+            'sort': min(r['sort'] for r in kept),
             'see_url': '',
             'facet_texts': [],
         })
@@ -886,7 +954,26 @@ def _group_row_html(row, last: bool) -> str:
     return ''.join(parts)
 
 
+def _banner_group_html(row, canon: dict, last: bool) -> str:
+    """A DISTINCT-EVENTS source group: one muted banner line (eyebrow style,
+    NOT a row — no pills, no links), then EVERY member rendered by the
+    NORMAL row renderer so descriptions, facets, pills and See-email links
+    all keep their full-row treatment."""
+    parts = [
+        f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
+        f'font-weight:800;color:{TEXT_MUTE};letter-spacing:1.8px;'
+        f'text-transform:uppercase;margin:0 0 10px 0;">'
+        f'{_esc(row["title"])}</div>']
+    members = row.get('members') or []
+    for i, member in enumerate(members):
+        parts.append(_row_html(member, canon,
+                               last=(last and i == len(members) - 1)))
+    return ''.join(parts)
+
+
 def _row_html(row, canon: dict, last: bool) -> str:
+    if row.get('banner_group'):
+        return _banner_group_html(row, canon, last)
     if row.get('group'):
         return _group_row_html(row, last)
     item = row['item']
@@ -1114,6 +1201,30 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
 
     lines = ['DailyNest · New engine preview', '', NOTICE_COPY, '', greeting, '']
 
+    def _text_row(row):
+        item = row['item']
+        title = str(item.get('title') or '').strip() or 'Untitled item'
+        lines.append(f"- {row['eyebrow']}")
+        lines.append(f"  {title}")
+        desc = item.get('description')
+        if desc and str(desc).strip():
+            lines.append(f"  {_truncate(desc)}")
+        meta = []
+        kids = _kid_list(item, canon)
+        if kids:
+            meta.append('Kids: ' + ', '.join(kids))
+        cat = str(item.get('category') or '').strip().lower()
+        if cat in CATEGORY_PILLS:
+            meta.append(CATEGORY_PILLS[cat][0])
+        if meta:
+            lines.append('  ' + ' · '.join(meta))
+        facet_texts = row['facet_texts'] if 'facet_texts' in row \
+            else _facet_texts(item)
+        for text in facet_texts:
+            lines.append(f'    * {text}')
+        if row.get('see_url'):
+            lines.append(f"  See email: {row['see_url']}")
+
     for key, label in SECTIONS:
         rows = shown[key]
         more_text = _section_more_text(key, more, plate_more)
@@ -1121,6 +1232,12 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
             continue
         lines.append(label.upper())
         for row in rows:
+            if row.get('banner_group'):
+                # Source banner, then every member as a normal full row.
+                lines.append(f"[{row['title']}]")
+                for member in row.get('members') or []:
+                    _text_row(member)
+                continue
             if row.get('group'):
                 lines.append(f"- {row['eyebrow']}")
                 lines.append(f"  {row['title']}")
@@ -1138,28 +1255,7 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
                         lines.append(
                             f"      See email: {member['see_url']}")
                 continue
-            item = row['item']
-            title = str(item.get('title') or '').strip() or 'Untitled item'
-            lines.append(f"- {row['eyebrow']}")
-            lines.append(f"  {title}")
-            desc = item.get('description')
-            if desc and str(desc).strip():
-                lines.append(f"  {_truncate(desc)}")
-            meta = []
-            kids = _kid_list(item, canon)
-            if kids:
-                meta.append('Kids: ' + ', '.join(kids))
-            cat = str(item.get('category') or '').strip().lower()
-            if cat in CATEGORY_PILLS:
-                meta.append(CATEGORY_PILLS[cat][0])
-            if meta:
-                lines.append('  ' + ' · '.join(meta))
-            facet_texts = row['facet_texts'] if 'facet_texts' in row \
-                else _facet_texts(item)
-            for text in facet_texts:
-                lines.append(f'    * {text}')
-            if row.get('see_url'):
-                lines.append(f"  See email: {row['see_url']}")
+            _text_row(row)
         if more_text:
             lines.append(more_text)
         lines.append('')

@@ -371,9 +371,11 @@ def _fold_marker(src, date) -> str:
 def check_unfolded_source(html, parsed_data=None):
     """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
     fold — the scheduling-thread / camp-guide over-extraction signature.
-    A group whose fold marker appears in the rendered HTML DID fold (the
-    general same-source fold, or the honoree/camp folds, rendered it as one
-    parent row + sub-lines) and is exempt."""
+    A group whose fold marker appears in the rendered HTML DID fold/group
+    (the general same-source fold rendered it either as one collapsed
+    parent + sub-lines, OR as a source banner with N full member rows
+    under it — the banner carries the same marker; the honoree/camp folds
+    stamp it too) and is exempt."""
     pd = parsed_data or {}
     groups = {}
     for key, date_field in (('events', 'date'), ('action_items', 'deadline')):

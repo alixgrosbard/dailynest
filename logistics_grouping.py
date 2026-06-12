@@ -424,6 +424,190 @@ def strip_clock_times(text: str) -> str:
     return _CLOCK_TIME.sub(" ", _normalize_quotes(text or ""))
 
 
+# ---- Same-source bucket "one-thing" classification (2026-06-12) -----------
+# The founder's correction to the first cut of the general same-source
+# same-day fold: "what if it's a school email with 10 different events?"
+# Collapsing DISTINCT events into one subject-titled row hides information.
+# The rule, per bucket of same-source same-day rows:
+#   * ONE-THING cluster (at most one "anchor" row; every other member is
+#     restatement/logistics-shaped) -> collapse to one row (the Benny /
+#     camp-prep shape, generalized).
+#   * DISTINCT-EVENTS pile (>= 2 anchors carrying their own distinctive
+#     tokens / own clock times) -> GROUP under a source banner; every member
+#     stays a FULL row. Nothing demoted, nothing hidden.
+#   * Mixed -> logistics members that match a specific anchor attach to it
+#     as sub-lines; the remaining distinct rows get the banner.
+# Pure + dependency-light so production render (digest_sender) and the new
+# engine (radar_brief) share ONE classifier — never forked.
+
+# Imperative instruction lead: the row is an instruction ABOUT something,
+# not a thing itself. The spec's verb list (pack/bring/wear/arrive/send/
+# label/rsvp/reply/complete/sign/return/submit) plus the proven
+# _LOGISTIC_LEAD verbs this module already treats as logistics-shaped.
+_INSTRUCTION_LEAD_RE = re.compile(
+    r"^\s*(?:please\s+|kindly\s+|don'?t\s+forget\s+(?:to\s+)?|"
+    r"remember\s+to\s+)?"
+    r"(?:pack|bring|wear|arrive|send|label|rsvp|reply|respond|complete|"
+    r"sign|return|submit|decide|choose|have|ensure|apply|put|"
+    r"drop[-\s]?off|pick[-\s]?up|confirm|register|pay|order|buy|review|"
+    r"read|check|remember|note|park|do\s*not|don'?t|no)\b",
+    re.I,
+)
+
+# Words that can't distinguish one event from another. Members whose title
+# is ONLY made of these carry "no distinctive tokens of their own". The
+# instruction verbs are here too: "Arrive early for the Spring Concert"
+# is about the CONCERT — "arrive" identifies no event of its own.
+_COMMON_TITLE_WORDS = frozenset({
+    "the", "a", "an", "and", "or", "of", "for", "to", "in", "on", "at",
+    "by", "with", "from", "is", "are", "be", "will", "this", "that",
+    "your", "our", "you", "all", "s", "it", "its", "his", "her", "their",
+    "my", "more", "new", "please", "note", "important", "details",
+    "info", "information", "reminder", "reminders", "update", "updates",
+    "today", "tomorrow", "day", "week", "weekend", "am", "pm",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+    "sunday", "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+    # instruction verbs (mirrors _INSTRUCTION_LEAD_RE)
+    "pack", "bring", "wear", "arrive", "send", "label", "rsvp", "reply",
+    "respond", "complete", "sign", "return", "submit", "decide", "choose",
+    "have", "ensure", "apply", "put", "drop", "off", "pick", "up",
+    "confirm", "register", "pay", "order", "buy", "review", "read",
+    "check", "remember", "park", "dont", "don't",
+})
+
+
+def is_instruction_lead(text) -> bool:
+    """True when the text leads with an imperative instruction verb
+    (pack/bring/wear/arrive/send/label/rsvp/...): restatement/logistics-
+    shaped by construction, never an anchor."""
+    return bool(_INSTRUCTION_LEAD_RE.match(_normalize_quotes(text or "")))
+
+
+def title_distinctive_tokens(text) -> set:
+    """The tokens that distinguish a title from boilerplate: lowercased,
+    clock times stripped, common words and bare numbers dropped."""
+    s = strip_clock_times(text or "").lower()
+    return {w for w in re.findall(r"[a-z0-9']+", s)
+            if w not in _COMMON_TITLE_WORDS and not w.isdigit()}
+
+
+def title_containment(text, anchor_text) -> float:
+    """How much of `text`'s distinctive vocabulary lives inside the
+    anchor's (0..1). A title with no distinctive tokens is fully
+    contained by definition."""
+    d = title_distinctive_tokens(text)
+    if not d:
+        return 1.0
+    a = title_distinctive_tokens(anchor_text)
+    if not a:
+        return 0.0
+    return len(d & a) / len(d)
+
+
+def _is_bucket_restatement(text, clock, anchor_text, anchor_clock) -> bool:
+    """Is this member a restatement of (or logistics about) the anchor?
+    Imperative-led -> yes. Its OWN clock time differing from the anchor's
+    -> no (a real separate event). A distinctive-marker conflict (different
+    honoree / week number / begins-vs-ends, clock times stripped first) ->
+    no. Otherwise >= 0.6 title containment with the anchor, or no
+    distinctive tokens of its own."""
+    if is_instruction_lead(text):
+        return True
+    if clock and clock != (anchor_clock or ""):
+        return False                  # carries its own clock time
+    toks = title_distinctive_tokens(text)
+    if not toks:
+        return True                   # nothing of its own — boilerplate
+    try:
+        # Lazy import: reconcile_guard imports from this module at load
+        # time; importing it lazily here avoids the cycle.
+        from reconcile_guard import distinctive_conflict
+        if distinctive_conflict(strip_clock_times(anchor_text),
+                                strip_clock_times(text)):
+            return False              # markers of a DIFFERENT instance
+    except Exception:
+        pass
+    return title_containment(text, anchor_text) >= 0.6
+
+
+def classify_same_source_bucket(members):
+    """The one-thing test for a same-source same-day bucket.
+
+    `members`: list of {'text': str, 'clock': 'HH:MM' or '', 'kind':
+    'event'|'action'} in bucket order. Returns a dict:
+
+      one_thing  True -> collapse the WHOLE bucket to one row (the
+                 Benny / camp-prep shape). 'anchor' is the member index
+                 the collapsed parent should be seated on.
+      one_thing  False -> a DISTINCT-EVENTS pile: render as a source
+                 group (banner + full rows). 'anchors' are the indexes
+                 that stay full rows; 'attach' maps each anchor to the
+                 member indexes that fold under it as sub-lines
+                 (restatements + matching logistics); 'loose' are
+                 logistics that matched no anchor — they stay full rows
+                 under the banner too (never dropped).
+
+    Safety carried over from the honoree lesson (Gabe/Celina): >= 2
+    distinct party honorees anywhere in the bucket force the grouped
+    (never-collapsed) shape, and an honoree-keyed logistics line only
+    ever attaches to an anchor naming the SAME honoree."""
+    texts = [str((m or {}).get("text") or "") for m in members]
+    clocks = [str((m or {}).get("clock") or "").strip() for m in members]
+    kinds = [str((m or {}).get("kind") or "") for m in members]
+    n = len(members)
+
+    logistics = [i for i in range(n) if is_instruction_lead(texts[i])]
+    logistics_set = set(logistics)
+    nonlog = [i for i in range(n) if i not in logistics_set]
+    # Events make better anchors than to-dos: consider them first.
+    cand_order = ([i for i in nonlog if kinds[i] == "event"]
+                  + [i for i in nonlog if kinds[i] != "event"])
+
+    anchors: list = []
+    attach: dict = {}
+    for i in cand_order:
+        target = None
+        for a in anchors:
+            if _is_bucket_restatement(texts[i], clocks[i],
+                                      texts[a], clocks[a]):
+                target = a
+                break
+        if target is None:
+            anchors.append(i)
+            attach[i] = []
+        else:
+            attach[target].append(i)
+
+    honorees = {h for h in (event_key(t) for t in texts) if h}
+    if len(anchors) <= 1 and len(honorees) < 2:
+        anchor = anchors[0] if anchors else next(
+            (i for i in range(n) if kinds[i] == "event"), 0)
+        return {"one_thing": True, "anchor": anchor,
+                "anchors": anchors, "attach": attach, "loose": []}
+
+    loose = []
+    for i in logistics:
+        hk = event_key(texts[i])
+        target, best = None, 0.0
+        for a in anchors:
+            if hk:
+                # Honoree-keyed logistics only ride with the SAME honoree.
+                if event_key(texts[a]) == hk:
+                    target = a
+                    break
+                continue
+            score = title_containment(texts[i], texts[a])
+            if score > best:
+                target, best = a, score
+        if target is not None and (hk or best >= 0.6):
+            attach[target].append(i)
+        else:
+            loose.append(i)
+    return {"one_thing": False, "anchor": None,
+            "anchors": anchors, "attach": attach, "loose": loose}
+
+
 def group_logistics(items: list) -> list:
     """Cluster logistics lines about the same party (same honoree), with a date
     guard so two different same-honoree events on different dates don't fold.

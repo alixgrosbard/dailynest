@@ -1,27 +1,33 @@
-"""GENERAL same-source same-day fold (2026-06-12) — the founder-mandated
-step-back after the safety gate's `unfolded_source` MAJOR check flagged 5+
-customer digests carrying 6-16 same-day rows exploded from ONE source email
-(nehaleelaruch 6, rachel.senio 6, anne.s.bruder 16, samanthasrappaport 13).
+"""GENERAL same-source same-day fold (2026-06-12) + the founder's correction
+(2026-06-12 late): "what if it's a school email with 10 different events?"
 
-The existing folds (honoree party, camp first-day prep) each cover one shape.
-This is the general rule that replaces the whack-a-mole: ONE email that
-yields a pile (>= 4) of same-day rows renders as ONE parent row whose title
-comes from the source email subject (cleaned), with every member as a
-full-text sub-line carrying its own signed affordances.
+ONE source email that yields a pile (>= 4) of same-day rows is handled by a
+one-thing test (logistics_grouping.classify_same_source_bucket):
+
+  * ONE-THING cluster (at most ONE anchor row; the rest restatement/
+    logistics-shaped) -> collapse to ONE parent row titled from the cleaned
+    source subject, every member a full-text sub-line with its own signed
+    affordances. (The Benny / camp-prep shape, generalized.)
+  * DISTINCT-EVENTS pile (members carrying their own distinctive tokens /
+    own clock times) -> GROUP, don't collapse: one muted source banner
+    ("From {Org}: {cleaned subject}") above EVERY member as its own FULL
+    row with all affordances. Nothing demoted to sub-lines.
+  * MIXED -> logistics members that match a specific event attach to it as
+    sub-lines; the remaining distinct rows render under the banner.
 
 Contract under test:
   * runs AFTER the honoree + camp folds (they take precedence; rows already
     folded/parented are exempt);
   * buckets by source email id (gmail_id/source_email_id), falling back to
     exact source_subject+sender when ids are missing; never across sources;
-  * same-day strictly; threshold 4;
-  * folding is presentation only — every member's text survives;
-  * distinctive_conflict does NOT block within a bucket (one email = one
-    context), EXCEPT >= 2 distinct party honorees: those rows stay loose;
-  * kid pill: the single non-Family kid when exactly one, else Family;
+  * same-day strictly; threshold 4; both bins;
+  * presentation only — every member's text survives, nothing dropped;
+  * >= 2 distinct party honorees force the grouped (never-collapsed) shape;
+  * kid pill on a collapsed parent: single non-Family kid, else Family;
   * LOGISTICS_FOLD_DISABLED kill switch; fail-open;
-  * the rendered parent carries the data-dn-fold marker the safety gate's
-    `unfolded_source` check recognizes — the gate passes on the same render.
+  * the render carries the data-dn-fold marker (on the collapsed parent's
+    sub-line block OR on the source banner) — the safety gate's
+    `unfolded_source` check passes on the same render either way.
 """
 import datetime
 import re
@@ -37,6 +43,7 @@ from digest_sender import (
     _fold_subject_is_generic,
     fold_source_marker,
 )
+from logistics_grouping import classify_same_source_bucket
 
 
 NOW_DAY = "2026-06-11"               # Thursday
@@ -46,6 +53,7 @@ NY = pytz.timezone("America/New_York")
 FAIR_SUBJECT = "Spring Fair Volunteer & Schedule Details"
 FAIR_SENDER = "Maple Street PTA <pta@maplestreetpta.org>"
 
+# 9 DISTINCT events from one email — each its own real thing.
 FAIR_EVENT_TITLES = [
     "Bake sale table opens at the gym entrance",
     "Dunk tank fundraiser behind the cafeteria",
@@ -59,6 +67,7 @@ FAIR_EVENT_TITLES = [
 ]
 FAIR_EVENT_DESC = "Sensory-friendly hour from 9 to 10 in the art room"
 
+# 4 instruction-led to-dos from the same email (logistics-shaped).
 FAIR_ACTION_TASKS = [
     "Sign up to run the ticket booth for one shift",
     "Send in two dozen nut-free cookies",
@@ -96,7 +105,8 @@ def _fair_actions():
 
 
 def _row_titles(html):
-    """The kid-pill + title line of every rendered row, tags stripped."""
+    """The kid-pill + title line of every rendered ROW, tags stripped.
+    The source banner uses a different style, so it never counts."""
     out = []
     for m in re.findall(r'letter-spacing:-0\.1px;">(.*?)</div>', html):
         out.append(re.sub(r"<[^>]+>", "", m))
@@ -112,9 +122,10 @@ def fair_db(temp_db):
 
 
 # ---------------------------------------------------------------------------
-# THE INTEGRATION REPRO — 13 same-day rows from ONE email, driven through the
-# REAL path (_v2_bucket_items -> _v2_render_sorted_rows), then the safety
-# gate's unfolded_source check on the same render.
+# THE INTEGRATION REPRO — 13 same-day rows (9 DISTINCT events + 4 logistics)
+# from ONE email, driven through the REAL path (_v2_bucket_items ->
+# _v2_render_sorted_rows), then the safety gate on the same render.
+# Distinct events must GROUP under a banner, not collapse.
 # ---------------------------------------------------------------------------
 
 def _render_fold_day(db, uid, parsed_data):
@@ -127,34 +138,41 @@ def _render_fold_day(db, uid, parsed_data):
     return s._v2_render_sorted_rows(day_actions, day_events)
 
 
-def test_thirteen_rows_one_email_render_as_one_row(fair_db):
+def test_distinct_pile_groups_under_banner_every_member_a_full_row(fair_db):
     db, uid = fair_db
     parsed = {"events": _fair_events(), "action_items": _fair_actions()}
     html = _render_fold_day(db, uid, parsed)
     rows = _row_titles(html)
-    assert len(rows) == 1, f"expected ONE parent row, got {len(rows)}: {rows}"
-    # Title from the (non-generic) source email subject.
-    assert "Spring Fair Volunteer" in rows[0]
+    # 9 distinct events + 4 unmatched logistics = 13 FULL rows.
+    assert len(rows) == 13, f"expected 13 full rows, got {len(rows)}: {rows}"
+    for title in FAIR_EVENT_TITLES:
+        assert any(title in r for r in rows), f"not a row: {title!r}"
+    # ONE banner above them, org + cleaned subject.
+    assert html.count("From Maple Street PTA: Spring Fair Volunteer") == 1
 
 
-def test_thirteen_rows_every_text_survives_the_fold(fair_db):
+def test_distinct_pile_members_keep_their_own_affordances(fair_db):
     db, uid = fair_db
     parsed = {"events": _fair_events(), "action_items": _fair_actions()}
     html = _render_fold_day(db, uid, parsed)
-    for text in FAIR_EVENT_TITLES + FAIR_ACTION_TASKS:
-        probe = text.split(" for ")[0]   # signed-url params may carry 'for'
-        assert probe in html, f"folded member text lost: {text!r}"
+    # Every member id appears in a signed link; every event row keeps its
+    # own + Calendar.
+    for member_id in (["fa0", "fa1", "fa2", "fa3"]
+                      + [f"fev{i}" for i in range(9)]):
+        assert member_id in html, f"no signed link for member {member_id}"
+    assert html.count("+ Calendar") == 9
     # The one member description survives too.
     assert "Sensory-friendly hour" in html
 
 
-def test_thirteen_rows_gate_unfolded_source_passes_on_same_render(fair_db):
+def test_distinct_pile_gate_unfolded_source_passes_on_same_render(fair_db):
     db, uid = fair_db
     parsed = {"events": _fair_events(), "action_items": _fair_actions()}
     html = _render_fold_day(db, uid, parsed)
+    assert fold_source_marker("fair-1", FOLD_DAY) in html
     findings = gate.check_unfolded_source(html, parsed)
     assert findings == [], (
-        f"gate must see the fold on the rendered HTML: {findings}")
+        f"gate must see the banner marker on the rendered HTML: {findings}")
 
 
 def test_unfolded_render_still_fires_the_gate_check(fair_db, monkeypatch):
@@ -175,17 +193,6 @@ def test_fold_marker_matches_gate_mirror():
         gate._fold_marker("fair-1", FOLD_DAY)
 
 
-def test_folded_sublines_keep_signed_affordances(fair_db):
-    db, uid = fair_db
-    parsed = {"events": _fair_events(), "action_items": _fair_actions()}
-    html = _render_fold_day(db, uid, parsed)
-    # Every member id appears in a signed link (Edit/Dismiss/+ Cal go
-    # through the signers with the member's own id).
-    for member_id in (["fa0", "fa1", "fa2", "fa3"]
-                      + [f"fev{i}" for i in range(9)]):
-        assert member_id in html, f"no signed link for member {member_id}"
-
-
 def test_no_em_dashes_reach_the_customer(fair_db):
     db, uid = fair_db
     events = _fair_events()
@@ -196,18 +203,137 @@ def test_no_em_dashes_reach_the_customer(fair_db):
 
 
 # ---------------------------------------------------------------------------
+# ONE-THING regression (the Benny / field-trip shape): one anchor + logistics
+# still collapses to ONE row with sub-lines.
+# ---------------------------------------------------------------------------
+
+TRIP_SUBJECT = "Science Museum Field Trip on Friday"
+TRIP_SENDER = "Maple Street School <office@maplestreet.org>"
+
+
+def _trip_rows():
+    event = {"title": "Field trip to the science museum", "child": "Jack",
+             "date": FOLD_DAY, "gmail_id": "trip-1", "event_id": "tev0",
+             "id": "tev0", "source_subject_full": TRIP_SUBJECT,
+             "source_sender": TRIP_SENDER}
+    tasks = ["Pack a disposable lunch and a water bottle",
+             "Send in $12 for museum admission",
+             "Return the signed permission slip"]
+    actions = [{"task": t, "child": "Jack", "deadline": FOLD_DAY,
+                "gmail_id": "trip-1", "_action_id": f"ta{i}",
+                "source_subject_full": TRIP_SUBJECT,
+                "source_sender": TRIP_SENDER}
+               for i, t in enumerate(tasks)]
+    return [event], actions
+
+
+def test_one_thing_cluster_still_collapses_to_one_row(fair_db):
+    db, uid = fair_db
+    events, actions = _trip_rows()
+    parsed = {"events": events, "action_items": actions}
+    html = _render_fold_day(db, uid, parsed)
+    rows = _row_titles(html)
+    assert len(rows) == 1, f"expected ONE collapsed row, got {rows}"
+    assert "Science Museum Field Trip" in rows[0]
+    # Every member survives as a sub-line; no banner on a collapse.
+    for text in ["Field trip to the science museum",
+                 "Pack a disposable lunch", "museum admission",
+                 "signed permission slip"]:
+        assert text in html
+    assert "From Maple Street School" not in html
+    assert fold_source_marker("trip-1", FOLD_DAY) in html
+    assert gate.check_unfolded_source(html, parsed) == []
+
+
+# ---------------------------------------------------------------------------
+# MIXED — 1 event + 3 matching logistics + 2 distinct events: the logistics
+# attach to their event as sub-lines; the distinct events stay full rows
+# under the banner. The logistics live in the EVENT bin (the Benny shape —
+# instruction lines the parser stored as events): action-bin logistics are
+# already claimed earlier by _v2_attach_rsvp_actions_to_events, which is the
+# same attach semantics one pass sooner.
+# ---------------------------------------------------------------------------
+
+MIX_SUBJECT = "Friday at Maple Street: Concert, Book Fair & Bake Sale"
+
+
+def _mixed_rows():
+    titles = [
+        "Spring Concert in the auditorium",        # anchor
+        "Book fair opens in the library",          # distinct
+        "Bake sale in the gym lobby",              # distinct
+        "Arrive early for the Spring Concert",     # logistics -> concert
+        "Wear black for the Spring Concert",       # logistics -> concert
+        "Return the Spring Concert slip",          # logistics -> concert
+    ]
+    return [{"title": t, "child": "Jack", "date": FOLD_DAY,
+             "gmail_id": "mix-1", "event_id": f"me{i}", "id": f"me{i}",
+             "source_subject_full": MIX_SUBJECT,
+             "source_sender": TRIP_SENDER}
+            for i, t in enumerate(titles)]
+
+
+def test_mixed_bucket_attaches_logistics_and_banners_distinct_events(fair_db):
+    db, uid = fair_db
+    events = _mixed_rows()
+    parsed = {"events": events, "action_items": []}
+    s = _sender(db, uid)
+    html = s._v2_render_sorted_rows([], [dict(e) for e in events])
+    rows = _row_titles(html)
+    assert len(rows) == 3, f"expected 3 full rows, got {rows}"
+    for t in ["Spring Concert in the auditorium",
+              "Book fair opens in the library",
+              "Bake sale in the gym lobby"]:
+        assert any(t in r for r in rows), f"not a row: {t!r}"
+    # The 3 logistics survive as sub-lines (not rows).
+    for t in ["Arrive early", "Wear black", "Return the Spring Concert slip"]:
+        assert t in html
+        assert not any(t in r for r in rows)
+    # Banner + gate (6 same-source rows >= the gate threshold: only the
+    # rendered banner marker keeps this render green).
+    assert "From Maple Street School:" in html
+    assert gate.check_unfolded_source(html, parsed) == []
+
+
+def test_mixed_bucket_unit_shape():
+    s = _sender()
+    events = _mixed_rows()
+    out_actions, out_events = s._v2_fold_same_source_day([], events)
+    # The 3 logistics fold under the concert; distinct events stay rows.
+    assert out_actions == []
+    assert len(out_events) == 3
+    concert = next(e for e in out_events if "Concert" in e["title"])
+    sub = " | ".join(x["text"] for x in concert["_sublines"])
+    assert "Arrive early" in sub and "Wear black" in sub
+    # Every surviving row is stamped with the same banner group.
+    gids = {(e.get("_source_group") or {}).get("gid") for e in out_events}
+    assert gids == {fold_source_marker("mix-1", FOLD_DAY)}
+
+
+# ---------------------------------------------------------------------------
 # Unit behavior of the fold pass itself.
 # ---------------------------------------------------------------------------
 
 def _mk_events(n, gmail_id="g1", date=FOLD_DAY, child="Jack", **extra):
+    """n DISTINCT same-day events from one email (different numbers =
+    different real-world instances)."""
     return [dict({"title": f"Distinct fair station number {i} entirely",
                   "child": child, "date": date, "gmail_id": gmail_id,
                   "event_id": f"e{gmail_id}{i}"}, **extra)
             for i in range(n)]
 
 
-def _mk_actions(n, gmail_id="g1", deadline=FOLD_DAY, child="Jack", **extra):
-    return [dict({"task": f"Handle station chore number {i} entirely",
+_LOGI_TASKS = ["Send in the signed waiver form",
+               "Pack a towel and extra socks",
+               "Bring a labeled water bottle",
+               "Wear sneakers for the field",
+               "Label every piece of clothing"]
+
+
+def _mk_logi_actions(n, gmail_id="g1", deadline=FOLD_DAY, child="Jack",
+                     **extra):
+    """n instruction-led (logistics-shaped) same-day to-dos from one email."""
+    return [dict({"task": _LOGI_TASKS[i % len(_LOGI_TASKS)],
                   "child": child, "deadline": deadline, "gmail_id": gmail_id,
                   "_action_id": f"a{gmail_id}{i}"}, **extra)
             for i in range(n)]
@@ -217,35 +343,40 @@ def test_three_rows_do_not_fold():
     s = _sender()
     actions, events = s._v2_fold_same_source_day([], _mk_events(3))
     assert len(events) == 3
-    assert not any(e.get("_sublines") for e in events)
+    assert not any(e.get("_sublines") or e.get("_source_group")
+                   for e in events)
 
 
-def test_four_rows_fold_to_one_parent():
+def test_four_distinct_rows_group_under_banner_not_collapse():
     s = _sender()
     actions, events = s._v2_fold_same_source_day([], _mk_events(4))
-    assert len(events) == 1
-    parent = events[0]
+    assert len(events) == 4, "distinct events must stay full rows"
+    assert not any(e.get("_sublines") for e in events)
+    gids = {(e.get("_source_group") or {}).get("gid") for e in events}
+    assert gids == {fold_source_marker("g1", FOLD_DAY)}
+
+
+def test_four_logistics_rows_collapse_to_one_parent():
+    s = _sender()
+    actions, events = s._v2_fold_same_source_day(_mk_logi_actions(4), [])
+    assert events == []
+    assert len(actions) == 1
+    parent = actions[0]
     assert len(parent.get("_sublines") or []) == 4
     # The parent is synthetic — it must not carry a member's identity.
-    assert not parent.get("event_id") and not parent.get("id")
+    assert not parent.get("_action_id") and not parent.get("id")
+    assert (parent.get("deadline") or "")[:10] == FOLD_DAY
 
 
-def test_mixed_bins_fold_under_an_event_anchor():
+def test_one_event_plus_logistics_folds_under_the_events_bin():
     s = _sender()
-    actions, events = s._v2_fold_same_source_day(_mk_actions(2), _mk_events(2))
+    event = {"title": "Class picnic at the park pavilion", "child": "Jack",
+             "date": FOLD_DAY, "gmail_id": "g1", "event_id": "pe0"}
+    actions, events = s._v2_fold_same_source_day(_mk_logi_actions(3), [event])
     assert actions == []
     assert len(events) == 1
     texts = " | ".join(x["text"] for x in events[0]["_sublines"])
-    assert "chore number 0" in texts and "station number 1" in texts
-
-
-def test_action_only_bucket_folds_in_the_actions_bin():
-    s = _sender()
-    actions, events = s._v2_fold_same_source_day(_mk_actions(5), [])
-    assert events == []
-    assert len(actions) == 1
-    assert len(actions[0]["_sublines"]) == 5
-    assert (actions[0].get("deadline") or "")[:10] == FOLD_DAY
+    assert "Class picnic" in texts and "signed waiver" in texts
 
 
 def test_never_folds_across_source_emails():
@@ -253,38 +384,38 @@ def test_never_folds_across_source_emails():
     events = _mk_events(3, gmail_id="g1") + _mk_events(3, gmail_id="g2")
     actions, out = s._v2_fold_same_source_day([], events)
     assert len(out) == 6
-    assert not any(e.get("_sublines") for e in out)
+    assert not any(e.get("_sublines") or e.get("_source_group") for e in out)
 
 
 def test_never_folds_across_days():
     s = _sender()
     events = _mk_events(3) + _mk_events(3, date="2026-06-13")
-    # Re-distinguish ids so they're 6 distinct rows on 2 days, one email.
     for i, e in enumerate(events):
         e["event_id"] = f"x{i}"
     actions, out = s._v2_fold_same_source_day([], events)
     assert len(out) == 6
+    assert not any(e.get("_source_group") for e in out)
 
 
 def test_source_email_id_fallback_buckets_like_gmail_id():
     s = _sender()
-    events = _mk_events(4)
-    for e in events:
-        e["source_email_id"] = e.pop("gmail_id")
-    actions, out = s._v2_fold_same_source_day([], events)
-    assert len(out) == 1
+    actions = _mk_logi_actions(4)
+    for a in actions:
+        a["source_email_id"] = a.pop("gmail_id")
+    out_a, out_e = s._v2_fold_same_source_day(actions, [])
+    assert len(out_a) == 1 and len(out_a[0]["_sublines"]) == 4
 
 
 def test_subject_plus_sender_fallback_when_ids_missing():
     s = _sender()
-    events = _mk_events(4)
-    for e in events:
-        e.pop("gmail_id")
-        e["source_subject_full"] = FAIR_SUBJECT
-        e["source_sender"] = FAIR_SENDER
-    actions, out = s._v2_fold_same_source_day([], events)
-    assert len(out) == 1
-    assert "Spring Fair Volunteer" in out[0]["title"]
+    actions = _mk_logi_actions(4)
+    for a in actions:
+        a.pop("gmail_id")
+        a["source_subject_full"] = FAIR_SUBJECT
+        a["source_sender"] = FAIR_SENDER
+    out_a, _e = s._v2_fold_same_source_day(actions, [])
+    assert len(out_a) == 1
+    assert "Spring Fair Volunteer" in out_a[0]["task"]
 
 
 def test_rows_with_no_source_identity_never_fold():
@@ -294,6 +425,7 @@ def test_rows_with_no_source_identity_never_fold():
         e.pop("gmail_id")
     actions, out = s._v2_fold_same_source_day([], events)
     assert len(out) == 4
+    assert not any(e.get("_source_group") for e in out)
 
 
 def test_already_folded_parent_is_exempt_and_not_absorbed():
@@ -306,14 +438,16 @@ def test_already_folded_parent_is_exempt_and_not_absorbed():
     actions, out = s._v2_fold_same_source_day([], events)
     titles = [e.get("title") for e in out]
     assert "First day of camp at Camp Ramapo" in titles
-    assert len(out) == 2          # the untouched rep + ONE new fold parent
-    assert out[1 - titles.index("First day of camp at Camp Ramapo")] \
-        .get("_sublines")
-    # The rep's own sub-lines are untouched (not merged into the new fold).
+    assert len(out) == 5          # the untouched rep + 4 banner-grouped rows
+    assert not rep.get("_source_group")
+    # The rep's own sub-lines are untouched (not merged into the group).
     assert len(rep["_sublines"]) == 1
 
 
-def test_two_distinct_honorees_stay_loose_rest_folds():
+def test_two_distinct_honorees_never_collapse_rows_stay_visible():
+    """Two different parties in one email: the bucket renders GROUPED —
+    every row stays a full row (the Gabe/Celina lesson: a fold must never
+    bury one party under another)."""
     s = _sender()
     events = _mk_events(4)
     events += [
@@ -324,42 +458,24 @@ def test_two_distinct_honorees_stay_loose_rest_folds():
     ]
     actions, out = s._v2_fold_same_source_day([], events)
     titles = [e.get("title") or "" for e in out]
-    assert any("Mia" in t for t in titles), "Mia row must stay loose"
-    assert any("Noah" in t for t in titles), "Noah row must stay loose"
-    assert len(out) == 3          # Mia + Noah + one fold parent
-    parent = next(e for e in out if e.get("_sublines"))
-    sub = " | ".join(x["text"] for x in parent["_sublines"])
-    assert "Mia" not in sub and "Noah" not in sub
+    assert len(out) == 6, "nothing may collapse when 2 honorees are present"
+    assert any("Mia" in t for t in titles)
+    assert any("Noah" in t for t in titles)
+    assert not any(e.get("_sublines") for e in out)
 
 
-def test_single_honoree_bucket_folds_together():
-    """One email = one context: a single honoree's rows fold WITH the rest;
-    distinctive_conflict (different numbers etc.) never blocks in-bucket."""
+def test_kid_pill_single_kid_else_family_on_collapse():
     s = _sender()
-    events = [
-        {"title": "Mia's 6th birthday party starts at 2pm", "child": "Jack",
-         "date": FOLD_DAY, "gmail_id": "g1", "event_id": "h1"},
-        {"title": "Pick up the cake order number 78", "child": "Jack",
-         "date": FOLD_DAY, "gmail_id": "g1", "event_id": "h2"},
-        {"title": "Park at lot 3 across the street", "child": "Jack",
-         "date": FOLD_DAY, "gmail_id": "g1", "event_id": "h3"},
-        {"title": "Goody bags handed out at the door", "child": "Jack",
-         "date": FOLD_DAY, "gmail_id": "g1", "event_id": "h4"},
-    ]
-    actions, out = s._v2_fold_same_source_day([], events)
-    assert len(out) == 1
-    assert len(out[0]["_sublines"]) == 4
-
-
-def test_kid_pill_single_kid_else_family():
-    s = _sender()
-    _a, out = s._v2_fold_same_source_day([], _mk_events(4, child="Lucie"))
-    assert out[0]["child"] == "Lucie"
-    events = _mk_events(2, child="Lucie") + _mk_events(2, child="Jack")
-    for i, e in enumerate(events):
-        e["event_id"] = f"k{i}"
-    _a, out = s._v2_fold_same_source_day([], events)
-    assert out[0]["child"] == "Family"
+    out_a, _e = s._v2_fold_same_source_day(
+        _mk_logi_actions(4, child="Lucie"), [])
+    assert out_a[0]["child"] == "Lucie"
+    actions = (_mk_logi_actions(2, child="Lucie")
+               + _mk_logi_actions(2, child="Jack"))
+    for i, a in enumerate(actions):
+        a["_action_id"] = f"k{i}"
+        a["task"] = _LOGI_TASKS[i]          # 4 distinct logistics lines
+    out_a, _e = s._v2_fold_same_source_day(actions, [])
+    assert out_a[0]["child"] == "Family"
 
 
 def test_kill_switch_disables_the_fold(monkeypatch):
@@ -370,44 +486,132 @@ def test_kill_switch_disables_the_fold(monkeypatch):
     assert out == events
 
 
-def test_parent_carries_fold_marker():
+def test_collapse_parent_carries_fold_marker():
+    s = _sender()
+    out_a, _e = s._v2_fold_same_source_day(_mk_logi_actions(4), [])
+    assert out_a[0].get("_fold_markers") == \
+        [fold_source_marker("g1", FOLD_DAY)]
+
+
+def test_banner_group_gid_is_the_fold_marker():
     s = _sender()
     _a, out = s._v2_fold_same_source_day([], _mk_events(4))
-    assert out[0].get("_fold_markers") == [fold_source_marker("g1", FOLD_DAY)]
+    for e in out:
+        assert e["_source_group"]["gid"] == fold_source_marker("g1", FOLD_DAY)
+        assert e["_source_group"]["banner"]
 
 
 # ---------------------------------------------------------------------------
-# Title construction.
+# The one-thing classifier itself (shared with radar_brief — never forked).
+# ---------------------------------------------------------------------------
+
+def _m(text, clock="", kind="event"):
+    return {"text": text, "clock": clock, "kind": kind}
+
+
+def test_classifier_one_anchor_plus_instructions_is_one_thing():
+    cls = classify_same_source_bucket([
+        _m("Field trip to the science museum"),
+        _m("Pack a disposable lunch", kind="action"),
+        _m("Return the permission slip", kind="action"),
+        _m("Send in $12 for admission", kind="action"),
+    ])
+    assert cls["one_thing"] is True
+    assert cls["anchor"] == 0
+
+
+def test_classifier_all_instructions_is_one_thing():
+    cls = classify_same_source_bucket(
+        [_m(t, kind="action") for t in _LOGI_TASKS[:4]])
+    assert cls["one_thing"] is True
+
+
+def test_classifier_distinct_tokens_make_distinct_anchors():
+    cls = classify_same_source_bucket([
+        _m("Bake sale table opens at the gym entrance"),
+        _m("Dunk tank fundraiser behind the cafeteria"),
+        _m("Face painting booth in the art room"),
+        _m("Raffle drawing on the main stage"),
+    ])
+    assert cls["one_thing"] is False
+    assert len(cls["anchors"]) == 4
+
+
+def test_classifier_own_clock_time_is_a_distinct_event():
+    cls = classify_same_source_bucket([
+        _m("Soccer practice at the field", clock="15:00"),
+        _m("Soccer practice at the field", clock="17:00"),
+        _m("Soccer practice at the field", clock="15:00"),
+        _m("Soccer practice at the field"),
+    ])
+    assert cls["one_thing"] is False
+
+
+def test_classifier_restatement_containment_folds_into_anchor():
+    cls = classify_same_source_bucket([
+        _m("Spring Concert in the auditorium"),
+        _m("Spring Concert", kind="action"),
+        _m("The Spring Concert details", kind="action"),
+        _m("Reminder", kind="action"),               # no tokens of its own
+    ])
+    assert cls["one_thing"] is True
+    assert cls["anchor"] == 0
+
+
+def test_classifier_two_honorees_force_grouping():
+    cls = classify_same_source_bucket([
+        _m("Pick up cake for Mia's birthday party", kind="action"),
+        _m("RSVP for Noah's birthday party", kind="action"),
+        _m("Bring a towel", kind="action"),
+        _m("Pack sunscreen", kind="action"),
+    ])
+    assert cls["one_thing"] is False
+
+
+def test_classifier_honoree_logistics_only_attach_to_same_honoree():
+    cls = classify_same_source_bucket([
+        _m("Mia's 6th Birthday Party"),
+        _m("Noah's karate showcase performance"),
+        _m("RSVP for Mia's birthday party", kind="action"),
+        _m("Bring sneakers", kind="action"),
+    ])
+    assert cls["one_thing"] is False
+    assert 2 in cls["attach"][0]          # Mia logistics ride with Mia
+    assert 2 not in (cls["attach"].get(1) or [])
+
+
+# ---------------------------------------------------------------------------
+# Collapse-title construction (one-thing path).
 # ---------------------------------------------------------------------------
 
 def test_title_from_subject_cleaned():
     s = _sender()
-    events = _mk_events(
+    actions = _mk_logi_actions(
         4, source_subject_full="Fwd: Spring Fair Details \U0001F389 — read",
         source_sender=FAIR_SENDER)
-    _a, out = s._v2_fold_same_source_day([], events)
-    assert out[0]["title"] == "Spring Fair Details, read"
+    out_a, _e = s._v2_fold_same_source_day(actions, [])
+    assert out_a[0]["task"] == "Spring Fair Details, read"
 
 
 def test_generic_subject_gets_org_prefix():
     s = _sender()
-    events = _mk_events(4, source_subject_full="Weekly Update",
-                        source_sender=FAIR_SENDER)
-    _a, out = s._v2_fold_same_source_day([], events)
-    assert out[0]["title"] == "Maple Street PTA: Weekly Update"
+    actions = _mk_logi_actions(4, source_subject_full="Weekly Update",
+                               source_sender=FAIR_SENDER)
+    out_a, _e = s._v2_fold_same_source_day(actions, [])
+    assert out_a[0]["task"] == "Maple Street PTA: Weekly Update"
 
 
 def test_no_subject_falls_back_to_org_count_date():
     s = _sender()
-    events = _mk_events(4, source_sender=FAIR_SENDER)
-    _a, out = s._v2_fold_same_source_day([], events)
-    assert out[0]["title"] == "Maple Street PTA: 4 items for Jun 12"
+    actions = _mk_logi_actions(4, source_sender=FAIR_SENDER)
+    out_a, _e = s._v2_fold_same_source_day(actions, [])
+    assert out_a[0]["task"] == "Maple Street PTA: 4 items for Jun 12"
 
 
 def test_no_subject_no_org_falls_back_to_count_date():
     s = _sender()
-    _a, out = s._v2_fold_same_source_day([], _mk_events(4))
-    assert out[0]["title"] == "4 items for Jun 12"
+    out_a, _e = s._v2_fold_same_source_day(_mk_logi_actions(4), [])
+    assert out_a[0]["task"] == "4 items for Jun 12"
 
 
 # ---------------------------------------------------------------------------
