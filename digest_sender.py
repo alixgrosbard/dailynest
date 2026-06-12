@@ -5894,6 +5894,23 @@ class DigestSender:
                 pass
 
         date_label = self._v2_format_date(date_iso)
+        # IN-PROGRESS multi-day range (founder digest 2026-06-12, twice):
+        # the 2843030 change correctly buckets a range whose start has
+        # passed but whose end_date hasn't (Awards Week Jun 10-14, today
+        # Jun 12) into Today — but this renderer kept the START-date
+        # eyebrow, so a "WED, JUN 10" row sat under TODAY two days later.
+        # Render the THROUGH eyebrow instead (matches the new engine's
+        # radar_brief treatment) and drop the start-day clock time — it
+        # belongs to a day that already passed. Fail-open.
+        try:
+            _ip_end = str(event_dict.get('end_date') or '')[:10]
+            _ip_today = self._v2_now_local().strftime('%Y-%m-%d')
+            if date_iso and _ip_end and date_iso < _ip_today <= _ip_end:
+                _ip_end_dt = datetime.strptime(_ip_end, '%Y-%m-%d')
+                date_label = f"Through {_ip_end_dt.strftime('%b %-d')}"
+                time_label = ''
+        except Exception as _ip_e:
+            print(f"[v2 through-eyebrow] skipped (non-fatal): {_ip_e}")
         # Bug 2 — detect synthetic cluster rows EARLY so we can avoid
         # leaking the internal comma-joined kid string ("Emmie,Myla")
         # into the gcal payload below. Cluster events get child_name=
@@ -12711,7 +12728,19 @@ class DigestSender:
         elif schedule_changes:
             preheader = truncate_at_word((schedule_changes[0].get('change') or ''), 120)
         elif today_actions:
-            preheader = truncate_at_word((today_actions[0].get('task') or ''), 120)
+            _ph_task = (today_actions[0].get('task') or '')
+            # RSVP-promotion parity (2026-06-12): the row renderer leads
+            # with the party itself via rsvp_promoted_party_title; the
+            # preheader must lead with the SAME party phrase, not the raw
+            # imperative nag ("RSVP for Daniel's 4th Birthday Party if you
+            # haven't done so yet"). Same helper, fail-open.
+            try:
+                import logistics_grouping as _lg_ph
+                _ph_task = (_lg_ph.rsvp_promoted_party_title(_ph_task)
+                            or _ph_task)
+            except Exception as _ph_e:
+                print(f"[v2 preheader rsvp-promote] skipped (non-fatal): {_ph_e}")
+            preheader = truncate_at_word(_ph_task, 120)
         elif parsed_data.get('summary'):
             preheader = truncate_at_word((parsed_data.get('summary') or ''), 120)
         else:
