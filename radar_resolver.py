@@ -1183,6 +1183,169 @@ def consolidate_event_deadline_twins(db, user_id):
     return folds
 
 
+# --- same-source same-day consolidation (defect 4 new engine, 2026-06-11) ----
+
+def consolidate_same_source_items(db, user_id, today):
+    """ONE email about one thing yields ONE radar item — even when honoree
+    keys are absent everywhere.
+
+    The 2026-06-11 10 PM founder preview still showed party leftovers as
+    loose Today rows next to the consolidated party: "Event at The Dalton
+    School - PE Center, 200 E 87th St" (kid-less AND desc-less, so the
+    honoree fold can't see it at all), "Note: siblings cannot be
+    accommodated...", and the drop-off DUE. consolidate_honoree_items only
+    folds rows it can key (or whose description names the honoree).
+
+    This pass buckets ACTIVE items by (source email, calendar day) — read
+    off the obs links, same provenance idiom as the honoree pass — and runs
+    each bucket through the SHARED one-thing classifier
+    (logistics_grouping.classify_same_source_bucket — never forked, the
+    same test the production render uses):
+
+      * ONE-THING bucket -> merge into the classifier's anchor: each
+        absorbed item's FULL title becomes a facet (dedup on normalized
+        text), its own facets and kids ride along, provenance kept via a
+        'nest' obs link; absorbed items get status='dismissed',
+        status_reason='folded_into:<anchor>' — recoverable, never deleted;
+        a generic anchor title promotes via promoted_party_title when its
+        description names the party.
+      * DISTINCT-EVENTS pile -> left ALONE (the brief's source banner is
+        the display answer; consolidation must never collapse distinct
+        things — founder invariant 6).
+
+    Guards: reconcile_guard.distinctive_conflict (clock times stripped,
+    one-sided-honoree rule for keyless members) between the anchor and
+    every member; _kid_sets_compatible (two different kids' items never
+    fold); honoree window vs `today`; same source email AND same day only.
+    Runs AFTER the honoree + deadline-twin folds so their work is never
+    redone. Idempotent: a second run finds single-item buckets and changes
+    nothing. Returns (folds, absorbed)."""
+    folds = absorbed = 0
+    try:
+        from logistics_grouping import classify_same_source_bucket
+        items = db.get_radar_items_for_user(user_id, status='active')
+        obs_by_id = {o.get('obs_id'): o
+                     for o in db.get_observations_for_user(user_id)}
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] source consolidation read failed: {e}")
+        return 0, 0
+
+    buckets = {}
+    order = []
+    prov = {}
+    for it in items:
+        d = _day(it.get('date'))
+        if not d or not _honoree_window_ok(d, today):
+            continue
+        srcs, latest_obs = _item_provenance(db, it, obs_by_id)
+        if not srcs:
+            continue
+        prov[it['item_id']] = (srcs, latest_obs)
+        for s_id in srcs:
+            key = (str(s_id), d)
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(it)
+
+    for key in order:
+        src, d = key
+        live, seen_ids = [], set()
+        for it in buckets[key]:
+            if it.get('status') != 'active' or it['item_id'] in seen_ids:
+                continue
+            seen_ids.add(it['item_id'])
+            live.append(it)
+        # A PILE (>= 3 live rows) is required. At exactly two rows the
+        # one-thing call is genuinely ambiguous — the existing deadline-twin
+        # contract ("Return the signed permission slip packet" never folds
+        # into "Spring concert" on low overlap) stays authoritative for
+        # pairs; this pass exists for the multi-row scatter.
+        if len(live) < 3:
+            continue
+        cls = classify_same_source_bucket([
+            {'text': it.get('title') or '',
+             'clock': str(it.get('time') or '').strip(),
+             'kind': 'event' if it.get('kind') == 'dated' else 'action'}
+            for it in live])
+        if not cls.get('one_thing'):
+            continue                        # distinct things — never collapse
+        anchor = live[cls.get('anchor') or 0]
+        p_title = anchor.get('title') or ''
+        p_desc = anchor.get('description') or ''
+        p_identity = _identity(p_title, p_desc)
+
+        facets = list(anchor.get('facets') or [])
+        existing = {_norm(f.get('text')) for f in facets
+                    if isinstance(f, dict)}
+        kids = list(anchor.get('kids') or [])
+        kid_seen = {k.lower() for k in kids}
+        merged = 0
+        for it in live:
+            if it is anchor or it.get('status') != 'active':
+                continue
+            m_title = it.get('title') or ''
+            if not _kid_sets_compatible(anchor.get('kids'), it.get('kids')):
+                continue                    # two kids' items never fold
+            if _honoree_member_blocked(p_identity, m_title,
+                                       bool(event_key(m_title))):
+                print(f"[radar-resolver] source fold guard blocked "
+                      f"{m_title[:60]!r} vs {p_identity!r}")
+                continue
+            m_obs = prov.get(it['item_id'], (set(), None))[1]
+            text = m_title.strip()
+            if text and _norm(text) not in existing:
+                facets.append({'text': text, 'obs_id': m_obs})
+                existing.add(_norm(text))
+                if m_obs:
+                    _link(db, m_obs, anchor['item_id'], 'nest', 1.0,
+                          'deterministic', None)
+            # The member's own facets ride along — visible text never lost.
+            for f in (it.get('facets') or []):
+                if not isinstance(f, dict):
+                    continue
+                f_text = (f.get('text') or '').strip()
+                if f_text and _norm(f_text) not in existing:
+                    facets.append({'text': f_text, 'obs_id': f.get('obs_id')})
+                    existing.add(_norm(f_text))
+            for k in (it.get('kids') or []):
+                if (k and k.lower() not in kid_seen
+                        and k.lower() not in ('family', 'unknown', 'both')):
+                    kids.append(k)
+                    kid_seen.add(k.lower())
+            try:
+                db.update_radar_item_status(
+                    it['item_id'], 'dismissed',
+                    reason=f"folded_into:{anchor['item_id']}")
+                it['status'] = 'dismissed'
+            except Exception as e:          # noqa: BLE001
+                print(f"[radar-resolver] source fold dismiss failed for "
+                      f"{it['item_id']}: {e}")
+                continue
+            merged += 1
+        if not merged:
+            continue
+        updates = {'facets': facets}
+        if kids != list(anchor.get('kids') or []):
+            updates['kids'] = kids
+        if is_generic_event_title(p_title):
+            promoted = promoted_party_title(p_desc)
+            if promoted:
+                updates['title'] = promoted
+        try:
+            db.update_radar_item_fields(anchor['item_id'], **updates)
+            anchor.update(updates)
+        except Exception as e:              # noqa: BLE001
+            print(f"[radar-resolver] source fold update failed for "
+                  f"{anchor['item_id']}: {e}")
+        folds += 1
+        absorbed += merged
+        print(f"[radar-resolver] source-folded {merged} item(s) under "
+              f"{(anchor.get('title') or '')[:60]!r} (src={src[:24]!r} "
+              f"date={d})")
+    return folds, absorbed
+
+
 # --- status sync -------------------------------------------------------------
 
 def _legacy_retired(db, user_id, obs, cache):
@@ -1330,6 +1493,18 @@ def resolve_run(db, user_id, user_email, parsed_data, today, llm_call=None,
         except Exception as e:              # noqa: BLE001
             summary['errors'] += 1
             print(f"[radar-resolver] deadline-twin consolidation failed: {e}")
+        # Defect 4, new engine (2026-06-11): same-source same-day one-thing
+        # buckets merge into their anchor even when honoree keys are absent
+        # (the desc-less Dalton venue row + siblings note + drop-off DUE).
+        # Runs LAST so the honoree + deadline folds take precedence.
+        try:
+            s_folds, s_absorbed = consolidate_same_source_items(
+                db, user_id, today)
+            summary['source_folds'] = s_folds
+            summary['source_absorbed'] = s_absorbed
+        except Exception as e:              # noqa: BLE001
+            summary['errors'] += 1
+            print(f"[radar-resolver] source consolidation failed: {e}")
     except Exception as e:                  # noqa: BLE001
         summary['status'] = 'error'
         summary['error'] = str(e)
