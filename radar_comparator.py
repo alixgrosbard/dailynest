@@ -81,17 +81,51 @@ def _titles_of(dicts):
     return [_short_title(d.get('title')) for d in dicts if isinstance(d, dict)]
 
 
-def compare_account(snapshot, radar_rows):
+def compare_account(snapshot, radar_rows, item_sources=None):
     """Pure per-account compare: project the radar rows with radar_shadow
     (anchored to the snapshot's meta.today so both sides bucket against the
     same run day) and diff against the shipped snapshot items. Returns a
-    flat JSON-serializable result row (the persisted trend record)."""
+    flat JSON-serializable result row (the persisted trend record).
+
+    SOURCE-OVERLAP PRE-PASS (recalibration, 2026-06-12): the rebuilt engine
+    RENAMES and CONSOLIDATES — six TRP fragments map to one renamed radar
+    row, so title alignment alone scored "matched 3 of 29, 20 missing" on a
+    digest the radar fully covered. `item_sources` (radar item_id -> set of
+    linked observations' source_email_ids, from
+    db.get_source_ids_for_radar_items) lets a shipped item whose
+    source_email_id fed ANY radar item count as COVERED
+    (kind 'covered_by_source') before title matching. Only shipped items
+    with NO source-covered radar item proceed to the title diff and can be
+    'missing'. Result splits: covered_by_source / title_matched / missing /
+    merged; `matched` stays the headline total (source + title) so the
+    roll-up math and trend rows read the same way as before."""
     from radar_shadow import project_radar_items, diff_digests
     digest = snapshot.get('digest_json') or {}
     shipped = [i for i in (digest.get('items') or []) if isinstance(i, dict)]
     today = (digest.get('meta') or {}).get('today')
+
+    # Source-overlap coverage: union of every radar item's observation
+    # source ids. Restricted to the radar rows actually being compared.
+    radar_source_ids = set()
+    if item_sources:
+        for row in (radar_rows or []):
+            if not isinstance(row, dict):
+                continue
+            for sid in (item_sources.get(row.get('item_id')) or ()):
+                if sid:
+                    radar_source_ids.add(str(sid))
+
+    covered_by_source = []
+    to_title_match = []
+    for item in shipped:
+        sid = str(item.get('source_email_id') or '').strip()
+        if sid and sid in radar_source_ids:
+            covered_by_source.append(item)
+        else:
+            to_title_match.append(item)
+
     radar_items = project_radar_items(radar_rows, today=today)
-    diff = diff_digests(radar_items, shipped)
+    diff = diff_digests(radar_items, to_title_match)
     s = diff['summary']
 
     # Titles for the email: missing = the never-drop alarm, merged = the
@@ -109,9 +143,12 @@ def compare_account(snapshot, radar_rows):
         'snapshot_id': snapshot.get('snapshot_id'),
         'snapshot_created_at': snapshot.get('created_at'),
         'today': today,
-        'shipped_count': s['shipped_count'],
+        'shipped_count': len(shipped),
         'radar_count': s['radar_count'],
-        'matched': s['matched'],
+        # headline total: source-covered + title-matched
+        'matched': s['matched'] + len(covered_by_source),
+        'covered_by_source': len(covered_by_source),
+        'title_matched': s['matched'],
         'missing': s['missing'],
         'extra': s['extra'],
         'date_mismatch': s['date_mismatch'],
@@ -191,7 +228,23 @@ def run_radar_comparison(db, now_utc=None, allowlist=None):
             if not radar_rows:
                 skipped.append({'user': email, 'reason': 'radar store empty'})
                 continue
-            accounts.append(compare_account(snap, radar_rows))
+            # Source-overlap coverage map (bounded: one indexed JOIN per
+            # 400 active items). Fail-open: a DB without the accessor (or a
+            # failing fetch) degrades to pure title matching — never skips
+            # the account.
+            item_sources = None
+            get_sources = getattr(db, 'get_source_ids_for_radar_items', None)
+            if get_sources is not None:
+                try:
+                    item_sources = get_sources(
+                        [r.get('item_id') for r in radar_rows
+                         if isinstance(r, dict)])
+                except Exception as e:        # noqa: BLE001 — fail-open
+                    print(f"[radar-compare] source-id fetch failed for "
+                          f"{email}: {e}")
+                    item_sources = None
+            accounts.append(compare_account(snap, radar_rows,
+                                            item_sources=item_sources))
         except Exception as e:                # noqa: BLE001 — one bad account
             print(f"[radar-compare] compare failed for {email}: {e}")
             skipped.append({'user': email,
@@ -236,9 +289,16 @@ def _account_line(a):
     extra = int(a.get('extra') or 0)
     dm = int(a.get('date_mismatch') or 0)
     merged = int(a.get('merged_differently') or 0)
+    cbs = int(a.get('covered_by_source') or 0)
     line = (f"  - {_short_user(a.get('user'))}: NEW matched "
             f"{a.get('matched', 0)} of {a.get('shipped_count', 0)} "
-            f"shipped items; {missing} missing")
+            f"shipped items")
+    if cbs:
+        # The rebuilt engine renames + consolidates; say HOW the coverage
+        # was established so a renamed-but-covered day reads as covered.
+        line += (f" ({cbs} by source, "
+                 f"{int(a.get('title_matched') or 0)} by title)")
+    line += f"; {missing} missing"
     line += _quoted(a.get('missing_titles') or []) if missing else ''
     line += (f", {extra} extra, {dm} date "
              f"conflict{'s' if dm != 1 else ''}")

@@ -10132,6 +10132,36 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_source_ids_for_radar_items(self, item_ids) -> Dict[str, set]:
+        """item_id -> set of source_email_ids of the observations linked to
+        that radar item (via obs_links). Used by radar_comparator's
+        source-overlap coverage pass: a shipped digest item whose source
+        email fed a radar item is COVERED even when the rebuilt engine
+        renamed or consolidated it. Bounded: one indexed JOIN per 400-id
+        chunk; empty/None ids skipped."""
+        out: Dict[str, set] = {}
+        ids = [str(i) for i in (item_ids or []) if i]
+        if not ids:
+            return out
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                placeholders = ','.join('?' * len(chunk))
+                rows = conn.execute(
+                    f"""SELECT l.item_id, o.source_email_id
+                          FROM obs_links l
+                          JOIN observations o ON o.obs_id = l.obs_id
+                         WHERE l.item_id IN ({placeholders})
+                           AND o.source_email_id IS NOT NULL
+                           AND o.source_email_id != ''""",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    out.setdefault(r['item_id'], set()).add(
+                        r['source_email_id'])
+        return out
+
     # ---- legacy status mirror (radar_resolver.sync_status_from_legacy) ----
 
     def get_legacy_rows_for_source_email(self, user_id: str,
