@@ -1450,7 +1450,7 @@ class DigestSender:
             try:
                 import hashlib as _hashlib
                 trigger_source = getattr(self, '_trigger_source', None) or 'scheduled'
-                ymd_local = datetime.now().strftime('%Y-%m-%d')
+                ymd_local = self._v2_now_local().strftime('%Y-%m-%d')  # user-tz anchor (defect 1)
                 body_hash = _hashlib.sha256(
                     (html_to_send or '').encode('utf-8', errors='ignore')
                 ).hexdigest()[:16]
@@ -1537,7 +1537,7 @@ class DigestSender:
                 return self._generate_subject_v2(parsed_data)
             except Exception as e:
                 print(f"[digest v2] Subject error, falling back to v1: {e}")
-        today = datetime.now().strftime('%b %-d')
+        today = self._v2_now_local().strftime('%b %-d')  # user-tz anchor (defect 1)
         schedule_changes = len(parsed_data.get('schedule_changes', []))
         high_urgency = sum(
             1 for item in parsed_data.get('action_items', [])
@@ -1599,12 +1599,13 @@ class DigestSender:
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
-        day = datetime.now().day
+        _now_v1 = self._v2_now_local()  # user-tz anchor (defect 1)
+        day = _now_v1.day
         if 4 <= day <= 20 or 24 <= day <= 30:
             suffix = "th"
         else:
             suffix = ["st", "nd", "rd"][day % 10 - 1]
-        today_pretty = datetime.now().strftime('%A, %B %-d') + suffix
+        today_pretty = _now_v1.strftime('%A, %B %-d') + suffix
 
         summary_text = parsed_data.get('summary') or 'No updates today.'
 
@@ -1638,7 +1639,7 @@ class DigestSender:
                 if change_date_str:
                     try:
                         change_date = datetime.strptime(change_date_str, '%Y-%m-%d')
-                        is_soon = (change_date - datetime.now()).days <= 7
+                        is_soon = (change_date - self._v2_now_local().replace(tzinfo=None)).days <= 7  # user-tz anchor (defect 1)
                     except ValueError:
                         is_soon = True  # Can't parse date, err on the side of urgent
                 else:
@@ -1930,7 +1931,7 @@ class DigestSender:
 """
 
         # Footer
-        now = datetime.now()
+        now = self._v2_now_local()  # user-tz anchor (defect 1)
         day_of_year = now.timetuple().tm_yday
         closers = CLOSERS_MORNING if now.hour < 17 else CLOSERS_EVENING
         closer = closers[day_of_year % len(closers)]
@@ -2174,7 +2175,10 @@ class DigestSender:
             return date_str
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
-        today = datetime.now().strftime('%A, %B %d, %Y')
+        # Defect 1 (2026-06-11): the text-part header read "Friday, June 12,
+        # 2026" off the server-UTC clock at a 22:04 ET Thursday send while
+        # the HTML narrative anchored Thursday. One user-tz anchor.
+        today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = [
             "DAILYNEST",
             today,
@@ -2282,7 +2286,7 @@ class DigestSender:
         html_content = self.generate_week_ahead_html(events, action_items)
         text_content = self._generate_week_ahead_text(events, action_items)
 
-        today = datetime.now()
+        today = self._v2_now_local()  # user-tz anchor (defect 1)
         end_date = today + timedelta(days=6)
         date_range = f"{today.strftime('%b %-d')} - {end_date.strftime('%b %-d')}"
         subject = f"DailyNest | Week Ahead | {date_range}"
@@ -2323,7 +2327,7 @@ class DigestSender:
         """Generate the HTML for the Week Ahead email."""
         from collections import defaultdict
 
-        today = datetime.now()
+        today = self._v2_now_local()  # user-tz anchor (defect 1)
         end_date = today + timedelta(days=6)
         date_range = f"{today.strftime('%B %-d')} - {end_date.strftime('%B %-d')}"
 
@@ -2549,7 +2553,7 @@ class DigestSender:
 
     def _generate_week_ahead_text(self, events: list, action_items: list) -> str:
         """Generate plain text version of the Week Ahead email."""
-        today = datetime.now()
+        today = self._v2_now_local()  # user-tz anchor (defect 1)
         end_date = today + timedelta(days=6)
         date_range = f"{today.strftime('%B %-d')} - {end_date.strftime('%B %-d')}"
 
@@ -3435,7 +3439,10 @@ class DigestSender:
             return 'Ongoing'
         try:
             dt = datetime.strptime(iso_date[:10], '%Y-%m-%d')
-            today = datetime.now()
+            # Defect 1 (2026-06-11): user-tz anchor, NEVER bare datetime.now()
+            # — server UTC rolled to Friday at a 22:04 ET Thursday send, so a
+            # Jun-12 row under the TOMORROW section carried a "TODAY" eyebrow.
+            today = self._v2_now_local()
 
             # Detect time-of-day from the datetime portion
             time_of_day_word = ''
@@ -8848,7 +8855,18 @@ class DigestSender:
             import pytz
             self._v2_local_now_cache = datetime.now(pytz.timezone(tz_name))
         except Exception:
-            self._v2_local_now_cache = datetime.now()
+            # Defect 1 (2026-06-11 22:04 ET test send): an unparseable stored
+            # timezone used to drop the anchor all the way to bare
+            # datetime.now() — server UTC on Render — so one email carried a
+            # header dated "Friday, June 12" while the narrative anchored
+            # Thursday June 11. The audience is US parents: fall back to
+            # Eastern, never the server clock.
+            try:
+                import pytz
+                self._v2_local_now_cache = datetime.now(
+                    pytz.timezone('America/New_York'))
+            except Exception:
+                self._v2_local_now_cache = datetime.now()
         return self._v2_local_now_cache
 
     def _v2_greeting(self) -> str:
@@ -9519,7 +9537,7 @@ class DigestSender:
             library = DAILY_HEAVY_CLOSERS
         if not library:
             return ''
-        send_date = datetime.now().strftime('%Y-%m-%d')
+        send_date = self._v2_now_local().strftime('%Y-%m-%d')  # user-tz anchor (defect 1)
         seed = f"{self.user_id or 'anon'}:{send_date}:{salt}"
         # 32-bit fold of an md5 — deterministic, no PRNG state needed.
         idx = int(hashlib.md5(seed.encode('utf-8')).hexdigest()[:8], 16) % len(library)
@@ -10305,7 +10323,7 @@ class DigestSender:
         if not narratives:
             # Nothing to riff on — pick a fallback deterministically.
             import hashlib as _hashlib
-            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
             idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
@@ -10313,7 +10331,7 @@ class DigestSender:
         api_key = os.environ.get('ANTHROPIC_API_KEY')
         if not api_key:
             import hashlib as _hashlib
-            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
             idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
@@ -10370,7 +10388,7 @@ class DigestSender:
         except Exception as e:
             print(f"[saturday recap] Claude closing failed, using fallback: {e}")
             import hashlib as _hashlib
-            seed = f"{self.user_id or 'anon'}:{datetime.now().strftime('%Y-%m-%d')}"
+            seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
             idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
