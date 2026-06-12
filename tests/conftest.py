@@ -28,6 +28,13 @@ os.environ.setdefault('CODE_TEST_SENDS_DISABLED', '1')
 # unaffected. Production never sets it.
 os.environ.setdefault('RENDER_PROBES_DISABLED', '1')
 
+# Same again for the fleet extraction trial boot lane (account_diagnostics.
+# EXTRACT_TRIAL_QUEUE): its claim writes race route-test temp DBs, and its
+# default path builds real Gmail clients + makes Sonnet calls. Honored by
+# the web_server boot hook only; direct tests of
+# process_queued_extract_trials are unaffected. Production never sets it.
+os.environ.setdefault('EXTRACT_TRIALS_DISABLED', '1')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 

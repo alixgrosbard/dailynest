@@ -894,6 +894,388 @@ def process_queued_render_probes(db=None, send=None, render_runner=None):
     return summary
 
 
+# --- fleet extraction trial ----------------------------------------------------
+#
+# The founder ruled the legal-boilerplate keyword filter "a patch — we need
+# better logic upstream"; the upstream logic is radar_extract.py (judgment-
+# based reading: one entry per real-world thing, receipts for every date,
+# legal/ToS and marketing skipped at the source). This lane runs the NEW
+# reader over REAL mail for several accounts, server-side, with ZERO customer
+# impact, and emails the founder one graded old-vs-new report
+# ("Extraction trial: N accounts").
+#
+# Safety, same bar as the other lanes:
+# - READ-ONLY: reuses radar_extract_shadow.run_extract_shadow (no writes to
+#   pending_events / action_items / processed_emails / radar_items). The
+#   only DB write is the 'diag:' exactly-once claim.
+# - The ONLY email is the founder report; the customers get nothing.
+# - Fail-open per account AND wholesale; sequential accounts (LLM
+#   cost-bounded: EXTRACT_TRIAL_LIMIT emails/account, one Sonnet call each).
+# - Full graded JSON (PII: real subjects + extracted titles) goes to
+#   untracked scratch/; the email stays compact.
+
+EXTRACT_TRIAL_ACCOUNTS = (
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'rachel.senio@gmail.com',
+    'samanthasrappaport@gmail.com',
+    'allisonrothbart@gmail.com',
+)
+
+# Queue entries: (trial_key, email_or_None). email=None means ALL of
+# EXTRACT_TRIAL_ACCOUNTS in order. trial_key must be globally unique forever
+# (date + sequence letter); claimed as 'diag:<trial_key>'.
+EXTRACT_TRIAL_QUEUE = (
+    # 2026-06-12: 5-account old-vs-new grading run for the radar_extract
+    # judgment-based reader (the upstream answer to the legal-boilerplate
+    # patch). ~75 Sonnet calls total (~$0.40).
+    ('extract-trial-2026-06-12-a', None),
+)
+
+EXTRACT_TRIAL_LIMIT = 15      # emails per account — bounds the Sonnet spend
+_EXTRACT_TRIAL_WORST_PILES = 3
+_EXTRACT_TRIAL_PILE_TITLES = 5
+
+
+def grade_things_boilerplate(full_rows):
+    """The upstream-judgment score (target 0): how many extracted things are
+    boilerplate the new reader should have refused at the source. Graders —
+    NOT filters here — are the production classifiers:
+      - family_filters.is_legal_boilerplate_task (title)
+      - family_filters.is_entertainment_festival_noise (title + detail texts
+        + source subject, the production argument shape)
+      - logistics_grouping.is_calendar_boilerplate_title (title)
+    A thing counts once in flagged_things even if several graders match."""
+    from family_filters import (is_entertainment_festival_noise,
+                                is_legal_boilerplate_task)
+    from logistics_grouping import is_calendar_boilerplate_title
+    out = {'legal_boilerplate': 0, 'festival_noise': 0,
+           'calendar_boilerplate': 0, 'flagged_things': 0,
+           'flagged_titles': []}
+    for row in (full_rows or []):
+        subject = (row.get('subject') or '')
+        for t in ((row.get('new') or {}).get('things') or []):
+            if not isinstance(t, dict):
+                continue
+            title = str(t.get('title') or '')
+            details = ' '.join(
+                str(d.get('text') or '') for d in (t.get('details') or [])
+                if isinstance(d, dict))
+            flagged = False
+            try:
+                if is_legal_boilerplate_task(title):
+                    out['legal_boilerplate'] += 1
+                    flagged = True
+                if is_entertainment_festival_noise(title, details, subject):
+                    out['festival_noise'] += 1
+                    flagged = True
+                if is_calendar_boilerplate_title(title):
+                    out['calendar_boilerplate'] += 1
+                    flagged = True
+            except Exception as e:           # noqa: BLE001 — grade, don't die
+                print(f"[extract-trial] grader failed on {title!r}: {e}")
+            if flagged:
+                out['flagged_things'] += 1
+                out['flagged_titles'].append(title[:120])
+    return out
+
+
+def grade_kids_attribution(full_rows, roster):
+    """(attributed, total, pct): things naming at least one ROSTER kid
+    (case-insensitive exact name), over all extracted things."""
+    names = {str(k.get('name') or '').strip().lower()
+             for k in (roster or []) if isinstance(k, dict)}
+    names.discard('')
+    total = attributed = 0
+    for row in (full_rows or []):
+        for t in ((row.get('new') or {}).get('things') or []):
+            if not isinstance(t, dict):
+                continue
+            total += 1
+            kids = [str(k).strip().lower() for k in (t.get('kids') or [])]
+            if names and any(k in names for k in kids):
+                attributed += 1
+    pct = round(100.0 * attributed / total, 1) if total else None
+    return attributed, total, pct
+
+
+def worst_old_piles(full_rows, top_n=_EXTRACT_TRIAL_WORST_PILES,
+                    max_titles=_EXTRACT_TRIAL_PILE_TITLES):
+    """The N emails the OLD parser turned into the most rows, with what the
+    new reader produced for those EXACT emails (counts + titles, capped)."""
+    piles = []
+    for row in (full_rows or []):
+        old = row.get('old') or {}
+        old_events = len(old.get('events') or [])
+        old_actions = len(old.get('actions') or [])
+        if old_events + old_actions <= 0:
+            continue
+        things = (row.get('new') or {}).get('things') or []
+        piles.append({
+            'subject': (row.get('subject') or '')[:120],
+            'sender': (row.get('sender') or '')[:120],
+            'old_rows': old_events + old_actions,
+            'old_events': old_events,
+            'old_actions': old_actions,
+            'new_things': len(things),
+            'new_titles': [str((t or {}).get('title') or '')[:90]
+                           for t in things][:max_titles],
+        })
+    piles.sort(key=lambda p: -p['old_rows'])
+    return piles[:top_n]
+
+
+def grade_extract_trial_account(db, email, llm_call,
+                                gmail_client_factory=None,
+                                limit=EXTRACT_TRIAL_LIMIT,
+                                scratch_dir='scratch', today=None):
+    """One account: re-run the last ``limit`` processed emails through the
+    new reader (radar_extract_shadow core, READ-ONLY) and grade old-vs-new.
+    Never raises — any failure comes back as result['error']."""
+    res = {
+        'email': (email or '').lower().strip(),
+        'user_found': False,
+        'matched_email': None,
+        'error': None,
+    }
+    try:
+        user, matched, tried = _find_user(db, email)
+        if not user:
+            res['error'] = (
+                f"user not found for {res['email']}"
+                + (f" (variants tried: {', '.join(tried)})" if tried else ''))
+            return res
+        res['user_found'] = True
+        res['matched_email'] = matched
+
+        if gmail_client_factory is None:
+            gmail_client_factory = _default_gmail_client_factory
+        gmail_client, gc_err = gmail_client_factory(user['id'])
+        if gmail_client is None:
+            res['error'] = f"gmail client: {gc_err or 'not built'}"
+            return res
+
+        from radar_extract_shadow import _load_roster, run_extract_shadow
+        full_rows = []
+        summary = run_extract_shadow(db, user, gmail_client, llm_call,
+                                     limit=limit, scratch_dir=scratch_dir,
+                                     today=today, full_rows_out=full_rows)
+        for k in ('emails', 'fetch_failed', 'extract_errors',
+                  'old_rows_total', 'old_events_total', 'old_actions_total',
+                  'new_things_total', 'demoted_dateless', 'dated_things',
+                  'dated_with_receipt', 'receipts_pct', 'org_things',
+                  'org_pct', 'scratch_path'):
+            res[k] = summary.get(k)
+
+        res['boilerplate'] = grade_things_boilerplate(full_rows)
+        roster = _load_roster(db, user['id'])
+        attributed, total, pct = grade_kids_attribution(full_rows, roster)
+        res['kids_attributed'] = attributed
+        res['kids_pct'] = pct
+        res['worst_piles'] = worst_old_piles(full_rows)
+    except Exception as e:                  # noqa: BLE001 — fail-open/account
+        import traceback as _tb
+        res['error'] = str(e)
+        res['traceback'] = _tb.format_exc()
+    return res
+
+
+def _aggregate_trial(results):
+    """Fleet totals over the accounts that actually graded."""
+    agg = {'accounts': 0, 'failed': 0, 'old_rows': 0, 'things': 0,
+           'boilerplate': 0, 'dated': 0, 'with_receipt': 0, 'demoted': 0}
+    for r in (results or []):
+        if r.get('error'):
+            agg['failed'] += 1
+            continue
+        agg['accounts'] += 1
+        agg['old_rows'] += r.get('old_rows_total') or 0
+        agg['things'] += r.get('new_things_total') or 0
+        agg['boilerplate'] += (r.get('boilerplate')
+                               or {}).get('flagged_things') or 0
+        agg['dated'] += r.get('dated_things') or 0
+        agg['with_receipt'] += r.get('dated_with_receipt') or 0
+        agg['demoted'] += r.get('demoted_dateless') or 0
+    agg['receipts_pct'] = (round(100.0 * agg['with_receipt'] / agg['dated'], 1)
+                           if agg['dated'] else None)
+    return agg
+
+
+def compose_extract_trial_email(results):
+    """(subject, plain-text body). VERDICT topline first (fleet totals),
+    then one block per account, worst-pile comparisons inline."""
+    results = results or []
+    subject = f"Extraction trial: {len(results)} accounts"
+    agg = _aggregate_trial(results)
+    receipts = (f"receipts {agg['receipts_pct']}%"
+                if agg['receipts_pct'] is not None else 'receipts n/a')
+    verdict = (
+        f"VERDICT: new reader: {agg['things']} things from emails the old "
+        f"parser turned into {agg['old_rows']} rows across {agg['accounts']} "
+        f"account(s); {agg['boilerplate']} boilerplate (target 0); "
+        f"{receipts}; {agg['demoted']} demoted to dateless rather than "
+        f"shown with an unproven date.")
+    if agg['failed']:
+        verdict += (f" {agg['failed']} account(s) failed (fail-open — "
+                    f"see blocks).")
+    lines = [verdict, ""]
+
+    for r in results:
+        lines.append(f"== {r.get('email')} ==")
+        if r.get('error'):
+            lines.append(f"  FAILED (fail-open, other accounts unaffected): "
+                         f"{r['error']}")
+            lines.append("")
+            continue
+        lines.append(
+            f"  emails re-read: {r.get('emails')} "
+            f"(fetch failed {r.get('fetch_failed')}, "
+            f"extract errors {r.get('extract_errors')})")
+        lines.append(
+            f"  old parser: {r.get('old_rows_total')} rows "
+            f"({r.get('old_events_total')} events + "
+            f"{r.get('old_actions_total')} actions) "
+            f"-> new reader: {r.get('new_things_total')} things")
+        bp = r.get('boilerplate') or {}
+        lines.append(
+            f"  boilerplate things (target 0): {bp.get('flagged_things', 0)} "
+            f"[legal {bp.get('legal_boilerplate', 0)}, "
+            f"festival {bp.get('festival_noise', 0)}, "
+            f"calendar {bp.get('calendar_boilerplate', 0)}]")
+        for t in (bp.get('flagged_titles') or []):
+            lines.append(f"    !! {t}")
+        receipts_pct = r.get('receipts_pct')
+        lines.append(
+            f"  date receipts: "
+            f"{receipts_pct if receipts_pct is not None else 'n/a'}% of "
+            f"{r.get('dated_things')} dated things; demoted to dateless: "
+            f"{r.get('demoted_dateless')}")
+        org_pct = r.get('org_pct')
+        kids_pct = r.get('kids_pct')
+        lines.append(
+            f"  org coverage: "
+            f"{org_pct if org_pct is not None else 'n/a'}%   "
+            f"kids attribution (vs roster): "
+            f"{kids_pct if kids_pct is not None else 'n/a'}%")
+        piles = r.get('worst_piles') or []
+        if piles:
+            lines.append("  worst old-parser piles (same source email):")
+            for i, p in enumerate(piles, 1):
+                lines.append(
+                    f"    {i}. {p.get('subject') or '(no subject)'} — "
+                    f"old {p.get('old_rows')} rows "
+                    f"({p.get('old_events')}ev+{p.get('old_actions')}act) "
+                    f"-> new {p.get('new_things')} thing(s)")
+                titles = '; '.join(t for t in (p.get('new_titles') or []) if t)
+                lines.append(f"       new reader: {titles or '(nothing)'}")
+        if r.get('scratch_path'):
+            lines.append(f"  full JSON: {r['scratch_path']}")
+        lines.append("")
+
+    lines.append("NOTES")
+    lines.append("  - READ-ONLY: re-read via the shadow harness; no writes "
+                 "to pending_events / action_items / processed_emails. "
+                 "Customers received nothing — this report is the only "
+                 "email.")
+    lines.append("  - Old-parser rows are what is STORED for the same gmail "
+                 "ids (pending_events + action_items by source_email_id).")
+    lines.append("  - 'boilerplate' graders: is_legal_boilerplate_task / "
+                 "is_entertainment_festival_noise / "
+                 "is_calendar_boilerplate_title — used here as graders of "
+                 "the new reader's judgment, not as filters.")
+    return subject, "\n".join(lines)
+
+
+def _write_trial_scratch(trial_key, results, scratch_dir='scratch'):
+    """Full graded results -> untracked scratch JSON (PII; never committed).
+    Fail-open: the report email goes out either way."""
+    import datetime as _dt
+    import json as _json
+    import os as _os
+    try:
+        _os.makedirs(scratch_dir, exist_ok=True)
+        stamp = _dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+        safe = str(trial_key).replace('/', '_')
+        path = _os.path.join(scratch_dir,
+                             f'extract_trial_{safe}_{stamp}.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            _json.dump({'trial_key': trial_key, 'results': results}, fh,
+                       indent=2, ensure_ascii=False, default=str)
+        return path
+    except Exception as e:                  # noqa: BLE001 — report anyway
+        print(f"[extract-trial] scratch write failed: {e}")
+        return None
+
+
+def process_queued_extract_trials(db=None, send=None, account_grader=None,
+                                  llm_call=None, gmail_client_factory=None,
+                                  limit=EXTRACT_TRIAL_LIMIT,
+                                  scratch_dir='scratch', today=None):
+    """Run every unclaimed EXTRACT_TRIAL_QUEUE entry exactly once (same
+    'diag:'-namespaced durable claim as the other lanes). entry email=None
+    fans out to ALL of EXTRACT_TRIAL_ACCOUNTS, sequentially (the LLM spend
+    is the bound — one Sonnet call per email). The ONLY email this lane
+    produces is the founder report via ``send`` (production:
+    notifications.send_alert_email). Fail-open per account, per entry, and
+    wholesale. Injectable for tests; production builds the real Database,
+    gmail clients from stored OAuth creds, and radar_extract.build_llm_call."""
+    summary = {'sent': 0, 'skipped': 0, 'errors': 0}
+    try:
+        if db is None:
+            from database import Database
+            db = Database()
+        for trial_key, entry_email in EXTRACT_TRIAL_QUEUE:
+            try:
+                accounts = (EXTRACT_TRIAL_ACCOUNTS if entry_email is None
+                            else ((entry_email or '').lower().strip(),))
+                claim_email = (entry_email or
+                               f'fleet:{len(accounts)}-accounts')
+                if not db.claim_code_test_send(f'diag:{trial_key}',
+                                               claim_email):
+                    summary['skipped'] += 1
+                    continue
+                print(f"[extract-trial] {trial_key}: grading "
+                      f"{len(accounts)} account(s)")
+                if account_grader is None and llm_call is None:
+                    from radar_extract import build_llm_call
+                    llm_call = build_llm_call()
+                results = []
+                for acct in accounts:
+                    try:
+                        if account_grader is not None:
+                            r = account_grader(db, acct)
+                        else:
+                            r = grade_extract_trial_account(
+                                db, acct, llm_call,
+                                gmail_client_factory=gmail_client_factory,
+                                limit=limit, scratch_dir=scratch_dir,
+                                today=today)
+                    except Exception as e:  # noqa: BLE001 — fail-open/account
+                        import traceback as _tb
+                        print(f"[extract-trial] {acct} failed (non-fatal): "
+                              f"{e}\n{_tb.format_exc()}")
+                        r = {'email': acct, 'error': str(e),
+                             'traceback': _tb.format_exc()}
+                    results.append(r)
+                _write_trial_scratch(trial_key, results,
+                                     scratch_dir=scratch_dir)
+                subject, body = compose_extract_trial_email(results)
+                if send is None:
+                    from notifications import send_alert_email
+                    send = send_alert_email
+                send(subject, body)
+                summary['sent'] += 1
+            except Exception as e:    # noqa: BLE001 — fail-open per entry
+                import traceback as _tb
+                print(f"[extract-trial] {trial_key} failed (non-fatal): "
+                      f"{e}\n{_tb.format_exc()}")
+                summary['errors'] += 1
+    except Exception as e:            # noqa: BLE001 — fail-open wholesale
+        print(f"[extract-trial] processor failed (non-fatal): {e}")
+        summary['errors'] += 1
+    return summary
+
+
 def process_queued_preview_probes(db=None, send=None, preview_runner=None,
                                   gmail_client_factory=None):
     """Run every unclaimed PREVIEW_PROBE_QUEUE entry exactly once (same

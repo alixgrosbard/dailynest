@@ -534,6 +534,26 @@ def _start_scheduler():
                     process_queued_render_probes()
             except Exception as e:  # noqa: BLE001
                 print(f"[render-probe] boot hook failed (non-fatal): {e}")
+            # Fleet extraction trial (radar_extract judgment-based reader
+            # over REAL mail for the trial accounts + graded old-vs-new
+            # founder report; READ-ONLY, the customer is never emailed —
+            # see account_diagnostics.EXTRACT_TRIAL_QUEUE). Separate try so
+            # the other lanes never starve it; kill switch mirrors
+            # RENDER_PROBES_DISABLED (route tests reload web_server; this
+            # lane's claim writes would race their temp-DB fixtures and its
+            # default path builds real Gmail clients + Sonnet calls).
+            try:
+                _xt_kill = os.environ.get('EXTRACT_TRIALS_DISABLED',
+                                          '').lower()
+                if _xt_kill in ('1', 'true', 'yes', 'on'):
+                    print("[extract-trial] disabled via "
+                          "EXTRACT_TRIALS_DISABLED")
+                else:
+                    from account_diagnostics import (
+                        process_queued_extract_trials)
+                    process_queued_extract_trials()
+            except Exception as e:  # noqa: BLE001
+                print(f"[extract-trial] boot hook failed (non-fatal): {e}")
         threading.Thread(target=_run_account_diagnostics, daemon=True,
                          name='account-diagnostics').start()
 

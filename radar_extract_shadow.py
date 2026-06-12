@@ -90,12 +90,16 @@ def _pct(num, den):
 
 def run_extract_shadow(db, user, gmail_client, llm_call,
                        limit=DEFAULT_LIMIT, scratch_dir='scratch',
-                       today=None):
+                       today=None, full_rows_out=None):
     """For one user: re-run the last ``limit`` processed emails through the
     new extractor and diff vs the old parser's stored rows.
 
     ``user`` is a dict with at least {'id', 'email'}. Returns the compact
-    summary (also embedded in the scratch JSON at ``scratch_path``)."""
+    summary (also embedded in the scratch JSON at ``scratch_path``).
+    ``full_rows_out``: optional list — when given, the FULL per-email rows
+    (old titles + new things; PII) are appended to it so a caller can grade
+    them in-process (the extraction trial) instead of re-reading the scratch
+    JSON. The summary stays compact either way."""
     user_id = user['id']
     user_email = user.get('email')
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
@@ -187,6 +191,9 @@ def run_extract_shadow(db, user, gmail_client, llm_call,
         'org_pct': _pct(totals['org'], totals['things']),
         'per_email': per_email,
     }
+
+    if full_rows_out is not None:
+        full_rows_out.extend(full_rows)
 
     # Full results -> untracked scratch JSON (PII; never committed).
     scratch_path = None
