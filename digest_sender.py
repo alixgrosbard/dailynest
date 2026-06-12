@@ -5969,8 +5969,18 @@ class DigestSender:
             badge_count_label = (
                 str(cluster_count) if cluster_count <= 9 else '9+'
             )
+            # Fold markers (2026-06-12): the badge carries the cluster's
+            # data-dn-fold tokens so the safety gate's unfolded_source check
+            # (and the render probe) can SEE that this same-source same-day
+            # pile rendered compacted. Email clients ignore data attributes.
+            _cl_markers = event_dict.get('_fold_markers') or []
+            _cl_fold_attr = ''
+            if _cl_markers:
+                _cl_fold_attr = (' data-dn-fold="'
+                                 + _esc(' '.join(str(m) for m in _cl_markers))
+                                 + '"')
             cluster_badge_html = (
-                f'<div style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                f'<div{_cl_fold_attr} style="color:#8a8a94;font-family:Nunito,sans-serif;'
                 f'font-size:11px;font-weight:600;margin-top:4px;'
                 f'letter-spacing:0.2px;">'
                 f'from {badge_count_label} source emails</div>'
@@ -6956,7 +6966,19 @@ class DigestSender:
             # fresh parse). High-precision: see is_package_pickup_noise.
             if _is_pkg_noise(a.get('task') or ''):
                 continue
-            actions.append(dict(a))
+            aa = dict(a)
+            # Durable action_items rows carry child_name (the DB column), not
+            # the render-shape 'child' field — same mismatch the coming_up
+            # normalization below fixes for events. Without this, every
+            # downstream consumer (_v2_effective_kid, _v2_dedup_actions, the
+            # kid pill) read a durable to-do as 'Family' even when
+            # child_name='Julian' — which is how the jpkafenbaum SchoolDoc
+            # to-do rendered TWICE (its event twin was kid-attributed, so the
+            # cross-bin same-email dedup refused the 'family' vs 'julian'
+            # merge). 2026-06-12.
+            if not (aa.get('child') or '').strip():
+                aa['child'] = (aa.get('child_name') or '').strip() or 'Family'
+            actions.append(aa)
         for b in parsed_data.get('items_to_bring', []) or []:
             if not (b.get('item') or '').strip():
                 continue
@@ -8055,6 +8077,31 @@ class DigestSender:
             # cohort-pass-skipped multi-event clusters).
             merge_source = cluster[0].get('_merge_source') or 'theme'
             synthetic['_merge_source'] = merge_source
+            # Fold markers (2026-06-12, jpkafenbaum SchoolDoc defect): a
+            # cluster that absorbs a same-source same-day pile IS the
+            # compaction — but it ran BEFORE _v2_fold_same_source_day (which
+            # then sees too few residual rows to fold), so the render carried
+            # NO data-dn-fold marker and the safety gate's unfolded_source
+            # check fired on a pile the cluster had actually compacted.
+            # Stamp the marker for every (source, day) among the members,
+            # using THE shared keyer (digest_safety_gate.source_identity /
+            # source_day) so cluster, fold and gate can never disagree.
+            # _v2_render_event_row emits them on the cluster badge.
+            try:
+                from digest_safety_gate import (source_identity as _cl_sid,
+                                                source_day as _cl_day)
+                _cl_marks = set()
+                for ev in cluster:
+                    _src = _cl_sid(ev)
+                    _day = _cl_day(ev, 'event')
+                    if _src and _day:
+                        _cl_marks.add(fold_source_marker(_src, _day))
+                if _cl_marks:
+                    synthetic['_fold_markers'] = sorted(
+                        set(synthetic.get('_fold_markers') or []) | _cl_marks)
+            except Exception as _cl_e:
+                print(f"[event-clustering] fold-marker stamp skipped "
+                      f"(non-fatal): {_cl_e}")
             print(
                 f"[event-clustering] cluster size={len(cluster)} "
                 f"source={merge_source} kids={kids_joined!r} "
@@ -8630,9 +8677,22 @@ class DigestSender:
                 a_kid = self._v2_effective_kid(a)
                 is_dup = False
                 if gid and a_core and gid in ev_index:
+                    a_norm_kid = (a_kid or '').strip().lower()
                     for e_core, e_full, e_date, e_kid in ev_index[gid]:
-                        if a_kid != e_kid:          # never merge across kids
-                            continue
+                        # Never merge across two NAMED kids. A Family/unknown-
+                        # attributed copy may merge with a named-kid twin ONLY
+                        # on an EXACT title-core restatement (2026-06-12
+                        # jpkafenbaum: the same SchoolDoc "complete Julian's
+                        # incomplete profile" was stored as a Julian EVENT and
+                        # a Family-attributed ACTION; the kid gate alone made
+                        # the same email's identical text render twice).
+                        e_norm_kid = (e_kid or '').strip().lower()
+                        if a_norm_kid != e_norm_kid:
+                            _family_side = ('family' in (a_norm_kid, e_norm_kid)
+                                            or '' in (a_norm_kid, e_norm_kid)
+                                            or 'unknown' in (a_norm_kid, e_norm_kid))
+                            if not (_family_side and a_core == e_core):
+                                continue
                         if a_date and e_date and a_date != e_date:
                             continue                # different date -> keep both
                         # (1) exact title-core restatement (original behavior), OR

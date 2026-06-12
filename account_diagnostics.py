@@ -497,6 +497,12 @@ RENDER_PROBE_QUEUE = (
     # Founder control: her own digest, plus verdict booleans for the
     # Through-eyebrow + preheader fixes (6dd4b29).
     ('render-probe-alix-2026-06-12-a', 'alixgrosbard@gmail.com'),
+    # 2026-06-12 (b): re-probe after the SchoolDoc legal-boilerplate +
+    # cluster-fold-marker + cross-bin dup fixes. Expected: the legal rows no
+    # longer load from the durable store, the pile shrinks to <= 2 with the
+    # dup resolved -> 'NO QUALIFYING PILE' (or PASSES via a marker-carrying
+    # compaction) and NO title_repeat finding.
+    ('render-probe-jp-2026-06-12-b', 'jpkafenbaum@gmail.com'),
 )
 
 _RENDER_PROBE_FOUNDER = 'alixgrosbard@gmail.com'
@@ -550,9 +556,11 @@ def _render_probe_groups(coming_up, actions):
 def _classify_fold_site(html, marker):
     """(fold_path_label, banner_text) for the element carrying this
     data-dn-fold marker in the render; ('', '') when the marker is absent.
-    The three stamp sites are style-distinguishable:
+    The four stamp sites are style-distinguishable:
       td + letter-spacing:1.8px  -> source banner above full member rows
       div + letter-spacing:1.2px -> General School pile source line (d851685)
+      div + letter-spacing:0.2px -> event-cluster badge ("from N source
+                                    emails", _v2_render_event_row)
       div + margin-top:8px       -> collapsed parent + sub-lines fold
     """
     import re as _re
@@ -573,6 +581,9 @@ def _classify_fold_site(html, marker):
     elif 'letter-spacing:1.2px' in tag:
         path = ('General School pile grouping '
                 '(_v2_render_one_gs_block source line, d851685)')
+    elif 'letter-spacing:0.2px' in tag:
+        path = ('event-cluster compaction badge '
+                '(_v2_apply_event_clustering -> _v2_render_event_row)')
     elif 'margin-top:8px' in tag:
         path = ('collapsed parent + sub-lines fold '
                 '(_v2_fold_same_source_day)')
