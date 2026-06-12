@@ -672,6 +672,89 @@ def test_passing_rerun_marks_hold_released_auto(tmp, monkeypatch, sent_emails):
     assert db.get_held_digest(hold_id)['status'] == 'released_auto'
 
 
+def test_deploy_rearm_rerun_with_tier4_compact_sends_and_releases(
+        tmp, monkeypatch, sent_emails):
+    """The 2026-06-12 held-three path, end to end: a gmail_clip hold whose
+    auto-rerun was already spent on the OLD commit must, after the tier-4
+    deploy (new commit), get ONE re-armed rerun; the compact re-render now
+    fits the budget, passes the gate, auto-SENDS, and the hold flips to
+    released_auto — no manual step."""
+    import random
+    from datetime import datetime as _dt
+
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'oldcommit111')
+    s, db, uid = _sender_with_db(tmp)
+    # Pin the clock to a Monday morning so the whale fixture's today/tomorrow
+    # rows are forward-looking.
+    try:
+        from zoneinfo import ZoneInfo
+        s._v2_local_now_cache = _dt(2026, 6, 15, 7, 0,
+                                    tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        s._v2_local_now_cache = _dt(2026, 6, 15, 7, 0)
+
+    # The held shape: today+tomorrow rows alone exceed the 95KB budget
+    # (long sub-line stacks), so tiers 1-3 have nothing they may trim.
+    rng = random.Random(5)
+    today = s._v2_now_local()
+
+    def _w(n=9):
+        return ''.join(rng.choice('bcdfghjklmnpqrstvwz') for _ in range(n))
+
+    events = []
+    i = 0
+    for day, count in ((0, 11), (1, 11)):
+        d = (today + timedelta(days=day)).strftime('%Y-%m-%d')
+        for _ in range(count):
+            i += 1
+            events.append({
+                'title': f'{_w(7).capitalize()} {_w(6).capitalize()} Workshop {i}',
+                'date': d, 'child': 'Jack', 'id': f'ev-{i}',
+                'gmail_id': f'gm-{i}',
+                'description': ' '.join(_w() for _ in range(60)) + '.',
+                '_sublines': [f'{_w(6).capitalize()} '
+                              + ' '.join(_w() for _ in range(14))
+                              for _ in range(10)],
+            })
+    parsed = {'summary': '', 'events': events, 'action_items': [],
+              'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+    # This morning's hold: created >2h ago, rerun spent on the old build,
+    # reminder already sent (so no further alert noise).
+    hold_id = db.create_held_digest(
+        user_id=uid, user_email='parent@example.com',
+        reasons=json.dumps(['Final HTML is 145,376 bytes — past the clip.']),
+        html='<html>held-snapshot</html>', subject='s', text_body='t',
+        recipients=json.dumps(['parent@example.com']))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET created_at = datetime('now', '-3 hours'), "
+            "reminder_sent_at = datetime('now', '-2 hours') WHERE id = ?",
+            (hold_id,))
+    db.mark_hold_rerun_attempted(hold_id, commit='oldcommit111')
+
+    # New build deploys (tier 4 on board) -> the sweep re-arms ONE rerun.
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'newcommit222')
+    reran = []
+
+    def _rerun(user_id):
+        reran.append(user_id)
+        s.generate_and_send(['parent@example.com'], parsed, email_count=22)
+
+    gate.process_stale_holds(db, rerun_fn=_rerun, threaded=False)
+
+    assert reran == [uid], 'new commit must re-arm exactly one rerun'
+    assert len(sends) == 1, 'the tier-4 render must pass the gate and SEND'
+    sent_bytes = len((sends[0]['html'] or '').encode('utf-8'))
+    assert sent_bytes < 100000, (
+        f'released send is {sent_bytes} bytes — still clip-prone')
+    assert db.get_held_digest(hold_id)['status'] == 'released_auto'
+    # Loop-safe: a second sweep on the same build does nothing further.
+    gate.process_stale_holds(db, rerun_fn=_rerun, threaded=False)
+    assert reran == [uid]
+
+
 # ================================================== admin endpoints (Flask)
 
 @pytest.fixture

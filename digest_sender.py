@@ -165,6 +165,63 @@ def _soften_dashes(value) -> str:
     return re.sub(r'\s{2,}', ' ', s)
 
 
+# Tag-vs-text splitter for the final-pass dash chokepoint. HTML comments
+# (<!--...-->) match as "tags" too, so a trim placeholder or conditional
+# comment is never treated as customer text.
+_TAG_TEXT_SPLIT_RE = re.compile(r'(<[^>]*>)')
+# Entity-encoded dash variants the email client would decode into a visible
+# dash character — normalized to the real character BEFORE softening so
+# '&mdash;' in a text node can't sneak past the house rule.
+_DASH_ENTITY_RE = re.compile(r'&(?:mdash|ndash|#8212|#8211|#x2014|#x2013);',
+                             re.IGNORECASE)
+
+
+def _soften_dashes_in_text_nodes(html_out: str) -> str:
+    """FINAL-PASS dash chokepoint (2026-06-12). _soften_dashes covers
+    titles / why-subtitles / sub-lines / narrative at their assembly sites,
+    yet 5 accounts shipped an em_dash MAJOR this morning: text that reaches
+    the HTML outside those helpers (preheader snippet, schedule-change
+    block text, hero parts, any future block) had no dash pass. Rather than
+    whack-a-mole every new render site, this applies the softener once to
+    the assembled email's TEXT NODES ONLY:
+
+      - attribute values (hrefs, signed tokens, gcal URLs) are inside tags
+        and are NEVER touched — the split keeps tags byte-identical;
+      - <style> content is skipped (CSS is not customer copy and may
+        legitimately carry double-hyphens);
+      - HTML comments match as tags, so trim placeholders survive;
+      - entity-encoded dashes (&mdash; / &#8212; ...) decode to the visible
+        character first, so they soften like the literal character.
+
+    Idempotent and fail-open at the call site. Dash-free HTML returns the
+    exact same string (zero-cost for the common case)."""
+    if not html_out:
+        return html_out
+    if ('—' not in html_out and '–' not in html_out and '--' not in html_out
+            and not _DASH_ENTITY_RE.search(html_out)):
+        return html_out
+    parts = _TAG_TEXT_SPLIT_RE.split(html_out)
+    out = []
+    in_style = False
+    for part in parts:
+        if part.startswith('<'):
+            low = part[:8].lower()
+            if low.startswith('<style'):
+                in_style = True
+            elif low.startswith('</style'):
+                in_style = False
+            out.append(part)
+            continue
+        if in_style or not part:
+            out.append(part)
+            continue
+        text = _DASH_ENTITY_RE.sub(lambda m: html.unescape(m.group(0)), part)
+        if '—' in text or '–' in text or '--' in text:
+            text = _soften_dashes(text)
+        out.append(text)
+    return ''.join(out)
+
+
 def _esc(value) -> str:
     """HTML-escape a value for safe interpolation into digest HTML.
 
@@ -1285,6 +1342,13 @@ class DigestSender:
         # Optional subject prefix for A/B sends ("NEW version · " etc).
         # Empty by default so prod subjects stay unchanged.
         self._subject_prefix = ''
+        # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
+        # normal render — set ONLY by _v2_compact_rerender_if_needed for the
+        # one extra assembly pass when tiers 1-3 of the byte budget couldn't
+        # get a near-term whale under 95KB. Row renderers consult it to drop
+        # why/description lines and cap fold sub-lines; nothing else changes,
+        # and no row is ever removed.
+        self._v2_compact_mode = False
 
     def _compute_fix_it_enabled(self) -> bool:
         """Edit affordance is now live for every user. The 3-account
@@ -5289,6 +5353,20 @@ class DigestSender:
             f'{_esc(label)}</div></td></tr>'
         )
 
+    @staticmethod
+    def _v2_compact_more_suffix(n: int) -> str:
+        """Tier-4 compact mode's honest signpost for capped detail lines:
+        '+N more details · See email'. Plain muted text — the row's standard
+        affordance row already carries the SIGNED See email link, so the
+        suffix points at it without duplicating a tracked URL."""
+        if n <= 0:
+            return ''
+        return (
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+            f'font-weight:600;color:#8a8a94;margin:5px 0 0 2px;">'
+            f'+{n} more detail{"s" if n != 1 else ""} &middot; See email</div>'
+        )
+
     def _v2_sublines_html(self, action_dict: Dict) -> str:
         """Muted bullet list of a folded row's logistics sub-lines (Benny grouping).
         Display-only; empty string when the row isn't a fold. Sub-lines are
@@ -5306,7 +5384,7 @@ class DigestSender:
         if len(sublines) <= 1 and not any(
                 isinstance(s, dict) and s.get('kind') for s in sublines):
             return ''
-        bullets = ''
+        bullet_list = []
         for s in sublines:
             if isinstance(s, dict):
                 text = (s.get('text') or '').strip()
@@ -5328,11 +5406,20 @@ class DigestSender:
             if not text:
                 continue
             links = self._v2_subline_affordances(member, kind) if member else ''
-            bullets += (
+            bullet_list.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
                 f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
                 f'&middot;&nbsp;{_esc(text)}{links}</div>'
             )
+        # Tier-4 COMPACT mode (2026-06-12): the digest is a near-term whale
+        # the byte budget couldn't trim — keep the FIRST sub-line only and
+        # signpost the rest. The full texts stay one tap away behind the
+        # row's signed See email link; nothing is removed from the digest.
+        if getattr(self, '_v2_compact_mode', False) and len(bullet_list) > 1:
+            dropped = len(bullet_list) - 1
+            bullet_list = bullet_list[:1]
+            bullet_list.append(self._v2_compact_more_suffix(dropped))
+        bullets = ''.join(bullet_list)
         if not bullets:
             return ''
         # Fold marker (2026-06-12): a deterministic per-(source email, day)
@@ -5611,7 +5698,7 @@ class DigestSender:
             f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
             f'{self._v2_sublines_html(action_dict)}'
             f'{self._v2_attached_actions_html(action_dict)}'
-            f'{"" if getattr(self, "_render_variant", "prod") == "old" else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
+            f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -5947,12 +6034,19 @@ class DigestSender:
                     continue
                 _seen_fl.add(_t.lower())
                 _fl_clean.append(_t)
+            # Tier-4 COMPACT mode: keep the FIRST folded logistics line,
+            # signpost the rest behind the row's See email link.
+            _fl_suffix = ''
+            if getattr(self, '_v2_compact_mode', False) and len(_fl_clean) > 1:
+                _fl_suffix = self._v2_compact_more_suffix(len(_fl_clean) - 1)
+                _fl_clean = _fl_clean[:1]
             if _fl_clean:
                 _joined_fl = '<br>'.join(_esc(_ln) for _ln in _fl_clean)
                 folded_lines_html = (
                     f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
                     f'line-height:1.5;color:#6b6b73;font-weight:600;margin-top:4px;">'
                     f'{_joined_fl}</div>'
+                    f'{_fl_suffix}'
                 )
 
         # B-7/B-8: nested linked actions. _v2_attach_linked_actions_to_events
@@ -6004,7 +6098,11 @@ class DigestSender:
                 pass
         why_subtitle_html = (
             '' if (event_dict.get('_honoree_promoted') or _rsvp_promoted
-                   or getattr(self, '_render_variant', 'prod') == 'old')
+                   or getattr(self, '_render_variant', 'prod') == 'old'
+                   # Tier-4 COMPACT mode: the why/description line is the
+                   # droppable detail tier — the source email is one tap
+                   # away via See email.
+                   or getattr(self, '_v2_compact_mode', False))
             else self._v2_why_subtitle(event_dict,
                                        suppress_texts=_subline_texts))
         # RSVP-promoted party row: the demoted nag renders as a sub-line so
@@ -8381,6 +8479,62 @@ class DigestSender:
                   f"(budget {budget}) — Today/Tomorrow and undated rows are "
                   f"never trimmed")
         return html_out
+
+    def _v2_compact_rerender_if_needed(self, html_out, parsed_data,
+                                       email_count):
+        """Tier 4 of the never-clip ladder (2026-06-12): emergency COMPACT
+        re-render. Never hide — densify.
+
+        Trigger: the byte-budget pass (tiers 1-3) is STILL over
+        FINAL_BYTE_BUDGET, which means the near-term content alone (Today +
+        Tomorrow + protected rows the ladder rightly refuses to trim)
+        exceeds the budget — the exact shape that HELD three customer
+        digests on 2026-06-12 (113/145/154KB of today+tomorrow camp rows).
+
+        Action: re-run _generate_html_v2's assembly ONCE with
+        self._v2_compact_mode set. Compact rows keep the date eyebrow,
+        title, kid pill, cluster badge and the full affordance row; the
+        why/description line is dropped and fold sub-line stacks cap at the
+        FIRST line + a '+N more details · See email' signpost. Every item
+        that rendered as a row still renders as a row — nothing is removed.
+        The recursive pass runs the same tiers 1-3 budget on its own output
+        and can NOT re-enter tier 4 (the flag is the recursion guard), so
+        this is exactly one extra render.
+
+        If even the compact render exceeds the budget, the smaller render
+        ships oversized with a loud log — the unchanged last resort.
+        Fail-open: any error returns the original render."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            if size <= self.FINAL_BYTE_BUDGET:
+                return html_out
+            if getattr(self, '_v2_compact_mode', False):
+                # Already the compact pass — the caller logs the last resort.
+                return html_out
+            print(f"[v2 compact-mode] {size} bytes after byte-budget tiers "
+                  f"1-3 (budget {self.FINAL_BYTE_BUDGET}) — emergency "
+                  f"compact re-render")
+            self._v2_compact_mode = True
+            try:
+                compact_html = self._generate_html_v2(parsed_data, email_count)
+            finally:
+                self._v2_compact_mode = False
+            csize = len((compact_html or '').encode('utf-8'))
+            print(f"[v2 compact-mode] re-render done: before={size} "
+                  f"after={csize} bytes (budget {self.FINAL_BYTE_BUDGET})")
+            if not compact_html or csize >= size:
+                print("[v2 compact-mode] compact pass did not shrink the "
+                      "email — keeping the original render")
+                return html_out
+            if csize > self.FINAL_BYTE_BUDGET:
+                print(f"[v2 compact-mode] still {csize} bytes in compact "
+                      f"mode — shipping oversized (last resort, loud)")
+            return compact_html
+        except Exception as _cm_e:
+            self._v2_compact_mode = False
+            print(f"[v2 compact-mode] re-render failed (non-fatal, keeping "
+                  f"original): {_cm_e}")
+            return html_out
 
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
         """GAP B: the parser sometimes splits ONE email into BOTH an event AND a
@@ -12605,6 +12759,21 @@ class DigestSender:
                 html_out = self._v2_enforce_final_byte_budget(
                     html_out, _la_row_sink,
                     tw_rows=_tw_row_sink, gs_rows=_gs_row_sink)
+                # Tier 4 (2026-06-12): when tiers 1-3 couldn't get a
+                # near-term whale under budget (today+tomorrow alone over
+                # 95KB — the held-three shape), re-render ONCE in compact
+                # mode instead of shipping oversized. One extra pass,
+                # recursion-guarded by the compact flag.
+                html_out = self._v2_compact_rerender_if_needed(
+                    html_out, parsed_data, email_count)
         except Exception as _fbb_e:
             print(f"[v2 final byte budget] skipped (non-fatal): {_fbb_e}")
+        # House-rule dash chokepoint (2026-06-12): no em-dash may reach
+        # customer-visible copy from ANY block. Text nodes only — tags,
+        # hrefs and signed links are untouched. Runs LAST so the byte-budget
+        # row matching above operated on unmodified row strings.
+        try:
+            html_out = _soften_dashes_in_text_nodes(html_out)
+        except Exception as _sd_e:
+            print(f"[v2 dash chokepoint] skipped (non-fatal): {_sd_e}")
         return html_out
