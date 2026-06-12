@@ -5063,24 +5063,23 @@ class DigestSender:
             if len(actions) + len(events) < SAME_SOURCE_FOLD_MIN:
                 return actions, events
 
+            # SHARED KEYER (2026-06-12, jpkafenbaum defect): identity + day
+            # derivation lives in digest_safety_gate.source_identity /
+            # source_day — ONE function each, called by both the gate's
+            # unfolded_source check and this fold, so the two sides can
+            # never disagree about what constitutes one source's pile.
+            from digest_safety_gate import (source_identity as _shared_sid,
+                                            source_day as _shared_day)
+
             def _src_key(row):
-                src = row.get('gmail_id') or row.get('source_email_id') or ''
-                if src:
-                    return ('id', str(src))
-                subj = (row.get('source_subject_full')
-                        or row.get('source_subject') or '').strip().lower()
-                sender = (row.get('source_sender') or '').strip().lower()
-                if subj and sender:
-                    return ('meta', subj + '|' + sender)
-                return None              # no provable source — never fold
+                # '' -> None: no provable source — never fold.
+                return _shared_sid(row) or None
 
             def _row_day(row, kind):
                 # Events read date OR the durable store's start_time —
                 # Coming Up rows arrive in the pending_events shape and
                 # used to fall out of the fold entirely (defect 3).
-                return (((row.get('date') or row.get('start_time'))
-                         if kind == 'event'
-                         else row.get('deadline')) or '')[:10]
+                return _shared_day(row, kind)
 
             def _bucket_key(row, kind):
                 date = _row_day(row, kind)
@@ -5160,7 +5159,7 @@ class DigestSender:
                 members = buckets[bkey]
                 if len(members) < SAME_SOURCE_FOLD_MIN:
                     continue
-                (_src_kind, src_val), date = bkey
+                src_val, date = bkey
 
                 # The one-thing test (shared classifier — never forked).
                 cls = _lg.classify_same_source_bucket(
@@ -11233,11 +11232,71 @@ class DigestSender:
         ordered = sorted(
             items,
             key=lambda x: (0, _gs_when(x)[:16]) if _gs_when(x) else (1, ''))
-        lines = []
+
+        # SAME-SOURCE SAME-DAY PILES (2026-06-12, jpkafenbaum 17-row defect):
+        # the GS partition runs AFTER the general same-source fold (which
+        # lives inside _v2_render_sorted_rows), so a school newsletter's
+        # same-day pile used to land here as N unattributed one-liners with
+        # no data-dn-fold marker — the safety gate's unfolded_source check
+        # flagged a render this block had actually compacted. Group such a
+        # pile under ONE muted "From {Org}: {subject}" line carrying the
+        # fold marker (same keyer as the gate — digest_safety_gate.
+        # source_identity — one function, two callers). Presentation only:
+        # every member line still renders beneath the source line.
+        try:
+            from digest_safety_gate import source_identity as _gs_sid
+        except Exception:
+            def _gs_sid(it):
+                return str(it.get('gmail_id')
+                           or it.get('source_email_id') or '')
+
+        def _gs_pile_key(it):
+            sid = _gs_sid(it) if isinstance(it, dict) else ''
+            d = (_gs_when(it) or '')[:10]
+            return (sid, d) if sid and d else None
+
+        _pile_members: dict = {}
         for it in ordered:
+            k = _gs_pile_key(it)
+            if k:
+                _pile_members.setdefault(k, []).append(it)
+        _piles = {k for k, v in _pile_members.items()
+                  if len(v) >= SAME_SOURCE_FOLD_MIN}
+
+        def _gs_source_line(key, members) -> str:
+            src_val, day = key
+            subj = next(((m.get('source_subject_full')
+                          or m.get('source_subject') or '').strip()
+                         for m in members
+                         if (m.get('source_subject_full')
+                             or m.get('source_subject') or '').strip()), '')
+            sender = next(((m.get('source_sender') or '').strip()
+                           for m in members
+                           if (m.get('source_sender') or '').strip()), '')
+            org = self._v2_extract_org_name(sender)
+            cleaned = _clean_fold_subject(subj)
+            if cleaned and org:
+                label = f'From {org}: {cleaned}'
+            elif org:
+                label = f'From {org}: {len(members)} items'
+            elif cleaned:
+                label = cleaned
+            else:
+                label = f'{len(members)} items from one email'
+            marker = fold_source_marker(src_val, day)
+            return (
+                f'<div data-dn-fold="{_esc(marker)}" '
+                f'style="font-family:Nunito,sans-serif;font-size:11px;'
+                f'font-weight:800;color:#8a8a94;letter-spacing:1.2px;'
+                f'text-transform:uppercase;margin:10px 0 2px 0;">'
+                f'{_esc(_soften_dashes(label))}</div>')
+
+        lines = []
+
+        def _emit_line(it):
             t = truncate_at_word(self._v2_sanitize_title((it.get('title') or it.get('task') or '').strip()), 90)
             if not t:
-                continue
+                return
             d = _gs_when(it)
             when = self._v2_format_date(d) if d else ''
             tm = ''
@@ -11269,9 +11328,23 @@ class DigestSender:
             # row_sink: exact rendered line + date key for the final byte
             # budget's tier-3 trim (dated GS lines beyond tomorrow are
             # trimmable behind the "+N more this week" link). Undated lines
-            # carry no key and are never candidates.
+            # carry no key and are never candidates. Pile source lines stay
+            # out of the sink — never trimmed independently of members.
             if row_sink is not None and d:
                 row_sink.append(((d or '')[:16], _gs_line_html))
+
+        _emitted_piles: set = set()
+        for it in ordered:
+            k = _gs_pile_key(it)
+            if k in _piles:
+                if k in _emitted_piles:
+                    continue
+                _emitted_piles.add(k)
+                lines.append(_gs_source_line(k, _pile_members[k]))
+                for m in _pile_members[k]:
+                    _emit_line(m)
+                continue
+            _emit_line(it)
         if not lines:
             return ''
         eyebrow = ('General School' if not school_label

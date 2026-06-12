@@ -368,6 +368,41 @@ def _fold_marker(src, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def source_identity(item) -> str:
+    """THE source-identity keyer — ONE function, shared by this gate's
+    check_unfolded_source AND digest_sender's same-source fold + General
+    School pile grouping (imported from here, so the two sides can never
+    disagree about which rows came from one email). 2026-06-12: the gate
+    and the fold each carried their own keying; jpkafenbaum's 17-row pile
+    was keyed by the gate but rendered through a path the fold never saw.
+    Returns the id string (gmail_id / source_email_id), the exact
+    subject|sender fallback when ids are missing, or '' when the row has
+    no provable source (never fold / never count)."""
+    if not isinstance(item, dict):
+        return ''
+    src = item.get('gmail_id') or item.get('source_email_id') or ''
+    if src:
+        return str(src)
+    subj = (item.get('source_subject_full')
+            or item.get('source_subject') or '').strip().lower()
+    sender = (item.get('source_sender') or '').strip().lower()
+    if subj and sender:
+        return subj + '|' + sender
+    return ''
+
+
+def source_day(item, kind) -> str:
+    """The day a row buckets on — events read `date` OR the durable store's
+    `start_time`; actions read `deadline`. Shared by the gate's keying and
+    digest_sender's fold bucketing (same drift guarantee as
+    source_identity)."""
+    if not isinstance(item, dict):
+        return ''
+    val = ((item.get('date') or item.get('start_time'))
+           if kind == 'event' else item.get('deadline'))
+    return str(val or '')[:10]
+
+
 def check_unfolded_source(html, parsed_data=None):
     """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
     fold — the scheduling-thread / camp-guide over-extraction signature.
@@ -375,15 +410,16 @@ def check_unfolded_source(html, parsed_data=None):
     (the general same-source fold rendered it either as one collapsed
     parent + sub-lines, OR as a source banner with N full member rows
     under it — the banner carries the same marker; the honoree/camp folds
-    stamp it too) and is exempt."""
+    and the General School pile grouping stamp it too) and is exempt.
+    Keying is shared with the fold via source_identity/source_day."""
     pd = parsed_data or {}
     groups = {}
-    for key, date_field in (('events', 'date'), ('action_items', 'deadline')):
+    for key, kind in (('events', 'event'), ('action_items', 'action')):
         for it in (pd.get(key) or []):
             if not isinstance(it, dict):
                 continue
-            src = it.get('gmail_id') or it.get('source_email_id') or ''
-            date = str(it.get(date_field) or '')[:10]
+            src = source_identity(it)
+            date = source_day(it, kind)
             if not src or not date:
                 continue
             groups[(src, date)] = groups.get((src, date), 0) + 1
