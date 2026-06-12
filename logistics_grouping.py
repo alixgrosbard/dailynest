@@ -450,6 +450,10 @@ _INSTRUCTION_LEAD_RE = re.compile(
     r"(?:pack|bring|wear|arrive|send|label|rsvp|reply|respond|complete|"
     r"sign|return|submit|decide|choose|have|ensure|apply|put|"
     r"drop[-\s]?off|pick[-\s]?up|confirm|register|pay|order|buy|review|"
+    # take/mail/watch/make-sure added 2026-06-12 (defect 3+4): "Take no
+    # action...", "Mail a check...", "Watch the TRP video", "Make sure the
+    # Knicks gear is ready" are instructions ABOUT a thing, never anchors.
+    r"take|mail|watch|make(?:\s+sure)?|"
     r"read|check|remember|note|park|do\s*not|don'?t|no)\b",
     re.I,
 )
@@ -474,6 +478,7 @@ _COMMON_TITLE_WORDS = frozenset({
     "have", "ensure", "apply", "put", "drop", "off", "pick", "up",
     "confirm", "register", "pay", "order", "buy", "review", "read",
     "check", "remember", "park", "dont", "don't",
+    "take", "mail", "watch", "make", "sure",
 })
 
 

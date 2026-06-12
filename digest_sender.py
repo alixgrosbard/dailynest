@@ -3203,7 +3203,8 @@ class DigestSender:
             key = ((a.get('deadline') or '')[:16]) or '9999'
             items.append((key, 'action', a))
         for e in events or []:
-            key = ((e.get('date') or '')[:16]) or '9999'
+            # date OR start_time: Coming Up store rows sort by start_time
+            key = ((e.get('date') or e.get('start_time') or '')[:16]) or '9999'
             items.append((key, 'event', e))
         items.sort(key=lambda x: x[0])
         # Source-group banner pass (2026-06-12): members of a DISTINCT-EVENTS
@@ -4924,7 +4925,11 @@ class DigestSender:
                 return actions, events
 
             def _bucket_key(row, kind):
-                date = ((row.get('date') if kind == 'event'
+                # Events read date OR the durable store's start_time —
+                # Coming Up rows arrive in the pending_events shape and
+                # used to fall out of the fold entirely (defect 3).
+                date = (((row.get('date') or row.get('start_time'))
+                         if kind == 'event'
                          else row.get('deadline')) or '')[:10]
                 if not date:
                     return None
@@ -4939,7 +4944,8 @@ class DigestSender:
                 return None              # no provable source — never fold
 
             def _rec_clock(row, kind):
-                val = ((row.get('date') if kind == 'event'
+                val = (((row.get('date') or row.get('start_time'))
+                        if kind == 'event'
                         else row.get('deadline')) or '')
                 if len(val) > 10 and ':' in val[10:]:
                     return val[11:16]
