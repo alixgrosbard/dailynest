@@ -124,6 +124,28 @@ class TestPromptShape:
         prompt = build_extraction_prompt(_doc(BENNY_BODY), [], today=TODAY)
         assert BENNY_BODY in prompt
 
+    def test_prompt_states_details_brevity_rule(self):
+        """Founder feedback 2026-06-12 ("Contexts are too long"): details
+        must be SHORT NOTES (~12 words max), never full sentences copied
+        verbatim unless already short; compound instructions split."""
+        prompt = build_extraction_prompt(_doc(BENNY_BODY), ROSTER, today=TODAY)
+        low = prompt.lower()
+        assert 'short note' in low
+        assert '12 words' in low
+        assert 'verbatim' in low
+        assert 'split' in low and 'compound' in low
+
+    def test_brevity_rule_reaches_the_llm(self):
+        """Prompt-content test through extract_document with a fake llm:
+        the brevity rule is in the prompt the model actually receives
+        (extraction behavior itself is model-side)."""
+        llm = _fake_llm(BENNY_ONE_THING)
+        extract_document(_doc(BENNY_BODY), ROSTER, llm, today=TODAY)
+        assert len(llm.calls) == 1
+        low = llm.calls[0].lower()
+        assert 'short note' in low
+        assert '12 words' in low
+
 
 # ------------------------------------------------------------ response parsing
 

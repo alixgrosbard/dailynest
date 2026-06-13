@@ -62,9 +62,17 @@ from logistics_grouping import (
     promoted_party_title,
     rsvp_promoted_party_title,
 )
+from title_utils import truncate_at_word
 
 BYTE_CAP = 70000
 DESC_LIMIT = 140
+# Facet brevity (founder feedback 2026-06-12: "Contexts are too long").
+# Detail/facet sub-lines truncate at a word boundary and at most
+# FACET_LINES_MAX of them render per row; the rest collapse into a plain
+# '+N more details' line (plain text only — the row carries its own
+# See-email link, so no second affordance).
+FACET_CHAR_LIMIT = 110
+FACET_LINES_MAX = 3
 # Budget rebalance (R4 fix 3, 2026-06-11). The June-11 preview trimmed EVERY
 # Coming-up row ('+59 more further out') while ~30 WHENEVER camp-boilerplate
 # rows ran unbounded in On your plate. Floors and caps:
@@ -395,6 +403,24 @@ def _facet_texts(item) -> list:
             if text:
                 out.append(text)
     return out
+
+
+def _facet_display(facet_texts):
+    """Render-time facet brevity (founder feedback 2026-06-12: "Contexts are
+    too long"): each line word-boundary-truncated to FACET_CHAR_LIMIT, at
+    most FACET_LINES_MAX lines shown. Returns (shown_texts, more_count).
+    Dedup (_dedup_facets_against_rows) runs on the FULL texts upstream;
+    this is presentation only."""
+    texts = [truncate_at_word(t, FACET_CHAR_LIMIT) for t in facet_texts]
+    if len(texts) <= FACET_LINES_MAX:
+        return texts, 0
+    return texts[:FACET_LINES_MAX], len(texts) - FACET_LINES_MAX
+
+
+def _more_details_copy(n: int) -> str:
+    """Plain-text signpost under a capped facet list. No link: the row
+    already renders its own See-email affordance."""
+    return f'+{n} more detail' + ('s' if n != 1 else '')
 
 
 _FACET_NEAR_LEN = 20   # containment only counts when the contained text is
@@ -956,12 +982,19 @@ def _group_row_html(row, last: bool) -> str:
                 f'{_esc(_truncate(desc))}</div>')
         facet_texts = member['facet_texts'] if 'facet_texts' in member \
             else _facet_texts(item)
-        for text in facet_texts:
+        shown_facets, more_facets = _facet_display(facet_texts)
+        for text in shown_facets:
             parts.append(
                 f'<div style="margin:4px 0 0 28px;padding:5px 10px;'
                 f'background:{BLUE_SOFT};border-radius:8px;'
                 f'font-family:Nunito,sans-serif;font-size:12px;'
                 f'color:{BLUE_DEEP};line-height:1.45;">{_esc(text)}</div>')
+        if more_facets:
+            parts.append(
+                f'<div style="margin:3px 0 0 28px;'
+                f'font-family:Nunito,sans-serif;font-size:11px;'
+                f'font-weight:600;color:{TEXT_MUTE};">'
+                f'{_esc(_more_details_copy(more_facets))}</div>')
         see_url = member.get('see_url') or ''
         if see_url:
             parts.append(
@@ -1031,12 +1064,19 @@ def _row_html(row, canon: dict, last: bool) -> str:
 
     facet_texts = row['facet_texts'] if 'facet_texts' in row \
         else _facet_texts(item)
-    for text in facet_texts:
+    shown_facets, more_facets = _facet_display(facet_texts)
+    for text in shown_facets:
         parts.append(
             f'<div style="margin:6px 0 0 14px;padding:5px 10px;'
             f'background:{BLUE_SOFT};border-radius:8px;'
             f'font-family:Nunito,sans-serif;font-size:13px;'
             f'color:{BLUE_DEEP};line-height:1.45;">{_esc(text)}</div>')
+    if more_facets:
+        parts.append(
+            f'<div style="margin:4px 0 0 14px;'
+            f'font-family:Nunito,sans-serif;font-size:12px;'
+            f'font-weight:600;color:{TEXT_MUTE};">'
+            f'{_esc(_more_details_copy(more_facets))}</div>')
 
     # Secondary-tier "See email" affordance — same idiom as the production
     # action/event rows (mute 600, 10px). Read-only v1's ONLY link.
@@ -1240,8 +1280,11 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
             lines.append('  ' + ' · '.join(meta))
         facet_texts = row['facet_texts'] if 'facet_texts' in row \
             else _facet_texts(item)
-        for text in facet_texts:
+        shown_facets, more_facets = _facet_display(facet_texts)
+        for text in shown_facets:
             lines.append(f'    * {text}')
+        if more_facets:
+            lines.append(f'    {_more_details_copy(more_facets)}')
         if row.get('see_url'):
             lines.append(f"  See email: {row['see_url']}")
 
@@ -1269,8 +1312,12 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
                         lines.append(f'      {_truncate(m_desc)}')
                     m_facets = member['facet_texts'] \
                         if 'facet_texts' in member else _facet_texts(m_item)
-                    for text in m_facets:
+                    m_shown, m_more = _facet_display(m_facets)
+                    for text in m_shown:
                         lines.append(f'      * {text}')
+                    if m_more:
+                        lines.append(
+                            f'      {_more_details_copy(m_more)}')
                     if member.get('see_url'):
                         lines.append(
                             f"      See email: {member['see_url']}")

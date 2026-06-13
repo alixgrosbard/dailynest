@@ -241,6 +241,128 @@ class TestRowRendering:
         assert 'Cookies &amp; brownies' in out['html']
 
 
+# ============ Facet brevity (founder feedback 2026-06-12: "Contexts are too long") ============
+
+# The real shapes from the founder's June-12 NEW email: full tuition-policy
+# sentences and the Magnus dropoff/pickup instruction copied verbatim into
+# detail lines, each running 150-200 chars.
+LONG_TUITION_FACET = (
+    'Take no action if you wish to keep the Tuition Refund Plan coverage; '
+    'the premium will be added to your fall tuition statement and the '
+    'coverage continues automatically for the 2026-27 school year')
+LONG_MAGNUS_FACET = (
+    "Magnus's session runs Monday through Thursday next week with drop-off "
+    'at the 92nd Street entrance no earlier than 8:45 AM and pickup '
+    'promptly at 3:30 PM from the same door')
+
+
+class TestFacetBrevity:
+    """Detail/facet lines truncate at ~110 chars on a word boundary; at most
+    3 detail lines render per item, with a plain '+N more details' line when
+    more exist (plain text only — the row already has its own See email)."""
+
+    def _facets(self, *texts):
+        return [{'text': t} for t in texts]
+
+    def test_long_facet_truncated_at_word_boundary(self):
+        from radar_brief import FACET_CHAR_LIMIT
+        from title_utils import truncate_at_word
+        out = _build([_item('Tuition Refund Plan decision', kind='deadline',
+                            d='2026-06-14',
+                            facets=self._facets(LONG_TUITION_FACET))])
+        expected = truncate_at_word(LONG_TUITION_FACET, FACET_CHAR_LIMIT)
+        assert len(expected) <= FACET_CHAR_LIMIT
+        assert expected.endswith('…')
+        assert expected in out['html']
+        assert expected in out['text']
+        assert LONG_TUITION_FACET not in out['html']
+        assert LONG_TUITION_FACET not in out['text']
+        # never a dangling mid-word fragment: the tail words after the cut
+        # must be gone entirely
+        assert 'school year' not in out['html']
+
+    def test_magnus_shape_truncated(self):
+        from radar_brief import FACET_CHAR_LIMIT
+        out = _build([_item('Magnus chess camp', d='2026-06-15',
+                            facets=self._facets(LONG_MAGNUS_FACET))])
+        assert LONG_MAGNUS_FACET not in out['html']
+        assert "Magnus's session runs Monday through Thursday" in out['html']
+        assert 'promptly at 3:30 PM' not in out['html']
+
+    def test_short_facets_untouched(self):
+        out = _build([_item('Soccer tournament', d='2026-06-12',
+                            facets=self._facets('Wear team jersey',
+                                                'No siblings'))])
+        assert 'Wear team jersey' in out['html']
+        assert 'No siblings' in out['html']
+        assert 'more details' not in out['html']
+        assert 'more details' not in out['text']
+
+    def test_max_three_facets_then_more_line(self):
+        facets = self._facets('Bring a towel', 'Wear the camp shirt',
+                              'Pack a nut-free snack', 'Label the water bottle',
+                              'Sunscreen before drop-off')
+        out = _build([_item('Camp first day', d='2026-06-15', facets=facets)])
+        for kept in ('Bring a towel', 'Wear the camp shirt',
+                     'Pack a nut-free snack'):
+            assert kept in out['html']
+            assert kept in out['text']
+        for cut in ('Label the water bottle', 'Sunscreen before drop-off'):
+            assert cut not in out['html']
+            assert cut not in out['text']
+        assert '+2 more details' in out['html']
+        assert '+2 more details' in out['text']
+
+    def test_exactly_three_facets_no_more_line(self):
+        facets = self._facets('Bring a towel', 'Wear the camp shirt',
+                              'Pack a nut-free snack')
+        out = _build([_item('Camp first day', d='2026-06-15', facets=facets)])
+        assert 'more details' not in out['html']
+        assert 'more details' not in out['text']
+
+    def test_singular_more_detail(self):
+        facets = self._facets('Bring a towel', 'Wear the camp shirt',
+                              'Pack a nut-free snack', 'Label the water bottle')
+        out = _build([_item('Camp first day', d='2026-06-15', facets=facets)])
+        assert '+1 more detail' in out['html']
+        assert '+1 more details' not in out['html']
+
+    def test_more_line_is_plain_text_not_a_link(self):
+        """The row carries its own See email link; the +N line stays plain."""
+        facets = self._facets('Bring a towel', 'Wear the camp shirt',
+                              'Pack a nut-free snack', 'Label the water bottle',
+                              'Sunscreen before drop-off')
+        item = _item('Camp first day', d='2026-06-15', facets=facets)
+        item['_source_gmail_id'] = 'gid-camp'
+        out = _build([item], user_id='user-1')
+        assert '+2 more details' in out['html']
+        # plain text: not wrapped in an anchor
+        more_chunk = out['html'].split('+2 more details')[1][:40]
+        assert '</a>' not in more_chunk
+        before_chunk = out['html'].split('+2 more details')[0][-200:]
+        assert '<a ' not in before_chunk
+        # the row's own See email affordance still renders exactly once
+        assert out['html'].count('See email') == 1
+
+    def test_long_tuition_and_magnus_together_stay_capped(self):
+        """The founder's real shape: one row carrying several long details
+        renders 3 word-bounded short lines + the more-line, nothing else."""
+        from radar_brief import FACET_CHAR_LIMIT
+        facets = self._facets(
+            LONG_TUITION_FACET, LONG_MAGNUS_FACET,
+            'Alternatively, mail a check to the business office before the '
+            'deadline if you prefer to pay the premium by mail this year',
+            'Review your tuition insurance statement and watch the TRP video')
+        out = _build([_item('Tuition Refund Plan decision', kind='deadline',
+                            d='2026-06-14', facets=facets)])
+        assert '+1 more detail' in out['html']
+        # every rendered facet line fits the budget (blue sub-line bodies)
+        import re as _re
+        for m in _re.finditer(r'line-height:1\.45;">([^<]+)</div>',
+                              out['html']):
+            assert len(m.group(1)) <= FACET_CHAR_LIMIT + 10, m.group(1)
+
+
 # ============ Sections / chrome ============
 
 class TestSectionsAndChrome:

@@ -64,6 +64,10 @@ THE ONE RULE — one entry per real-world thing:
 - A newsletter listing 10 different events is 10 things. Never collapse distinct things.
 - Title the thing itself ("Owen's birthday party"), never the chore about it ("RSVP for Owen's party").
 
+DETAILS — short notes, not prose:
+- Each detail is a SHORT NOTE of about 12 words or fewer ("Drop off at PE Center entrance by 1:45 PM"), never a full sentence copied verbatim unless it is already that short.
+- Split compound instructions into separate short details.
+
 DATES — receipts required:
 - Every date you output (date, end_date, rsvp.by) MUST carry a "span": the verbatim text from this email you read the date from. Copy it exactly.
 - If the email states no date for a thing, kind is "dateless" and date is null. NEVER guess, infer, or borrow a date from another item.
