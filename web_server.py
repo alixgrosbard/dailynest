@@ -16627,6 +16627,162 @@ def admin_gap_report():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
+# PROACTIVE RECALL — founder allowlist for the MUTATING actions (recover/rescan).
+# Dry-run reporting is open to any admin-key holder; the recover (clears dedup)
+# and rescan (clears dedup for newly-capturable) actions are founder+preview
+# gated first, matching how new recall machinery is rolled out conservatively.
+_RECALL_ACTION_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+@app.route('/admin/recall/audit')
+def admin_recall_audit():
+    """PROACTIVE RECALL audit — make sure we're picking up the right emails.
+
+    Two complementary nets + a wider recovery scan, all for ONE user:
+      A. DROP REVIEW — likely classifier false negatives from our own
+         capture_log (dropped emails that look school/camp/activity).
+      B. COVERAGE CHECK — camps/schools on file with NO ingested mail, plus
+         senders we see a lot but always drop.
+      C. WIDER RESCAN (opt-in &rescan=1) — what a 35-day re-scan would NEWLY
+         capture that the daily 24h scan missed.
+
+    Backgrounded start/poll (the rescan does a worker-bound Gmail fetch/classify;
+    a synchronous loop would 502 the live site — holistic-endpoint caveat).
+
+    DRY-RUN by default: reports only, mutates nothing. With:
+      &recover=1  -> clears processed_emails dedup for the flagged drops so the
+                     next scan re-ingests them (capped). Founder-allowlisted.
+      &rescan=1   -> also runs the wider rescan AND clears dedup for the
+                     newly-capturable mail. Founder-allowlisted.
+    The RECOVER action never deletes pending_events/action_items (parser fuzzy
+    dedup handles re-extraction); it only removes the dedup record.
+
+    Usage:
+      /admin/recall/audit?key=...&user=<email>&days=30          -> start (dry)
+      /admin/recall/audit?key=...&user=<email>&days=30&poll=1   -> result
+      /admin/recall/audit?key=...&user=<email>&recover=1&poll=1 -> recover
+      /admin/recall/audit?key=...&user=<email>&rescan=1&poll=1  -> rescan+recover
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing required param: user'}, 400
+    try:
+        days = int(request.args.get('days', '30'))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 90))
+
+    recover = (request.args.get('recover') or '').strip() in ('1', 'true', 'yes')
+    rescan = (request.args.get('rescan') or '').strip() in ('1', 'true', 'yes')
+    # Founder+preview gate on the mutating actions.
+    if (recover or rescan) and email.lower() not in _RECALL_ACTION_ALLOWLIST:
+        return {'error': 'recover/rescan are founder-allowlisted; dry-run only '
+                         'for this user'}, 403
+
+    # Cap how many drops we'll recover in one call (cost + false-positive
+    # recovery safety — recovering a mis-flag just re-scans one extra email).
+    RECOVER_CAP = 50
+
+    store = getattr(app, '_recall_audit_result', None)
+    if store is None:
+        store = {}
+        app._recall_audit_result = store
+
+    store_key = f"{email}|recover={int(recover)}|rescan={int(rescan)}|days={days}"
+
+    if request.args.get('poll'):
+        res = store.get(store_key)
+        if not res:
+            return {'status': 'computing or not started'}
+        return res
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                import recall_review
+                _db = Database()
+                user = _db.get_user_by_email(email)
+                if not user:
+                    store[store_key] = {'error': f'user not found: {email!r}'}
+                    return
+                uid = user['id']
+
+                # A. drop review (heuristic only here — no LLM spend).
+                drop_flags = recall_review.review_drops(_db, uid, days=days)
+                # B. coverage.
+                coverage = recall_review.coverage_report(_db, uid, days=days)
+
+                result = {
+                    'status': 'done',
+                    'user': email,
+                    'window_days': days,
+                    'drop_review': {
+                        'likely_missed': len(drop_flags),
+                        'flags': drop_flags[:100],
+                    },
+                    'coverage': coverage,
+                    'actions': {'recovered_drops': 0, 'recovered_rescan': 0,
+                                'dry_run': not (recover or rescan)},
+                    'note': ('DRY-RUN reports only unless &recover=1 / &rescan=1. '
+                             'Recover clears processed_emails dedup so the next '
+                             'scan re-ingests — it never deletes events/to-dos. '
+                             'Heuristic drop-review (no AI spend); a wider rescan '
+                             'classifies a 35-day window.'),
+                }
+
+                # C. wider rescan (opt-in) — needs Gmail creds + a live scanner.
+                if rescan:
+                    try:
+                        from auth import get_user_credentials
+                        from main import _build_gmail_client_from_creds
+                        from smart_scanner import SmartScanner
+                        creds = get_user_credentials(uid)
+                        if not creds:
+                            result['rescan'] = {'error': 'no OAuth credentials'}
+                        else:
+                            gmail = _build_gmail_client_from_creds(creds)
+                            scanner = SmartScanner(gmail, user_id=uid, db=_db)
+                            rs = recall_review.recall_rescan(
+                                scanner, _db, uid, days=max(days, 35))
+                            result['rescan'] = rs
+                            # Recover the newly-capturable (capped).
+                            new_ids = [e['gmail_id']
+                                       for e in rs.get('newly_capturable', [])
+                                       if e.get('gmail_id')][:RECOVER_CAP]
+                            if new_ids:
+                                n = _db.forget_processed_email_ids(uid, new_ids)
+                                result['actions']['recovered_rescan'] = n
+                    except Exception as e:
+                        import traceback
+                        result['rescan'] = {'error': str(e),
+                                            'traceback': traceback.format_exc()}
+
+                # RECOVER the drop-review flags (capped).
+                if recover:
+                    ids = [f['gmail_id'] for f in drop_flags
+                           if f.get('gmail_id')][:RECOVER_CAP]
+                    if ids:
+                        n = _db.forget_processed_email_ids(uid, ids)
+                        result['actions']['recovered_drops'] = n
+
+                store[store_key] = result
+            except Exception as e:
+                import traceback
+                store[store_key] = {'error': str(e),
+                                    'traceback': traceback.format_exc()}
+
+    store.pop(store_key, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
+
+
 @app.route('/admin/entity-resolver-shadow')
 def admin_entity_resolver_shadow():
     """READ-ONLY shadow of redesign brick #1 (entity resolution). Runs the new

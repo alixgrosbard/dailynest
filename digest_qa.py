@@ -158,7 +158,8 @@ def quality_topline(gate_stats):
 
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
-                    stale_users=None, radar_comparison=None, gate_stats=None):
+                    stale_users=None, radar_comparison=None, gate_stats=None,
+                    recall_summary=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -209,8 +210,18 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     comp_alert = _comparator_needs_eyes(radar_comparison)
 
+    # PROACTIVE RECALL one-liner: fleet-wide count of likely-missed emails
+    # (classifier false negatives caught in our own capture_log) + camps with
+    # no mail on file. Rides along whenever an email goes out; a non-zero count
+    # is itself a reason to send so a recall gap never stays silent.
+    rs = recall_summary or {}
+    recall_missed = int(rs.get("likely_missed", 0) or 0)
+    recall_camps = int(rs.get("camps_no_mail", 0) or 0)
+    recall_alert = bool(recall_missed or recall_camps)
+
     # --- Subject ---
-    if not has_findings and not reg_failing and not stale and not comp_alert:
+    if (not has_findings and not reg_failing and not stale and not comp_alert
+            and not recall_alert):
         subject = f"Digest spot-check: all clear ({n_read} read)"
     elif novel:
         subject = f"Digest spot-check: {len(novel)} new to look at ({n_read} read)"
@@ -220,6 +231,10 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     elif stale:
         subject = (f"Digest spot-check: {len(stale)} accounts with no recent "
                    f"digest ({n_read} read)")
+    elif recall_alert:
+        subject = (f"Digest spot-check: recall flagged {recall_missed} "
+                   f"likely-missed email{'s' if recall_missed != 1 else ''} "
+                   f"({n_read} read)")
     else:
         subject = (f"Digest spot-check: old vs new engine needs a look "
                    f"({n_read} read)")
@@ -230,12 +245,25 @@ def build_qa_report(date_str, reviewed, coverage_findings,
 
     topline = quality_topline(gate_stats)
 
-    if not has_findings and not reg_failing and not stale and not comp_alert:
+    if (not has_findings and not reg_failing and not stale and not comp_alert
+            and not recall_alert):
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
             + ([topline, ""] if topline else [])
             + [f"Read {n_read} digests. All looked clean today.", "", footer])
         return subject, body
+
+    # Build the recall line once; rendered near the top so a busy reader sees it.
+    recall_line = None
+    if recall_alert:
+        bits = []
+        if recall_missed:
+            bits.append(f"{recall_missed} likely-missed "
+                        f"email{'s' if recall_missed != 1 else ''}")
+        if recall_camps:
+            bits.append(f"{recall_camps} camp{'s' if recall_camps != 1 else ''} "
+                        "with no mail")
+        recall_line = "Recall: " + ", ".join(bits) + "."
 
     lines = [f"Digest spot-check - {date_str}", ""]
     if topline:
@@ -249,6 +277,10 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                      "with no digest in that window - listed at the bottom.")
     lines.append("We check a different handful of digests each day, so everyone's "
                  "covered over about a week.")
+    if recall_line:
+        lines.append(recall_line)
+        lines.append("(Proactive recall: emails we dropped that look kid-related, "
+                     "plus camps on file with no mail. See /admin/recall/audit.)")
     lines.append("")
 
     # Lead with the single most important thing so a busy reader sees it first.
@@ -514,6 +546,31 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             camp_sender_domains=camp_sender_domains)
         kids_without_camp += count_kids_without_camp(children)
 
+    # --- PROACTIVE RECALL one-liner ---
+    # Fleet-wide count of likely-missed emails (classifier false negatives in
+    # our own capture_log) so a recall gap is monitored daily. Heuristic-only
+    # here (no LLM, so free); deeper confirm + recover live behind
+    # /admin/recall/audit. camps_no_mail reuses the coverage findings above.
+    # Fail-open: fake DBs / no capture_log just mean no recall line.
+    recall_summary = None
+    if hasattr(db, "get_capture_log_for_user"):
+        try:
+            import recall_review
+            likely_missed = 0
+            seen_hh = set()
+            for u in users:
+                hh = u.get("household_id") or u.get("id")
+                if hh in seen_hh:
+                    continue
+                seen_hh.add(hh)
+                flags = _safe(
+                    lambda: recall_review.review_drops(db, u.get("id"), days=7), [])
+                likely_missed += len(flags)
+            recall_summary = {"likely_missed": likely_missed,
+                              "camps_no_mail": len(coverage)}
+        except Exception as e:
+            print(f"[digest_qa] recall summary failed (fail-open): {e}")
+
     # --- Old vs new engine comparator (radar_comparator) ---
     # Cheap local-DB diff of the NEW Radar engine's view vs what production
     # actually shipped, for the 5 preview accounts. Fail-open: a crash
@@ -546,7 +603,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     regression_summary=regression_summary,
                                     stale_users=stale_users,
                                     radar_comparison=radar_comparison,
-                                    gate_stats=gate_stats)
+                                    gate_stats=gate_stats,
+                                    recall_summary=recall_summary)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,
@@ -557,8 +615,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # compared, or an errored run) is a finding too; GREEN stays silent.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     has_digest_findings = any(r["findings"] for r in reviewed)
+    recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
     should_send = bool(has_digest_findings or coverage or reg_failing
-                       or stale_users
+                       or stale_users or recall_missed
                        or _comparator_needs_eyes(radar_comparison))
     sent = False
     if should_send:
@@ -575,6 +634,7 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         "coverage_gaps": len(coverage),
         "kids_without_camp": kids_without_camp,
         "skipped_stale": len(stale_users),
+        "recall": recall_summary,
         "radar_compare": ({"error": radar_comparison.get("error")}
                           if radar_comparison and radar_comparison.get("error")
                           else (radar_comparison or {}).get("rollup")),

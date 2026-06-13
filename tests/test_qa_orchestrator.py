@@ -187,3 +187,49 @@ class TestGateStatsWiring:
         run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
                       today_iso="2026-06-06", now_utc=NOW)
         assert "Quality pass rate" not in sent.get("body", "")
+
+
+class TestRecallWiring:
+    """run_digest_qa folds a PROACTIVE RECALL one-liner (likely-missed emails +
+    camps with no mail) into the founder QA email. Fail-open for fake DBs
+    without a capture_log accessor."""
+
+    def _db_with_drops(self, dropped_rows):
+        class _RecallDB(_FakeDB):
+            def get_capture_log_for_user(self, uid, verdict=None, limit=200):
+                rows = dropped_rows.get(uid, [])
+                if verdict is not None:
+                    rows = [r for r in rows if r.get("verdict") == verdict]
+                return rows
+        # u1 has a clean digest; a dropped camp email should be flagged.
+        return _RecallDB(
+            users=[{"id": "u1", "email": "alix@e.com",
+                    "created_at": "2025-01-01 00:00:00"}],
+            digests={"u1": [{"digest_content": "<html>ok</html>",
+                             "sent_at": "2026-06-05 12:00:00",
+                             "items_extracted": 1}]},
+            children={"u1": [{"name": "Jack", "camp": "Ramapo Country Day Camp"}]},
+            events={"u1": []}, actions={"u1": []})
+
+    def test_recall_line_surfaces_and_forces_send(self):
+        dropped = {"u1": [
+            {"gmail_id": "g1", "sender": "office@ramapocamp.com",
+             "subject": "Summer schedule", "verdict": "dropped",
+             "tier": "marketing", "reason": "promo"},
+            {"gmail_id": "g2", "sender": "deals@store.com",
+             "subject": "50% off", "verdict": "dropped"},
+        ]}
+        db = self._db_with_drops(dropped)
+        sent = {}
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-06", now_utc=NOW)
+        assert summary["recall"]["likely_missed"] == 1   # only the camp one
+        assert summary["sent"] is True
+        assert "recall" in sent["body"].lower()
+
+    def test_db_without_capture_log_is_fine(self):
+        # Plain _FakeDB has no get_capture_log_for_user — no crash, no recall.
+        summary = run_digest_qa(_make_db(), None, lambda s, b: None,
+                                today_iso="2026-06-06", now_utc=NOW)
+        assert summary["recall"] is None

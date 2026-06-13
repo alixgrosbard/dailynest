@@ -72,6 +72,27 @@ class TestBuildQaReport:
         assert "more" in body.lower()  # "+N more" signpost
         assert body.count("known issue number") < 20  # not all 20 dumped
 
+    def test_recall_one_liner_rides_in_when_misses_present(self):
+        # PROACTIVE RECALL one-liner: "recall: N likely-missed emails,
+        # M camps with no mail" so it's monitored daily.
+        recall = {"likely_missed": 4, "camps_no_mail": 2}
+        _, body = build_qa_report(
+            "2026-06-06", reviewed=[_rev("a@e.com", 5, [])],
+            coverage_findings=[], kids_without_camp_count=0,
+            token_usage=USAGE, recall_summary=recall)
+        assert "recall" in body.lower()
+        assert "4" in body and "2" in body
+
+    def test_recall_one_liner_silent_when_nothing_missed(self):
+        recall = {"likely_missed": 0, "camps_no_mail": 0}
+        subject, body = build_qa_report(
+            "2026-06-06", reviewed=[_rev("a@e.com", 5, [])],
+            coverage_findings=[], kids_without_camp_count=0,
+            token_usage=USAGE, recall_summary=recall)
+        # A clean recall does not force the email to send / show a recall line.
+        assert "all clear" in subject.lower()
+        assert "recall:" not in body.lower()
+
     def test_footer_is_plain_no_engineer_jargon(self):
         _, body = build_qa_report("2026-06-06",
                                   reviewed=[_rev("u@e.com", 9, [_f("x", bucket="novel")])],

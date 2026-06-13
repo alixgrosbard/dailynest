@@ -2411,6 +2411,16 @@ class Database:
             except sqlite3.OperationalError:
                 cursor.execute("ALTER TABLE radar_items ADD COLUMN description TEXT")
 
+            # Migration: radar_items.change_log (supersession + change-surfacing,
+            # 2026-06-13). Append-only JSON list of change-trail entries
+            # ({field, from, to, source_obs, at}) — never overwritten, history
+            # preserved. The brief surfaces recent entries as change flags so a
+            # date move / new detail is VISIBLE to the parent.
+            try:
+                cursor.execute("SELECT change_log FROM radar_items LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE radar_items ADD COLUMN change_log TEXT")
+
             # observations — immutable provenance record for a single parsed
             # document (email body, attachment, fetched URL). No UPDATE method
             # — immutability is the contract.
@@ -10229,7 +10239,7 @@ class Database:
     def _deserialize_radar_item(self, row: dict) -> dict:
         """Deserialize JSON columns on a radar_items row."""
         item_id = row.get('item_id', '<unknown>')
-        for col in ('kids', 'facets'):
+        for col in ('kids', 'facets', 'change_log'):
             val = row.get(col)
             if isinstance(val, str):
                 try:
@@ -10238,6 +10248,7 @@ class Database:
                     print(f"[radar] bad JSON in {col} for {item_id}")
                     row[col] = None
         row.setdefault('description', None)
+        row.setdefault('change_log', None)
         return row
 
     def add_radar_item(self, item_id: str, user_id: str, kind: str, title: str,
@@ -10306,9 +10317,16 @@ class Database:
                                  date: str = None, time: str = None,
                                  end_date: str = None, kids: list = None,
                                  facets: list = None, kind: str = None,
-                                 description: str = None) -> None:
+                                 description: str = None,
+                                 change_log_entries: list = None) -> None:
         """Update mutable fields on a radar item (resolver updates). Bumps updated_at.
-        Only non-None arguments are applied."""
+        Only non-None arguments are applied.
+
+        ``change_log_entries`` is APPENDED to the item's existing change_log
+        (read-modify-write under the same connection) — never overwritten, so
+        the change trail accumulates across runs. Each entry is a dict
+        ({field, from, to, source_obs, at}); supersession + change-surfacing,
+        2026-06-13."""
         updates = {}
         if title is not None:
             updates['title'] = title
@@ -10326,11 +10344,26 @@ class Database:
             updates['kids'] = json.dumps(kids)
         if facets is not None:
             updates['facets'] = json.dumps(facets)
-        if not updates:
+        if not updates and not change_log_entries:
             return
-        set_clause = ', '.join(f"{k} = ?" for k in updates)
-        values = list(updates.values()) + [item_id]
         with self._connection() as conn:
+            if change_log_entries:
+                row = conn.execute(
+                    "SELECT change_log FROM radar_items WHERE item_id = ?",
+                    (item_id,)
+                ).fetchone()
+                existing = []
+                if row and row[0]:
+                    try:
+                        existing = json.loads(row[0]) or []
+                    except (ValueError, TypeError):
+                        existing = []
+                if not isinstance(existing, list):
+                    existing = []
+                existing.extend(change_log_entries)
+                updates['change_log'] = json.dumps(existing)
+            set_clause = ', '.join(f"{k} = ?" for k in updates)
+            values = list(updates.values()) + [item_id]
             conn.execute(
                 f"UPDATE radar_items SET {set_clause}, updated_at = CURRENT_TIMESTAMP "
                 f"WHERE item_id = ?",
@@ -10502,6 +10535,33 @@ class Database:
                     (user_id, limit)
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
+        """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
+        dedup rows by gmail_id so the next scan re-ingests those exact emails.
+
+        Mirrors /admin/forget-emails (sender-LIKE bulk forget) but targets a
+        precise id list — used after recall_review flags likely-missed emails.
+        Removes ONLY the dedup record; never touches pending_events/action_items.
+        The parser's fuzzy dedup handles re-extraction without duplicating.
+        Returns the number of rows deleted."""
+        ids = [g for g in (gmail_ids or []) if g]
+        if not user_id or not ids:
+            return 0
+        deleted = 0
+        with self._connection() as conn:
+            cur = conn.cursor()
+            # Chunk to stay well under SQLite's variable limit.
+            for i in range(0, len(ids), 400):
+                chunk = ids[i:i + 400]
+                placeholders = ','.join('?' for _ in chunk)
+                cur.execute(
+                    f"DELETE FROM processed_emails "
+                    f"WHERE user_id = ? AND email_id IN ({placeholders})",
+                    (user_id, *chunk))
+                deleted += cur.rowcount
+            conn.commit()
+        return deleted
 
     # ---- code_test_sends ----
 
