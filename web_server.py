@@ -453,6 +453,72 @@ def _send_admin_alert(subject: str, details: str):
         print(f"[Alert] Failed to send admin alert: {e}")
 
 
+def _run_boot_lane_queues(label='boot'):
+    """Run all four code-queued diagnostic lanes (account diagnostics,
+    preview probes, render probes, fleet extraction trials) once.
+
+    Called from BOTH the fire-once boot daemon thread AND a recurring
+    scheduler interval job. The boot thread can die to a slow boot or worker
+    recycle before it finishes (the silent-daemon-death class); the interval
+    job is the resilience net — it processes any UNCLAIMED queue entry on the
+    next tick. Exactly-once is preserved by the durable 'diag:' claim on
+    code_test_sends (INSERT OR IGNORE), so whichever lane reaches an entry
+    first wins and the other skips — it can never double-run.
+
+    `label` ('boot' | 'interval') only tags the greppable [boot-lane] logs so
+    prod can tell which lane actually processed a given run.
+
+    Each lane is in its own try so one lane's failure never starves the next;
+    the render-probe + extract-trial kill switches mirror the existing
+    CODE_TEST_SENDS_DISABLED guard (route tests reload web_server and these
+    lanes' claim writes / dry-run render would race their temp-DB fixtures)."""
+    print(f"[boot-lane] queue run START (lane={label})")
+    ran = []
+    try:
+        from account_diagnostics import process_queued_diagnostics
+        process_queued_diagnostics()
+        ran.append('account-diag')
+    except Exception as e:  # noqa: BLE001
+        print(f"[boot-lane] account-diag failed (non-fatal, lane={label}): {e}")
+    # Preview probes (instrumented run_preview + failure-trail email to the
+    # founder; see account_diagnostics.PREVIEW_PROBE_QUEUE). Separate try so a
+    # diagnostics failure never starves the probe.
+    try:
+        from account_diagnostics import process_queued_preview_probes
+        process_queued_preview_probes()
+        ran.append('preview-probe')
+    except Exception as e:  # noqa: BLE001
+        print(f"[boot-lane] preview-probe failed (non-fatal, lane={label}): {e}")
+    # Render probes (dry-run render from the durable store + gate checks +
+    # founder report; NEVER emails the customer — see RENDER_PROBE_QUEUE).
+    try:
+        _rp_kill = os.environ.get('RENDER_PROBES_DISABLED', '').lower()
+        if _rp_kill in ('1', 'true', 'yes', 'on'):
+            print(f"[boot-lane] render-probe disabled via RENDER_PROBES_DISABLED "
+                  f"(lane={label})")
+        else:
+            from account_diagnostics import process_queued_render_probes
+            process_queued_render_probes()
+            ran.append('render-probe')
+    except Exception as e:  # noqa: BLE001
+        print(f"[boot-lane] render-probe failed (non-fatal, lane={label}): {e}")
+    # Fleet extraction trial (radar_extract reader over REAL mail + graded
+    # founder report; READ-ONLY, the customer is never emailed — see
+    # EXTRACT_TRIAL_QUEUE).
+    try:
+        _xt_kill = os.environ.get('EXTRACT_TRIALS_DISABLED', '').lower()
+        if _xt_kill in ('1', 'true', 'yes', 'on'):
+            print(f"[boot-lane] extract-trial disabled via "
+                  f"EXTRACT_TRIALS_DISABLED (lane={label})")
+        else:
+            from account_diagnostics import process_queued_extract_trials
+            process_queued_extract_trials()
+            ran.append('extract-trial')
+    except Exception as e:  # noqa: BLE001
+        print(f"[boot-lane] extract-trial failed (non-fatal, lane={label}): {e}")
+    print(f"[boot-lane] queue run COMPLETE (lane={label}, lanes_run={ran})")
+
+
 # Start the multi-user digest scheduler in the background
 def _start_scheduler():
     # Only start scheduler in the first worker (use a lock file)
@@ -500,62 +566,14 @@ def _start_scheduler():
 
         # Code-queued account diagnostics (founder failure-trail emails for
         # stalled accounts; exactly-once via the same durable claim table,
-        # 'diag:' key prefix; see account_diagnostics.py). Same daemon-thread
-        # fail-open pattern — boot can never be affected.
-        def _run_account_diagnostics():
-            try:
-                from account_diagnostics import process_queued_diagnostics
-                process_queued_diagnostics()
-            except Exception as e:  # noqa: BLE001
-                print(f"[account-diag] boot hook failed (non-fatal): {e}")
-            # Preview probes (instrumented run_preview + failure-trail email
-            # to the founder; see account_diagnostics.PREVIEW_PROBE_QUEUE).
-            # Separate try so a diagnostics failure never starves the probe.
-            try:
-                from account_diagnostics import process_queued_preview_probes
-                process_queued_preview_probes()
-            except Exception as e:  # noqa: BLE001
-                print(f"[preview-probe] boot hook failed (non-fatal): {e}")
-            # Render probes (dry-run render from the durable store + gate
-            # checks + founder report; NEVER emails the customer — see
-            # account_diagnostics.RENDER_PROBE_QUEUE). Separate try so the
-            # other lanes never starve it. Kill switch mirrors
-            # CODE_TEST_SENDS_DISABLED: route tests reload web_server and
-            # this lane's claim writes + dry-run render would race their
-            # temp-DB fixtures ("database is locked" flakes); production
-            # never sets it.
-            try:
-                _rp_kill = os.environ.get('RENDER_PROBES_DISABLED', '').lower()
-                if _rp_kill in ('1', 'true', 'yes', 'on'):
-                    print("[render-probe] disabled via RENDER_PROBES_DISABLED")
-                else:
-                    from account_diagnostics import (
-                        process_queued_render_probes)
-                    process_queued_render_probes()
-            except Exception as e:  # noqa: BLE001
-                print(f"[render-probe] boot hook failed (non-fatal): {e}")
-            # Fleet extraction trial (radar_extract judgment-based reader
-            # over REAL mail for the trial accounts + graded old-vs-new
-            # founder report; READ-ONLY, the customer is never emailed —
-            # see account_diagnostics.EXTRACT_TRIAL_QUEUE). Separate try so
-            # the other lanes never starve it; kill switch mirrors
-            # RENDER_PROBES_DISABLED (route tests reload web_server; this
-            # lane's claim writes would race their temp-DB fixtures and its
-            # default path builds real Gmail clients + Sonnet calls).
-            try:
-                _xt_kill = os.environ.get('EXTRACT_TRIALS_DISABLED',
-                                          '').lower()
-                if _xt_kill in ('1', 'true', 'yes', 'on'):
-                    print("[extract-trial] disabled via "
-                          "EXTRACT_TRIALS_DISABLED")
-                else:
-                    from account_diagnostics import (
-                        process_queued_extract_trials)
-                    process_queued_extract_trials()
-            except Exception as e:  # noqa: BLE001
-                print(f"[extract-trial] boot hook failed (non-fatal): {e}")
-        threading.Thread(target=_run_account_diagnostics, daemon=True,
-                         name='account-diagnostics').start()
+        # 'diag:' key prefix; see account_diagnostics.py). Runs in a fire-once
+        # boot daemon thread AND (see _start_scheduler below) from a recurring
+        # interval job, so a queued probe still runs on the next tick even if
+        # the boot thread died to a slow boot / worker recycle (the silent-
+        # daemon-death class). The durable 'diag:' claim makes the first runner
+        # win and blocks the other — exactly-once across both lanes.
+        threading.Thread(target=lambda: _run_boot_lane_queues(label='boot'),
+                         daemon=True, name='account-diagnostics').start()
 
         # Drip email processing (check every 15 minutes). The standalone
         # co-parent reminder and customization nudge cron jobs were removed
@@ -816,6 +834,25 @@ def _start_scheduler():
             replace_existing=True,
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
+
+        # Boot-lane queue resilience (2026-06-13): re-run the diagnostic /
+        # preview-probe / render-probe / extract-trial queues on a recurring
+        # interval so a queued probe still runs on the next tick even when the
+        # fire-once boot daemon thread died to a slow boot / worker recycle
+        # (the silent-daemon-death class — same root as the midnight preview
+        # send). Threaded like every other interval job so a slow lane never
+        # holds APScheduler's max_instances=1 slot. Exactly-once is preserved
+        # by the durable 'diag:' claim shared with the boot thread, so this
+        # only EVER processes entries the boot lane didn't claim.
+        scheduler.scheduler.add_job(
+            func=_threaded(lambda: _run_boot_lane_queues(label='interval'),
+                           'boot_lane_queues'),
+            trigger=IntervalTrigger(minutes=10),
+            id='boot_lane_queues',
+            name='Boot-lane diagnostic/probe queue resilience',
+            replace_existing=True,
+        )
+        print("[Scheduler] Boot-lane queue resilience started (every 10 min)")
 
         # Keep reference to prevent GC closing the fd
         _start_scheduler._lock_fd = _lock_fd
