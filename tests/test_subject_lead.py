@@ -43,9 +43,71 @@ def _sender(email=FOUNDER, now=TODAY):
     return s
 
 
+import re as _re
+
+
 def _subj(sender, parsed):
-    """Return the subject the lead builder produces (pre threading stamp)."""
+    """Return the subject the lead builder produces, exercising the REAL send
+    order: HTML is built FIRST (which is what records the true rendered-row
+    count the subject's '+N more' must reflect), THEN the subject. This mirrors
+    generate_and_send, where _generate_html runs before _generate_subject.
+
+    Building the HTML with db=None is supported (every db-touching pass guards
+    on self.db); a couple of non-fatal '[recap] ... failed' logs are expected.
+    """
+    sender._generate_html_v2(parsed, _email_count(parsed))
     return sender._generate_subject_v2(parsed)
+
+
+def _subj_no_html(sender, parsed):
+    """The subject WITHOUT a prior HTML build (no rendered count available).
+    Used to prove the fail-safe: the count is DROPPED rather than guessed."""
+    # Defensively clear any rendered-count state a prior call may have set.
+    for attr in ('_v2_rendered_count_available', '_v2_rendered_op_row_count',
+                 '_v2_rendered_op_rows'):
+        if hasattr(sender, attr):
+            delattr(sender, attr)
+    return sender._generate_subject_v2(parsed)
+
+
+def _email_count(parsed):
+    return (len(parsed.get('events') or [])
+            + len(parsed.get('action_items') or []))
+
+
+# Event title rows in the body carry the signature Fraunces row style with
+# letter-spacing:-0.1px. Schedule-change rows and General-School lines use a
+# different style, so this regex is a PARTIAL view — useful for spot-checking
+# that the lead's event row is present, but NOT a complete row count. The
+# authoritative body-true count is the code's own survivor scan,
+# sender._v2_rendered_op_row_count, asserted directly below.
+_ROW_TITLE_RE = _re.compile(r'letter-spacing:-0\.1px;">(.*?)</div>')
+
+
+def _rendered_event_titles(html):
+    return [_re.sub(r'<[^>]+>', '', m) for m in _ROW_TITLE_RE.findall(html)]
+
+
+def _body_count(sender):
+    """The code's authoritative body-true operational row count (DISTINCT rows
+    surviving into the final HTML, post-fold, post-trim)."""
+    assert getattr(sender, '_v2_rendered_count_available', False), (
+        "HTML must be built before the subject so the body-true count exists")
+    return int(sender._v2_rendered_op_row_count)
+
+
+def _rendered_count(sender, parsed):
+    """Build the HTML, then the subject. Returns
+    (subject, html, body_count, event_title_spotcheck_list)."""
+    html = sender._generate_html_v2(parsed, _email_count(parsed))
+    subj = sender._generate_subject_v2(parsed)
+    return subj, html, _body_count(sender), _rendered_event_titles(html)
+
+
+def _parse_plus_n(subj):
+    """Return the integer N from a '+ N more' suffix, or None if absent."""
+    m = _re.search(r'\+\s*(\d+)\s+more', subj)
+    return int(m.group(1)) if m else None
 
 
 # --------------------------------------------------------------------------- #
@@ -61,25 +123,41 @@ def test_enabled_for_founder_by_default(monkeypatch):
     assert _subject_lead_enabled(FOUNDER) is True
 
 
-def test_disabled_for_non_allowlisted(monkeypatch):
+def test_enabled_for_all_users_after_ramp(monkeypatch):
+    # Ramped to all users 2026-06-13 — a non-allowlisted mailbox is now ON.
     monkeypatch.delenv('SUBJECT_LEAD_ENABLED', raising=False)
-    assert _subject_lead_enabled(OTHER) is False
+    assert _subject_lead_enabled(OTHER) is True
 
 
-def test_kill_switch_disables_even_for_founder(monkeypatch):
-    monkeypatch.setenv('SUBJECT_LEAD_ENABLED', 'false')
-    assert _subject_lead_enabled(FOUNDER) is False
-    monkeypatch.setenv('SUBJECT_LEAD_ENABLED', '0')
-    assert _subject_lead_enabled(FOUNDER) is False
-    monkeypatch.setenv('SUBJECT_LEAD_ENABLED', 'off')
-    assert _subject_lead_enabled(FOUNDER) is False
+def test_kill_switch_disables_for_everyone(monkeypatch):
+    # The fleet kill switch overrides the ramp for ALL users.
+    for off in ('false', '0', 'no', 'off'):
+        monkeypatch.setenv('SUBJECT_LEAD_ENABLED', off)
+        assert _subject_lead_enabled(FOUNDER) is False
+        assert _subject_lead_enabled(OTHER) is False
 
 
-def test_non_allowlisted_gets_legacy_subject():
-    # A non-founder with a TODAY event keeps the constant v3 subject.
+def test_ramped_non_founder_gets_lead_subject(monkeypatch):
+    # After the ramp, a non-founder with a TODAY event gets the LEAD subject,
+    # not the legacy constant. (kill switch unset -> on.)
+    monkeypatch.delenv('SUBJECT_LEAD_ENABLED', raising=False)
     s = _sender(OTHER)
     s._v2_digest_state = DIGEST_STATE_TODAY_POPULATED
-    parsed = {'events': [{'title': "Benny's party", 'date': TODAY_STR,
+    parsed = {'events': [{'title': "Benny's party", 'date': TODAY_STR + ' 14:00',
+                          'child': 'Benny'}],
+              'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+    subj = _subj(s, parsed)
+    assert 'party' in subj.lower()
+    assert subj != 'Today from DailyNest'
+
+
+def test_kill_switch_off_falls_back_to_legacy_subject(monkeypatch):
+    # With the kill switch off, everyone (incl. founder) gets the legacy
+    # constant subject again — proving the env flip is a true fleet rollback.
+    monkeypatch.setenv('SUBJECT_LEAD_ENABLED', 'off')
+    s = _sender(FOUNDER)
+    s._v2_digest_state = DIGEST_STATE_TODAY_POPULATED
+    parsed = {'events': [{'title': "Benny's party", 'date': TODAY_STR + ' 14:00',
                           'child': 'Benny'}],
               'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
     subj = _subj(s, parsed)
@@ -292,3 +370,281 @@ def test_old_variant_keeps_legacy_subject_for_founder():
     # 'old' = the legacy constant subject, NOT the new lead subject.
     assert 'party' not in subj.lower()
     assert subj == 'Today from DailyNest'
+
+
+# =========================================================================== #
+#  COUNT ACCURACY — the founder's verified risk.
+#
+#  "+ N more" MUST equal (actual rendered rows in the body) - 1, NOT the raw
+#  pre-fold bucket count. A specific-but-WRONG count is the exact error we
+#  cannot ship. These tests build the REAL body, count the rows the reader
+#  sees, and assert the subject matches. They also assert the lead names a row
+#  that is actually present.
+# =========================================================================== #
+
+def _final_html_op_row_count(html):
+    """An INDEPENDENT body-truth measure built only from the final HTML — used
+    to cross-check the code's tracked count never overstates the body.
+
+    Counts the DISTINCT full operational rows the reader sees:
+      * event/schedule-change rows: the Fraunces title style (letter-spacing:
+        -0.1px) — one per rendered row;
+      * General-School compact lines: the muted GS line style (color:#6a6a73).
+    A folded pile is a single parent row, so it contributes 1. Source banners
+    and section eyebrows use other styles and are intentionally excluded.
+    """
+    ev = len(_re.findall(r'letter-spacing:-0\.1px;">', html))
+    gs = len(_re.findall(r'color:#6a6a73;margin:0;">', html))
+    return ev + gs
+
+
+def test_count_matches_rendered_unfolded_today():
+    """No fold: three distinct today events render as three rows; the count is
+    the rest after the lead = 2."""
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [
+            {'title': "Benny's party", 'date': TODAY_STR + ' 14:00', 'child': 'Benny'},
+            {'title': 'Soccer practice', 'date': TODAY_STR + ' 16:00', 'child': 'Jack'},
+            {'title': 'Recital', 'date': TODAY_STR + ' 18:00', 'child': 'Lucie'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert body_count == 3
+    assert _parse_plus_n(subj) == body_count - 1 == 2
+    # Independent cross-check: the code's count never overstates the body.
+    assert body_count <= _final_html_op_row_count(html)
+    # Lead names a row that is actually in the body.
+    assert 'party' in subj.lower()
+    assert any('party' in t.lower() for t in ev_titles)
+
+
+def test_count_matches_rendered_folded_party_pile():
+    """THE BUG. One party email -> the cross-bin honoree fold collapses the
+    pile at RENDER time (after the buckets are cached). The raw bucket total
+    overstates; the count MUST track the rendered rows, never the buckets."""
+    s = _sender(FOUNDER)
+    D = TOMORROW_STR
+    src = {'gmail_id': 'party-1', 'source_subject_full': "Benny's Party",
+           'source_sender': 'Mom <mom@gmail.com>'}
+    evs = [dict(src, title="Benny's Birthday Party", date=D + ' 14:00',
+                child='Benny', event_id='pe0', id='pe0')]
+    acts = [dict(src, task=t, deadline=D, child='Benny', _action_id=f'pa{i}')
+            for i, t in enumerate([
+                'Bring a gift for Benny', 'RSVP to Benny party',
+                'Wear costume to Benny party', 'Drop off at Benny party venue'])]
+    parsed = {'events': evs, 'action_items': acts,
+              'schedule_changes': [], 'items_to_bring': []}
+    # The raw bucket total is GREATER than what renders.
+    _sc, a, tw, cu = s._v2_bucket_items(parsed)
+    raw_total = len(_sc) + len(a) + len(tw) + len(cu)
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert body_count < raw_total, "fixture must actually fold at render time"
+    n = _parse_plus_n(subj)
+    # The count equals the rendered rest, and never overstates the body.
+    assert n == body_count - 1, (
+        f"+N must equal rendered rest: got +{n}, body {body_count} rows")
+    assert body_count <= _final_html_op_row_count(html)
+    # Lead is the party, and the party row is in the body.
+    assert 'party' in subj.lower()
+    assert any('party' in t.lower() for t in ev_titles)
+
+
+def test_count_never_overstates_distinct_pile():
+    """A distinct-events pile from one school email GROUPS under a banner but
+    every member stays a full row. Whatever the body shows, +N must not promise
+    more than is there."""
+    s = _sender(FOUNDER)
+    D = TOMORROW_STR
+    src = {'gmail_id': 'nl-1', 'source_subject_full': 'Spring Fair Details',
+           'source_sender': 'PTA <pta@maple.org>'}
+    titles = ['Bake sale opens at the gym', 'Dunk tank behind the cafeteria',
+              'Face painting in the art room', 'Silent auction in the library',
+              'Raffle on the main stage', 'Book swap in the courtyard']
+    evs = [dict(src, title=t, date=D, child='Jack', event_id=f'fe{i}', id=f'fe{i}')
+           for i, t in enumerate(titles)]
+    parsed = {'events': evs, 'action_items': [],
+              'schedule_changes': [], 'items_to_bring': []}
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    n = _parse_plus_n(subj)
+    assert n == body_count - 1
+    assert body_count <= _final_html_op_row_count(html), (
+        f"+{n} overstates: body_count {body_count} exceeds HTML rows")
+
+
+def test_count_matches_after_whale_trim():
+    """A whale: dozens of far-future rows push the body past the byte budget,
+    so the final byte-budget pass TRIMS some rows out of the assembled HTML.
+    The count must reflect the TRIMMED (final) body, not what was emitted
+    before the trim."""
+    s = _sender(FOUNDER)
+    # One TODAY lead + a large far-future pile from many distinct sources so
+    # nothing folds; the far-future rows are byte-trimmed.
+    evs = [{'title': 'Field day today', 'date': TODAY_STR + ' 09:00',
+            'child': 'Jack', 'gmail_id': 'today-1', 'event_id': 't0', 'id': 't0'}]
+    far_base = _dt.datetime(2026, 7, 1)
+    for i in range(60):
+        d = (far_base + _dt.timedelta(days=i)).strftime('%Y-%m-%d')
+        evs.append({
+            'title': f'Distinct far-future activity number {i} with a long '
+                     f'descriptive title to inflate bytes',
+            'date': d + ' 10:00', 'child': 'Lucie',
+            'gmail_id': f'far-{i}', 'event_id': f'f{i}', 'id': f'f{i}',
+            'source_subject_full': f'Source {i}',
+            'source_sender': f'org{i} <s{i}@org{i}.org>'})
+    parsed = {'events': evs, 'action_items': [],
+              'schedule_changes': [], 'items_to_bring': []}
+    # Tight budget to force a trim deterministically.
+    s.FINAL_BYTE_BUDGET = 20_000
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    n = _parse_plus_n(subj)
+    # The body was trimmed below the raw item count, and the count tracks the
+    # TRIMMED body — never the pre-trim emit count.
+    assert body_count < 61, "fixture must actually trim at render time"
+    assert n == body_count - 1, (
+        f"+{n} != rendered rest {body_count - 1}")
+    assert body_count <= _final_html_op_row_count(html), (
+        f"+{n} overstates trimmed body: count {body_count} > HTML rows")
+    # The lead (today's field day) survives the trim and is in the body.
+    assert 'field day' in subj.lower()
+    assert any('field day' in t.lower() for t in ev_titles)
+
+
+def test_no_html_built_drops_the_count():
+    """Fail-safe: if the subject is built with NO prior HTML render (no body
+    truth available), the count is DROPPED, never guessed from raw buckets.
+    A subject with no count is fine; a wrong count is not."""
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [
+            {'title': "Benny's party", 'date': TODAY_STR + ' 14:00', 'child': 'Benny'},
+            {'title': 'Soccer practice', 'date': TODAY_STR + ' 16:00', 'child': 'Jack'},
+            {'title': 'Recital', 'date': TODAY_STR + ' 18:00', 'child': 'Lucie'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj_no_html(s, parsed)
+    # Lead still names the top item; the count is simply omitted.
+    assert 'party' in subj.lower()
+    assert '+' not in subj
+    assert subj  # non-empty, no crash
+
+
+# =========================================================================== #
+#  REMAINING EXHAUSTIVE SCENARIOS (build the real body each time).
+# =========================================================================== #
+
+def test_only_dateless_todos():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Email the teacher back', 'child': 'Jack'},
+            {'task': 'Find the lost library book', 'child': 'Lucie'},
+        ],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    n = _parse_plus_n(subj)
+    assert subj
+    assert n is None or n == max(0, body_count - 1)
+    assert body_count <= _final_html_op_row_count(html)
+
+
+def test_schedule_change_today_leads():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Math class', 'date': LATER_STR, 'child': 'Jack'}],
+        'action_items': [],
+        'schedule_changes': [
+            {'change': 'Early dismissal at noon', 'date': TODAY_STR,
+             'child': 'Family'},
+        ],
+        'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert 'early dismissal' in subj.lower()
+    assert 'today' in subj.lower()
+    n = _parse_plus_n(subj)
+    # The schedule-change row + the Math-class row = 2 body rows -> +1.
+    assert n == body_count - 1
+    assert body_count <= _final_html_op_row_count(html)
+
+
+def test_high_urgency_future_todo_leads_when_no_today_tomorrow():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Submit camp medical forms', 'deadline': LATER_STR,
+             'urgency': 'high', 'child': 'Family'},
+            {'task': 'Pay spring dues', 'deadline': '2026-06-30',
+             'urgency': 'low', 'child': 'Family'},
+        ],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert 'camp medical forms' in subj.lower()
+    n = _parse_plus_n(subj)
+    assert n is None or n == body_count - 1
+    assert body_count <= _final_html_op_row_count(html)
+
+
+def test_all_emoji_title_falls_through_not_blank():
+    """A lead whose title sanitizes to empty must NOT yield a blank or
+    count-only subject; the builder falls through to the next datable item."""
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [
+            {'title': '🎉🎊✨', 'date': TODAY_STR + ' 09:00', 'child': 'Family'},
+            {'title': 'Picture day', 'date': TODAY_STR + ' 10:00', 'child': 'Family'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert subj.strip()
+    assert '🎉' not in subj
+    # The subject must lead with a REAL title (not just a count / day word).
+    assert subj.strip().lower() not in ('today', '+ 1 more', 'today + 1 more')
+    assert not subj.lstrip().startswith('+')
+
+
+def test_fail_open_to_legacy_on_crash(monkeypatch):
+    """Any exception inside the lead builder must fall through to the legacy
+    subject, never crash the send."""
+    s = _sender(FOUNDER)
+    s._v2_digest_state = DIGEST_STATE_TODAY_POPULATED
+    parsed = {
+        'events': [{'title': "Benny's party", 'date': TODAY_STR + ' 14:00',
+                    'child': 'Benny'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+
+    def _boom(*a, **k):
+        raise RuntimeError('synthetic lead failure')
+
+    monkeypatch.setattr(s, '_v2_subject_lead', _boom)
+    # No crash; falls through to the v3 legacy constant subject.
+    subj = s._generate_subject_v2(parsed)
+    assert subj == 'Today from DailyNest'
+
+
+def test_subject_fits_budget_after_threading_stamp():
+    """(a) the visible lead+suffix stays within budget AND the threading stamp
+    still appends cleanly."""
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [
+            {'title': ('Annual all-school spring fundraising gala and silent '
+                       'auction celebration evening downtown'),
+             'date': TODAY_STR + ' 18:00', 'child': 'Family'},
+            {'title': 'Field trip', 'date': TOMORROW_STR, 'child': 'Jack'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert len(subj) <= DigestSender._SUBJECT_LEAD_MAX
+    full = s._thread_unique_subject(subj)
+    assert 'Jun 13' in full
+    assert full.count('Jun 13') == 1

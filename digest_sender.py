@@ -1195,21 +1195,33 @@ _COHERENCE_REVIEW_EMAILS = frozenset({'alixgrosbard@gmail.com'})
 # date stamp keeps each day in its own thread, but the lead text never names
 # what is actually inside. Open rate dropped ~15% and the generic subject is a
 # prime suspect. This lever rewrites the subject to LEAD with the single
-# highest-priority item plus a count of the rest ("Benny's party today + 2 more
-# · Jun 13"). FOUNDER-GATED first — every behavior in this codebase ramps via
-# an allowlist. The frozenset is the ramp dial; SUBJECT_LEAD_ENABLED is the
-# Render-flippable kill switch (default ON when allowlisted).
+# highest-priority item plus a count of the rest ("Benny's party today + 1 more
+# · Jun 13"). The "+ N more" count is BODY-TRUE — derived from the rows that
+# actually survive into the final HTML (post-fold, post-byte-budget-trim), not
+# from raw pre-fold buckets — because a specific-but-wrong count is the worst
+# possible subject error. When the body truth isn't available the count is
+# dropped, never guessed.
+#
+# RAMPED TO ALL USERS 2026-06-13 (dead-but-parked). The frozenset below is
+# preserved for one-line rollback only — _subject_lead_enabled no longer
+# consults it. SUBJECT_LEAD_ENABLED is the Render-flippable fleet kill switch
+# (default ON); flip it to an off-value to disable for everyone instantly with
+# no redeploy. To re-gate to the allowlist: restore the membership check in
+# _subject_lead_enabled (the parked body is in the comment there).
 SUBJECT_LEAD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 
 def _subject_lead_enabled(email: str) -> bool:
-    """True only for an allowlisted mailbox AND when the kill switch is not
-    flipped off. SUBJECT_LEAD_ENABLED is read at call time so a Render env-var
-    flip takes effect on the next send with no redeploy. Set it to a falsy
-    string ('0'/'false'/'no'/'off') to disable for everyone instantly; default
-    is enabled (for allowlisted users only)."""
-    if (email or '').strip().lower() not in SUBJECT_LEAD_ALLOWLIST:
-        return False
+    """True for ALL users (ramped 2026-06-13) UNLESS the kill switch is flipped
+    off. SUBJECT_LEAD_ENABLED is read at call time so a Render env-var flip
+    takes effect on the next send with no redeploy. Set it to a falsy string
+    ('0'/'false'/'no'/'off') to disable fleet-wide instantly.
+
+    Dead-but-parked: the allowlist (SUBJECT_LEAD_ALLOWLIST) is no longer
+    consulted. To roll back to founder-only, restore the parked check below:
+        if (email or '').strip().lower() not in SUBJECT_LEAD_ALLOWLIST:
+            return False
+    """
     v = (os.environ.get('SUBJECT_LEAD_ENABLED') or '').strip().lower()
     return v not in ('false', '0', 'no', 'off')
 
@@ -2959,11 +2971,25 @@ class DigestSender:
         tomorrow_str = (_now + timedelta(days=1)).strftime('%Y-%m-%d')
         time_aware = self._v2_marquee_time_aware()
 
-        # Total count drives "+ N more" (the rest, after the lead item). Count
-        # every datable thing the digest carries: schedule changes, events
-        # (this week + coming up), and actions.
-        total_items = (len(schedule_changes or []) + len(this_week or [])
-                       + len(coming_up or []) + len(actions or []))
+        # "+ N more" = the BODY-TRUE rest, after the lead item.
+        #
+        # VERIFIED RISK (founder): the raw bucket lengths OVERSTATE — the
+        # render-stage folds (honoree / camp / same-source) and the final
+        # byte-budget trim collapse or remove rows AFTER the buckets are
+        # cached, so a bucket-derived count can claim "+12 more" while the body
+        # shows ~4 folded rows. A specific-but-wrong count is the exact error
+        # we cannot ship.
+        #
+        # _generate_html_v2 runs BEFORE _generate_subject in generate_and_send
+        # and records the count of operational rows that actually survive into
+        # the FINAL html (post-fold, post-trim). We consume that body truth
+        # here. If it isn't available (subject built without a prior HTML
+        # render — e.g. an isolated unit test, or a future caller that reorders
+        # the pipeline), we DROP the count entirely rather than risk a wrong
+        # one: a subject with no count is fine; a wrong count is not.
+        rendered_available = bool(getattr(
+            self, '_v2_rendered_count_available', False))
+        rendered_count = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
 
         def _clean(text: str, kid: str) -> str:
             t = self._v2_strip_trailing_date((text or '').strip())
@@ -3085,9 +3111,15 @@ class DigestSender:
             return "Your day's clear"
 
         # Build the suffix the lead must keep intact: " <when> + N more".
-        rest = max(0, total_items - 1)
+        # The count is the rendered rest (body rows minus the lead). When the
+        # body truth isn't available we OMIT the count — never guess it from
+        # raw buckets. Clamp at >=0 so a single-row body never produces "+0".
         when_part = f" {when}" if when else ""
-        count_part = f" + {rest} more" if rest >= 1 else ""
+        if rendered_available:
+            rest = max(0, rendered_count - 1)
+            count_part = f" + {rest} more" if rest >= 1 else ""
+        else:
+            count_part = ""
         suffix = f"{when_part}{count_part}"
 
         # Truncate the lead at a word boundary so the WHOLE subject fits the
@@ -3712,6 +3744,17 @@ class DigestSender:
             row_html = (self._v2_render_action_row(it) if kind == 'action'
                         else self._v2_render_event_row(it))
             out.append(row_html)
+            # Count-accuracy: record the EXACT row HTML so the subject's
+            # "+ N more" can be derived from rows that actually survive into
+            # the final body (post-fold, post-trim), not from raw buckets.
+            # One _emit == one full operational row the reader sees; a folded
+            # pile is a single parent _emit, so this naturally tracks folds.
+            try:
+                _tracker = getattr(self, '_v2_rendered_op_rows', None)
+                if _tracker is not None and row_html:
+                    _tracker.append(row_html)
+            except Exception:
+                pass
             # row_sink: the final-byte-budget pass (2026-06-10 QA defect 5)
             # needs the EXACT rendered row strings for the Looking Ahead
             # section so it can trim far-future rows out of the assembled
@@ -11226,13 +11269,24 @@ class DigestSender:
                     + '</div>'
                 )
 
-            rows.append(
+            _sc_row_html = (
                 f'<div style="margin-bottom:14px;">'
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;line-height:1.45;'
                 f'color:#1a1a1f;font-weight:500;">{self._v2_kid_pill(kid)} &nbsp;{_esc(change)}</div>'
                 f'<div style="margin-top:4px;">{date_html}</div>'
                 f'{affordance_html}</div>'
             )
+            rows.append(_sc_row_html)
+            # Count-accuracy: a schedule-change row is a full operational row a
+            # schedule-change lead is drawn from, but it renders OUTSIDE
+            # _v2_render_sorted_rows, so record it here too (folds never touch
+            # this block, so its rows always survive into the body).
+            try:
+                _tracker = getattr(self, '_v2_rendered_op_rows', None)
+                if _tracker is not None and _sc_row_html:
+                    _tracker.append(_sc_row_html)
+            except Exception:
+                pass
         rows_html = ''.join(rows)
         return (
             f'<div style="background:#FBE6E1;border-left:3px solid #E8726A;border-radius:6px;'
@@ -12124,6 +12178,16 @@ class DigestSender:
                 f'line-height:1.7;color:#6a6a73;margin:0;">'
                 f'{" &middot; ".join(parts)}{details_html}</div>')
             lines.append(_gs_line_html)
+            # Count-accuracy: a General-School line is a compact 1:1 row for a
+            # real item; record it so the subject's "+N more" counts it. The
+            # survivor check at the end of _generate_html_v2 drops any line the
+            # tier-3 byte trim removes, so the count stays body-true.
+            try:
+                _tracker = getattr(self, '_v2_rendered_op_rows', None)
+                if _tracker is not None and _gs_line_html:
+                    _tracker.append(_gs_line_html)
+            except Exception:
+                pass
             # row_sink: exact rendered line + date key for the final byte
             # budget's tier-3 trim (dated GS lines beyond tomorrow are
             # trimmable behind the "+N more this week" link). Undated lines
@@ -12473,6 +12537,23 @@ class DigestSender:
         # (Sunday no longer appends "&middot; WEEK AHEAD" to the eyebrow — the
         # hero headline already says "The week ahead", so the eyebrow tag was
         # redundant. Founder flagged "week ahead" landing 3x. 2026-05-31.)
+
+        # COUNT-ACCURACY TRACKING (#open-rate, 2026-06-13). The subject's
+        # "+ N more" MUST reflect the rows the BODY actually renders, never the
+        # raw pre-fold buckets. The render-stage folds (honoree / camp / same-
+        # source) and the final byte-budget trim BOTH collapse or remove rows
+        # AFTER the buckets are cached, so a bucket-derived count overstates —
+        # the exact specific-but-wrong error we cannot ship. We record the
+        # exact HTML of every full operational row emitted, then (after all
+        # folds + trims + any re-render) count how many of those row strings
+        # still survive in the final HTML. That survivor count is the body
+        # truth the subject builder consumes. Reset every render so a re-render
+        # (compact / hard-fit) recomputes from its OWN rows. `_available` flips
+        # True only after the count is computed, so a subject built without a
+        # prior HTML render falls back to DROPPING the count (never guessing).
+        self._v2_rendered_op_rows = []
+        self._v2_rendered_count_available = False
+        self._v2_rendered_op_row_count = 0
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
@@ -13829,6 +13910,41 @@ class DigestSender:
                     html_out, parsed_data, email_count)
         except Exception as _fbb_e:
             print(f"[v2 final byte budget] skipped (non-fatal): {_fbb_e}")
+        # COUNT-ACCURACY: derive the body-true operational row count NOW —
+        # after every fold AND every byte-budget trim/re-render have settled,
+        # but BEFORE the dash chokepoint mutates text nodes (so the recorded
+        # row strings still match html_out byte-for-byte). A compact / hard-fit
+        # re-render replaces html_out with its inner render AND overwrites
+        # self._v2_rendered_op_rows with that render's rows (the inner
+        # _generate_html_v2 reset them), so counting survivors of the CURRENT
+        # rows in the CURRENT html_out is correct in the no-rerender and the
+        # rerender cases alike. A row trimmed by the byte budget is absent from
+        # html_out and is correctly NOT counted. Fail-open: any error leaves
+        # _available False so the subject simply drops the count.
+        # Recorded rows are DEDUPED before the survivor scan: the assembler
+        # renders some sections more than once across exploratory branches
+        # (e.g. a v3 path vs the legacy fallback), so the same row HTML can be
+        # recorded several times though it appears in the FINAL html exactly
+        # once. We count DISTINCT row strings that survive into html_out — the
+        # true number of rows the reader sees. (Each distinct row string is
+        # unique enough — kid pill + title + time + signed affordances — that
+        # two genuinely different items never collide.)
+        try:
+            _rows = getattr(self, '_v2_rendered_op_rows', None) or []
+            _final = html_out or ''
+            _seen = set()
+            _count = 0
+            for r in _rows:
+                if not r or r in _seen:
+                    continue
+                _seen.add(r)
+                if r in _final:
+                    _count += 1
+            self._v2_rendered_op_row_count = _count
+            self._v2_rendered_count_available = True
+        except Exception as _rc_e:
+            self._v2_rendered_count_available = False
+            print(f"[v2 rendered-count] skipped (non-fatal): {_rc_e}")
         # House-rule dash chokepoint (2026-06-12): no em-dash may reach
         # customer-visible copy from ANY block. Text nodes only — tags,
         # hrefs and signed links are untouched. Runs LAST so the byte-budget
