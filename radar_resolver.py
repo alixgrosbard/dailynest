@@ -125,8 +125,62 @@ def _subject_of(entry):
     return entry.get('source_subject') or entry.get('subject') or ''
 
 
+def _source_date_of(entry):
+    """The source email's sent/received date as a comparable string, or None.
+    Drives the newer-source supersession heuristic — when a re-extraction
+    carries a STRICTLY-newer source email than the one that set an item's
+    date, the newer date wins even without a reschedule word. Reads the
+    several field names parser entries / docs use; normalized to a 'YYYY-MM-DD'
+    day when parseable (so a date-only vs RFC2822 compare is apples-to-apples),
+    else the raw trimmed string."""
+    for k in ('source_received_at', 'source_date', 'received_at',
+              'email_date', 'sent_at', 'source_sent_at'):
+        v = entry.get(k)
+        if v and str(v).strip():
+            return _normalize_source_date(v)
+    return None
+
+
+def _normalize_source_date(value):
+    """A source-email date string -> a comparable 'YYYY-MM-DD' day when we can
+    parse it (ISO or RFC2822), else the raw trimmed string. Comparisons only
+    fire when BOTH sides normalize to a real ISO day (see _source_newer)."""
+    s = str(value).strip()
+    iso = _day(s)
+    if iso:
+        return iso
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(s)
+        if dt is not None:
+            return dt.date().isoformat()
+    except (TypeError, ValueError):
+        pass
+    return s
+
+
+def _source_newer(new_src, old_src):
+    """True only when BOTH source dates are real ISO days AND the new one is
+    strictly later. Any unparseable / missing side -> False (fail-closed to
+    anti-drift: a missed move just shows the first-seen date; a wrong move
+    would silently relocate a real event)."""
+    if not new_src or not old_src:
+        return False
+    if not (_ISO_DAY_RE.match(str(new_src)) and _ISO_DAY_RE.match(str(old_src))):
+        return False
+    return str(new_src) > str(old_src)
+
+
 def _norm(s):
     return ' '.join((s or '').lower().split())
+
+
+def _now_iso():
+    """A wall-clock ISO day, the change_log 'at' fallback when an observation
+    carries no source-email date. Only used as a last resort — a real source
+    date is always preferred so the brief's lookback is anchored to the email,
+    not to when the resolver happened to run."""
+    return datetime.utcnow().date().isoformat()
 
 
 def _view(entry, source_key, entity, title_keys, date_keys):
@@ -168,6 +222,7 @@ def _view(entry, source_key, entity, title_keys, date_keys):
         'description': str(desc).strip() if desc and str(desc).strip() else None,
         'source_id': _source_id_of(entry),
         'subject': _subject_of(entry),
+        'source_date': _source_date_of(entry),
         'spans': entry.get('source_span') if 'source_span' in entry else None,
     }
 
@@ -408,37 +463,137 @@ def _new_item(db, user_id, obs_id, view, active, summary,
                       end_date=end_date,
                       kids=kids, category=view['category'],
                       description=view.get('description'))
+    # Bootstrap the date-source provenance so the newer-source supersession
+    # heuristic is reconstructable ACROSS runs (the observation's `extracted`
+    # carries no email date for the extract path — the date rides on the doc).
+    # field='date_source' is INVISIBLE to the brief's change flag (which only
+    # surfaces 'date'/'detail'); it's pure provenance, never a "change".
+    if view['day'] and view.get('source_date'):
+        try:
+            db.update_radar_item_fields(item_id, change_log_entries=[{
+                'field': 'date_source', 'to': view['day'],
+                'source_obs': obs_id, 'at': view['source_date']}])
+        except Exception as e:              # noqa: BLE001 — provenance only
+            print(f"[radar-resolver] date_source bootstrap failed for "
+                  f"{item_id}: {e}")
     _link(db, obs_id, item_id, 'new_item', 1.0, decided_by,
           'blocked' if guard_blocked else None)
-    item = {'item_id': item_id, 'kind': item_kind, 'title': view['title'],
+    item = {'item_id': item_id, 'user_id': user_id, 'kind': item_kind,
+            'title': view['title'],
             'date': view['day'], 'time': view['time'], 'end_date': end_date,
             'kids': kids or [], 'facets': [], 'status': 'active',
             'category': view['category'],
-            'description': view.get('description')}
+            'description': view.get('description'),
+            # The email that established the date — the newer-source heuristic's
+            # comparison anchor for a later attach in the SAME run.
+            '_date_source_at': (view.get('source_date') if view['day']
+                                else None)}
     active.append(item)
     summary['items_created'] += 1
     return item
 
 
-def _attach(db, item, obs_id, view, summary, decided_by, confidence):
+def _item_date_source_at(db, item):
+    """The source-email date that currently SET this item's date, for the
+    newer-source supersession heuristic. Read order:
+      1. transient ``_date_source_at`` stamped within this run;
+      2. the latest ``field='date'`` change_log entry's ``at`` (a prior
+         supersession moved the date — that email is the authority);
+      3. else the EARLIEST source-email date across the item's observations
+         (the first-seen email that established the date).
+    None when nothing is parseable (the heuristic then can't fire, which is
+    the safe default). DB reads are guarded — provenance is best-effort."""
+    cached = item.get('_date_source_at')
+    if cached:
+        return cached
+    log = item.get('change_log')
+    if isinstance(log, str):
+        try:
+            log = json.loads(log)
+        except (ValueError, TypeError):
+            log = None
+    if isinstance(log, list):
+        # Both a real move ('date') and the silent bootstrap ('date_source')
+        # carry the email date that set the current date; the latest wins.
+        date_ats = [e.get('at') for e in log
+                    if isinstance(e, dict)
+                    and e.get('field') in ('date', 'date_source')
+                    and e.get('at')]
+        if date_ats:
+            return _normalize_source_date(date_ats[-1])
+    # Fall back to the earliest observation source date (first-seen email).
+    try:
+        obs_by_id = {o.get('obs_id'): o
+                     for o in db.get_observations_for_user(item.get('user_id')
+                                                            or '')} \
+            if item.get('user_id') else None
+    except Exception:                       # noqa: BLE001
+        obs_by_id = None
+    dates = []
+    try:
+        for link in db.get_obs_links_for_item(item.get('item_id')):
+            if (link.get('decision') or '') == 'nest':
+                continue
+            obs = (obs_by_id or {}).get(link.get('obs_id'))
+            if obs is None:
+                obs = None
+            ext = (obs or {}).get('extracted') if isinstance(obs, dict) else None
+            if isinstance(ext, dict):
+                sd = _source_date_of(ext)
+                if sd and _ISO_DAY_RE.match(str(sd)):
+                    dates.append(str(sd))
+    except Exception:                       # noqa: BLE001 — best effort
+        pass
+    return min(dates) if dates else None
+
+
+def _attach(db, item, obs_id, view, summary, decided_by, confidence,
+            today=None):
     """Attach an observation to an existing item, enriching it. Never loses a
     date; FILLS IN a missing date (upgrading a dateless item's kind); moves an
-    existing date ONLY on a reschedule signal in the new item's source subject
-    (re-scan drift otherwise keeps the first-seen date)."""
+    existing date on a reschedule signal in the new item's source subject OR
+    when the new observation's source email is STRICTLY NEWER than the email
+    that set the current date (re-scan drift otherwise keeps the first-seen
+    date). Every genuine supersession (date move, changed logistic) appends an
+    append-only ``change_log`` entry so the brief can SURFACE it."""
     updates = {}
+    change_entries = []
     if _richer_title(view['title'], item.get('title')):
         updates['title'] = view['title']
     new_day, old_day = view['day'], _day(item.get('date'))
     if new_day and not old_day:
         # The item never had a date and the new observation does: fill it in
         # and upgrade the kind (dateless -> dated for event-shaped, dateless ->
-        # deadline for action-shaped — exactly what the view computed).
+        # deadline for action-shaped — exactly what the view computed). This is
+        # NOT a change (no prior date to move from) — no change_log entry.
         updates['date'] = new_day
         if item.get('kind') == 'dateless':
             updates['kind'] = view['kind']
-    elif new_day and old_day and new_day != old_day \
-            and _RESCHEDULE_RE.search(view['subject'] or ''):
-        updates['date'] = new_day        # genuine reschedule: the new date wins
+        item['_date_source_at'] = view.get('source_date')
+        if view.get('source_date'):
+            # Silent provenance (not a "change" — no prior date) so a later
+            # newer-source compare works across runs.
+            change_entries.append({
+                'field': 'date_source', 'to': new_day,
+                'source_obs': obs_id, 'at': view['source_date']})
+    elif new_day and old_day and new_day != old_day:
+        reschedule = bool(_RESCHEDULE_RE.search(view['subject'] or ''))
+        newer = _source_newer(view.get('source_date'),
+                              _item_date_source_at(db, item))
+        if reschedule or newer:
+            updates['date'] = new_day        # genuine supersession: new date wins
+            change_entries.append({
+                'field': 'date', 'from': old_day, 'to': new_day,
+                'source_obs': obs_id,
+                # Anchor the change to the email's date when known, else to the
+                # run's `today` (production: the digest day; tests: deterministic)
+                # so the brief's lookback is stable — never the wall clock.
+                'at': view.get('source_date') or (str(today)[:10] if today
+                                                  else _now_iso()),
+                'reason': 'reschedule' if reschedule else 'newer_source'})
+            item['_date_source_at'] = view.get('source_date')
+        # else: no signal AND not newer -> keep first-seen date (anti-drift),
+        # still attach the observation, NO change_log noise.
     if not item.get('time') and view['time']:
         updates['time'] = view['time']
     if not item.get('end_date') and _day(view.get('end_date')):
@@ -455,23 +610,89 @@ def _attach(db, item, obs_id, view, summary, decided_by, confidence):
         added = [n for n in new_names if n.lower() not in seen]
         if added:
             updates['kids'] = kids + added
-    if updates:
-        db.update_radar_item_fields(item['item_id'], **updates)
+    if updates or change_entries:
+        db.update_radar_item_fields(
+            item['item_id'],
+            change_log_entries=(change_entries or None), **updates)
         item.update(updates)
+        if change_entries:
+            log = item.get('change_log')
+            if isinstance(log, str):
+                try:
+                    log = json.loads(log)
+                except (ValueError, TypeError):
+                    log = []
+            item['change_log'] = (log or []) + change_entries
+            summary['changes_logged'] = \
+                summary.get('changes_logged', 0) + len(change_entries)
     _link(db, obs_id, item['item_id'], 'attach', confidence, decided_by, 'passed')
     summary['items_attached'] += 1
 
 
+_FACET_VALUE_RE = re.compile(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?|\d{1,2}:\d{2}',
+                             re.I)
+_LEADING_DETAIL_PREFIX_RE = re.compile(
+    r'^(?:new\s+|updated\s+|now\s+)', re.I)
+
+
+def _facet_logistic_key(text):
+    """A normalized 'subject' for a logistic facet: the text with clock times
+    and standalone numbers stripped, change-prefixes ('now', 'new', 'updated')
+    removed, lowercased. 'Bus pickup now 8:15' and 'Bus pickup at 8:00' share
+    the key 'bus pickup at' — so a value change (time/location) on the same
+    logistic is detectable. Empty when the text carries no clock/number value
+    (nothing to have CHANGED)."""
+    t = _normalize_quotes(text or '')
+    if not _FACET_VALUE_RE.search(t):
+        return ''
+    stripped = _FACET_VALUE_RE.sub(' ', t)
+    stripped = re.sub(r'\b\d+\b', ' ', stripped)
+    stripped = _LEADING_DETAIL_PREFIX_RE.sub('', stripped.strip())
+    stripped = re.sub(r'\b(?:now|new|updated)\b', ' ', stripped, flags=re.I)
+    return ' '.join(stripped.lower().split())
+
+
 def _add_facet(db, item, obs_id, text, summary):
-    """Append a facet (nested sub-line) to an item; dedup on normalized text."""
+    """Append a facet (nested sub-line) to an item; dedup on normalized text.
+
+    Change-surfacing (2026-06-13): when the new facet is a RESTATEMENT of an
+    existing logistic (same _facet_logistic_key) carrying a DIFFERENT value
+    (e.g. 'Bus pickup now 8:15' vs the stored 'Bus pickup at 8:00'), the new
+    facet still attaches (never lose visible text) AND a 'detail' change_log
+    entry is recorded so the brief can flag 'New detail'. The old facet is
+    kept too — the parent sees both lines; the flag draws the eye."""
     facets = list(item.get('facets') or [])
     if any(_norm(f.get('text')) == _norm(text)
            for f in facets if isinstance(f, dict)):
         _link(db, obs_id, item['item_id'], 'nest', 1.0, 'deterministic', None)
         return
+    change_entries = None
+    new_key = _facet_logistic_key(text)
+    if new_key:
+        for f in facets:
+            if not isinstance(f, dict):
+                continue
+            old_text = f.get('text') or ''
+            if _facet_logistic_key(old_text) == new_key \
+                    and _norm(old_text) != _norm(text):
+                change_entries = [{
+                    'field': 'detail', 'from': old_text, 'to': text,
+                    'source_obs': obs_id, 'at': _now_iso()}]
+                break
     facets.append({'text': text, 'obs_id': obs_id})
-    db.update_radar_item_fields(item['item_id'], facets=facets)
+    db.update_radar_item_fields(item['item_id'], facets=facets,
+                                change_log_entries=change_entries)
     item['facets'] = facets
+    if change_entries:
+        log = item.get('change_log')
+        if isinstance(log, str):
+            try:
+                log = json.loads(log)
+            except (ValueError, TypeError):
+                log = []
+        item['change_log'] = (log or []) + change_entries
+        summary['changes_logged'] = \
+            summary.get('changes_logged', 0) + len(change_entries)
     _link(db, obs_id, item['item_id'], 'nest', 1.0, 'deterministic', None)
     summary['facets_added'] += 1
 
@@ -783,7 +1004,7 @@ def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
     if survivors:
         score, item = survivors[0]
         _attach(db, item, obs_id, view, summary, 'deterministic',
-                round(score, 3) if score else 0.9)
+                round(score, 3) if score else 0.9, today=today)
         return item
     if blocked_any:
         summary['guard_blocks'] += 1
@@ -799,7 +1020,8 @@ def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
                     summary['guard_blocks'] += 1
                     return _new_item(db, user_id, obs_id, view, active, summary,
                                      decided_by='llm', guard_blocked=True)
-                _attach(db, cand, obs_id, view, summary, 'llm', conf)
+                _attach(db, cand, obs_id, view, summary, 'llm', conf,
+                        today=today)
                 return cand
             if answered:                   # the LLM answered "new"
                 return _new_item(db, user_id, obs_id, view, active, summary,
@@ -1612,6 +1834,8 @@ def _thing_view(thing, doc):
         'description': None,
         'source_id': (str(doc.get('id')) if doc.get('id') else None),
         'subject': doc.get('subject') or '',
+        'source_date': (_normalize_source_date(doc.get('date'))
+                        if doc.get('date') else None),
         'spans': thing.get('span'),
         'end_date': _day(thing.get('end_date')),
     }

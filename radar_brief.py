@@ -34,6 +34,17 @@ plan: docs/superpowers/plans/2026-06-10-radar-rebuild.md Task R2):
     nearest deadline, then dateless by recency) with a "+N more on your
     plate" signpost — capped rows stay active and rotate in as others
     complete; nothing is lost.
+  * Change-surfacing (supersession, 2026-06-13): an item whose change_log
+    carries a recent entry renders a CHANGE FLAG ("Updated, moved from Jun 14"
+    for a date move, "New detail" for a changed logistic) as a bold blue
+    badge under the eyebrow, because changes are high-signal and the parent
+    must NOTICE. A date move ALSO re-buckets the item to its new day (the
+    resolver already updated the item's date), so the row appears where the
+    event now is, flagged. This is the new-engine ENTITY-MODEL answer to "a
+    later email changed an existing item"; it is NOT a patch for the OLD
+    parser's rescan-drift-dedup gap (date-keyed dedup making drifted DUPLICATE
+    rows), which lives in a different engine and is intentionally untouched.
+    The change trail is append-only (history preserved, never overwritten).
   * v1 is READ-ONLY: no Edit/Dismiss/Calendar affordances.
   * Per-day unique subject ("NEW · Wednesday preview · Jun 11") — Gmail
     threads by subject, a constant subject is forbidden.
@@ -78,6 +89,16 @@ FACET_LINES_MAX = 3
 # rows ran unbounded in On your plate. Floors and caps:
 COMING_UP_PROTECTED_MIN = 8    # nearest Coming-up rows that always render
 PLATE_CAP = 12                 # On-your-plate hard display cap (signposted)
+
+# Change-surfacing lookback (supersession, 2026-06-13). An item whose
+# change_log carries an entry dated within CHANGE_FLAG_LOOKBACK_DAYS of `today`
+# renders a CHANGE FLAG (a date move re-buckets to the new day AND flags; a new
+# detail flags in place). High-signal, so the flag is prominent; bounded so a
+# months-old change doesn't flag forever. NOTE: this is the durable NEW-ENGINE
+# entity-model answer to "a later email changed this item" — it does NOT and
+# must not try to patch the OLD parser's rescan-drift-dedup gap (which makes
+# drifted DUPLICATE rows via date-keyed dedup); that's a different engine.
+CHANGE_FLAG_LOOKBACK_DAYS = 3
 
 # ---- brand tokens (BRAND.md / templates/base.html; emails need inline hex) --
 CREAM = '#FDF8F3'
@@ -498,9 +519,59 @@ def _signed_source_url(item, user_id, base_url) -> str:
         return ''
 
 
-def _make_row(item, eyebrow, sort_key, see_url=''):
+def _coerce_change_log(item):
+    """The item's change_log as a list of dict entries (tolerant of a JSON
+    string, a list, or None/garbage)."""
+    raw = item.get('change_log') if isinstance(item, dict) else None
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        import json as _json
+        try:
+            raw = _json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [e for e in raw if isinstance(e, dict)]
+
+
+def _change_flag(item, today: date) -> str:
+    """The change-flag label for an item with a RECENT change_log entry, or ''.
+
+    A date move within the lookback -> 'Updated · moved from {Mon D}'; a new
+    logistic detail -> 'New detail'. The most recent in-lookback entry wins;
+    date moves take precedence over detail changes (a date move is the higher-
+    signal change). '' when no entry falls within CHANGE_FLAG_LOOKBACK_DAYS of
+    today (a stale change never flags forever) — see test_stale_change."""
+    entries = _coerce_change_log(item)
+    if not entries:
+        return ''
+    recent_date = recent_detail = None
+    for e in entries:
+        at = _parse_day(e.get('at'))
+        if at is None:
+            continue
+        if (today - at).days > CHANGE_FLAG_LOOKBACK_DAYS or at > today:
+            continue
+        field = (e.get('field') or '').lower()
+        if field == 'date':
+            recent_date = e               # later entries overwrite -> newest wins
+        elif field == 'detail':
+            recent_detail = e
+    if recent_date is not None:
+        prev = _parse_day(recent_date.get('from'))
+        if prev is not None:
+            return f'Updated · moved from {_fmt_day_short(prev)}'
+        return 'Updated'
+    if recent_detail is not None:
+        return 'New detail'
+    return ''
+
+
+def _make_row(item, eyebrow, sort_key, see_url='', change_flag=''):
     return {'item': item, 'eyebrow': eyebrow, 'sort': sort_key,
-            'see_url': see_url}
+            'see_url': see_url, 'change_flag': change_flag}
 
 
 TRANSPORT_GROUP_MIN = 2
@@ -872,12 +943,18 @@ def _bucket(radar_items, today: date):
         title = str(item.get('title') or '').strip()
         item_id = str(item.get('item_id') or '')
         d = _parse_day(item.get('date'))
+        # Change-surfacing: computed once per item (raw change_log read), rides
+        # on every row this item produces regardless of which bucket it lands
+        # in. A date move already re-buckets (the item's date is updated by the
+        # resolver); the flag names the prior date so the parent NOTICES.
+        cf = _change_flag(item, today)
 
         if kind == 'dateless' or d is None:
             # Dateless to-dos AND dated/deadline items whose date is
             # malformed/unparseable: permanent shelf, never silently dropped.
             buckets['on_your_plate'].append(_make_row(
-                item, 'WHENEVER', ('1', '', '99:99', title.lower(), item_id)))
+                item, 'WHENEVER', ('1', '', '99:99', title.lower(), item_id),
+                change_flag=cf))
             continue
 
         if d < today:
@@ -889,14 +966,15 @@ def _bucket(radar_items, today: date):
                 buckets['today'].append(_make_row(
                     item, f'THROUGH {_fmt_day_short(end)}',
                     (today.isoformat(), _time_sort_key(item.get('time')),
-                     title.lower(), item_id)))
+                     title.lower(), item_id), change_flag=cf))
                 continue
             if kind == 'deadline':
                 # Unfinished to-do whose deadline passed: keeps reappearing.
                 eyebrow = f'OVERDUE · was {_fmt_day_short(d)}'
                 buckets['on_your_plate'].append(_make_row(
                     item, eyebrow,
-                    ('0', d.isoformat(), '99:99', title.lower(), item_id)))
+                    ('0', d.isoformat(), '99:99', title.lower(), item_id),
+                    change_flag=cf))
             # Past DATED events are history, not unfinished to-dos: absent.
             continue
 
@@ -918,7 +996,7 @@ def _bucket(radar_items, today: date):
         buckets[key].append(_make_row(
             item, eyebrow,
             (d.isoformat(), _time_sort_key(item.get('time')),
-             title.lower(), item_id)))
+             title.lower(), item_id), change_flag=cf))
 
     for rows in buckets.values():
         rows.sort(key=lambda r: r['sort'])
@@ -950,6 +1028,19 @@ def _pill_html(label, bg, fg) -> str:
             f'font-family:Nunito,sans-serif;font-size:11px;font-weight:700;'
             f'padding:2px 9px;border-radius:100px;margin:0 6px 4px 0;">'
             f'{_esc(label)}</span>')
+
+
+def _change_flag_html(flag) -> str:
+    """A prominent blue change badge ('Updated · moved from Jun 14' /
+    'New detail'). Empty string when the row carries no flag — costs nothing."""
+    flag = (flag or '').strip()
+    if not flag:
+        return ''
+    return (f'<div style="display:inline-block;background:{BLUE_SOFT};'
+            f'color:{BLUE_DEEP};font-family:Nunito,sans-serif;font-size:11px;'
+            f'font-weight:800;letter-spacing:0.4px;padding:2px 10px;'
+            f'border-radius:100px;margin:0 0 5px 0;">'
+            f'{_esc(flag)}</div>')
 
 
 def _group_row_html(row, last: bool) -> str:
@@ -1038,6 +1129,10 @@ def _row_html(row, canon: dict, last: bool) -> str:
         f'font-weight:800;color:{CORAL};letter-spacing:1.6px;'
         f'text-transform:uppercase;margin:0 0 3px 0;">'
         f'{_esc(row["eyebrow"])}</div>')
+
+    # Change flag — high-signal, so it sits right under the eyebrow as a bold
+    # blue badge the parent can't miss (date move / new detail).
+    parts.append(_change_flag_html(row.get('change_flag')))
 
     title = str(item.get('title') or '').strip() or 'Untitled item'
     parts.append(
@@ -1265,6 +1360,9 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
         item = row['item']
         title = str(item.get('title') or '').strip() or 'Untitled item'
         lines.append(f"- {row['eyebrow']}")
+        cf = (row.get('change_flag') or '').strip()
+        if cf:
+            lines.append(f"  [{cf}]")
         lines.append(f"  {title}")
         desc = item.get('description')
         if desc and str(desc).strip():
