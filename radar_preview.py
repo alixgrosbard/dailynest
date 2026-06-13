@@ -63,6 +63,17 @@ BACKFILL_CLAIM_FMT = 'extract-backfill:{email}:v1'
 BACKFILL_DAYS = 14
 BACKFILL_CAP = 60
 
+# FUTURE-RELEVANCE backfill (founder feedback 2026-06-12: the NEW email
+# missed the camp first day + theme days because the camp-guide emails
+# arrived BEFORE the one-time 14-day backfill window, while the old engine
+# still renders them from the durable store). Every preview run: any
+# FUTURE-dated pending_events row whose source email the extract pipeline
+# has never read gets that email fetched + extracted — exactly once EVER
+# per (email-account, source email), via a per-source claim. The candidate
+# query is cheap and normally returns 0 after the first pass.
+FUTURE_SRC_CLAIM_FMT = 'extract-src:{email}:{gmail_id}'
+FUTURE_BACKFILL_CAP = 25
+
 # Per-(email, user-local-day) NEW-email send claim (same durable claim
 # table). Two boot lanes can both reach run_preview(send=True) for the same
 # account on the same boot — the code-test-send digest run (via
@@ -400,6 +411,107 @@ def _backfill_docs(db, user_id, gmail_client, exclude_ids):
     return docs
 
 
+def _future_unextracted_sources(db, user_id, today, cap=FUTURE_BACKFILL_CAP):
+    """Distinct source emails behind FUTURE-dated durable rows
+    (pending_events with start_time strictly after ``today``) that the
+    extract pipeline has never produced an observation for. Newest first
+    (by the newest pending row per source), capped. Returns
+    (gmail_ids, no_source_count) where no_source_count is how many future
+    rows carry NO source_email_id (skipped — nothing to re-read).
+    Read-only; ([], 0) on any failure."""
+    ids, no_src = [], 0
+    day = str(today)[:10]
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT pe.source_email_id, MAX(pe.created_at) AS newest
+                   FROM pending_events pe
+                   WHERE pe.user_id = ?
+                     AND pe.source_email_id IS NOT NULL
+                     AND pe.source_email_id != ''
+                     AND substr(pe.start_time, 1, 10) > ?
+                     AND NOT EXISTS (
+                         SELECT 1 FROM observations o
+                         WHERE o.user_id = pe.user_id
+                           AND o.source_email_id = pe.source_email_id
+                           AND o.doc_ref IN ('extract', 'store-extract'))
+                   GROUP BY pe.source_email_id
+                   ORDER BY newest DESC, pe.source_email_id DESC
+                   LIMIT ?""",
+                (user_id, day, int(cap)))
+            ids = [str(r[0]) for r in cur.fetchall()]
+            cur.execute(
+                """SELECT COUNT(*) FROM pending_events
+                   WHERE user_id = ?
+                     AND (source_email_id IS NULL OR source_email_id = '')
+                     AND substr(start_time, 1, 10) > ?""",
+                (user_id, day))
+            row = cur.fetchone()
+            no_src = int(row[0]) if row else 0
+    except Exception as e:                  # noqa: BLE001 — fail-open to []
+        print(f"[radar-preview] future-relevance query failed: {e}\n"
+              f"{traceback.format_exc()}")
+    return ids, no_src
+
+
+def _future_relevance_docs(db, user_id, user_email, gmail_client,
+                           exclude_ids, today, trace=None):
+    """The FUTURE-RELEVANCE backfill pass: fetch + return docs for future-
+    dated durable rows whose source email the extractor has never read.
+
+    Exactly-once per (email-account, source_email_id) via the
+    'extract-src:<user>:<gmail_id>' claim — each old email is re-read at
+    most once ever, no matter how many runs see it as a candidate. The
+    claim is taken BEFORE the fetch (atomic across racing lanes); a fetch
+    that RAISES releases the claim so a transient Gmail failure still
+    recovers on the next run, while a fetch that returns nothing (email
+    deleted) keeps the claim burned. Per-email fail-open."""
+    docs = []
+    gids, no_src = _future_unextracted_sources(db, user_id, today)
+    if no_src:
+        print(f"[radar-preview] future-relevance: skipped {no_src} future "
+              f"durable row(s) with no source id for {user_email}")
+    claimed = 0
+    for gid in gids:
+        if gid in exclude_ids:
+            continue
+        claim_key = FUTURE_SRC_CLAIM_FMT.format(email=user_email, gmail_id=gid)
+        try:
+            if not db.claim_code_test_send(claim_key, user_email):
+                continue        # already read once, ever — never again
+        except Exception as e:              # noqa: BLE001 — fail closed
+            # No claim, no re-read: an unclaimable email is skipped this
+            # run rather than risking an unbounded re-read loop.
+            print(f"[radar-preview] future-relevance claim failed for "
+                  f"{gid} (skipped): {e}")
+            continue
+        claimed += 1
+        try:
+            details = gmail_client._get_email_details(gid)
+        except Exception as e:              # noqa: BLE001 — retry next run
+            print(f"[radar-preview] future-relevance fetch failed for "
+                  f"{gid} (claim released for retry): {e}\n"
+                  f"{traceback.format_exc()}")
+            _release_send_claim(db, claim_key)
+            continue
+        if not details:
+            continue                        # email gone — claim stays burned
+        docs.append({'id': gid,
+                     'sender': details.get('sender') or '',
+                     'subject': details.get('subject') or '',
+                     'date': details.get('date'),
+                     'body': (details.get('body')
+                              or details.get('snippet') or '')})
+    _trace(trace, 'future-relevance',
+           note=f'{len(gids)} candidate(s), {claimed} claimed, '
+                f'{len(docs)} doc(s) fetched, {no_src} no-source row(s)')
+    if gids:
+        print(f"[radar-preview] future-relevance for {user_email}: "
+              f"{len(gids)} candidate(s), {len(docs)} doc(s) fetched")
+    return docs
+
+
 def _extract_roster(db, user_id):
     """Registered kids (name/school/camp/grade) for the extraction prompt.
     Same shape as radar_extract_shadow._load_roster; fail-open to []."""
@@ -507,6 +619,25 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
     else:
         _trace(trace, 'backfill', note='no gmail client — backfill claim '
                                        'not taken')
+
+    # 2.5. FUTURE-RELEVANCE backfill (every run, not one-time): durable
+    # rows dated after today whose source email the extractor has never
+    # read (e.g. camp-guide emails older than the 14-day window) get that
+    # email fetched + extracted, exactly once ever per source via the
+    # extract-src claim. Cheap query; normally 0 after the first pass.
+    if gmail_client is not None:
+        try:
+            fr_docs = _future_relevance_docs(
+                db, user_id, user_email, gmail_client,
+                seen_ids | {d['id'] for d in docs}, today, trace=trace)
+            docs.extend(fr_docs)
+        except Exception as e:              # noqa: BLE001 — non-fatal
+            print(f"[radar-preview] future-relevance pass failed "
+                  f"(non-fatal): {e}\n{traceback.format_exc()}")
+            _trace(trace, 'future-relevance', exc=e)
+    else:
+        _trace(trace, 'future-relevance', note='no gmail client — skipped, '
+                                               'no claims taken')
 
     # 3. Extract (one Claude call per doc) -> resolve. Per-doc fail-open:
     # one bad doc (or an SDK exception extract_document didn't swallow)

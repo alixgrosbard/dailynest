@@ -394,6 +394,190 @@ class TestBackfill:
 
 
 # ===========================================================================
+# Future-relevance backfill (founder feedback 2026-06-12: NEW email missing
+# camp first day + theme days — the guide emails arrived BEFORE the 14-day
+# one-time backfill window, but their durable rows are future-dated)
+# ===========================================================================
+
+class TestFutureRelevanceBackfill:
+    """Every preview run: future-dated pending_events whose source email has
+    never been read by the extract pipeline get that email fetched and
+    extracted — exactly once ever per (account, source email), via the
+    'extract-src:<user>:<gmail_id>' claim."""
+
+    def _future(self, temp_db, uid, today, event_id, source_id, days=19,
+                title=None):
+        day = (today + timedelta(days=days)).isoformat()
+        temp_db.add_pending_event(event_id=event_id,
+                                  title=title or f'Durable row {event_id}',
+                                  start_time=f'{day} 09:00',
+                                  user_id=uid, source_email_id=source_id)
+
+    def test_future_store_event_extracted_exactly_once_across_two_runs(
+            self, temp_db, founder_user, no_resolver_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        docs = {e['id']: e for e in run_emails(today)}
+        # The camp-guide shape: a future-dated durable row whose source
+        # email was processed BEFORE the 14-day backfill window.
+        self._future(temp_db, uid, today, 'pe-camp', 'em-benny')
+        gmail = FakeGmail(docs)
+
+        r1 = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                         gmail_client=gmail,
+                         extract_llm_call=make_stub_llm(today))
+        assert 'error' not in r1
+        assert gmail.fetched == ['em-benny']
+        active = temp_db.get_radar_items_for_user(uid, status='active')
+        assert [i['title'] for i in active] == ["Benny's 7th Birthday Party"]
+
+        # Run 2: the source now has extract observations AND a burned
+        # claim — never re-read.
+        gmail.fetched.clear()
+        r2 = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                         gmail_client=gmail,
+                         extract_llm_call=make_stub_llm(today))
+        assert 'error' not in r2
+        assert gmail.fetched == []
+        active = temp_db.get_radar_items_for_user(uid, status='active')
+        assert len(active) == 1
+
+    def test_unproductive_source_still_read_at_most_once(
+            self, temp_db, founder_user, no_resolver_llm, capture_send):
+        """An email whose extraction yields zero things writes NO
+        observations — the claim alone must stop the re-read."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        self._future(temp_db, uid, today, 'pe-mystery', 'em-mystery')
+        gmail = FakeGmail({'em-mystery': {
+            'id': 'em-mystery', 'sender': 'noreply@nothing.com',
+            'subject': 'Nothing extractable here', 'date': None,
+            'body': 'hello'}})
+        for _ in range(2):
+            res = run_preview(temp_db, founder_user, {}, send=False,
+                              emails=[], gmail_client=gmail,
+                              extract_llm_call=make_stub_llm(today))
+            assert 'error' not in res
+        assert gmail.fetched == ['em-mystery']
+
+    def test_past_and_today_dated_rows_ignored(self, temp_db, founder_user,
+                                               no_resolver_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        self._future(temp_db, uid, today, 'pe-past', 'em-past', days=-3)
+        self._future(temp_db, uid, today, 'pe-today', 'em-today', days=0)
+        gmail = FakeGmail({})
+        res = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                          gmail_client=gmail,
+                          extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res
+        assert gmail.fetched == []
+
+    def test_source_already_covered_by_extract_obs_not_refetched(
+            self, temp_db, founder_user, no_resolver_llm, capture_send):
+        """A future row whose source email ALREADY has an extract
+        observation (this run scanned it) is never a backfill candidate."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        docs = {e['id']: e for e in run_emails(today)}
+        self._future(temp_db, uid, today, 'pe-benny', 'em-benny')
+        gmail = FakeGmail(docs)
+        # em-benny arrives via THIS run's scan: extracted from the run doc,
+        # never fetched again by the future-relevance pass.
+        res = run_preview(temp_db, founder_user, {}, send=False,
+                          emails=[docs['em-benny']], gmail_client=gmail,
+                          extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res
+        assert gmail.fetched == []
+
+    def test_capped_at_25_newest_first(self, temp_db, founder_user,
+                                       no_resolver_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        # Distinct dates + titles so add_pending_event's same-date fuzzy
+        # dedup can't collapse the seed rows.
+        for i in range(30):
+            self._future(temp_db, uid, today, f'pe-f{i:02d}', f'em-f{i:02d}',
+                         days=5 + i, title=f'Theme number{i} camp{i} day')
+        # Distinct created_at so newest-first is deterministic: em-f00 is
+        # the NEWEST, em-f29 the oldest.
+        with temp_db._connection() as conn:
+            for i in range(30):
+                conn.execute(
+                    "UPDATE pending_events SET created_at = "
+                    "datetime('now', ?) WHERE event_id = ?",
+                    (f'-{i} minutes', f'pe-f{i:02d}'))
+            conn.commit()
+        gmail = FakeGmail({})        # fetch returns None — candidates only
+        res = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                          gmail_client=gmail,
+                          extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res
+        assert len(gmail.fetched) == 25
+        assert set(gmail.fetched) == {f'em-f{i:02d}' for i in range(25)}
+
+    def test_rows_without_source_id_skipped_with_log(
+            self, temp_db, founder_user, no_resolver_llm, capture_send,
+            capsys):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        day = (today + timedelta(days=10)).isoformat()
+        temp_db.add_pending_event(event_id='pe-nosrc', title='No source row',
+                                  start_time=f'{day} 09:00', user_id=uid,
+                                  source_email_id=None)
+        gmail = FakeGmail({})
+        res = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                          gmail_client=gmail,
+                          extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res
+        assert gmail.fetched == []
+        assert 'no source id' in capsys.readouterr().out
+
+    def test_fetch_failure_releases_claim_for_retry(
+            self, temp_db, founder_user, no_resolver_llm, capture_send):
+        """A transient Gmail failure must not permanently burn the claim —
+        the next run still recovers the camp dates."""
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        docs = {e['id']: e for e in run_emails(today)}
+        self._future(temp_db, uid, today, 'pe-camp', 'em-benny')
+
+        class BoomGmail:
+            def _get_email_details(self, message_id):
+                raise RuntimeError('gmail down')
+
+        r1 = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                         gmail_client=BoomGmail(),
+                         extract_llm_call=make_stub_llm(today))
+        assert 'error' not in r1
+        gmail = FakeGmail(docs)
+        r2 = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                         gmail_client=gmail,
+                         extract_llm_call=make_stub_llm(today))
+        assert 'error' not in r2
+        assert gmail.fetched == ['em-benny']
+        active = temp_db.get_radar_items_for_user(uid, status='active')
+        assert [i['title'] for i in active] == ["Benny's 7th Birthday Party"]
+
+    def test_no_gmail_client_skips_pass(self, temp_db, founder_user,
+                                        no_resolver_llm, capture_send):
+        uid = founder_user['id']
+        today = _today_for(founder_user)
+        self._future(temp_db, uid, today, 'pe-camp', 'em-benny')
+        res = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                          gmail_client=None,
+                          extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res
+        # No claim burned: a later run WITH gmail still fetches.
+        gmail = FakeGmail({e['id']: e for e in run_emails(today)})
+        res2 = run_preview(temp_db, founder_user, {}, send=False, emails=[],
+                           gmail_client=gmail,
+                           extract_llm_call=make_stub_llm(today))
+        assert 'error' not in res2
+        assert gmail.fetched == ['em-benny']
+
+
+# ===========================================================================
 # resolve_things unit behavior
 # ===========================================================================
 
