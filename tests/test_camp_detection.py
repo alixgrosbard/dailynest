@@ -227,6 +227,33 @@ class TestDetectAndPersist:
 # 6. SCANNER INTEGRATION — a previously-droppable email from a DETECTED domain
 #    is now force-captured (the prod recall fix).
 # --------------------------------------------------------------------------
+class TestCampDetectionGate:
+    """The env gate is the single fleet kill switch as of 2026-06-13:
+    default-ON, only the explicit off-values disable it."""
+
+    def test_unset_is_enabled(self, monkeypatch):
+        from smart_scanner import _camp_detection_enabled
+        monkeypatch.delenv('CAMP_DETECTION_ENABLED', raising=False)
+        assert _camp_detection_enabled() is True
+
+    def test_empty_string_is_enabled(self, monkeypatch):
+        from smart_scanner import _camp_detection_enabled
+        monkeypatch.setenv('CAMP_DETECTION_ENABLED', '')
+        assert _camp_detection_enabled() is True
+
+    def test_truthy_values_enabled(self, monkeypatch):
+        from smart_scanner import _camp_detection_enabled
+        for v in ('1', 'true', 'yes', 'on', 'TRUE', 'whatever'):
+            monkeypatch.setenv('CAMP_DETECTION_ENABLED', v)
+            assert _camp_detection_enabled() is True, v
+
+    def test_kill_switch_values_disabled(self, monkeypatch):
+        from smart_scanner import _camp_detection_enabled
+        for v in ('0', 'false', 'no', 'off', 'OFF', ' Off '):
+            monkeypatch.setenv('CAMP_DETECTION_ENABLED', v)
+            assert _camp_detection_enabled() is False, v
+
+
 class TestScannerForceIncludeFromDetected:
     _MIN_CTX = {'school_compressed_forms': [], 'safe_kid_name_pattern': None,
                 'common_kid_name_pattern': None, 'school_strings_raw': [],
@@ -242,7 +269,7 @@ class TestScannerForceIncludeFromDetected:
             s.client = MagicMock()
         return s
 
-    def test_detected_domain_email_force_captured(self, temp_db, monkeypatch):
+    def test_detected_domain_email_force_captured_any_user(self, temp_db, monkeypatch):
         from smart_scanner import SmartScanner
         db = temp_db
         # A plain, non-camp-looking sender — would normally NOT be force-included
@@ -255,18 +282,42 @@ class TestScannerForceIncludeFromDetected:
         email = {'id': 'm1', 'sender': 'Brooke <brooke@sldc.com>',
                  'subject': 'A cheerful hello from all of us',
                  'snippet': 'so glad you joined us', 'labelIds': ['CATEGORY_PROMOTIONS']}
+        # RAMPED 2026-06-13: detection is fleet-wide behind the env flag, so a
+        # NON-founder user gets the detected-domain force-include too (was
+        # founder-allowlist-only before).
         with patch.object(SmartScanner, '_load_user_context', return_value=self._MIN_CTX), \
              patch.object(SmartScanner, '_self_email_normalized',
-                          return_value='alixgrosbard@gmail.com'):
+                          return_value='somebody.else@gmail.com'):
             auto_include_ids, needs_classification = s._keyword_pre_filter([email])
         assert 'm1' in auto_include_ids
         assert email not in needs_classification
 
-    def test_no_op_when_env_disabled(self, temp_db, monkeypatch):
+    def test_no_op_when_no_detected_rows(self, temp_db, monkeypatch):
+        from smart_scanner import SmartScanner
+        db = temp_db
+        # Env on + fleet-wide, but this user simply has NO detected_camps rows
+        # yet (the bootstrap state: each user populates on their next scan).
+        # Behavior must be byte-identical to detection-off: the plain sender is
+        # not force-captured by the detected tier.
+        monkeypatch.setenv('CAMP_DETECTION_ENABLED', '1')
+
+        s = self._scanner(db)
+        email = {'id': 'm1', 'sender': 'Brooke <brooke@sldc.com>',
+                 'subject': 'A cheerful hello from all of us',
+                 'snippet': 'so glad you joined us', 'labelIds': ['CATEGORY_PROMOTIONS']}
+        with patch.object(SmartScanner, '_load_user_context', return_value=self._MIN_CTX), \
+             patch.object(SmartScanner, '_self_email_normalized',
+                          return_value='somebody.else@gmail.com'):
+            auto_include_ids, needs_classification = s._keyword_pre_filter([email])
+        assert 'm1' not in auto_include_ids
+
+    def test_no_op_when_kill_switch_off(self, temp_db, monkeypatch):
         from smart_scanner import SmartScanner
         db = temp_db
         db.upsert_detected_camp('u1', 'sldc.com', confidence=0.7)
-        monkeypatch.delenv('CAMP_DETECTION_ENABLED', raising=False)
+        # RAMPED: env is now the KILL switch. CAMP_DETECTION_ENABLED=0 disables
+        # the whole fleet, even for a user that HAS a detected camp.
+        monkeypatch.setenv('CAMP_DETECTION_ENABLED', '0')
 
         s = self._scanner(db)
         email = {'id': 'm1', 'sender': 'Brooke <brooke@sldc.com>',
@@ -276,9 +327,27 @@ class TestScannerForceIncludeFromDetected:
              patch.object(SmartScanner, '_self_email_normalized',
                           return_value='alixgrosbard@gmail.com'):
             auto_include_ids, needs_classification = s._keyword_pre_filter([email])
-        # Env gate off -> detected domains never loaded -> this plain sender is
+        # Kill switch off -> detected domains never loaded -> this plain sender is
         # NOT force-captured by the detected tier.
         assert 'm1' not in auto_include_ids
+
+    def test_default_on_when_env_unset(self, temp_db, monkeypatch):
+        from smart_scanner import SmartScanner
+        db = temp_db
+        db.upsert_detected_camp('u1', 'sldc.com', confidence=0.7)
+        # RAMPED: env UNSET means default-ON (fleet-wide). The detected domain is
+        # force-included for a non-founder user with no env var set at all.
+        monkeypatch.delenv('CAMP_DETECTION_ENABLED', raising=False)
+
+        s = self._scanner(db)
+        email = {'id': 'm1', 'sender': 'Brooke <brooke@sldc.com>',
+                 'subject': 'A cheerful hello from all of us',
+                 'snippet': 'so glad you joined us', 'labelIds': ['CATEGORY_PROMOTIONS']}
+        with patch.object(SmartScanner, '_load_user_context', return_value=self._MIN_CTX), \
+             patch.object(SmartScanner, '_self_email_normalized',
+                          return_value='somebody.else@gmail.com'):
+            auto_include_ids, needs_classification = s._keyword_pre_filter([email])
+        assert 'm1' in auto_include_ids
 
 
 # --------------------------------------------------------------------------

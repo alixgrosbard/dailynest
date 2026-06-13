@@ -190,18 +190,27 @@ _CAMP_LOGISTICS_RE = _re_camp.compile(
 # detected_camps), so once a camp is detected from the family's own inbox, every
 # future email from it is captured regardless of the empty children.camp field.
 # This is purely ADDITIVE (force-INCLUDE can never drop anything) so it's
-# low-risk, but it's gated behind CAMP_DETECTION_ENABLED + a founder/preview
-# allowlist first, then ramped. Read at call time so a Render env flip takes
-# effect on the next scan, no redeploy. Allowlist is dead-code-parked the day we
-# ramp to everyone (return True), mirroring the other allowlists.
+# low-risk. Ramped to all users 2026-06-13; CAMP_DETECTION_ALLOWLIST is now
+# dead-but-parked (kept only for reference / fast rollback, NOT consulted at
+# runtime), mirroring the other dead-but-parked allowlists.
 CAMP_DETECTION_ALLOWLIST = frozenset({
+    # Ramped to all 2026-06-13; constant parked for reference/rollback. The
+    # scanner force-include load and the main.py detection-run hook no longer
+    # gate on membership here — they run for any user when the env gate is on.
     'alixgrosbard@gmail.com',
 })
 
 
 def _camp_detection_enabled() -> bool:
+    """Single fleet KILL switch for inbox-based camp detection.
+
+    Ramped to all users 2026-06-13; env is the kill switch. DEFAULT ON —
+    returns True unless CAMP_DETECTION_ENABLED is explicitly set to an
+    off-value. Read at call time so a Render env flip takes effect on the
+    next scan, no redeploy.
+    """
     return (os.environ.get('CAMP_DETECTION_ENABLED', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+        not in ('0', 'false', 'no', 'off')
 
 
 class SmartScanner:
@@ -1149,14 +1158,14 @@ Return ONLY the JSON, no other text."""
         # byte-identical to before.
         self._detected_camp_domains = set()
         try:
+            # RAMPED 2026-06-13: fleet-wide behind the env kill switch. No longer
+            # gated on CAMP_DETECTION_ALLOWLIST membership (parked constant). Runs
+            # for any user with a user_id + db when the env gate is on; no-ops to
+            # an empty set when the user has no detected_camps rows yet.
             if (_camp_detection_enabled() and self.user_id and self.db
                     and hasattr(self.db, 'get_detected_camp_domains')):
-                self_email = (self._self_email_normalized() or '').lower()
-                # Ramp seam: today gated to the allowlist; to ship to everyone,
-                # replace the condition with `True` (keep the constant parked).
-                if self_email in CAMP_DETECTION_ALLOWLIST:
-                    self._detected_camp_domains = \
-                        self.db.get_detected_camp_domains(self.user_id) or set()
+                self._detected_camp_domains = \
+                    self.db.get_detected_camp_domains(self.user_id) or set()
         except Exception as _dc_e:
             print(f"[Scanner] detected-camp domains load skipped: {_dc_e}")
 

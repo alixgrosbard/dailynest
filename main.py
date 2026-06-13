@@ -1743,11 +1743,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # scan's captures and feeds the NEXT scan. Gated by CAMP_DETECTION_ENABLED
         # + the scanner allowlist; a no-op (writes nothing) when off. Fail-soft —
         # detection must never break a digest.
+        # RAMPED 2026-06-13: fleet-wide behind the env kill switch. No longer
+        # gated on CAMP_DETECTION_ALLOWLIST membership (parked constant) — runs
+        # for any user when _camp_detection_enabled() is true. Writes nothing
+        # (clean no-op) when off or when nothing is detected. Fail-soft.
         try:
-            import os as _os_cd
-            from smart_scanner import _camp_detection_enabled as _cde, \
-                CAMP_DETECTION_ALLOWLIST as _cd_allow
-            if (_cde() and (user_email or '').lower().strip() in _cd_allow):
+            from smart_scanner import _camp_detection_enabled as _cde
+            if _cde() and user_id:
                 import camp_detection as _camp_det
                 _n_camps = _camp_det.detect_and_persist_for_user(db, user_id)
                 if _n_camps:
