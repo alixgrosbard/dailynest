@@ -1190,6 +1190,29 @@ _MARQUEE_DATE_ONLY_STALE_HOUR = 17
 # gate so the marquee ramp above does not switch it on.
 _COHERENCE_REVIEW_EMAILS = frozenset({'alixgrosbard@gmail.com'})
 
+# Open-rate subject-line lever (#open-rate, 2026-06-13). The legacy v3 subject
+# is a constant ("Today from DailyNest"); Gmail threads by subject so a per-day
+# date stamp keeps each day in its own thread, but the lead text never names
+# what is actually inside. Open rate dropped ~15% and the generic subject is a
+# prime suspect. This lever rewrites the subject to LEAD with the single
+# highest-priority item plus a count of the rest ("Benny's party today + 2 more
+# · Jun 13"). FOUNDER-GATED first — every behavior in this codebase ramps via
+# an allowlist. The frozenset is the ramp dial; SUBJECT_LEAD_ENABLED is the
+# Render-flippable kill switch (default ON when allowlisted).
+SUBJECT_LEAD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _subject_lead_enabled(email: str) -> bool:
+    """True only for an allowlisted mailbox AND when the kill switch is not
+    flipped off. SUBJECT_LEAD_ENABLED is read at call time so a Render env-var
+    flip takes effect on the next send with no redeploy. Set it to a falsy
+    string ('0'/'false'/'no'/'off') to disable for everyone instantly; default
+    is enabled (for allowlisted users only)."""
+    if (email or '').strip().lower() not in SUBJECT_LEAD_ALLOWLIST:
+        return False
+    v = (os.environ.get('SUBJECT_LEAD_ENABLED') or '').strip().lower()
+    return v not in ('false', '0', 'no', 'off')
+
 
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
@@ -2697,6 +2720,23 @@ class DigestSender:
         to recomputing if that cache isn't present (subject called before
         HTML, or in a unit test).
         """
+        # OPEN-RATE LEAD LEVER (#open-rate, 2026-06-13). Founder-gated +
+        # kill-switchable. When on, the subject LEADS with the single
+        # highest-priority item + a count of the rest, instead of the generic
+        # constant "Today from DailyNest". Skipped for the A/B 'old' variant so
+        # side-by-side comparison sends keep the legacy subject. The per-day
+        # date token is NOT included here — _thread_unique_subject appends it at
+        # send time, which is what preserves Gmail one-thread-per-day. Fail-open:
+        # any error falls through to the legacy logic below.
+        if (getattr(self, '_render_variant', 'prod') != 'old'
+                and _subject_lead_enabled(self._cached_user_email or '')):
+            try:
+                lead = self._v2_subject_lead(parsed_data)
+                if lead:
+                    return lead
+            except Exception as _sle:
+                print(f"[subject lead] failed, using legacy subject: {_sle}")
+
         # Saturday recap subject — kid-name ladder. We check the cached
         # render-time decision first (set by _generate_html_v2) so subject
         # and body never disagree about whether this is a Saturday recap.
@@ -2748,6 +2788,187 @@ class DigestSender:
         return self._v2_subject_for_combined(
             schedule_changes, actions, this_week, coming_up,
         )
+
+    # Inbox-preview budget for the lead subject, BEFORE _thread_unique_subject
+    # appends the per-day " · Jun 13" stamp (which is the threading token and
+    # must always survive in full). Keeps the visible lead+suffix scannable.
+    _SUBJECT_LEAD_MAX = 60
+
+    def _v2_subject_lead(self, parsed_data: Dict) -> str:
+        """Open-rate lever: build a subject that LEADS with the single
+        highest-priority item plus a count of the rest.
+
+        Shape: "<clean lead> <when> + N more"  e.g.
+          "Benny's party today + 2 more"
+          "Picture day tomorrow + 3 more"
+          "Camp forms due Mon + 4 more"
+        A single-item day drops the "+ N more". An empty day returns a clean
+        forward-looking fallback. The per-day date token is intentionally NOT
+        added here: generate_and_send passes this through _thread_unique_subject
+        which appends " · <Mon D>", preserving Gmail one-thread-per-day. The
+        lead+count is truncated at a WORD boundary so the whole visible subject
+        stays under _SUBJECT_LEAD_MAX while the " <when> + N more" suffix stays
+        intact.
+
+        Priority for the one lead item (mirrors the hero/marquee selection so
+        subject and body agree):
+          1. a schedule change today           (highest signal)
+          2. a TODAY timed/dated event still live
+          3. a TODAY deadline (action)
+          4. a TOMORROW event
+          5. the nearest high-urgency to-do
+          6. the nearest dated item (event, then action)
+        Falls through to the empty-day fallback when nothing is datable.
+        """
+        # Reuse the buckets the HTML generator already computed.
+        cached = getattr(self, '_v2_last_buckets', None)
+        if cached and len(cached) == 4:
+            schedule_changes, actions, this_week, coming_up = cached
+        else:
+            schedule_changes, actions, this_week, coming_up = \
+                self._v2_bucket_items(parsed_data)
+
+        _now = self._v2_now_local()
+        today_str = _now.strftime('%Y-%m-%d')
+        tomorrow_str = (_now + timedelta(days=1)).strftime('%Y-%m-%d')
+        time_aware = self._v2_marquee_time_aware()
+
+        # Total count drives "+ N more" (the rest, after the lead item). Count
+        # every datable thing the digest carries: schedule changes, events
+        # (this week + coming up), and actions.
+        total_items = (len(schedule_changes or []) + len(this_week or [])
+                       + len(coming_up or []) + len(actions or []))
+
+        def _clean(text: str, kid: str) -> str:
+            t = self._v2_strip_trailing_date((text or '').strip())
+            # Strip ONLY a leading "<Name> <separator> " prefix that is pure
+            # render noise (e.g. "Benny -- Crazy Hat Day", "Family: Closing
+            # Assembly"). Unlike the body's _v2_strip_kid_prefix, we do NOT
+            # touch a possessive ("Benny's party" stays — there is no kid pill
+            # in a subject line, so the name is meaningful content there).
+            try:
+                m = re.match(r'^\s*[A-Za-z][\w.\'-]*\s+(?:--|—|–)\s+(\S.*)$', t)
+                if m:
+                    t = m.group(1).strip()
+            except Exception:
+                pass
+            # Emoji / em-dash / SHOUT / address garbage at the single chokepoint.
+            t = self._v2_sanitize_title(t)
+            return (t or '').strip()
+
+        def _is_real_kid(kid: str) -> bool:
+            k = (kid or '').strip().lower()
+            return bool(k) and k not in ('family', 'unknown', 'both', '')
+
+        lead_text = None
+        when = None  # 'today' | 'tomorrow' | 'Mon Jun 16' style label
+
+        def _day_label(iso: str) -> str:
+            try:
+                dt = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+            except Exception:
+                return ''
+            if dt.strftime('%Y-%m-%d') == today_str:
+                return 'today'
+            if dt.strftime('%Y-%m-%d') == tomorrow_str:
+                return 'tomorrow'
+            return dt.strftime('%a %b %-d')
+
+        # 1. Schedule change today — highest signal.
+        sc_today = [s for s in (schedule_changes or [])
+                    if (s.get('date') or '')[:10] == today_str]
+        if sc_today:
+            lead_text = _clean(sc_today[0].get('change') or sc_today[0].get('title'),
+                               sc_today[0].get('child'))
+            when = 'today'
+
+        # 2. TODAY event still live.
+        if not lead_text:
+            ev_today = [e for e in (this_week or [])
+                        if (e.get('date') or '')[:10] == today_str]
+            if ev_today and time_aware:
+                ev_today = [e for e in ev_today
+                            if self._v2_marquee_still_live(e, True, _now)]
+            if ev_today:
+                ev = ev_today[0]
+                lead_text = _clean(ev.get('title'), ev.get('child'))
+                when = 'today'
+
+        # 3. TODAY deadline (action). Prefer high-urgency among today's.
+        if not lead_text:
+            ac_today = [a for a in (actions or [])
+                        if (a.get('deadline') or '')[:10] == today_str]
+            if ac_today and time_aware:
+                ac_today = [a for a in ac_today
+                            if self._v2_marquee_still_live(a, False, _now)]
+            if ac_today:
+                high = [a for a in ac_today
+                        if (a.get('urgency') or '').lower() == 'high']
+                pick = (high or ac_today)[0]
+                lead_text = _clean(pick.get('task'), pick.get('child'))
+                when = 'today'
+
+        # 4. TOMORROW event.
+        if not lead_text:
+            ev_tom = [e for e in (this_week or [])
+                      if (e.get('date') or '')[:10] == tomorrow_str]
+            ev_tom.sort(key=lambda e: (e.get('date') or ''))
+            if ev_tom:
+                ev = ev_tom[0]
+                lead_text = _clean(ev.get('title'), ev.get('child'))
+                when = 'tomorrow'
+
+        # 5. Nearest high-urgency to-do (any future date).
+        if not lead_text:
+            hi = [a for a in (actions or [])
+                  if (a.get('urgency') or '').lower() == 'high'
+                  and (a.get('deadline') or '')]
+            hi.sort(key=lambda a: (a.get('deadline') or ''))
+            if hi:
+                pick = hi[0]
+                lead_text = _clean(pick.get('task'), pick.get('child'))
+                when = _day_label(pick.get('deadline')) or None
+
+        # 6. Nearest dated item — event first, then action.
+        if not lead_text:
+            upcoming = sorted(
+                list(this_week or []) + list(coming_up or []),
+                key=lambda e: (e.get('date') or e.get('start_time') or ''))
+            if upcoming:
+                ev = upcoming[0]
+                lead_text = _clean(ev.get('title'),
+                                   ev.get('child') or ev.get('child_name'))
+                when = _day_label(ev.get('date') or ev.get('start_time')) or None
+        if not lead_text:
+            dated_actions = sorted(
+                [a for a in (actions or []) if (a.get('deadline') or '')],
+                key=lambda a: (a.get('deadline') or ''))
+            if dated_actions:
+                pick = dated_actions[0]
+                lead_text = _clean(pick.get('task'), pick.get('child'))
+                when = _day_label(pick.get('deadline')) or None
+            elif actions:
+                # Undated to-do: still better than the generic constant.
+                lead_text = _clean((actions[0].get('task') or ''),
+                                   actions[0].get('child'))
+                when = None
+
+        # Empty day -> clean forward-looking fallback (existing empty-state
+        # voice). No count, no crash.
+        if not lead_text:
+            return "Your day's clear"
+
+        # Build the suffix the lead must keep intact: " <when> + N more".
+        rest = max(0, total_items - 1)
+        when_part = f" {when}" if when else ""
+        count_part = f" + {rest} more" if rest >= 1 else ""
+        suffix = f"{when_part}{count_part}"
+
+        # Truncate the lead at a word boundary so the WHOLE subject fits the
+        # inbox-preview budget while the suffix survives in full.
+        budget = self._SUBJECT_LEAD_MAX - len(suffix)
+        lead = truncate_at_word(lead_text, max(8, budget))
+        return f"{lead}{suffix}".strip()
 
     def _v2_subject_for_v3_empty(self, state: str) -> str:
         """Forward-looking subject for the three v3 empty states.
