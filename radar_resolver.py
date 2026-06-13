@@ -33,6 +33,7 @@ pattern as semantic_reconciliation) so tests stay hermetic.
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from datetime import datetime
@@ -195,6 +196,23 @@ def _load_kid_roster(db, user_id):
                 roster.add(name.split()[0].lower())
     except Exception as e:                  # noqa: BLE001 — fail-open
         print(f"[radar-resolver] kid roster load failed: {e}")
+    return roster
+
+
+def _extract_critic_roster(db, user_id):
+    """Registered kids (name/school/camp/grade dicts) for the critic prompt —
+    same shape radar_extract / radar_preview use. Fail-open to []."""
+    roster = []
+    try:
+        for c in (db.get_user_children(user_id) or []):
+            roster.append({
+                'name': c.get('name'),
+                'school': c.get('school'),
+                'camp': c.get('camp'),
+                'grade': c.get('current_grade') or c.get('grade'),
+            })
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] critic roster load failed: {e}")
     return roster
 
 
@@ -1627,8 +1645,42 @@ def _thing_facet_texts(thing):
     return facets
 
 
+def _critic_enabled():
+    """The critic gate. ON by default for the extract-powered path (founder-
+    only today); env flag RADAR_CRITIC_ENABLED is a cheap kill switch read at
+    call time (a Render flip takes effect on the next run, no redeploy)."""
+    v = os.environ.get('RADAR_CRITIC_ENABLED')
+    if v is None:
+        return True
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _store_critic_rejected(db, user_id, thing, doc, reason, summary):
+    """A critic-rejected thing is stored DISMISSED (recoverable + inspectable),
+    consistent with _resolve_calendar_boilerplate / _resolve_legal_boilerplate
+    — never silently dropped, never deleted. status_reason carries the verdict
+    reason. Writes the immutable observation first (provenance), then the
+    dismissed item."""
+    try:
+        view = _thing_view(thing, doc or {})
+    except Exception:                       # noqa: BLE001 — bad thing, count it
+        summary['errors'] += 1
+        return
+    obs_id = _write_observation(db, user_id, thing, view, summary,
+                                doc_ref='extract')
+    item = _new_item(db, user_id, obs_id, view, [], summary)
+    sr = reason if str(reason).startswith(('critic_', 'legal_', 'festival')) \
+        else f'critic_drop:{reason}'
+    try:
+        db.update_radar_item_status(item['item_id'], 'dismissed', reason=sr)
+        item['status'] = 'dismissed'
+    except Exception as e:                  # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] critic-reject dismiss failed for "
+              f"{item['item_id']}: {e}")
+
+
 def resolve_things(db, user_id, user_email, extracted_docs, today,
-                   llm_call=None):
+                   llm_call=None, critic_llm_call=None):
     """Resolve radar_extract output into the radar store — the extract-
     powered pipeline's ONLY write path (read -> resolve -> render; the old
     parser's stored fragments never feed the radar for extract-powered
@@ -1646,15 +1698,37 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
     A thing whose entire title is calendar boilerplate nests or is dismissed
     recoverably (_resolve_calendar_boilerplate). Ends with the shared
     post-resolution passes. Defensive: a bad thing increments errors, never
-    kills the run. Returns a summary dict."""
+    kills the run. Returns a summary dict.
+
+    UPSTREAM CRITIC (RADAR_CRITIC_ENABLED, default ON): before things become
+    observations, each document's things run through radar_critic.review_things
+    — deterministic family_filters floor, then one batched AI call per doc.
+    DROP-verdict things are stored DISMISSED (status_reason='critic_drop:...'
+    / 'legal_boilerplate' / 'festival' — recoverable + inspectable, never
+    deleted); DEMOTE-verdict (or ungrounded-date) things are resolved dateless.
+    Fail-open: a critic failure KEEPs everything (it reduces load, never blocks
+    extraction). ``critic_llm_call`` is injected (hermetic tests); when None
+    and the gate is on, the production client builder is used."""
     summary = {'observations': 0, 'items_created': 0, 'items_attached': 0,
                'facets_added': 0, 'facet_rejects': 0, 'llm_used': 0,
                'guard_blocks': 0, 'status_synced': 0,
                'honoree_folds': 0, 'honoree_absorbed': 0,
                'deadline_folds': 0, 'errors': 0,
                'docs': 0, 'things': 0,
+               'critic_dropped': 0, 'critic_demoted': 0,
+               'critic_kept': 0, 'critic_errors': 0,
                'status': 'ok', 'user_email': user_email or '',
                'today': str(today or '')}
+    critic_on = _critic_enabled()
+    if critic_on and critic_llm_call is None:
+        try:
+            from radar_critic import build_critic_llm_call
+            critic_llm_call = build_critic_llm_call()
+        except Exception as e:              # noqa: BLE001 — floor-only
+            print(f"[radar-resolver] critic llm unavailable "
+                  f"(floor only): {e}")
+            critic_llm_call = None
+    roster = _extract_critic_roster(db, user_id) if critic_on else []
     try:
         active = db.get_radar_items_for_user(user_id, status='active')
         for item in active:
@@ -1664,7 +1738,40 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
                 item['facets'] = []
         for doc, things in (extracted_docs or []):
             summary['docs'] += 1
-            for thing in (things or []):
+            things = list(things or [])
+            # 1. Upstream critic: deterministic floor + one batched AI verdict
+            #    per doc. Survivors (possibly date-demoted) go on to resolve;
+            #    rejected things are stored dismissed (recoverable).
+            rejected_pairs = []
+            if critic_on:
+                try:
+                    from radar_critic import review_things
+                    rev = review_things(things, doc or {}, roster,
+                                        llm_call=critic_llm_call, today=today)
+                    things = rev.get('kept') or []
+                    reasons = rev.get('reasons') or {}
+                    for rt in (rev.get('rejected') or []):
+                        rejected_pairs.append(
+                            (rt, reasons.get(id(rt), 'critic_drop')))
+                    summary['critic_dropped'] += len(rev.get('rejected') or [])
+                    summary['critic_errors'] += int(rev.get('errors') or 0)
+                    summary['critic_demoted'] += sum(
+                        1 for t in things
+                        if str(reasons.get(id(t), '')).startswith(
+                            'critic_demote'))
+                    summary['critic_kept'] += len(things)
+                except Exception as e:      # noqa: BLE001 — fail-open: keep all
+                    summary['critic_errors'] += 1
+                    print(f"[radar-resolver] critic pass failed (keeping "
+                          f"all): {e}")
+            for rt, reason in rejected_pairs:
+                try:
+                    _store_critic_rejected(db, user_id, rt, doc, reason,
+                                           summary)
+                except Exception as e:      # noqa: BLE001
+                    summary['errors'] += 1
+                    print(f"[radar-resolver] critic-reject store failed: {e}")
+            for thing in things:
                 try:
                     view = _thing_view(thing, doc or {})
                     summary['things'] += 1
