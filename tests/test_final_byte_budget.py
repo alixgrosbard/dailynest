@@ -309,10 +309,13 @@ def test_becky_shaped_this_week_flood_lands_under_budget_with_signpost():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_today_tomorrow_alone_over_budget_ships_oversized_with_loud_log(capsys):
-    """Last resort unchanged: when today+tomorrow alone exceed the budget,
-    the digest ships oversized with a loud log — those rows are never
-    trimmed."""
+def test_today_tomorrow_alone_over_budget_now_rescued_by_hard_fit(capsys):
+    """SUPERSEDED 2026-06-13 by tier 5 (hard-fit). This shape — today+tomorrow
+    rows alone past the budget — used to ship OVERSIZED (the old last resort),
+    because tiers 1-3 won't trim near-term rows and tier 4 (compact) keeps the
+    full per-row affordance cluster. Tier 5 now strips that cluster (keeps
+    See email per row) so even a near-term-only whale lands under Gmail's clip.
+    The digest no longer ships oversized; it fits."""
     rng = random.Random(3)
     tmp = tempfile.mkdtemp()
     try:
@@ -335,11 +338,11 @@ def test_today_tomorrow_alone_over_budget_ships_oversized_with_loud_log(capsys):
                   'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
         html = s._generate_html_v2(parsed, email_count=45)
         size = len(html.encode('utf-8'))
-        assert size > 100000, (
-            'today/tomorrow rows must never be trimmed, even past the budget')
+        assert size <= 100000, (
+            'tier 5 hard-fit must land even a near-term-only whale under '
+            'Gmail\'s clip')
         out = capsys.readouterr().out
-        assert '[v2 final byte budget] still' in out, (
-            'shipping oversized must log loudly')
+        assert '[v2 hard-fit]' in out, 'hard-fit rescue must log loudly'
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

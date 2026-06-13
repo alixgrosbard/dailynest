@@ -108,11 +108,16 @@ def _row_title_set(html):
 
 
 def test_hold_shaped_precondition_oversized_without_enforcement(tmp, monkeypatch):
-    """Sanity: the fixture genuinely renders far past the budget when the
-    final byte budget can't fire (budget raised out of reach)."""
+    """Sanity: the fixture genuinely renders far past the budget when neither
+    the final byte budget NOR tier 5 hard-fit can fire (budget raised out of
+    reach + hard-fit stubbed to a no-op). Tier 5 fires on its own
+    HARD_FIT_CEILING independent of FINAL_BYTE_BUDGET, so it must be disabled
+    too for this precondition to measure the raw fixture size."""
     s = _sender_with_db(tmp)
     _pin_monday_morning(s)
     monkeypatch.setattr(DigestSender, 'FINAL_BYTE_BUDGET', 10_000_000)
+    monkeypatch.setattr(DigestSender, '_v2_hard_fit_rerender_if_needed',
+                        lambda self, html, parsed, ec: html)
     parsed, _titles = _hold_shaped_parsed(s)
     html = s._generate_html_v2(parsed, email_count=22)
     assert len(html.encode('utf-8')) > 130000, (
@@ -214,13 +219,20 @@ def test_normal_digest_unaffected_compact_flag_never_set(tmp, capsys):
     assert 'tug of war against the teachers' in html
 
 
-def test_even_compact_over_budget_ships_oversized_with_loud_log(tmp, capsys):
-    """Unchanged last resort: when even the compact render exceeds the
-    budget (the bulk is in untrimmable titles + inline calendar links),
-    the digest ships oversized with a loud log — rows are never removed."""
+def test_even_compact_over_budget_is_handed_to_tier5(tmp, capsys, monkeypatch):
+    """Tier 4 in ISOLATION (tier 5 stubbed to a no-op): when even the compact
+    render exceeds the budget (the bulk is untrimmable near-term titles +
+    inline links), compact alone still ships oversized with a loud log — rows
+    are never removed. In production tier 5 (hard-fit) takes over from here
+    and lands it under Gmail's clip; that rescue is covered end-to-end in
+    test_hard_fit_tier5.py. This test pins tier 4's own behavior so a tier-4
+    regression is still caught independently."""
     rng = random.Random(3)
     s = _sender_with_db(tmp)
     today = _pin_monday_morning(s)
+    # Disable tier 5 so we observe tier 4's output directly.
+    monkeypatch.setattr(DigestSender, '_v2_hard_fit_rerender_if_needed',
+                        lambda self, html, parsed, ec: html)
 
     def d(n):
         return (today + timedelta(days=n)).strftime('%Y-%m-%d')
@@ -239,7 +251,7 @@ def test_even_compact_over_budget_ships_oversized_with_loud_log(tmp, capsys):
     html = s._generate_html_v2(parsed, email_count=45)
     size = len(html.encode('utf-8'))
     assert size > 100000, (
-        'today/tomorrow rows must never be trimmed, even past the budget')
+        'today/tomorrow rows must never be trimmed by tiers 1-4')
     out = capsys.readouterr().out
     assert '[v2 compact-mode]' in out, 'tier 4 must at least attempt compact'
     assert ('[v2 final byte budget] still' in out

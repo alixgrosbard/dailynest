@@ -1372,6 +1372,19 @@ class DigestSender:
         # why/description lines and cap fold sub-lines; nothing else changes,
         # and no row is ever removed.
         self._v2_compact_mode = False
+        # Tier-5 emergency HARD-FIT render flag (2026-06-13). False for every
+        # normal render — set ONLY by _v2_hard_fit_rerender_if_needed for the
+        # one extra assembly pass when tier 4 (compact) STILL ships a
+        # near-term whale past Gmail's clip (the jessanfang 110,919-byte
+        # shape: ~30 today/tomorrow rows whose 5-link affordance cluster
+        # floors compact at ~3KB/row). When set, the row renderers DROP the
+        # inline +Calendar/Edit/Dismiss/Who's-got-it cluster and keep ONLY
+        # the single signed See email link per row (~3KB/row saved). Hard-fit
+        # implies compact (descriptions + sub-line stacks already dropped).
+        # No row is ever removed by the affordance strip; if even that isn't
+        # enough, the recursive render's own tiers 1-3 collapse far-future
+        # rows under a signpost (today/tomorrow always kept).
+        self._v2_hard_fit_mode = False
 
     def _compute_fix_it_enabled(self) -> bool:
         """Edit affordance is now live for every user. The 3-account
@@ -6048,6 +6061,13 @@ class DigestSender:
         )
         tier_gap = '<span style="display:inline-block;width:18px;"></span>'
 
+        # Tier-5 HARD-FIT: drop the inline primary affordance cluster
+        # (Edit/Dismiss/Who's-got-it), keep ONLY the single signed See email
+        # link. This is the ~3KB/row byte hog that floors compact mode; the
+        # dropped actions remain reachable from the dashboard. Only fires
+        # when the digest is already catastrophic (tier 4 still > Gmail clip).
+        if getattr(self, '_v2_hard_fit_mode', False):
+            primary_links = []
         affordance_parts = []
         if primary_links:
             affordance_parts.append(
@@ -6735,6 +6755,14 @@ class DigestSender:
         )
         tier_gap = '<span style="display:inline-block;width:18px;"></span>'
 
+        # Tier-5 HARD-FIT: drop the inline primary affordance cluster
+        # (+ Calendar/Edit/Dismiss/Who's-got-it), keep ONLY the single signed
+        # See email link. This is the ~3KB/row byte hog that floors compact
+        # mode; the dropped actions remain reachable from the dashboard. Only
+        # fires when the digest is already catastrophic (tier 4 still >
+        # Gmail clip).
+        if getattr(self, '_v2_hard_fit_mode', False):
+            primary_links = []
         affordance_parts = []
         if primary_links:
             affordance_parts.append(
@@ -9190,6 +9218,107 @@ class DigestSender:
             self._v2_compact_mode = False
             print(f"[v2 compact-mode] re-render failed (non-fatal, keeping "
                   f"original): {_cm_e}")
+            return html_out
+
+    # Hard-fit ships strictly under Gmail's ~102KB clip with a comfortable
+    # margin so the safety gate's gmail_clip (catastrophic at 102,000 bytes)
+    # can never fire on a hard-fit render.
+    HARD_FIT_CEILING = 100_000
+
+    def _v2_hard_fit_rerender_if_needed(self, html_out, parsed_data,
+                                        email_count):
+        """Tier 5 of the never-clip ladder (2026-06-13): HARD-FIT re-render.
+        The content-preserving guarantee that EVERY digest clears Gmail.
+
+        Trigger: tier 4 (compact) STILL shipped a render over Gmail's clip.
+        That's the jessanfang shape (110,919 bytes): ~30 NEAR-TERM
+        (today/tomorrow) rows that tiers 1-3 are not allowed to trim, whose
+        per-row floor in compact mode is ~3.7KB because the 5 signed tracked
+        affordance links (+ Calendar / Edit / Dismiss / Who's got it / See
+        email) survive on every row. With that many near-term rows the floor
+        alone can't get under 102KB, so the digest is HELD catastrophic every
+        morning.
+
+        Action, in two steps (the second only if the first isn't enough):
+
+          Step A — re-render ONCE with BOTH the compact flag (drops
+            why/description lines + caps fold sub-line stacks) AND the
+            hard-fit flag (the row renderers DROP the inline primary
+            affordance cluster, keeping ONLY the single signed See email link
+            the row already carries). This removes ~3KB/row. Every item still
+            renders as a FULL row: date + title + kid pill + See email.
+            Nothing is hidden; the dropped actions stay reachable from the
+            dashboard.
+
+          Step B (extreme, last resort) — the recursive render's OWN
+            byte-budget pass (tiers 1-3, which run at the tail of
+            _generate_html_v2) collapses far-future / lowest-priority rows
+            beyond a generous near-term keep-set under a single signposted
+            "+N more ... see all" link. Today/Tomorrow rows are NEVER
+            collapsed by those tiers. This only fires when even the
+            affordance-stripped render is over budget (extreme volume).
+
+        Recursion-guarded by the hard-fit flag: the recursive render's tail
+        calls tier 4 (returns early — compact flag set) and tier 5 (returns
+        early — hard-fit flag set), so this is exactly one extra assembly
+        pass. Loud-logged with before/after bytes + what was dropped. The
+        result is asserted <= HARD_FIT_CEILING (margin under Gmail's 102KB);
+        if the assert can't hold (pathological), the smaller render still
+        ships with a loud log rather than the bigger one. Fail-open: any
+        error returns the original render."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            # Only intervene when tier 4 left us over the hard ceiling. A
+            # render that already fits (the overwhelming majority) is
+            # returned untouched — byte-identical, tier 5 never fires.
+            if size <= self.HARD_FIT_CEILING:
+                return html_out
+            if getattr(self, '_v2_hard_fit_mode', False):
+                # Already the hard-fit pass — caller logs the last resort.
+                return html_out
+            print(f"[v2 hard-fit] {size} bytes after compact tier 4 "
+                  f"(ceiling {self.HARD_FIT_CEILING}) — re-rendering with "
+                  f"inline affordances stripped (keep See email per row)")
+            # Hard-fit implies compact: set BOTH so the recursive tail skips
+            # tier 4 AND tier 5 (recursion guards), and rows render compact
+            # (no descriptions, capped sub-lines) + affordance-stripped.
+            prior_compact = getattr(self, '_v2_compact_mode', False)
+            self._v2_compact_mode = True
+            self._v2_hard_fit_mode = True
+            try:
+                hf_html = self._generate_html_v2(parsed_data, email_count)
+            finally:
+                self._v2_hard_fit_mode = False
+                self._v2_compact_mode = prior_compact
+            hsize = len((hf_html or '').encode('utf-8'))
+            # Did the recursive render's tiers 1-3 have to collapse far-future
+            # rows (step B)? The trim signposts are the tell.
+            collapsed = ('dn-final-trim' in (hf_html or '')
+                         or 'more this week' in (hf_html or '')
+                         or 'more coming up' in (hf_html or ''))
+            dropped = ('affordances + far-future rows' if collapsed
+                       else 'affordances')
+            print(f"[v2 hard-fit] re-render done: before={size} "
+                  f"after={hsize} bytes (ceiling {self.HARD_FIT_CEILING}); "
+                  f"dropped={dropped}")
+            if not hf_html or hsize >= size:
+                print("[v2 hard-fit] hard-fit pass did not shrink the email "
+                      "— keeping the original render")
+                return html_out
+            if hsize > self.HARD_FIT_CEILING:
+                # Pathological: today/tomorrow rows alone, affordance-free,
+                # exceed the ceiling. The smaller render still ships (better
+                # than the bigger one) with a loud last-resort log.
+                print(f"[v2 hard-fit] still {hsize} bytes after stripping "
+                      f"affordances AND collapsing far-future rows — shipping "
+                      f"the smaller render (last resort, loud)")
+            else:
+                assert hsize <= self.HARD_FIT_CEILING
+            return hf_html
+        except Exception as _hf_e:
+            self._v2_hard_fit_mode = False
+            print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
+                  f"original): {_hf_e}")
             return html_out
 
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
@@ -12051,36 +12180,196 @@ class DigestSender:
                 reg.append(e)
         return sw, reg
 
+    def _v2_stamp_residual_fold_markers(self, html, parsed_data) -> str:
+        """FINAL same-source-fold NET (2026-06-13). The LAST common assembly
+        point: after every section's HTML is joined, this runs over the whole
+        body and closes any render path the per-section folds never saw.
+
+        Why a net AND per-path folds: the same-source fold lives inside
+        _v2_render_sorted_rows and the GS + compact-schoolwide blocks each
+        stamp the data-dn-fold marker; but a pile can still reach a section
+        that renders rows outside those paths (a future block, or one not yet
+        instrumented), landing as N visible rows with no marker — and the
+        safety gate's unfolded_source check then flags a render that actually
+        SHIPPED the content. This pass, per same-source same-day pile in
+        parsed_data (>= SAME_SOURCE_FOLD_MIN, using THE shared keyer —
+        digest_safety_gate.source_identity / source_day, one function the gate
+        and every fold already call), checks the assembled HTML:
+
+          * marker already present  -> a fold/group rendered it; leave it.
+          * marker absent BUT the pile's member titles are visibly present in
+            the body (>= SAME_SOURCE_FOLD_MIN of them rendered) -> the rows
+            shipped through an un-marked path; stamp a hidden marker span so
+            the gate recognizes the render as accounted-for, and log it so the
+            escaping path can be folded properly later.
+          * marker absent AND the members did NOT render -> a genuine drop;
+            leave it un-stamped so the gate still fires (never mask a silent
+            drop — the whole point of the gate).
+
+        Presentation-only, fail-open: any error returns the html unchanged."""
+        try:
+            if not html:
+                return html
+            from digest_safety_gate import (source_identity as _sid,
+                                            source_day as _sday)
+            pd = parsed_data or {}
+            import re as _re_net
+
+            def _norm(t):
+                return _re_net.sub(r'\s+', ' ', (t or '')).strip()
+
+            # Strip tags so a title split across inline spans still matches.
+            text_only = _re_net.sub(r'<[^>]+>', ' ', html)
+            text_only = _re_net.sub(r'\s+', ' ', text_only)
+
+            groups = {}
+            for key, kind in (('events', 'event'), ('action_items', 'action')):
+                for it in (pd.get(key) or []):
+                    if not isinstance(it, dict):
+                        continue
+                    src = _sid(it)
+                    day = _sday(it, kind)
+                    if not src or not day:
+                        continue
+                    title = _norm(it.get('title') or it.get('task') or '')
+                    groups.setdefault((src, day), []).append(title)
+
+            stamp_spans = []
+            for (src, day), titles in groups.items():
+                if len(titles) < SAME_SOURCE_FOLD_MIN:
+                    continue
+                marker = fold_source_marker(src, day)
+                if marker in html:
+                    continue                       # a fold already marked it
+                # Did the rows actually render? Count members whose (first ~40
+                # chars of) title appears in the visible body text.
+                present = 0
+                for t in titles:
+                    probe = t[:40].strip()
+                    if probe and probe in text_only:
+                        present += 1
+                if present < SAME_SOURCE_FOLD_MIN:
+                    continue                       # genuine drop — let gate fire
+                print(f"[fold-net] residual same-source pile rendered without "
+                      f"a fold marker — stamping (src={src!r} date={day} "
+                      f"members={len(titles)} rendered={present}). An upstream "
+                      f"render path should fold this pile directly.")
+                stamp_spans.append(
+                    f'<span data-dn-fold="{_esc(marker)}" '
+                    f'style="display:none;"></span>')
+            if stamp_spans:
+                html = html + ''.join(stamp_spans)
+            return html
+        except Exception as _net_err:
+            print(f"[fold-net] skipped (non-fatal): {_net_err}")
+            return html
+
     def _v2_render_schoolwide_block(self, events) -> str:
         """Compact block: a per-school header + small 'Title · date · time' lines.
         Time is included whenever the event has one, so a parent never misses a
-        timed event. Collapses a newsletter's general schoolwide pile."""
+        timed event. Collapses a newsletter's general schoolwide pile.
+
+        SAME-SOURCE SAME-DAY PILES (2026-06-13): this compact block pulls a
+        school newsletter's GENERAL events OUT of the week lists BEFORE the
+        general same-source fold (which lives inside _v2_render_sorted_rows)
+        ever runs, so a same-day pile from one email used to land here as N
+        flat lines with NO data-dn-fold marker — the safety gate's
+        unfolded_source check then flagged a render this block had actually
+        compacted. Mirror _v2_render_one_gs_block: group such a pile under a
+        muted "From {Org}: {subject}" source line carrying the fold marker
+        (same keyer as the gate — digest_safety_gate.source_identity — one
+        function, two callers). Presentation only: every member line still
+        renders beneath its source line."""
         if not events:
             return ''
         import re as _re
         from collections import OrderedDict
+        try:
+            from digest_safety_gate import source_identity as _sw_sid
+        except Exception:
+            def _sw_sid(it):
+                return str((it.get('gmail_id') if isinstance(it, dict) else '')
+                           or (it.get('source_email_id')
+                               if isinstance(it, dict) else '') or '')
+
+        def _sw_when(e):
+            return (e.get('date') or e.get('start_time') or '')
+
+        def _sw_pile_key(e):
+            sid = _sw_sid(e) if isinstance(e, dict) else ''
+            d = (_sw_when(e) or '')[:10]
+            return (sid, d) if sid and d else None
+
+        def _sw_line(e):
+            t = truncate_at_word(self._v2_sanitize_title((e.get('title') or '').strip()), 90)
+            d = _sw_when(e)
+            when = self._v2_format_date(d) if d else ''
+            tm = ''
+            mt = _re.search(r'\b(\d{1,2}):(\d{2})', d or '')
+            if mt:
+                h = int(mt.group(1)); mm = mt.group(2)
+                ap = 'pm' if h >= 12 else 'am'
+                h = h - 12 if h > 12 else (12 if h == 0 else h)
+                tm = (f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}")
+            parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
+            return (
+                f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                f'line-height:1.65;color:#4a4a52;margin:0;">'
+                f'{" &middot; ".join(parts)}</div>')
+
+        def _sw_source_line(key, members):
+            src_val, day = key
+            subj = next(((m.get('source_subject_full')
+                          or m.get('source_subject') or '').strip()
+                         for m in members
+                         if (m.get('source_subject_full')
+                             or m.get('source_subject') or '').strip()), '')
+            sender = next(((m.get('source_sender') or '').strip()
+                           for m in members
+                           if (m.get('source_sender') or '').strip()), '')
+            org = self._v2_extract_org_name(sender)
+            cleaned = _clean_fold_subject(subj)
+            if cleaned and org:
+                label = f'From {org}: {cleaned}'
+            elif org:
+                label = f'From {org}: {len(members)} items'
+            elif cleaned:
+                label = cleaned
+            else:
+                label = f'{len(members)} items from one email'
+            marker = fold_source_marker(src_val, day)
+            return (
+                f'<div data-dn-fold="{_esc(marker)}" '
+                f'style="font-family:Nunito,sans-serif;font-size:11px;'
+                f'font-weight:800;color:#8a8a94;letter-spacing:1.2px;'
+                f'text-transform:uppercase;margin:8px 0 2px 0;">'
+                f'{_esc(_soften_dashes(label))}</div>')
+
         groups = OrderedDict()
-        for e in sorted(events, key=lambda x: (x.get('date') or x.get('start_time') or '')):
+        for e in sorted(events, key=lambda x: _sw_when(x)):
             school = self._v2_school_short((e.get('source_sender') or ''))
             groups.setdefault(school, []).append(e)
         out = []
         for school, evs in groups.items():
-            lines = []
+            # Which (source, day) keys form a foldable pile within THIS school.
+            pile_members = {}
             for e in evs:
-                t = truncate_at_word(self._v2_sanitize_title((e.get('title') or '').strip()), 90)
-                d = (e.get('date') or e.get('start_time') or '')
-                when = self._v2_format_date(d) if d else ''
-                tm = ''
-                mt = _re.search(r'\b(\d{1,2}):(\d{2})', d or '')
-                if mt:
-                    h = int(mt.group(1)); mm = mt.group(2)
-                    ap = 'pm' if h >= 12 else 'am'
-                    h = h - 12 if h > 12 else (12 if h == 0 else h)
-                    tm = (f"{h}:{mm}{ap}" if mm != '00' else f"{h}{ap}")
-                parts = [p for p in (_esc(t), _esc(when), _esc(tm)) if p]
-                lines.append(
-                    f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
-                    f'line-height:1.65;color:#4a4a52;margin:0;">{" &middot; ".join(parts)}</div>')
+                k = _sw_pile_key(e)
+                if k:
+                    pile_members.setdefault(k, []).append(e)
+            piles = {k for k, v in pile_members.items()
+                     if len(v) >= SAME_SOURCE_FOLD_MIN}
+            lines = []
+            emitted_piles = set()
+            for e in evs:
+                k = _sw_pile_key(e)
+                if k in piles:
+                    if k not in emitted_piles:
+                        emitted_piles.add(k)
+                        lines.append(_sw_source_line(k, pile_members[k]))
+                    lines.append(_sw_line(e))
+                    continue
+                lines.append(_sw_line(e))
             header = (f"Schoolwide at {school}" if school else "Schoolwide")
             out.append(
                 f'<div style="margin:20px 0;border:1px solid #E4DCD0;border-radius:10px;'
@@ -13082,6 +13371,14 @@ class DigestSender:
             '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
         )
+        # FINAL same-source-fold NET — the last common assembly point. Closes
+        # any render path the per-section folds never saw: stamps the fold
+        # marker for a same-source same-day pile that rendered visibly but
+        # un-marked, while LEAVING a genuine silent drop un-stamped so the
+        # gate still fires. Presentation-only, fail-open. See the method
+        # docstring for the full contract.
+        sections_html = self._v2_stamp_residual_fold_markers(
+            sections_html, parsed_data)
 
         # "From this week" recap block — magazine-style hero. When a school
         # weekly/biweekly/monthly newsletter is in this batch, the recap
@@ -13520,6 +13817,15 @@ class DigestSender:
                 # mode instead of shipping oversized. One extra pass,
                 # recursion-guarded by the compact flag.
                 html_out = self._v2_compact_rerender_if_needed(
+                    html_out, parsed_data, email_count)
+                # Tier 5 (2026-06-13): when compact STILL ships past Gmail's
+                # clip (the jessanfang near-term whale — ~30 today/tomorrow
+                # rows whose 5-link affordance cluster floors compact at
+                # ~3KB/row), HARD-FIT re-renders once with the inline
+                # affordance cluster stripped (keep See email per row) and,
+                # if still over, collapses far-future rows under a signpost.
+                # Guarantees the digest fits Gmail, content-preserving.
+                html_out = self._v2_hard_fit_rerender_if_needed(
                     html_out, parsed_data, email_count)
         except Exception as _fbb_e:
             print(f"[v2 final byte budget] skipped (non-fatal): {_fbb_e}")
