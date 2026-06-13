@@ -447,9 +447,9 @@ def test_gate_crash_fails_open_and_send_proceeds(tmp, monkeypatch, sent_emails):
 
 
 def test_major_sends_and_alerts_once_per_day(tmp, monkeypatch, sent_emails):
-    # Non-strict (catastrophic-only) behavior. Since 2026-06-12 strict mode
-    # is the DEFAULT (majors hold too — see the strict-mode section below);
-    # this test pins what DIGEST_GATE_STRICT=0 rolls back to.
+    # Catastrophic-only behavior, made explicit. Since 2026-06-13 (win-back
+    # window) this IS the default — majors send+alert — but the test pins the
+    # behavior with DIGEST_GATE_STRICT=0 set explicitly so it can't drift.
     sends, alerts = sent_emails
     monkeypatch.setenv('DIGEST_GATE_STRICT', '0')
     s, db, uid = _sender_with_db(tmp)
@@ -937,30 +937,36 @@ def test_gate_enabled_truthy(monkeypatch):
 
 
 # ================================================================ strict mode
-# Founder directive 2026-06-12: "pause all the emails until we are 100% sure
-# of the quality." Default ON: ANY finding (MAJOR or CATASTROPHIC) on a
-# non-test-bed account HOLDS the digest. DIGEST_GATE_STRICT=0/false/no/off
-# restores catastrophic-only holding. Clean digests keep flowing either way.
+# WIN-BACK WINDOW (founder directive 2026-06-13: open rate down 15%, "loosen
+# to send-with-flag" so delivery stays high while we re-engage). Default
+# FLIPPED to OFF (catastrophic-only): a MAJOR finding on a non-test-bed
+# account now SENDS the digest with a founder alert instead of holding it.
+# Only CATASTROPHIC issues hold. DIGEST_GATE_STRICT=1/true/yes/on restores
+# full strict mode (MAJOR holds too) when the win-back window closes. Clean
+# digests keep flowing either way; CATASTROPHIC always holds regardless.
 
-def test_strict_mode_default_on(monkeypatch):
+def test_strict_mode_default_off(monkeypatch):
     monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    assert gate.strict_mode_enabled() is True
+    assert gate.strict_mode_enabled() is False
 
 
-@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', 'False', 'OFF'])
-def test_strict_mode_kill_values(monkeypatch, v):
+@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', 'False', 'OFF', 'bogus', ''])
+def test_strict_mode_off_values(monkeypatch, v):
+    # Anything that isn't an explicit truthy value leaves strict OFF.
     monkeypatch.setenv('DIGEST_GATE_STRICT', v)
     assert gate.strict_mode_enabled() is False
 
 
-def test_strict_mode_truthy_values_stay_on(monkeypatch):
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
+@pytest.mark.parametrize('v', ['1', 'true', 'yes', 'on', 'TRUE', 'On'])
+def test_strict_mode_truthy_values_enable(monkeypatch, v):
+    monkeypatch.setenv('DIGEST_GATE_STRICT', v)
     assert gate.strict_mode_enabled() is True
 
 
-def test_strict_default_holds_major_for_customer(tmp, monkeypatch, sent_emails):
-    """The headline behavior: with the env UNSET, a MAJOR finding on a
-    customer account holds the digest instead of send+alert."""
+def test_winback_default_major_sends_for_customer(tmp, monkeypatch, sent_emails):
+    """The headline behavior of the win-back default: with the env UNSET, a
+    MAJOR finding on a customer account SENDS the digest with an alert
+    instead of holding it."""
     sends, alerts = sent_emails
     monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
     s, db, uid = _sender_with_db(tmp)
@@ -969,18 +975,11 @@ def test_strict_default_holds_major_for_customer(tmp, monkeypatch, sent_emails):
 
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
 
-    assert result is True, 'a held digest must not look like a pipeline failure'
-    assert sends == [], 'strict mode must NOT send a flagged digest'
-    holds = db.list_held_digests(status='held')
-    assert len(holds) == 1
-    assert 'Em-dash' in (holds[0]['reasons'] or '')
-    assert len(alerts) == 1
-    assert alerts[0]['subject'] == (
-        'DailyNest held a digest (strict mode): parent@example.com — em_dash')
-    # Same held_digests flow: signed one-click release link, no credential.
-    assert gate.signed_release_url('https://dailynest.io', holds[0]['id'], uid) \
-        in alerts[0]['body']
-    assert 'key=' not in alerts[0]['body']
+    assert result is True
+    assert len(sends) == 1, 'win-back default MAJOR must SEND (not hold)'
+    assert db.list_held_digests(status='held') == [], 'MAJOR must not hold by default'
+    assert len(alerts) == 1, 'a sent-with-issues alert still goes to the founder'
+    assert 'Em-dash' in alerts[0]['body']
 
 
 def test_strict_clean_digest_still_sends(tmp, monkeypatch, sent_emails):
@@ -996,23 +995,33 @@ def test_strict_clean_digest_still_sends(tmp, monkeypatch, sent_emails):
     assert db.list_held_digests() == []
 
 
-@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off'])
-def test_strict_off_restores_catastrophic_only(tmp, monkeypatch, sent_emails, v):
+@pytest.mark.parametrize('v', ['1', 'true', 'yes', 'on'])
+def test_strict_on_holds_major_for_customer(tmp, monkeypatch, sent_emails, v):
+    """DIGEST_GATE_STRICT=1 restores full strict mode: a MAJOR finding on a
+    customer account HOLDS the digest (same held_digests flow as before)."""
     sends, alerts = sent_emails
     monkeypatch.setenv('DIGEST_GATE_STRICT', v)
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert result is True
-    assert len(sends) == 1, 'non-strict MAJOR must send + alert (legacy behavior)'
-    assert db.list_held_digests(status='held') == []
+    assert result is True, 'a held digest must not look like a pipeline failure'
+    assert sends == [], 'strict mode must NOT send a flagged digest'
+    holds = db.list_held_digests(status='held')
+    assert len(holds) == 1
+    assert 'Em-dash' in (holds[0]['reasons'] or '')
     assert len(alerts) == 1
+    assert alerts[0]['subject'] == (
+        'DailyNest held a digest (strict mode): parent@example.com — em_dash')
+    # Same held_digests flow: signed one-click release link, no credential.
+    assert gate.signed_release_url('https://dailynest.io', holds[0]['id'], uid) \
+        in alerts[0]['body']
+    assert 'key=' not in alerts[0]['body']
 
 
-def test_strict_founder_major_sends_and_alerts(tmp, monkeypatch, sent_emails):
+def test_winback_founder_major_sends_and_alerts(tmp, monkeypatch, sent_emails):
     """Test-bed accounts are never held — they keep send+alert so quality
-    verification keeps flowing."""
+    verification keeps flowing (holds true under the win-back default too)."""
     sends, alerts = sent_emails
     monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
     s, db, uid = _sender_with_db(tmp, email='alixgrosbard@gmail.com')
@@ -1025,11 +1034,12 @@ def test_strict_founder_major_sends_and_alerts(tmp, monkeypatch, sent_emails):
     assert len(alerts) == 1
 
 
-def test_strict_major_holds_dedupe_one_per_day(tmp, monkeypatch, sent_emails):
-    """Re-running a strict-held user the same day dedupes into ONE hold row
-    (the existing open-hold dedup is the per-day throttle)."""
+def test_strict_on_major_holds_dedupe_one_per_day(tmp, monkeypatch, sent_emails):
+    """With strict mode restored, re-running a strict-held user the same day
+    dedupes into ONE hold row (the existing open-hold dedup is the per-day
+    throttle)."""
     sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
@@ -1040,11 +1050,37 @@ def test_strict_major_holds_dedupe_one_per_day(tmp, monkeypatch, sent_emails):
     assert len(alerts) <= 2, 'initial alert + at most one deduped reminder'
 
 
-def test_strict_catastrophic_keeps_plain_hold_subject(tmp, monkeypatch, sent_emails):
-    """A catastrophic-grade hold keeps the louder legacy subject even in
-    strict mode — '(strict mode)' is reserved for would-have-sent majors."""
+def test_catastrophic_always_holds_regardless_of_strict(tmp, monkeypatch, sent_emails):
+    """CATASTROPHIC findings hold regardless of strict mode — even under the
+    win-back default (strict OFF). The hold keeps the louder legacy subject;
+    '(strict mode)' is reserved for would-have-sent majors."""
     sends, alerts = sent_emails
     monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(
+        gate, 'run_checks',
+        lambda html, pd: [_catastrophic_finding(), _major_finding()])
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert sends == [], 'catastrophic must hold even with strict OFF'
+    assert len(alerts) == 1
+    assert 'HELD a digest' in alerts[0]['subject']
+    assert 'strict mode' not in alerts[0]['subject']
+    # Under the win-back default (strict OFF) hold_findings is the catastrophic
+    # tier only, so the hold's reasons carry the catastrophic finding (the
+    # MAJOR rode along on a send in strict mode, but here only the
+    # catastrophic is the reason the digest is held).
+    holds = db.list_held_digests(status='held')
+    assert 'rendered 5 times' in (holds[0]['reasons'] or '')
+
+
+def test_strict_on_catastrophic_plus_major_holds_both_reasons(tmp, monkeypatch,
+                                                              sent_emails):
+    """With strict mode restored, a catastrophic+major hold keeps the louder
+    legacy subject AND carries BOTH findings in its reasons (everything that
+    must be fixed before a release makes sense)."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(
@@ -1055,8 +1091,6 @@ def test_strict_catastrophic_keeps_plain_hold_subject(tmp, monkeypatch, sent_ema
     assert len(alerts) == 1
     assert 'HELD a digest' in alerts[0]['subject']
     assert 'strict mode' not in alerts[0]['subject']
-    # The hold's reasons carry BOTH findings (everything that must be fixed
-    # before a release makes sense).
     holds = db.list_held_digests(status='held')
     assert 'Em-dash' in (holds[0]['reasons'] or '')
     assert 'rendered 5 times' in (holds[0]['reasons'] or '')

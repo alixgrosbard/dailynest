@@ -119,11 +119,18 @@ def strict_mode_enabled() -> bool:
     non-test-bed account HOLDS the digest (same held_digests flow: founder
     alert with signed release link, 2h auto-rerun, deploy re-arm, 48h
     expiry). Test-bed accounts keep send+alert; digests passing ALL checks
-    send normally. 0/false/no/off restores catastrophic-only holding."""
+    send normally.
+
+    WIN-BACK WINDOW (founder directive 2026-06-13: open rate down 15%,
+    "loosen to send-with-flag" so delivery stays high while we re-engage):
+    DEFAULT FLIPPED to OFF (catastrophic-only). Minor (MAJOR) flaws now SEND
+    with a founder alert instead of being held; only CATASTROPHIC issues are
+    held. Set DIGEST_GATE_STRICT=1 (or true/yes/on) to restore full strict
+    mode when the win-back window closes."""
     v = (os.environ.get('DIGEST_GATE_STRICT') or '').strip().lower()
-    if v in ('0', 'false', 'no', 'off'):
-        return False
-    return True
+    if v in ('1', 'true', 'yes', 'on'):
+        return True
+    return False
 
 
 def digests_paused() -> bool:
