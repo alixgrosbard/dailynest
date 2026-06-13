@@ -98,6 +98,19 @@ def _promotions_hard_suppress_enabled() -> bool:
     )
 
 
+def _capture_log_enabled() -> bool:
+    """Whether the scanner records its per-email drop/capture verdicts into
+    capture_log (the feed for the recall drop-review net). Default ON — the
+    write is one cheap batched INSERT per scan. CAPTURE_LOG_ENABLED is a
+    fail-fast kill switch in case it ever causes write contention on the
+    single SQLite writer; set it to 0/false/no/off to disable. Read at call
+    time so a Render env flip takes effect on the next scan, no redeploy."""
+    raw = os.environ.get('CAPTURE_LOG_ENABLED', '').strip().lower()
+    if raw == '':
+        return True  # default ON
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 # Tier 6.5 subject-line promo regex. Each alternation is a strong-enough
 # tell that a single match is sufficient to suppress an email that has
 # already been rejected by every positive auto-include tier above. Tuned
@@ -223,6 +236,13 @@ class SmartScanner:
         # Use Claude to classify the remaining emails
         kid_related_ids = self._classify_emails(remaining) if remaining else []
         print(f"  AI identified {len(kid_related_ids)} more kid-related emails")
+
+        # Record every email's drop/capture verdict to capture_log (the feed
+        # for the recall drop-review net). One batched INSERT, fail-open.
+        try:
+            self._flush_capture_log(kid_related_ids)
+        except Exception as e:
+            print(f"[SmartScanner] capture_log flush failed (non-fatal): {e}")
 
         # Merge both sets, deduplicate
         all_ids = list(set(auto_ids + kid_related_ids))
@@ -1145,6 +1165,22 @@ Return ONLY the JSON, no other text."""
             extract_domain = lambda s: ''
             ACTIVITY_PLATFORM_DOMAINS = []
 
+        # capture_log verdicts for this pre-filter pass. Keyed by email id so
+        # the AI tier (finalized later in scan()) can't double-log a row, and
+        # so a single dict survives to _flush_capture_log. verdict tuple shape:
+        #   (verdict, tier_label, reason, sender, subject)
+        # Recording is best-effort: _record_verdict swallows everything.
+        self._capture_verdicts = {}
+
+        def _record_verdict(em, verdict, tier, reason=None):
+            try:
+                self._capture_verdicts[em.get('id')] = (
+                    verdict, tier, reason,
+                    em.get('sender') or '', em.get('subject') or '',
+                )
+            except Exception:
+                pass
+
         import re as _re
         for email in emails:
             sender = (email.get('sender', '') or '').lower()
@@ -1156,8 +1192,10 @@ Return ONLY the JSON, no other text."""
                 bare_addr = m.group(1).strip().lower() if m else ''
                 bare_domain = extract_domain(sender) or ''
                 if bare_addr and bare_addr in blocked_emails:
+                    _record_verdict(email, 'dropped', 'user_block', 'blocked sender')
                     continue
                 if bare_domain and bare_domain in blocked_domains:
+                    _record_verdict(email, 'dropped', 'user_block', 'blocked domain')
                     continue
 
             domain = extract_domain(sender)
@@ -1187,6 +1225,8 @@ Return ONLY the JSON, no other text."""
                             )
                         except Exception as e:
                             print(f"[A1] log_classification_outcome failed: {e}")
+                        _record_verdict(email, 'dropped', 'dismiss_rule',
+                                        f'{recent_dismisses} recent dismisses')
                         continue
                 except Exception as e:
                     print(f"[A1] dismiss-rule lookup failed (non-fatal): {e}")
@@ -1214,6 +1254,7 @@ Return ONLY the JSON, no other text."""
                         f"[Scanner] tier=camp_recall via={_camp_why} "
                         f"user={(self.user_id or '')[:8]} sender={sender[:55]!r} "
                         f"subject={(email.get('subject') or '')[:60]!r}")
+                    _record_verdict(email, 'captured', 'camp_recall', _camp_why)
                     auto_include_ids.append(email['id'])
                     continue
             except Exception as _camp_e:
@@ -1223,6 +1264,8 @@ Return ONLY the JSON, no other text."""
             # learned-senders cache so an oddly-shaped binding can't
             # leak petdesk / classpass / real-estate-marketing through.
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
+                _record_verdict(email, 'dropped', 'vendor_denylist',
+                                'hardcoded vendor domain')
                 continue
 
             # Tier 2.1 (B-19): marketing-subdomain prefix block.
@@ -1253,6 +1296,8 @@ Return ONLY the JSON, no other text."""
                         f"sender={sender[:60]!r} "
                         f"subject={(email.get('subject') or '')[:60]!r}"
                     )
+                    _record_verdict(email, 'dropped', 'marketing_strict',
+                                    'known marketing sender')
                     continue
             except Exception as _mk_e:
                 # If the rules module fails to load for any reason,
@@ -1338,6 +1383,8 @@ Return ONLY the JSON, no other text."""
                         f"domain={matched_platform!r} "
                         f"subject={(email.get('subject') or '')[:80]!r}"
                     )
+                    _record_verdict(email, 'captured', 'activity_platform',
+                                    matched_platform)
                     auto_include_ids.append(email['id'])
                     continue
 
@@ -1347,6 +1394,8 @@ Return ONLY the JSON, no other text."""
             if domain and school_compressed_forms:
                 canon_domain = domain.replace('-', '')
                 if any(form in canon_domain for form in school_compressed_forms):
+                    _record_verdict(email, 'captured', 'school_token',
+                                    'registered school domain')
                     auto_include_ids.append(email['id'])
                     continue
 
@@ -1379,6 +1428,8 @@ Return ONLY the JSON, no other text."""
                         f"match={matched_kid!r} "
                         f"subject={(email.get('subject') or '')[:80]!r}"
                     )
+                    _record_verdict(email, 'captured', 'kid_name',
+                                    f'kid name {matched_kid!r}')
                     auto_include_ids.append(email['id'])
                     continue
 
@@ -1390,6 +1441,8 @@ Return ONLY the JSON, no other text."""
             has_negative = any(kw in text for kw in self.STRONG_NEGATIVE_KEYWORDS)
             has_auto = any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)
             if has_auto and not has_negative:
+                _record_verdict(email, 'captured', 'keyword',
+                                'auto-include keyword')
                 auto_include_ids.append(email['id'])
                 continue
 
@@ -1404,11 +1457,15 @@ Return ONLY the JSON, no other text."""
                         # the camp keyword tier / AI can still catch it — a camp
                         # whose domain got skip-learned must not stay dark.
                         if not email.get('_appears_camp'):
+                            _record_verdict(email, 'dropped', 'learned_skip',
+                                            'learned skip binding')
                             continue
                     # else: stale skip — fall through to AI re-judgment.
                     # The auto-learn loop in _classify_emails will
                     # refresh last_seen if the AI rejects again.
                 elif (cls.startswith('school:') or cls == 'kid_relevant') and conf >= 1:
+                    _record_verdict(email, 'captured', 'learned_positive',
+                                    cls)
                     auto_include_ids.append(email['id'])
                     continue
 
@@ -1459,6 +1516,8 @@ Return ONLY the JSON, no other text."""
                                 f"[PromotionsSuppress] "
                                 f"log_classification_outcome failed: {_log_e}"
                             )
+                    _record_verdict(email, 'dropped', 'promotions',
+                                    'CATEGORY_PROMOTIONS label')
                     continue
 
                 # Tier 6.5 — Subject-line promo regex. Catches the long
@@ -1490,12 +1549,73 @@ Return ONLY the JSON, no other text."""
                                 f"[PromotionsSuppressSubject] "
                                 f"log_classification_outcome failed: {_log_e}"
                             )
+                    _record_verdict(email, 'dropped', 'promotions_subject',
+                                    'promo subject regex')
                     continue
 
-            # Else: send to AI classifier.
+            # Else: send to AI classifier. The verdict for these is finalized
+            # in scan() once the AI returns (captured if kid-related, else
+            # dropped) — recorded as tier ai_kid_related / ai_not_kid_related.
             needs_classification.append(email)
 
+        # Stash the AI-tier emails (id -> (sender, subject)) so _flush_capture_log
+        # can finalize their verdict against the AI's kid_related_ids set.
+        self._capture_pending_ai = {
+            e.get('id'): (e.get('sender') or '', e.get('subject') or '')
+            for e in needs_classification
+        }
         return auto_include_ids, needs_classification
+
+    def _flush_capture_log(self, kid_related_ids) -> int:
+        """Write this scan's per-email drop/capture verdicts to capture_log in
+        ONE batched transaction. Called once at the end of scan() so per-email
+        logging never adds latency to the hot classification path.
+
+        kid_related_ids: the set/list of email ids the AI classifier marked
+        kid-related. AI-tier emails (those that reached needs_classification)
+        are finalized here: captured -> tier 'ai_kid_related',
+        dropped -> tier 'ai_not_kid_related'.
+
+        FAIL-OPEN: any failure here is swallowed. Logging must NEVER affect
+        classification. Returns the number of rows written (0 on disable/error)."""
+        try:
+            if not _capture_log_enabled():
+                return 0
+            if not (self.user_id and self.db):
+                return 0
+            verdicts = dict(getattr(self, '_capture_verdicts', {}) or {})
+            pending_ai = getattr(self, '_capture_pending_ai', {}) or {}
+            kid_set = set(kid_related_ids or [])
+            for eid, (snd, subj) in pending_ai.items():
+                if eid in verdicts:
+                    continue  # already finalized by a deterministic tier
+                if eid in kid_set:
+                    verdicts[eid] = ('captured', 'ai_kid_related', None, snd, subj)
+                else:
+                    verdicts[eid] = ('dropped', 'ai_not_kid_related',
+                                     'AI: not kid-related', snd, subj)
+            if not verdicts:
+                return 0
+            import uuid as _uuid
+            rows = []
+            for eid, (verdict, tier, reason, snd, subj) in verdicts.items():
+                rows.append((
+                    str(_uuid.uuid4()), self.user_id, eid,
+                    (snd or None), (subj or None), verdict, tier, reason,
+                ))
+            written = self.db.log_captures_batch(rows)
+            return written
+        except Exception as e:
+            try:
+                print(f"[Scanner] capture_log flush failed (non-fatal): {e}")
+            except Exception:
+                pass
+            return 0
+        finally:
+            # Clear per-scan state so a reused scanner instance can't re-flush
+            # a prior scan's verdicts.
+            self._capture_verdicts = {}
+            self._capture_pending_ai = {}
 
     @staticmethod
     def _is_camp_sender(sender: str) -> bool:

@@ -10504,17 +10504,63 @@ class Database:
 
     # ---- capture_log ----
 
+    # Keep ~30 days of scan verdicts per user. capture_log is a diagnostic
+    # feed for the recall drop-review net (recall_review.review_drops), not a
+    # permanent record, so it's bounded by row count per user to stay cheap on
+    # the single SQLite writer. Mirrors RADAR_SNAPSHOTS_KEEP_PER_USER. A busy
+    # inbox sees ~50-150 emails/day; 3000 rows covers roughly a month with
+    # headroom while keeping the table small.
+    CAPTURE_LOG_KEEP_PER_USER = 3000
+
+    def _prune_capture_log(self, conn, user_id: str) -> None:
+        """Delete all but the newest CAPTURE_LOG_KEEP_PER_USER rows for a user.
+        Caller supplies an open connection so this runs in the same
+        transaction as the insert (one writer lock, not two)."""
+        conn.execute("""
+            DELETE FROM capture_log
+             WHERE user_id = ?
+               AND log_id NOT IN (
+                   SELECT log_id FROM capture_log
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?)
+        """, (user_id, user_id, self.CAPTURE_LOG_KEEP_PER_USER))
+
     def log_capture(self, log_id: str, user_id: str, gmail_id: str,
                     sender: str, subject: str, verdict: str,
                     tier: str = None, reason: str = None) -> str:
-        """Append a capture-or-drop log entry. Returns log_id."""
+        """Append a capture-or-drop log entry, then prune to the per-user
+        window. Returns log_id."""
         with self._connection() as conn:
             conn.execute("""
                 INSERT INTO capture_log
                     (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason))
+            self._prune_capture_log(conn, user_id)
         return log_id
+
+    def log_captures_batch(self, rows: List[tuple]) -> int:
+        """Append many capture_log entries in ONE transaction (single writer
+        lock for a whole scan), then prune per affected user. Each row is the
+        positional tuple
+            (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason)
+        matching log_capture's signature. Returns the number of rows inserted.
+
+        Used by the scanner's end-of-scan flush so per-email logging never adds
+        latency to the hot classification path."""
+        rows = [r for r in (rows or []) if r]
+        if not rows:
+            return 0
+        with self._connection() as conn:
+            conn.executemany("""
+                INSERT INTO capture_log
+                    (log_id, user_id, gmail_id, sender, subject, verdict, tier, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, rows)
+            for user_id in {r[1] for r in rows if r[1]}:
+                self._prune_capture_log(conn, user_id)
+        return len(rows)
 
     def get_capture_log_for_user(self, user_id: str, verdict: str = None,
                                  limit: int = 200) -> List[Dict]:
