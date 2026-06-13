@@ -4209,6 +4209,40 @@ def admin_stripe_status():
     return result, 200
 
 
+@app.route('/admin/winback/segment')
+def admin_winback_segment():
+    """READ-ONLY. The disengaged win-back segment so the founder can see who
+    WOULD receive the win-back note before approving a send. Sends nothing —
+    light read, no side effects.
+
+    Usage: /admin/winback/segment?key=...&days=21
+    Returns {open_data_available, days_back, count, segment:[...]} ordered
+    most-disengaged first. Test cohort (radar_preview.PREVIEW_ALLOWLIST +
+    founder) is excluded. Fail-closed on a missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', 21))
+    except (TypeError, ValueError):
+        days = 21
+    days = max(1, min(days, 90))
+
+    exclude = {'alixgrosbard@gmail.com'}
+    try:
+        from radar_preview import PREVIEW_ALLOWLIST
+        exclude |= set(PREVIEW_ALLOWLIST)
+    except Exception:
+        pass
+
+    db = Database()
+    seg = db.disengaged_winback_segment(days_back=days, exclude_emails=exclude)
+    return jsonify(seg), 200
+
+
 @app.route('/billing/success')
 @onboarding_required
 def billing_success():

@@ -550,6 +550,91 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 
 
 # ===========================================================================
+# Win-back note from Alix (June 2026 — DISARMED, segment-preview first)
+# Founder-approved 2026-06-13 personal note to the most-disengaged customers
+# after a rough patch of broken digests. The send lane lives in
+# scripts/winback_campaign.py (manual, dry-run by default). This builder is
+# the branded email; Reply-To routes to hi@dailynest.io via send_email's
+# fixed reply_to, so "just reply, it comes straight to me" lands where the
+# founder reads it.
+# ===========================================================================
+
+WINBACK_SUBJECT = "A note from Alix at DailyNest"
+
+
+def _build_winback_v2_html(first_name: str) -> str:
+    """The win-back note, in the shared brand-v2 letter shell (same chrome as
+    the drip flow + partner invite). Plain personal letter: greeting, four
+    body paragraphs, signed 'Alix'. No CTA button, no preview card — it's a
+    note, not a funnel step. Copy is locked (founder voice); do not reword.
+    """
+    from drip_emails import _branded_shell, _greeting_block, _para, _signoff_alix
+
+    safe_first = first_name or 'there'
+    content = (
+        _greeting_block(f"Hi {safe_first},")
+        + _para(
+            "I'll be honest: over the past couple of weeks, some of your daily "
+            "digests weren't good enough. A few had repeated items, missing camp "
+            "dates, or didn't show up at all. That's on me, and I'm sorry.")
+        + _para(
+            "Here's what changed this week. DailyNest now reads your school and "
+            "camp emails a new way. It pulls out the real things (picture day, "
+            "the first day of camp, the form that's due) and leaves the noise "
+            "out. And nothing reaches your inbox now unless it passes a quality "
+            "check first.")
+        + _para(
+            "Your next few digests should feel different. If anything still "
+            "looks off, just reply. It comes straight to me.")
+        + _para("Thanks for sticking with us.")
+        + _signoff_alix()
+    )
+    return _branded_shell(content)
+
+
+def _build_winback_text(first_name: str) -> str:
+    """Plain-text fallback for the win-back note. Same locked copy."""
+    safe_first = first_name or 'there'
+    return (
+        f"Hi {safe_first},\n\n"
+        "I'll be honest: over the past couple of weeks, some of your daily "
+        "digests weren't good enough. A few had repeated items, missing camp "
+        "dates, or didn't show up at all. That's on me, and I'm sorry.\n\n"
+        "Here's what changed this week. DailyNest now reads your school and "
+        "camp emails a new way. It pulls out the real things (picture day, the "
+        "first day of camp, the form that's due) and leaves the noise out. And "
+        "nothing reaches your inbox now unless it passes a quality check "
+        "first.\n\n"
+        "Your next few digests should feel different. If anything still looks "
+        "off, just reply. It comes straight to me.\n\n"
+        "Thanks for sticking with us.\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+
+def send_winback_email(to_email: str, user_name: str = None):
+    """Send the win-back note to ONE customer. Reply-To is hi@dailynest.io
+    (set by send_email), the founder's real reply address. Called only from
+    scripts/winback_campaign.py --execute with an explicit recipient list —
+    never wired into any boot hook or cron."""
+    first_name = (user_name or '').split()[0] if user_name else ''
+    send_email(
+        to=to_email,
+        subject=WINBACK_SUBJECT,
+        html_body=_build_winback_v2_html(first_name),
+        text_body=_build_winback_text(first_name),
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+    )
+    print(f"[Winback] Note sent to {to_email}")
+
+
+# ===========================================================================
 # Mother's Day referral email (May 2026 campaign)
 # ===========================================================================
 

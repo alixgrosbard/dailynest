@@ -6097,6 +6097,114 @@ class Database:
             print(f"[per_user_engagement] aggregate failed: {e}")
         return rows
 
+    def disengaged_winback_segment(self, days_back: int = 21,
+                                    exclude_emails=None) -> Dict:
+        """READ-ONLY. The most-disengaged paying customers for the win-back
+        note (scripts/winback_campaign.py + GET /admin/winback/segment).
+
+        Eligibility (active, paying, not the test cohort):
+          - users.is_active = 1            (Stripe cancel webhook deactivates
+                                            the household, so this excludes
+                                            cancelled accounts)
+          - paying / not trial-expired:    a real subscription OR grandfathered
+                                            OR still inside the free trial:
+              stripe_subscription_id IS NOT NULL
+              OR grandfathered = 1
+              OR (trial_ends_at IS NOT NULL AND trial_ends_at > now)
+          - email NOT IN exclude_emails    (the test cohort: radar_preview
+                                            PREVIEW_ALLOWLIST + founder, passed
+                                            in by the caller)
+
+        "Disengaged" — OPEN DATA EXISTS (digest_history.opened_at, stamped by
+        the Resend open webhook). For each eligible user we count digests sent
+        in the window and how many were opened. We rank by recent-open signal:
+          - opened == 0 over the window with sent >= 1  -> most disengaged
+          - then by ascending open_rate, then by ascending last-open recency
+        Users who received NO digests in the window are INCLUDED (sent=0) and
+        ranked alongside the zero-open group — they're equally unengaged — but
+        flagged so the report can say "no digests sent in window".
+
+        Returns {'open_data_available': True, 'days_back': N,
+                 'count': N, 'segment': [ {email, user_id, sent, opened,
+                 open_rate_pct, last_opened_at, reason}, ... ]}
+        ordered most-disengaged first. NEVER writes. Fails soft to an empty
+        segment.
+        """
+        exclude = {(e or '').lower().strip() for e in (exclude_emails or [])}
+        out = {'open_data_available': True, 'days_back': int(days_back),
+               'count': 0, 'segment': []}
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    f"""SELECT u.id AS user_id, u.email AS email,
+                              COALESCE(d.sent, 0)   AS sent,
+                              COALESCE(d.opened, 0) AS opened,
+                              d.last_opened_at      AS last_opened_at
+                       FROM users u
+                       LEFT JOIN (
+                         SELECT user_id,
+                                COUNT(*) AS sent,
+                                SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened,
+                                MAX(opened_at) AS last_opened_at
+                         FROM digest_history
+                         WHERE sent_at >= datetime('now', '-{int(days_back)} days')
+                         GROUP BY user_id
+                       ) d ON d.user_id = u.id
+                       WHERE u.is_active = 1
+                         AND (
+                              u.stripe_subscription_id IS NOT NULL
+                              OR u.grandfathered = 1
+                              OR (u.trial_ends_at IS NOT NULL
+                                  AND u.trial_ends_at > datetime('now'))
+                         )""",
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            print(f"[winback_segment] query failed: {e}")
+            return out
+
+        segment = []
+        for r in rows:
+            email = (r.get('email') or '').lower().strip()
+            if not email or email in exclude:
+                continue
+            sent = r.get('sent') or 0
+            opened = r.get('opened') or 0
+            open_rate = round(100.0 * opened / sent, 1) if sent else 0.0
+            if sent == 0:
+                reason = (f'No digests sent in the last {int(days_back)} days — '
+                          'unengaged (no recent delivery to open).')
+            elif opened == 0:
+                reason = (f'Received {sent} digest(s) in the last '
+                          f'{int(days_back)} days, opened none.')
+            else:
+                reason = (f'Opened {opened} of {sent} digests '
+                          f'({open_rate}% open rate) in the last '
+                          f'{int(days_back)} days.')
+            segment.append({
+                'email': r.get('email'),
+                'user_id': r.get('user_id'),
+                'sent': sent,
+                'opened': opened,
+                'open_rate_pct': open_rate,
+                'last_opened_at': r.get('last_opened_at'),
+                'reason': reason,
+            })
+
+        # Rank MOST-disengaged first: 0 opens (incl. no-sends) before any
+        # opens; then ascending open_rate; then oldest last-open (None oldest).
+        def _rank(item):
+            zero_open = 0 if item['opened'] == 0 else 1
+            last = item['last_opened_at'] or ''
+            return (zero_open, item['open_rate_pct'], last, item['email'] or '')
+        segment.sort(key=_rank)
+
+        out['segment'] = segment
+        out['count'] = len(segment)
+        return out
+
     def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Get recent digest history for a user."""
         with self._connection() as conn:
