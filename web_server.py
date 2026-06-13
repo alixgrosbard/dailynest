@@ -16100,6 +16100,35 @@ def admin_cohort_audit():
             'users': sorted(per_user, key=lambda x: -x['dupe_pairs'])}
 
 
+@app.route('/admin/subject-open-rates')
+def admin_subject_open_rates():
+    """Open rate grouped by subject_lead_type (BUILD 2, 2026-06-13).
+
+    Read-only. Measurement for the open-rate subject lever: which kind of lead
+    (schedule_change / today_event / today_deadline / tomorrow_event /
+    urgent_todo / dated_event / dated_item / empty / legacy) actually earns
+    opens. Turns "important" into evidence, not opinion. Changes no behavior.
+
+    Usage:
+      /admin/subject-open-rates?key=...           (last 14 days)
+      /admin/subject-open-rates?key=...&days=30   (last 30 days, max 90)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', '14'))
+    except (TypeError, ValueError):
+        days = 14
+    days = max(1, min(days, 90))
+
+    db = Database()
+    metrics = db.get_subject_lead_open_rates(days_back=days)
+    return metrics, 200
+
+
 @app.route('/admin/marketing-audit')
 def admin_marketing_audit():
     """Audit Phase 2 marketing suppression (Tier 6 + Tier 6.5).

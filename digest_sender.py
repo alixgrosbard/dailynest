@@ -1672,6 +1672,9 @@ class DigestSender:
             user_id=self.user_id,
             digest_state=getattr(self, '_v2_digest_state', None),
             resend_message_id=locals().get('primary_resend_id_to_log'),
+            subject_lead_type=getattr(self, '_subject_lead_type', None),
+            subject_lead_consequence=getattr(
+                self, '_subject_lead_consequence', None),
         )
         return True
 
@@ -2760,6 +2763,13 @@ class DigestSender:
         to recomputing if that cache isn't present (subject called before
         HTML, or in a unit test).
         """
+        # Default the BUILD-2 lead-type telemetry to 'legacy' before any branch
+        # runs. _v2_subject_lead overwrites it with the real type when the lead
+        # lever drives the subject; every other (legacy) subject path leaves it
+        # 'legacy'. Reset per call so a prior render's value never leaks.
+        self._subject_lead_type = 'legacy'
+        self._subject_lead_consequence = None
+
         # OPEN-RATE LEAD LEVER (#open-rate, 2026-06-13). Founder-gated +
         # kill-switchable. When on, the subject LEADS with the single
         # highest-priority item + a count of the rest, instead of the generic
@@ -2833,6 +2843,126 @@ class DigestSender:
     # appends the per-day " · Jun 13" stamp (which is the threading token and
     # must always survive in full). Keeps the visible lead+suffix scannable.
     _SUBJECT_LEAD_MAX = 60
+
+    # === Consequence-aware lead selection (BUILD 1, 2026-06-13) ===============
+    # The subject (and the hero) must lead with the item that MATTERS MOST, not
+    # merely the one that's soonest. We score every datable candidate by
+    #
+    #     score = consequence_weight * _LEAD_CONSEQUENCE_W - days_away
+    #
+    # and pick the max. _lead_consequence_score() is a PURE, deterministic
+    # function of the item's own text + fields (NO AI). days_away is the
+    # proximity term (0 = today, 1 = tomorrow, ...), clamped at
+    # _LEAD_PROXIMITY_MAX so a far-future row can't swing the score wildly.
+    #
+    # Constant choice (verified by the two anchor tests):
+    #   * _LEAD_CONSEQUENCE_W = 10 makes ONE consequence tier (a step of >= 1.0)
+    #     always beat a one-day proximity gap (-1), so a high-consequence
+    #     TOMORROW item (e.g. "$326 tuition due tomorrow", weight 5 ->
+    #     50 - 1 = 49) BEATS a no-consequence TODAY item (e.g. "wear orange
+    #     today", weight 0 -> 0 - 0 = 0). ANCHOR 1.
+    #   * For two items in the SAME consequence tier, the weight terms cancel
+    #     and the nearer day wins on -days_away, so a high-consequence TODAY
+    #     still beats a high-consequence TOMORROW (50 - 0 > 50 - 1). ANCHOR 2.
+    # Schedule-change-today is high-consequence (_LEAD_C_DISRUPTION) at
+    # days_away 0, so it stays effectively top — preserving the old tier-1 rank.
+    _LEAD_CONSEQUENCE_W = 10.0
+    _LEAD_PROXIMITY_MAX = 60
+
+    # Consequence-tier weights (ascending). Pure FYI scores 0.
+    # NOTE the deliberate ordering: a SCHEDULE DISRUPTION (early dismissal /
+    # closure / cancellation) is the TOP tier. A same-day disruption forces a
+    # parent to rearrange the whole day, so it must out-rank even a money or
+    # medical item on the same day — this preserves the old ladder's tier-1
+    # guarantee that schedule-change-today "stays effectively top."
+    _LEAD_C_FYI = 0.0          # informational / reminder / spirit-week noise
+    _LEAD_C_EVENT = 1.0        # an ordinary one-time event
+    _LEAD_C_DEADLINE = 4.0     # deadline / RSVP / form / "due" / sign / submit
+    _LEAD_C_MEDICAL = 5.0      # medical / health form
+    _LEAD_C_MONEY = 5.0        # an explicit dollar amount / payment
+    _LEAD_C_DISRUPTION = 6.0   # early dismissal / closure / cancellation (top)
+
+    # Deterministic consequence signals. Anchored on whole words so "duelection"
+    # never trips "due", "submarine" never trips "submit", etc.
+    _LEAD_RE_MONEY = re.compile(r'\$\s?\d')
+    _LEAD_RE_DEADLINE = re.compile(
+        r'(?i)\b(due|deadline|rsvp|r\.s\.v\.p\.?|permission\s+slip|'
+        r'sign(?:ed|\s+up|\s+ups)?|submit|register(?:\s+by)?|registration|'
+        r'pay(?:ment)?|fee|enroll(?:ment)?|return\s+by|turn\s+in|'
+        r'last\s+(?:day|chance)\s+to|order\s+by|complete\s+by|fill\s+out)\b')
+    _LEAD_RE_MEDICAL = re.compile(
+        r'(?i)\b(medical|health\s+form|immuniz|vaccin|physical\s+form|'
+        r'allerg|medication|prescription|dental)\b')
+    _LEAD_RE_DISRUPTION = re.compile(
+        r'(?i)\b(early\s+dismissal|dismissed\s+early|no\s+school|'
+        r'school\s+closed|closure|closed\b|cancel(?:l?ed|lation)?|'
+        r'delayed\s+(?:open|start)|delay(?:ed)?\b|postpon)\b')
+    # Pure-FYI markers: these PULL DOWN to FYI when nothing stronger fires.
+    _LEAD_RE_FYI = re.compile(
+        r'(?i)\b(reminder|spirit\s+week|wear\s+|theme\s+day|crazy\s+hat|'
+        r'pajama\s+day|spirit\s+day|fyi|newsletter|update\b|read|recap|'
+        r'just\s+a\s+(?:note|heads\s+up))')
+
+    def _lead_consequence_score(self, item: dict) -> float:
+        """PURE, deterministic consequence weight for one digest item.
+
+        Reads the item's own text (events -> title, actions -> task,
+        schedule_changes -> change/title) plus the optional 'urgency' field.
+        Returns one of the _LEAD_C_* constants (higher = bigger consequence).
+        No AI, no DB, no clock — the same item always scores the same.
+
+        We take the MAX over every signal that fires (not the first match), so
+        an item that is both a disruption AND mentions "due" scores at the
+        disruption tier, never the lower deadline tier:
+          schedule disruption         -> _LEAD_C_DISRUPTION (top)
+          money ($amount)             -> _LEAD_C_MONEY
+          medical / health form       -> _LEAD_C_MEDICAL
+          deadline-class verbs        -> _LEAD_C_DEADLINE
+          high-urgency action flag    -> _LEAD_C_DEADLINE (an explicit urgency
+                                         signal is consequence even without a
+                                         keyword)
+          ordinary one-time event     -> _LEAD_C_EVENT
+          pure-FYI markers, nothing   -> _LEAD_C_FYI
+        """
+        try:
+            text = (item.get('change') or item.get('title')
+                    or item.get('task') or '') or ''
+            text = str(text)
+            urgency = (item.get('urgency') or '').strip().lower()
+
+            scores = []
+            if self._LEAD_RE_DISRUPTION.search(text):
+                scores.append(self._LEAD_C_DISRUPTION)
+            if self._LEAD_RE_MONEY.search(text):
+                scores.append(self._LEAD_C_MONEY)
+            if self._LEAD_RE_MEDICAL.search(text):
+                scores.append(self._LEAD_C_MEDICAL)
+            if self._LEAD_RE_DEADLINE.search(text):
+                scores.append(self._LEAD_C_DEADLINE)
+            # An explicit high-urgency flag is itself a consequence signal,
+            # even when the wording carries no keyword.
+            if urgency == 'high':
+                scores.append(self._LEAD_C_DEADLINE)
+            if scores:
+                return max(scores)
+            # No strong signal: a pure-FYI marker pulls down to FYI; otherwise
+            # it's an ordinary one-time event/task (above pure FYI).
+            if self._LEAD_RE_FYI.search(text):
+                return self._LEAD_C_FYI
+            return self._LEAD_C_EVENT
+        except Exception:
+            # Fail-safe: treat as an ordinary event so a malformed item never
+            # crashes lead selection and never silently outranks real signal.
+            return self._LEAD_C_EVENT
+
+    def _lead_importance(self, item: dict, days_away: int) -> float:
+        """Combine consequence x proximity into the single comparable score.
+        days_away is clamped non-negative and at _LEAD_PROXIMITY_MAX."""
+        try:
+            d = max(0, min(int(days_away), self._LEAD_PROXIMITY_MAX))
+        except Exception:
+            d = self._LEAD_PROXIMITY_MAX
+        return self._lead_consequence_score(item) * self._LEAD_CONSEQUENCE_W - d
 
     def _review_subject_headline(self, base_subject, base_html, parsed_data):
         """Pre-send AI sanity check on the SUBJECT + HEADLINE (founder-first,
@@ -3026,88 +3156,146 @@ class DigestSender:
                 return 'tomorrow'
             return dt.strftime('%a %b %-d')
 
-        # 1. Schedule change today — highest signal.
-        sc_today = [s for s in (schedule_changes or [])
-                    if (s.get('date') or '')[:10] == today_str]
-        if sc_today:
-            lead_text = _clean(sc_today[0].get('change') or sc_today[0].get('title'),
-                               sc_today[0].get('child'))
-            when = 'today'
+        # CONSEQUENCE-AWARE LEAD SELECTION (BUILD 1, 2026-06-13).
+        # Replaces the pure WHEN-then-TYPE ladder. We build a unified candidate
+        # set of every DATED item (schedule_changes today/future,
+        # time-aware-live events, dated actions), score each by
+        #   importance = consequence x _LEAD_CONSEQUENCE_W - days_away
+        # and pick the max. This lets a high-consequence TOMORROW item (e.g.
+        # "$326 tuition due") outrank a no-consequence TODAY item (e.g. "wear
+        # orange"), while same-consequence items still tie-break on proximity
+        # (nearer wins). Schedule-change-today is high-consequence at
+        # days_away 0, so it stays effectively top — preserving the old rank.
+        #
+        # Each candidate is (importance, days_away, order, item, raw_text, kid,
+        # when_label, lead_type). We DON'T clean the text while scoring (clean
+        # is for display only); we clean the chosen candidate's text at the end,
+        # and if cleaning empties it (e.g. an all-emoji title) we fall through
+        # to the next-best candidate so the subject never leads with a blank.
+        def _days_away(iso: str):
+            try:
+                dt = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+            except Exception:
+                return None
+            return (dt.date() - _now.date()).days
 
-        # 2. TODAY event still live.
-        if not lead_text:
-            ev_today = [e for e in (this_week or [])
-                        if (e.get('date') or '')[:10] == today_str]
-            if ev_today and time_aware:
-                ev_today = [e for e in ev_today
-                            if self._v2_marquee_still_live(e, True, _now)]
-            if ev_today:
-                ev = ev_today[0]
-                lead_text = _clean(ev.get('title'), ev.get('child'))
-                when = 'today'
+        candidates = []  # list of dicts; sorted by (-importance, days_away, order)
+        _order = 0
 
-        # 3. TODAY deadline (action). Prefer high-urgency among today's.
-        if not lead_text:
-            ac_today = [a for a in (actions or [])
-                        if (a.get('deadline') or '')[:10] == today_str]
-            if ac_today and time_aware:
-                ac_today = [a for a in ac_today
-                            if self._v2_marquee_still_live(a, False, _now)]
-            if ac_today:
-                high = [a for a in ac_today
-                        if (a.get('urgency') or '').lower() == 'high']
-                pick = (high or ac_today)[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = 'today'
+        # Schedule changes — today + future (the old tier 1 was today-only, but
+        # a future closure is still high-consequence and should be able to lead
+        # when nothing today outranks it).
+        for s in (schedule_changes or []):
+            iso = (s.get('date') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            raw = s.get('change') or s.get('title') or ''
+            candidates.append({
+                'item': s, 'raw': raw, 'kid': s.get('child'),
+                'when': _day_label(iso) or None, 'days_away': da,
+                'lead_type': 'schedule_change', 'order': _order,
+            })
+            _order += 1
 
-        # 4. TOMORROW event.
-        if not lead_text:
-            ev_tom = [e for e in (this_week or [])
-                      if (e.get('date') or '')[:10] == tomorrow_str]
-            ev_tom.sort(key=lambda e: (e.get('date') or ''))
-            if ev_tom:
-                ev = ev_tom[0]
-                lead_text = _clean(ev.get('title'), ev.get('child'))
-                when = 'tomorrow'
+        # Events — today (time-aware live filter) + tomorrow + later.
+        for e in (this_week or []):
+            iso = (e.get('date') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            # Drop a today item whose time has already elapsed (same predicate
+            # the hero + rows use) so the subject never leads with a stale event.
+            if da == 0 and time_aware and not self._v2_marquee_still_live(
+                    e, True, _now):
+                continue
+            candidates.append({
+                'item': e, 'raw': e.get('title') or '',
+                'kid': e.get('child') or e.get('child_name'),
+                'when': _day_label(iso) or None, 'days_away': da,
+                'lead_type': ('today_event' if da == 0
+                              else 'tomorrow_event' if da == 1
+                              else 'dated_event'),
+                'order': _order,
+            })
+            _order += 1
+        # Far-future events that bucketed into Coming Up (not in this_week).
+        for e in (coming_up or []):
+            iso = (e.get('date') or e.get('start_time') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            candidates.append({
+                'item': e, 'raw': e.get('title') or '',
+                'kid': e.get('child') or e.get('child_name'),
+                'when': _day_label(iso) or None, 'days_away': da,
+                'lead_type': 'dated_event', 'order': _order,
+            })
+            _order += 1
 
-        # 5. Nearest high-urgency to-do (any future date).
-        if not lead_text:
-            hi = [a for a in (actions or [])
-                  if (a.get('urgency') or '').lower() == 'high'
-                  and (a.get('deadline') or '')]
-            hi.sort(key=lambda a: (a.get('deadline') or ''))
-            if hi:
-                pick = hi[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = _day_label(pick.get('deadline')) or None
+        # Actions with a deadline — today (time-aware live) + future.
+        for a in (actions or []):
+            iso = (a.get('deadline') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            if da == 0 and time_aware and not self._v2_marquee_still_live(
+                    a, False, _now):
+                continue
+            candidates.append({
+                'item': a, 'raw': a.get('task') or '', 'kid': a.get('child'),
+                'when': _day_label(iso) or None, 'days_away': da,
+                'lead_type': ('today_deadline' if da == 0
+                              else 'urgent_todo'
+                              if (a.get('urgency') or '').lower() == 'high'
+                              else 'dated_item'),
+                'order': _order,
+            })
+            _order += 1
 
-        # 6. Nearest dated item — event first, then action.
+        # Rank: highest importance first; ties -> nearer day; then stable order.
+        for c in candidates:
+            c['importance'] = self._lead_importance(c['item'], c['days_away'])
+        candidates.sort(key=lambda c: (-c['importance'], c['days_away'],
+                                       c['order']))
+
+        chosen_type = None
+        chosen_consequence = None
+        for c in candidates:
+            cleaned = _clean(c['raw'], c['kid'])
+            if cleaned:
+                lead_text = cleaned
+                when = c['when']
+                chosen_type = c['lead_type']
+                chosen_consequence = self._lead_consequence_score(c['item'])
+                break
+
+        # No DATED candidate produced usable text. Fall back to an undated
+        # to-do (still better than the generic constant), then the empty-day
+        # voice. Mirrors the old tail of the ladder.
         if not lead_text:
-            upcoming = sorted(
-                list(this_week or []) + list(coming_up or []),
-                key=lambda e: (e.get('date') or e.get('start_time') or ''))
-            if upcoming:
-                ev = upcoming[0]
-                lead_text = _clean(ev.get('title'),
-                                   ev.get('child') or ev.get('child_name'))
-                when = _day_label(ev.get('date') or ev.get('start_time')) or None
-        if not lead_text:
-            dated_actions = sorted(
-                [a for a in (actions or []) if (a.get('deadline') or '')],
-                key=lambda a: (a.get('deadline') or ''))
-            if dated_actions:
-                pick = dated_actions[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = _day_label(pick.get('deadline')) or None
-            elif actions:
-                # Undated to-do: still better than the generic constant.
-                lead_text = _clean((actions[0].get('task') or ''),
-                                   actions[0].get('child'))
-                when = None
+            for a in (actions or []):
+                cleaned = _clean((a.get('task') or ''), a.get('child'))
+                if cleaned:
+                    lead_text = cleaned
+                    when = None
+                    chosen_type = 'dated_item'
+                    chosen_consequence = self._lead_consequence_score(a)
+                    break
+
+        # Record WHAT the subject led with for open-rate measurement (BUILD 2).
+        # Set on the instance so log_digest can read it after the send.
+        try:
+            if chosen_type:
+                self._subject_lead_type = chosen_type
+                self._subject_lead_consequence = chosen_consequence
+        except Exception:
+            pass
 
         # Empty day -> clean forward-looking fallback (existing empty-state
         # voice). No count, no crash.
         if not lead_text:
+            self._subject_lead_type = 'empty'
             return "Your day's clear"
 
         # Build the suffix the lead must keep intact: " <when> + N more".
@@ -10441,19 +10629,74 @@ class DigestSender:
             return (f"{marquee_count} on the calendar today", "")
         if marquee_count == 1:
             item = marquee_today[0]
+            item_when = 'today'
+            # SUBJECT<->HERO AGREEMENT (BUILD 1, 2026-06-13). The subject leads
+            # with the highest-IMPORTANCE item (consequence x proximity), which
+            # can be a high-consequence FUTURE item outranking this single
+            # no-consequence today item. When that happens the hero must agree
+            # — otherwise the email's two most-visible strings contradict. We
+            # only override when a future item scores STRICTLY higher than this
+            # today item (so an ordinary today item still wins on proximity vs
+            # an equal-consequence future one). Fail-open: any error keeps the
+            # today item.
+            try:
+                today_imp = self._lead_importance(item, 0)
+                best = None      # (importance, days_away, item)
+                for cand in list(this_week or []):
+                    iso = (cand.get('date') or cand.get('start_time') or '')
+                    try:
+                        cd = (datetime.strptime(iso[:10], '%Y-%m-%d').date()
+                              - today.date()).days
+                    except Exception:
+                        continue
+                    if cd <= 0:
+                        continue
+                    imp = self._lead_importance(cand, cd)
+                    if imp > today_imp and (best is None or imp > best[0]
+                                            or (imp == best[0]
+                                                and cd < best[1])):
+                        best = (imp, cd, cand)
+                for cand in (actions or []):
+                    iso = (cand.get('deadline') or '')
+                    try:
+                        cd = (datetime.strptime(iso[:10], '%Y-%m-%d').date()
+                              - today.date()).days
+                    except Exception:
+                        continue
+                    if cd <= 0:
+                        continue
+                    imp = self._lead_importance(cand, cd)
+                    if imp > today_imp and (best is None or imp > best[0]
+                                            or (imp == best[0]
+                                                and cd < best[1])):
+                        best = (imp, cd, cand)
+                if best is not None:
+                    item = best[2]
+                    item_when = ('tomorrow' if best[1] == 1
+                                 else (today + _td_compose(days=best[1])
+                                       ).strftime('%a %b %-d'))
+            except Exception as _hco_e:
+                print(f"[hero consequence override] skipped: {_hco_e}")
+
             kid = (item.get('child') or '').strip()
             title = (item.get('title') or item.get('task') or '').strip()
             title = self._v2_strip_kid_prefix(title, kid)
             title = self._v2_strip_trailing_date(title)
-            title = title.rstrip('.!?,').strip()
-            if kid and kid.lower() not in ('family', 'unknown', 'both'):
+            title = self._v2_sanitize_title(title).rstrip('.!?,').strip()
+            # When we overrode to a future item, prefix the day so the hero
+            # reads truthfully ("Tomorrow: ...") instead of implying today.
+            prefix = '' if item_when == 'today' else f"{item_when.capitalize()}: "
+            if (not prefix) and kid and kid.lower() not in (
+                    'family', 'unknown', 'both'):
                 # Truncate so "Kid: Title" stays around 50 chars total.
                 max_title_len = max(8, 50 - len(kid) - 2)
                 title = truncate_at_word(title, max_title_len)
                 coral = f"{kid}: {title}" if title else f"{kid}'s day"
             else:
-                title = truncate_at_word(title, 50)
-                coral = title or "One on the calendar"
+                title = truncate_at_word(title, max(8, 50 - len(prefix)))
+                coral = (f"{prefix}{title}" if title
+                         else (f"{prefix}1 item" if prefix
+                               else "One on the calendar"))
             return (coral, "")
 
         # ===== state == LEGACY or None, today_count == 0, no SC =====

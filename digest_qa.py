@@ -156,10 +156,34 @@ def quality_topline(gate_stats):
             f"yesterday; {held} held (strict), {released} released.")
 
 
+def subject_open_rate_line(subject_open_rates):
+    """One-line fold: open rate by subject lead type (BUILD 2, 2026-06-13).
+
+    subject_open_rates is the dict from db.get_subject_lead_open_rates. Renders
+    the top lead types by send volume as "<type> N% (sent S)", e.g.
+
+        Subject opens by lead type (14d): today_event 41% (sent 120),
+        tomorrow_event 33% (sent 60), legacy 22% (sent 40).
+
+    Returns None when there's nothing to report (no sends, or read failed).
+    Measurement only — never gates or blocks anything."""
+    if not subject_open_rates:
+        return None
+    rows = subject_open_rates.get("by_lead_type") or []
+    if not rows:
+        return None
+    days = int(subject_open_rates.get("days_back", 14) or 14)
+    parts = [f"{r.get('lead_type')} {r.get('open_rate_pct')}% "
+             f"(sent {r.get('sent')})"
+             for r in rows[:6]]
+    return f"Subject opens by lead type ({days}d): " + ", ".join(parts) + "."
+
+
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, radar_comparison=None, gate_stats=None,
-                    recall_summary=None, detected_camps_summary=None):
+                    recall_summary=None, detected_camps_summary=None,
+                    subject_open_rates=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -252,13 +276,16 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     footer = f"Checked by AI. Cost today: about ${cost:.2f}."
 
     topline = quality_topline(gate_stats)
+    open_rate_line = subject_open_rate_line(subject_open_rates)
 
     if (not has_findings and not reg_failing and not stale and not comp_alert
             and not recall_alert and not detected_alert):
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
             + ([topline, ""] if topline else [])
-            + [f"Read {n_read} digests. All looked clean today.", "", footer])
+            + [f"Read {n_read} digests. All looked clean today."]
+            + ([open_rate_line] if open_rate_line else [])
+            + ["", footer])
         return subject, body
 
     # Build the recall line once; rendered near the top so a busy reader sees it.
@@ -355,6 +382,9 @@ def build_qa_report(date_str, reviewed, coverage_findings,
             lines.append(f"  ...and {extra} more")
         lines.append("")
 
+    if open_rate_line:
+        lines.append(open_rate_line)
+        lines.append("")
     lines.append(footer)
     return subject, "\n".join(lines)
 
@@ -654,6 +684,16 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] gate stats read failed (fail-open): {e}")
 
+    # --- Open rate by subject lead type (BUILD 2, 2026-06-13). Measurement
+    # fold-in, never a gate. Fail-open: a fake DB or read error -> no line.
+    subject_open_rates = None
+    if hasattr(db, "get_subject_lead_open_rates"):
+        try:
+            subject_open_rates = db.get_subject_lead_open_rates(days_back=14)
+        except Exception as e:
+            print(f"[digest_qa] subject-lead open rates read failed "
+                  f"(fail-open): {e}")
+
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
@@ -661,7 +701,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     radar_comparison=radar_comparison,
                                     gate_stats=gate_stats,
                                     recall_summary=recall_summary,
-                                    detected_camps_summary=detected_camps_summary)
+                                    detected_camps_summary=detected_camps_summary,
+                                    subject_open_rates=subject_open_rates)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,

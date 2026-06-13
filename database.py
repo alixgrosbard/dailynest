@@ -2312,6 +2312,33 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # subject_lead_type + subject_lead_consequence on digest_history
+            # (BUILD 2, 2026-06-13). Records WHAT the open-rate subject lever
+            # led with so opens can be sliced by lead type — turning
+            # "important" into evidence, not opinion. Values:
+            #   schedule_change / today_event / today_deadline / tomorrow_event
+            #   / urgent_todo / dated_event / dated_item / empty / legacy.
+            # subject_lead_consequence is the chosen item's consequence weight
+            # (the _LEAD_C_* tier), NULL for empty/legacy. Older rows are NULL.
+            try:
+                cursor.execute(
+                    "ALTER TABLE digest_history ADD COLUMN subject_lead_type TEXT")
+                print("[DB Migration] Added subject_lead_type column to digest_history")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE digest_history ADD COLUMN subject_lead_consequence REAL")
+                print("[DB Migration] Added subject_lead_consequence column to digest_history")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_digest_history_lead_type "
+                    "ON digest_history(subject_lead_type, sent_at DESC)")
+            except sqlite3.OperationalError:
+                pass
+
             # pending_form_submissions — POST-data preservation across
             # auth re-bounce. When @login_required catches a POST without
             # a valid session, the form data is stashed here keyed by a
@@ -5677,7 +5704,9 @@ class Database:
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,
                    user_id: str = None, digest_state: str = None,
-                   resend_message_id: str = None):
+                   resend_message_id: str = None,
+                   subject_lead_type: str = None,
+                   subject_lead_consequence: float = None):
         """Log a sent digest for history.
 
         digest_state is one of the 7 two-state-framing labels (today_populated,
@@ -5690,16 +5719,24 @@ class Database:
         the /webhooks/resend handler thread an opened/bounced/complained
         event back to the exact digest. Older rows are NULL; the webhook
         falls back to recipient-email matching for those.
+
+        subject_lead_type (BUILD 2, 2026-06-13) records WHAT the subject lever
+        led with (schedule_change / today_event / today_deadline /
+        tomorrow_event / urgent_todo / dated_event / dated_item / empty /
+        legacy) and subject_lead_consequence is the chosen item's consequence
+        weight, so /admin/subject-open-rates can slice opens by lead type.
         """
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO digest_history
                    (user_id, email_count, items_extracted, digest_content,
-                    digest_state, resend_message_id)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                    digest_state, resend_message_id, subject_lead_type,
+                    subject_lead_consequence)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, email_count, items_extracted, content,
-                 digest_state, resend_message_id)
+                 digest_state, resend_message_id, subject_lead_type,
+                 subject_lead_consequence)
             )
             conn.commit()
 
@@ -5986,6 +6023,71 @@ class Database:
                     })
         except Exception as e:
             print(f"[open_rate] aggregate failed: {e}")
+        return out
+
+    def get_subject_lead_open_rates(self, days_back: int = 14) -> Dict:
+        """Open rate grouped by subject_lead_type over the last N days (BUILD 2,
+        2026-06-13). Measurement only — turns "important" into evidence.
+
+        Returns:
+          {
+            'days_back': int,
+            'total_sent': int,
+            'total_opened': int,
+            'open_rate_pct': float,
+            'by_lead_type': [
+               {lead_type, sent, opened, open_rate_pct, avg_consequence}, ...
+            ]   # ordered by sent DESC
+          }
+        Rows with NULL subject_lead_type (sent before this shipped) bucket as
+        'legacy'. Mirrors get_open_rate_metrics' style: single connection,
+        whitelisted-int f-string for days_back, fail-soft.
+        """
+        out = {
+            'days_back': int(days_back), 'total_sent': 0, 'total_opened': 0,
+            'open_rate_pct': 0.0, 'by_lead_type': [],
+        }
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    f"""SELECT COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days_back)} days')""",
+                )
+                row = cur.fetchone()
+                if row:
+                    out['total_sent'] = row['sent'] or 0
+                    out['total_opened'] = row['opened'] or 0
+                    if out['total_sent']:
+                        out['open_rate_pct'] = round(
+                            100.0 * out['total_opened'] / out['total_sent'], 1)
+
+                cur.execute(
+                    f"""SELECT COALESCE(subject_lead_type, 'legacy') AS lead_type,
+                              COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened,
+                              AVG(subject_lead_consequence) AS avg_consequence
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days_back)} days')
+                       GROUP BY COALESCE(subject_lead_type, 'legacy')
+                       ORDER BY sent DESC""",
+                )
+                for r in cur.fetchall():
+                    s = r['sent'] or 0
+                    o = r['opened'] or 0
+                    out['by_lead_type'].append({
+                        'lead_type': r['lead_type'],
+                        'sent': s, 'opened': o,
+                        'open_rate_pct': round(100.0 * o / s, 1) if s else 0.0,
+                        'avg_consequence': (round(r['avg_consequence'], 2)
+                                            if r['avg_consequence'] is not None
+                                            else None),
+                    })
+        except Exception as e:
+            print(f"[subject_lead_open_rates] aggregate failed: {e}")
         return out
 
     def get_affordance_click_rates(self, days_back: int = 7) -> Dict:
