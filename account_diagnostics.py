@@ -517,6 +517,21 @@ RENDER_PROBE_QUEUE = (
     # dup resolved -> 'NO QUALIFYING PILE' (or PASSES via a marker-carrying
     # compaction) and NO title_repeat finding.
     ('render-probe-jp-2026-06-12-b', 'jpkafenbaum@gmail.com'),
+    # 2026-06-13: verify the four 7-AM-cohort accounts that were HELD/FLAGGED
+    # by the gate BEFORE this morning's strict-loosen + same-source fold fixes
+    # shipped. These re-render each account's REAL digest from the durable
+    # store on CURRENT code, run the gate, and email the per-account verdict
+    # (NO customer send). Each verdict states: would it STILL hold now? did the
+    # unfolded pile fold (marker present)? final bytes vs the 102,000 Gmail
+    # clip. samanthasrappaport was unfolded_source @ 92,775B; marisasrose
+    # unfolded_source @ 21 rows; jsedlis unfolded_source @ 7 rows; jessanfang
+    # was the CATASTROPHIC gmail_clip @ 110,919B — its probe shows whether
+    # tier-4 compact gets it back under 102KB or whether the whale needs a
+    # deeper fix than compaction (the compact-floor caveat).
+    ('render-probe-samanthasrappaport-2026-06-13', 'samanthasrappaport@gmail.com'),
+    ('render-probe-marisasrose-2026-06-13', 'marisasrose@gmail.com'),
+    ('render-probe-jessanfang-2026-06-13', 'jessanfang@gmail.com'),
+    ('render-probe-jsedlis-2026-06-13', 'jsedlis@gmail.com'),
 )
 
 _RENDER_PROBE_FOUNDER = 'alixgrosbard@gmail.com'

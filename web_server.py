@@ -16737,6 +16737,171 @@ def admin_camp_detection():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
+def _build_lookback_scanner_for(db, uid):
+    """Build a SmartScanner bound to a user's OAuth creds for the camp-season
+    lookback. Returns None if creds are missing (the worker degrades to a
+    'no creds' per-user note rather than dying). Kept module-level so tests can
+    stub it without going near Gmail."""
+    from auth import get_user_credentials
+    from main import _build_gmail_client_from_creds
+    from smart_scanner import SmartScanner
+    creds = get_user_credentials(uid)
+    if not creds:
+        return None
+    gmail = _build_gmail_client_from_creds(creds)
+    return SmartScanner(gmail, user_id=uid, db=db)
+
+
+# How many users to actually EXECUTE per fleet call before stopping (cost/worker
+# load cap). The once-only claim makes repeated calls resumable — each call
+# drains up to this many not-yet-done users, so the fleet finishes over a few
+# calls instead of one long worker-bound run.
+_CAMP_LOOKBACK_EXECUTE_BATCH = 8
+
+
+@app.route('/admin/camp-lookback')
+def admin_camp_lookback():
+    """CAMP-SEASON LOOKBACK — one-time wider-window rescan to recover the last
+    couple weeks of initial camp-guide emails the daily 24h scan never saw.
+
+    The daily scan is only 24h, so a camp parent-guide that arrived weeks ago
+    was never ingested -> camp detection never saw it and its dates (first day,
+    forms due, theme days) were never extracted. This rescans a wider window
+    (default 21 days, clamp <= 45) and, per user, ONE TIME:
+      1. re-scans the window (deduped via processed_emails — only genuinely-
+         missed mail is newly ingested + classified);
+      2. runs camp_detection on the now-richer history;
+      3. lets the normal parse + recover_camp_dates path extract the guides'
+         dates into pending_events.
+
+    DRY-RUN by default: per user reports emails in window, how many NEW would be
+    ingested, and which NEW mail looks like camp — persists NOTHING and does NOT
+    consume the once-only claim. With &execute=1 it runs for real, claim-guarded
+    (exactly-once per user) and CAPPED at _CAMP_LOOKBACK_EXECUTE_BATCH users per
+    call; repeated calls drain the rest (resumable via the claim). execute=1 is
+    founder-allowlisted.
+
+    Backgrounded start/poll (the scan is a worker-bound Gmail fetch+classify; a
+    synchronous loop would 502 the live site — holistic-endpoint caveat).
+
+    Usage:
+      /admin/camp-lookback?key=...                         -> fleet dry-run (start)
+      /admin/camp-lookback?key=...&poll=1                  -> result
+      /admin/camp-lookback?key=...&email=<one>             -> single-user dry-run
+      /admin/camp-lookback?key=...&email=<one>&execute=1   -> single-user execute
+      /admin/camp-lookback?key=...&execute=1&days=21       -> fleet execute (capped)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip()
+    execute_it = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    if execute_it and (email.lower() not in _RECALL_ACTION_ALLOWLIST):
+        # Fleet execute is founder-only (it mutates many accounts); single-user
+        # execute is founder-only too (the email must BE the founder).
+        return {'error': 'execute=1 is founder-allowlisted'}, 403
+    try:
+        days = int(request.args.get('days', '21'))
+    except (TypeError, ValueError):
+        days = 21
+
+    store = getattr(app, '_camp_lookback_result', None)
+    if store is None:
+        store = {}
+        app._camp_lookback_result = store
+    cache_key = f"{email or 'FLEET'}|execute={int(execute_it)}|days={days}"
+
+    if request.args.get('poll'):
+        res = store.get(cache_key)
+        if not res:
+            return {'status': 'computing or not started'}
+        return res
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                import camp_lookback
+                _db = Database()
+
+                if email:
+                    users = []
+                    u = _db.get_user_by_email(email)
+                    if u:
+                        users = [u]
+                    if not users:
+                        store[cache_key] = {'error': f'user not found: {email!r}'}
+                        return
+                else:
+                    users = _db.get_active_users() or []
+
+                per_user = []
+                ran = 0
+                # Cost honesty: a per-user dry-run is one wider Gmail metadata
+                # fetch (cheap, no classify). A per-user EXECUTE is one wider
+                # Gmail fetch + classify of the NEW mail + parse/extract of the
+                # camp emails — bounded by _CAMP_LOOKBACK_EXECUTE_BATCH per call.
+                for u in users:
+                    uid = u.get('id')
+                    if not uid:
+                        continue
+                    if execute_it and ran >= _CAMP_LOOKBACK_EXECUTE_BATCH:
+                        per_user.append({'user_id': uid,
+                                         'email': u.get('email'),
+                                         'skipped_reason': 'batch_cap_reached'})
+                        continue
+                    try:
+                        scanner = _build_lookback_scanner_for(_db, uid)
+                    except Exception as _se:
+                        per_user.append({'user_id': uid, 'email': u.get('email'),
+                                         'error': f'scanner build failed: {_se}'})
+                        continue
+                    if scanner is None:
+                        # No OAuth creds: nothing to scan. Note it and move on
+                        # (don't consume the claim — execute stays resumable).
+                        per_user.append({'user_id': uid, 'email': u.get('email'),
+                                         'skipped_reason': 'no_oauth_credentials'})
+                        continue
+                    rep = camp_lookback.lookback_for_user(
+                        _db, uid, scanner=scanner, days=days,
+                        execute=execute_it)
+                    rep['email'] = u.get('email')
+                    per_user.append(rep)
+                    if execute_it and rep.get('executed'):
+                        ran += 1
+
+                total_new = sum(int(r.get('new_would_ingest', 0) or 0)
+                                for r in per_user)
+                store[cache_key] = {
+                    'status': 'done',
+                    'scope': email or 'fleet',
+                    'execute': execute_it,
+                    'executed': any(r.get('executed') for r in per_user),
+                    'window_days': camp_lookback._clamp_days(days),
+                    'users_considered': len(users),
+                    'users_executed': ran,
+                    'execute_batch_cap': _CAMP_LOOKBACK_EXECUTE_BATCH,
+                    'total_new_would_ingest': total_new,
+                    'per_user': per_user,
+                    'note': ('DRY-RUN unless execute=1 (founder-only). EXECUTE is '
+                             'capped per call + claim-guarded exactly-once per '
+                             'user; call again to drain the rest of the fleet. '
+                             'Cost per user: dry-run = 1 wider Gmail metadata '
+                             'fetch (no AI). execute = 1 wider fetch + classify '
+                             'of NEW mail + parse/extract of camp emails. '
+                             'One-time per user (claim camp-lookback:<user>:v1).'),
+                }
+            except Exception as e:
+                import traceback
+                store[cache_key] = {'error': str(e),
+                                    'traceback': traceback.format_exc()}
+
+    store.pop(cache_key, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
+
+
 # PROACTIVE RECALL — founder allowlist for the MUTATING actions (recover/rescan).
 # Dry-run reporting is open to any admin-key holder; the recover (clears dedup)
 # and rescan (clears dedup for newly-capturable) actions are founder+preview
