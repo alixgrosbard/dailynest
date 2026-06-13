@@ -159,7 +159,7 @@ def quality_topline(gate_stats):
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, radar_comparison=None, gate_stats=None,
-                    recall_summary=None):
+                    recall_summary=None, detected_camps_summary=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -219,9 +219,17 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     recall_camps = int(rs.get("camps_no_mail", 0) or 0)
     recall_alert = bool(recall_missed or recall_camps)
 
+    # INBOX-DETECTED camps: a gap (detected camp whose mail is being dropped) is
+    # a reason to surface — it means a camp we KNOW the family is enrolled in is
+    # leaking. The detected COUNT alone is informational (rides along).
+    dcs = detected_camps_summary or {}
+    detected_count = int(dcs.get("detected", 0) or 0)
+    detected_gaps = int(dcs.get("gaps", 0) or 0)
+    detected_alert = bool(detected_gaps)
+
     # --- Subject ---
     if (not has_findings and not reg_failing and not stale and not comp_alert
-            and not recall_alert):
+            and not recall_alert and not detected_alert):
         subject = f"Digest spot-check: all clear ({n_read} read)"
     elif novel:
         subject = f"Digest spot-check: {len(novel)} new to look at ({n_read} read)"
@@ -246,7 +254,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     topline = quality_topline(gate_stats)
 
     if (not has_findings and not reg_failing and not stale and not comp_alert
-            and not recall_alert):
+            and not recall_alert and not detected_alert):
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
             + ([topline, ""] if topline else [])
@@ -303,10 +311,23 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         lines += _render_section(known, date_by_user)
         lines.append("")
 
-    if cov or kids_without_camp_count:
+    if cov or kids_without_camp_count or detected_count or detected_gaps:
         lines.append("Camp / summer coverage:")
         if cov:
             lines += _render_section(cov)
+        # INBOX-DETECTED camps — coverage monitored on REAL detection (the 99%
+        # who never filled the camp field), not the empty children.camp field.
+        if detected_count or detected_gaps:
+            lines.append(f"  Detected camps (from inboxes): {detected_count} "
+                         f"detected, {detected_gaps} with a coverage gap "
+                         "(detected camp whose mail is being dropped).")
+            names = (detected_camps_summary or {}).get("names_by_user") or {}
+            for usr, nm in list(names.items())[:_SECTION_CAP]:
+                lines.append(f"    - {_short_user(usr)}: "
+                             + ", ".join(n for n in nm if n))
+            if detected_gaps:
+                lines.append("    (See /admin/camp-detection?user=<email> to "
+                             "inspect.)")
         if kids_without_camp_count:
             lines.append(f"  ({kids_without_camp_count} kids have no camp on file, "
                          "so we couldn't check those.)")
@@ -571,6 +592,41 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] recall summary failed (fail-open): {e}")
 
+    # --- INBOX-DETECTED camp summary (2026-06-13) ---
+    # Monitor coverage on REAL detection, not the empty children.camp field.
+    # Counts camps we've DETECTED from families' own inboxes + how many of those
+    # have a coverage gap (detected camp whose recent mail is being dropped).
+    # names_by_user gives the founder the actual camp names per user. Fail-open:
+    # fake DBs without the detection accessors just mean no detected-camps line.
+    detected_camps_summary = None
+    if hasattr(db, "get_detected_camps"):
+        try:
+            import recall_review as _rr
+            total_detected = 0
+            total_gaps = 0
+            names_by_user = {}
+            seen_hh = set()
+            for u in users:
+                hh = u.get("household_id") or u.get("id")
+                if hh in seen_hh:
+                    continue
+                seen_hh.add(hh)
+                uid = u.get("id")
+                cams = _safe(lambda: db.get_detected_camps(uid), [])
+                if cams:
+                    total_detected += len(cams)
+                    names_by_user[u.get("email") or uid] = [
+                        (c.get("camp_name") or c.get("domain")) for c in cams]
+                gaps = _safe(lambda: _rr.detected_camp_gaps(db, uid), [])
+                total_gaps += len(gaps)
+            detected_camps_summary = {
+                "detected": total_detected,
+                "gaps": total_gaps,
+                "names_by_user": names_by_user,
+            }
+        except Exception as e:
+            print(f"[digest_qa] detected-camps summary failed (fail-open): {e}")
+
     # --- Old vs new engine comparator (radar_comparator) ---
     # Cheap local-DB diff of the NEW Radar engine's view vs what production
     # actually shipped, for the 5 preview accounts. Fail-open: a crash
@@ -604,7 +660,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     stale_users=stale_users,
                                     radar_comparison=radar_comparison,
                                     gate_stats=gate_stats,
-                                    recall_summary=recall_summary)
+                                    recall_summary=recall_summary,
+                                    detected_camps_summary=detected_camps_summary)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,
@@ -616,8 +673,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     has_digest_findings = any(r["findings"] for r in reviewed)
     recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
+    detected_gaps = int((detected_camps_summary or {}).get("gaps", 0) or 0)
     should_send = bool(has_digest_findings or coverage or reg_failing
-                       or stale_users or recall_missed
+                       or stale_users or recall_missed or detected_gaps
                        or _comparator_needs_eyes(radar_comparison))
     sent = False
     if should_send:
@@ -635,6 +693,7 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         "kids_without_camp": kids_without_camp,
         "skipped_stale": len(stale_users),
         "recall": recall_summary,
+        "detected_camps": detected_camps_summary,
         "radar_compare": ({"error": radar_comparison.get("error")}
                           if radar_comparison and radar_comparison.get("error")
                           else (radar_comparison or {}).get("rollup")),

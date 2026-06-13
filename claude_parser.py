@@ -591,7 +591,8 @@ def _focused_guide_extract(content, client, model):
 
 
 def recover_camp_guide_events(all_results, emails, known_children=None,
-                              client=None, model=None):
+                              client=None, model=None,
+                              detected_camp_domains=None):
     """Reliability backstop for camp GUIDES (2026-06-04). The general batch
     parser is non-deterministic on a long fetched guide — it pulled all 15
     dated specials for one family and ZERO for another from the IDENTICAL guide.
@@ -646,7 +647,8 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
         if not content:
             continue
         gid = email.get('id')
-        kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
+        kid, _m = _camp_match_kids(known_children or [], sender, subject, body,
+                                   detected_camp_domains=detected_camp_domains)
         child = kid or 'Family'
 
         # 1. Re-validate the general parser's OWN events from this guide email.
@@ -784,7 +786,8 @@ def _camp_distinctive_tokens(name):
             if len(t) >= 4 and t not in _CAMP_GENERIC_TOKENS}
 
 
-def _camp_match_kids(children, sender='', subject='', body=''):
+def _camp_match_kids(children, sender='', subject='', body='',
+                     detected_camp_domains=None):
     """Robust camp -> kid(s) resolver for the camp readers. Returns
     (comma_kids_or_None, matched_bool). STRICTLY ADDITIVE over the legacy
     substring _match_camp — tries it FIRST so existing attributions never
@@ -794,7 +797,13 @@ def _camp_match_kids(children, sender='', subject='', body=''):
          mismatches like children.camp 'Camp Ramapo' vs 'Ramapo Country Day
          Camp' / ramapocamp.com (the Grosbard case);
       3. registered kid NAMES appearing in the email — handles a kid with NO
-         camp registered when the email names the campers (transport emails do).
+         camp registered when the email names the campers (transport emails do);
+      4. DETECTED camp domain (2026-06-13) — the 99% case: children.camp is
+         empty, but the email's SENDER domain was detected from the family's own
+         inbox as their camp. Returns Family (we don't guess WHICH kid from a
+         domain match — attribution to a specific kid stays best-effort from kid
+         names in the content, handled by step 3 above). Lets the camp readers
+         FIRE + attribute for families who never filled the field.
     Only the readers (already scoped to a fetched camp guide / a detected
     transport email) use this; the global _match_camp is untouched."""
     from attribution_rules import _match_camp
@@ -819,6 +828,14 @@ def _camp_match_kids(children, sender='', subject='', body=''):
             name_hits.append(nm)
     if name_hits:
         return (','.join(dict.fromkeys(name_hits)), True)
+    # Step 4: detected camp domain. No kid resolvable from content, but this
+    # sender is a camp we DETECTED from the family's inbox -> it IS their camp.
+    # Attribute Family (don't guess which kid from a bare domain match).
+    if detected_camp_domains:
+        m = re.search(r'@([\w.\-]+)', (sender or '').lower())
+        dom = m.group(1).rstrip('.>') if m else ''
+        if dom and dom in {d.lower() for d in detected_camp_domains}:
+            return ('Family', True)
     return (None, False)
 
 
@@ -921,7 +938,8 @@ def _strip_fabricated_transport_dates(events, gid, body):
 
 
 def recover_camp_transportation_events(all_results, emails, known_children=None,
-                                       camp_anchors=None, authoritative_only=False):
+                                       camp_anchors=None, authoritative_only=False,
+                                       detected_camp_domains=None):
     """Deterministic backstop: a camp TRANSPORTATION email (bus #, pickup
     location + time) carries recurring logistics + a relative date ('Mini-Day
     #1') with NO calendar date, so the parser drops it as 'not actionable'.
@@ -966,7 +984,9 @@ def recover_camp_transportation_events(all_results, emails, known_children=None,
         # Robust kid resolution (handles 'Camp Ramapo' word-order + kids named in
         # the email). The anchor-domain match below is the camp confirmation, so
         # we no longer require _match_camp to also return a camp name.
-        kid, _matched = _camp_match_kids(known_children or [], sender, subject, body)
+        kid, _matched = _camp_match_kids(
+            known_children or [], sender, subject, body,
+            detected_camp_domains=detected_camp_domains)
         if not kid:
             continue
         anchor = camp_anchors.get(_camp_sender_domain(sender))
@@ -1069,7 +1089,8 @@ def _camp_event_title(subject, raw_date):
     return t or 'Camp'
 
 
-def recover_camp_dates(all_results, emails, known_children=None):
+def recover_camp_dates(all_results, emails, known_children=None,
+                       detected_camp_domains=None):
     """Deterministic camp date/deadline backstop. For each CAMP email
     (_looks_like_camp), read dates from subject+body via date_reader and:
       - assign a DEADLINE to the email's undated camp action item when a date
@@ -1120,7 +1141,8 @@ def recover_camp_dates(all_results, emails, known_children=None):
             continue
         date_val = (f"{event_hit['date']} {event_hit['time']}"
                     if event_hit.get('time') else event_hit['date'])
-        kid, _m = _camp_match_kids(known_children or [], sender, subject, body)
+        kid, _m = _camp_match_kids(known_children or [], sender, subject, body,
+                                   detected_camp_domains=detected_camp_domains)
         ev = {
             'title': _camp_event_title(subject, event_hit.get('raw')),
             'date': date_val,
@@ -1734,6 +1756,25 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] party-invite recovery failed: {e}")
 
+        # 0a2. INBOX-DETECTED camp domains (2026-06-13). The 99% never filled
+        #      children.camp, so the camp readers' kid attribution relied on a
+        #      field that's almost always empty. Load the camp domains we
+        #      DETECTED from this family's own inbox (camp_detection / the
+        #      detected_camps table) so a reader can recognize a detected camp's
+        #      mail and attribute it (Family when no kid is named). Gated by
+        #      CAMP_DETECTION_ENABLED so it's a no-op (empty set) when off.
+        _detected_camp_domains = set()
+        try:
+            import os as _os_cd
+            if ((_os_cd.environ.get('CAMP_DETECTION_ENABLED', '') or '').strip()
+                    .lower() in ('1', 'true', 'yes', 'on')
+                    and getattr(self, 'db', None) and getattr(self, 'user_id', None)
+                    and hasattr(self.db, 'get_detected_camp_domains')):
+                _detected_camp_domains = \
+                    self.db.get_detected_camp_domains(self.user_id) or set()
+        except Exception as _cd_e:
+            print(f"[parser] detected-camp domains load skipped: {_cd_e}")
+
         # 0b. Camp-GUIDE specials recovery (focused, reliable backstop). The
         #     general parser is non-deterministic on a long fetched guide; a
         #     focused single-purpose pass reliably pulls EVERY dated special
@@ -1744,7 +1785,8 @@ class ClaudeParser:
                 all_results, emails,
                 known_children=getattr(self, 'known_children', None),
                 client=getattr(self, 'client', None),
-                model=getattr(self, 'model', None))
+                model=getattr(self, 'model', None),
+                detected_camp_domains=_detected_camp_domains)
             if cg:
                 print(f"[parser] recovered {len(cg)} camp-guide special(s)")
         except Exception as e:
@@ -1781,7 +1823,8 @@ class ClaudeParser:
                 all_results, emails,
                 known_children=getattr(self, 'known_children', None),
                 camp_anchors=_anchors,
-                authoritative_only=(not _in_allow))
+                authoritative_only=(not _in_allow),
+                detected_camp_domains=_detected_camp_domains)
             if ct:
                 print(f"[parser] recovered {len(ct)} camp transportation reminder(s)")
         except Exception as e:
@@ -1797,7 +1840,8 @@ class ClaudeParser:
         try:
             cd = recover_camp_dates(
                 all_results, emails,
-                known_children=getattr(self, 'known_children', None))
+                known_children=getattr(self, 'known_children', None),
+                detected_camp_domains=_detected_camp_domains)
             if cd:
                 print(f"[parser] recovered {len(cd)} camp date event(s)")
         except Exception as e:

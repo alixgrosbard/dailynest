@@ -16627,6 +16627,116 @@ def admin_gap_report():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
+@app.route('/admin/camp-detection')
+def admin_camp_detection():
+    """INBOX-BASED CAMP DETECTION — show the camp(s) we'd infer for a user from
+    their OWN scanner-seen mail (processed_emails + capture_log), NOT the empty
+    children.camp settings field. Founder inspects what was detected before it
+    drives anything.
+
+    DRY-RUN by default (lists detected camps, persists NOTHING). With &apply=1
+    it persists into detected_camps + the scanner then force-includes those
+    domains on the next scan (still gated by CAMP_DETECTION_ENABLED + the
+    scanner allowlist for the actual force-include behavior).
+
+    Backgrounded start/poll (the optional AI confirm can be worker-bound; a
+    synchronous loop would 502 the live site — holistic-endpoint caveat).
+    apply=1 is founder-allowlisted (it mutates).
+
+    Usage:
+      /admin/camp-detection?key=...&user=<email>            -> start (dry-run)
+      /admin/camp-detection?key=...&user=<email>&poll=1     -> result
+      /admin/camp-detection?key=...&user=<email>&apply=1&poll=1 -> persist + result
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing required param: user'}, 400
+    apply_it = (request.args.get('apply') or '').strip() in ('1', 'true', 'yes')
+    if apply_it and email.lower() not in _RECALL_ACTION_ALLOWLIST:
+        return {'error': 'apply=1 is founder-allowlisted'}, 403
+
+    store = getattr(app, '_camp_detection_result', None)
+    if store is None:
+        store = {}
+        app._camp_detection_result = store
+
+    cache_key = f"{email}|apply={int(apply_it)}"
+    if request.args.get('poll'):
+        res = store.get(cache_key)
+        if not res:
+            return {'status': 'computing or not started'}
+        return res
+
+    def _compute(app_ctx):
+        with app_ctx:
+            try:
+                import camp_detection
+                _db = Database()
+                user = _db.get_user_by_email(email)
+                if not user:
+                    store[cache_key] = {'error': f'user not found: {email!r}'}
+                    return
+                uid = user['id']
+
+                # Optional AI confirm (cheap). Build only if a key is present;
+                # fail-open is the detection contract.
+                llm_call = None
+                api_key = os.environ.get('ANTHROPIC_API_KEY')
+                if api_key:
+                    try:
+                        import anthropic as _anthropic
+                        client = _anthropic.Anthropic(api_key=api_key, timeout=30.0)
+                        llm_call = camp_detection.build_default_llm_confirm(client)
+                    except Exception as _e:
+                        print(f"[admin/camp-detection] AI confirm init failed: {_e}")
+
+                detected = camp_detection.detect_camps_for_user(
+                    _db, uid, llm_call=llm_call)
+                rows = [{
+                    'domain': c.domain, 'camp_name': c.camp_name,
+                    'confidence': c.confidence, 'signals': c.signals,
+                    'email_count': c.email_count,
+                    'first_seen': c.first_seen, 'last_seen': c.last_seen,
+                } for c in detected]
+
+                persisted = 0
+                if apply_it:
+                    for c in detected:
+                        _db.upsert_detected_camp(
+                            uid, c.domain, camp_name=c.camp_name,
+                            confidence=c.confidence, email_count=c.email_count,
+                            signals='; '.join(c.signals),
+                            first_seen=c.first_seen, last_seen=c.last_seen)
+                        persisted += 1
+
+                store[cache_key] = {
+                    'status': 'done',
+                    'user': email,
+                    'detected_camps': rows,
+                    'detected_count': len(rows),
+                    'applied': apply_it,
+                    'persisted': persisted,
+                    'note': ('DRY-RUN unless apply=1. Detection bootstraps from '
+                             'already-seen mail, so a brand-new camp\'s FIRST '
+                             'email may slip until detected. Force-include from '
+                             'detected domains additionally requires '
+                             'CAMP_DETECTION_ENABLED + the scanner allowlist.'),
+                }
+            except Exception as e:
+                import traceback
+                store[cache_key] = {'error': str(e),
+                                    'traceback': traceback.format_exc()}
+
+    store.pop(cache_key, None)
+    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
+    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
+
+
 # PROACTIVE RECALL — founder allowlist for the MUTATING actions (recover/rescan).
 # Dry-run reporting is open to any admin-key holder; the recover (clears dedup)
 # and rescan (clears dedup for newly-capturable) actions are founder+preview

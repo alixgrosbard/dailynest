@@ -185,6 +185,25 @@ _CAMP_LOGISTICS_RE = _re_camp.compile(
     r')\b', _re_camp.I)
 
 
+# INBOX-BASED CAMP DETECTION (2026-06-13). The scanner force-include tier ALSO
+# captures mail from any of the user's DETECTED camp domains (camp_detection.py /
+# detected_camps), so once a camp is detected from the family's own inbox, every
+# future email from it is captured regardless of the empty children.camp field.
+# This is purely ADDITIVE (force-INCLUDE can never drop anything) so it's
+# low-risk, but it's gated behind CAMP_DETECTION_ENABLED + a founder/preview
+# allowlist first, then ramped. Read at call time so a Render env flip takes
+# effect on the next scan, no redeploy. Allowlist is dead-code-parked the day we
+# ramp to everyone (return True), mirroring the other allowlists.
+CAMP_DETECTION_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+def _camp_detection_enabled() -> bool:
+    return (os.environ.get('CAMP_DETECTION_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -1122,6 +1141,25 @@ Return ONLY the JSON, no other text."""
         self._enrolled_tokens = _enrolled_tokens
         self._camp_compressed_forms = _camp_forms
 
+        # INBOX-BASED CAMP DETECTION: load this user's DETECTED camp domains so
+        # the camp force-include tier (Tier 1.5) captures every future mail from
+        # a camp we've already inferred from their own inbox — independent of the
+        # near-empty children.camp field. Gated (env + allowlist) + fail-soft:
+        # when off / unsupported / errored this stays empty and behavior is
+        # byte-identical to before.
+        self._detected_camp_domains = set()
+        try:
+            if (_camp_detection_enabled() and self.user_id and self.db
+                    and hasattr(self.db, 'get_detected_camp_domains')):
+                self_email = (self._self_email_normalized() or '').lower()
+                # Ramp seam: today gated to the allowlist; to ship to everyone,
+                # replace the condition with `True` (keep the constant parked).
+                if self_email in CAMP_DETECTION_ALLOWLIST:
+                    self._detected_camp_domains = \
+                        self.db.get_detected_camp_domains(self.user_id) or set()
+        except Exception as _dc_e:
+            print(f"[Scanner] detected-camp domains load skipped: {_dc_e}")
+
         # Build a per-user lookup of learned sender bindings (one DB call).
         # We now also read last_seen so the TTL freshness check in Tier 5
         # can decide whether a stale skip should be enforced or ignored.
@@ -1243,6 +1281,29 @@ Return ONLY the JSON, no other text."""
             # precision layer (emits nothing for pure marketing), so a camp
             # marketing email reaching it costs only a few tokens — far cheaper
             # than dropping the one email that carries the season's dates.
+            # Tier 1.5a (inbox-based camp detection, 2026-06-13): if the sender's
+            # domain is one we've DETECTED as this family's camp (from their own
+            # inbox, camp_detection.py), force-capture unconditionally. This is
+            # the prod recall fix for the 99% who never filled children.camp:
+            # once a camp is detected, every future mail from it is protected,
+            # regardless of subject/snippet. Purely additive (force-INCLUDE
+            # cannot drop anything). Empty set unless the env gate + allowlist
+            # are on, so this is a no-op for everyone else.
+            try:
+                _det_domains = getattr(self, '_detected_camp_domains', None)
+                if _det_domains and domain and domain in _det_domains:
+                    email['_appears_camp'] = True
+                    print(
+                        f"[Scanner] tier=camp_detected "
+                        f"user={(self.user_id or '')[:8]} domain={domain!r} "
+                        f"subject={(email.get('subject') or '')[:60]!r}")
+                    _record_verdict(email, 'captured', 'camp_detected',
+                                    f'detected camp domain {domain}')
+                    auto_include_ids.append(email['id'])
+                    continue
+            except Exception as _dc_e:
+                print(f"[Scanner] camp-detected check failed (non-fatal): {_dc_e}")
+
             try:
                 _camp_inc, _camp_why = self._camp_recall_include(
                     sender, email.get('subject', '') or '',

@@ -252,17 +252,88 @@ def _always_dropped_senders(db, user_id: str, min_drops: int = 3) -> List[Dict]:
     return out
 
 
+def _domain_of_sender(sender: str) -> str:
+    m = re.search(r'@([\w.\-]+)', (sender or '').lower())
+    return m.group(1).rstrip('.>') if m else ''
+
+
+def detected_camp_gaps(db, user_id: str) -> List[Dict]:
+    """DETECTION-DRIVEN coverage (2026-06-13). The founder's insight: 99% of
+    families never filled children.camp, so the registered-camp coverage check
+    above is near-dead for them. Instead, for each camp we've DETECTED from the
+    family's OWN inbox (detected_camps), check whether that domain's recent mail
+    is being DROPPED by the scanner — if it is, that's an actionable coverage
+    gap (a camp we KNOW the family is enrolled in whose mail we're losing).
+
+    Returns [{domain, camp_name, dropped, captured, message}] for detected camps
+    with >= 1 recent drop and no offsetting capture. Read-only. Fail-open to [].
+    Requires db.get_detected_camps + get_capture_log_for_user (so it no-ops
+    silently on fake DBs in tests that don't provide them)."""
+    if not (hasattr(db, 'get_detected_camps')
+            and hasattr(db, 'get_capture_log_for_user')):
+        return []
+    try:
+        detected = db.get_detected_camps(user_id) or []
+    except Exception:
+        return []
+    if not detected:
+        return []
+    # Tally per-domain capture vs drop from our own log.
+    try:
+        rows = db.get_capture_log_for_user(user_id, limit=2000) or []
+    except Exception:
+        rows = []
+    tally: Dict[str, Dict[str, int]] = {}
+    for r in rows:
+        dom = _domain_of_sender(r.get('sender') or '')
+        if not dom:
+            continue
+        b = tally.setdefault(dom, {'dropped': 0, 'captured': 0})
+        if (r.get('verdict') or '') == 'captured':
+            b['captured'] += 1
+        else:
+            b['dropped'] += 1
+
+    out: List[Dict] = []
+    for c in detected:
+        dom = (c.get('domain') or '').lower()
+        if not dom:
+            continue
+        b = tally.get(dom, {'dropped': 0, 'captured': 0})
+        # A gap = recent mail from this KNOWN camp is being dropped and we have
+        # no offsetting capture. (Captured-and-dropped mix is fine — at least
+        # some is getting through; the always-dropped pattern is the problem.)
+        if b['dropped'] >= 1 and b['captured'] == 0:
+            name = c.get('camp_name') or dom
+            out.append({
+                'domain': dom,
+                'camp_name': name,
+                'dropped': b['dropped'],
+                'captured': b['captured'],
+                'message': (f"{name} ({dom}) looks like a camp this family is "
+                            f"enrolled in, but {b['dropped']} of its recent "
+                            "emails were dropped and none captured."),
+                'severity': 'high',
+            })
+    return out
+
+
 def coverage_report(db, user_id: str, days: int = 60) -> Dict:
     """NET B. Proactively detect missing camp/school senders for a user.
 
     Returns:
       {
-        'camp_coverage_gaps': [ {camp, kid, message} ... ],   # camp on file, no mail
-        'always_dropped_senders': [ {sender, drops} ... ],    # loud + never captured
+        'detected_camp_gaps': [ {domain, camp_name, dropped, message} ... ],
+            # PRIMARY: camp DETECTED from the inbox whose mail is being dropped.
+            # This is the 99%-case signal — it doesn't need children.camp filled.
+        'camp_coverage_gaps': [ {camp, kid, message} ... ],
+            # ADDITIONAL: REGISTERED camp on file with no ingested mail. Kept for
+            # the minority who fill the field; detection is primary.
+        'always_dropped_senders': [ {sender, drops} ... ],  # loud + never captured
       }
 
-    Camp gaps reuse digest_qa_checks.check_camp_coverage (the same logic the
-    daily QA spot-check uses) so the two surfaces never drift. Read-only.
+    Detection (detected_camp_gaps) is the primary basis; registered-camp gaps
+    (check_camp_coverage) remain as an additional source. Read-only.
     """
     try:
         children = db.get_user_children(user_id) or []
@@ -287,6 +358,7 @@ def coverage_report(db, user_id: str, days: int = 60) -> Dict:
         gaps = []
 
     return {
+        'detected_camp_gaps': detected_camp_gaps(db, user_id),
         'camp_coverage_gaps': gaps,
         'always_dropped_senders': _always_dropped_senders(db, user_id),
     }

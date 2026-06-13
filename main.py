@@ -1735,6 +1735,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             emails = scanner.scan(hours_back=scan_hours)
             print(f"Found {len(emails)} kid-related emails for user {user.get('email')}")
 
+        # INBOX-BASED CAMP DETECTION (2026-06-13). Refresh the family's detected
+        # camps from their own scanner-seen mail so the scanner force-include
+        # tier + recall coverage run off DETECTED camps, not the near-empty
+        # children.camp field (the 99% who never registered a camp). Detection
+        # reads processed_emails + capture_log, so running it here picks up this
+        # scan's captures and feeds the NEXT scan. Gated by CAMP_DETECTION_ENABLED
+        # + the scanner allowlist; a no-op (writes nothing) when off. Fail-soft —
+        # detection must never break a digest.
+        try:
+            import os as _os_cd
+            from smart_scanner import _camp_detection_enabled as _cde, \
+                CAMP_DETECTION_ALLOWLIST as _cd_allow
+            if (_cde() and (user_email or '').lower().strip() in _cd_allow):
+                import camp_detection as _camp_det
+                _n_camps = _camp_det.detect_and_persist_for_user(db, user_id)
+                if _n_camps:
+                    print(f"[Digest] detected/refreshed {_n_camps} camp(s) for "
+                          f"{user.get('email')}")
+        except Exception as _cd_e:
+            print(f"[Digest] camp detection skipped (non-fatal): {_cd_e}")
+
         # Registered children + parent's first name are needed by both
         # the parser (when emails arrived) and the Discovery block (which
         # runs even on quiet email days for Path 3). Compute once, up front.

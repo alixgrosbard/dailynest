@@ -233,3 +233,53 @@ class TestRecallWiring:
         summary = run_digest_qa(_make_db(), None, lambda s, b: None,
                                 today_iso="2026-06-06", now_utc=NOW)
         assert summary["recall"] is None
+
+
+class TestDetectedCampsWiring:
+    """run_digest_qa folds an INBOX-DETECTED camp summary (so coverage is
+    monitored on real detection, not the empty children.camp field) into the
+    founder QA email. Fail-open for fake DBs without detection accessors."""
+
+    def _db_with_detection(self):
+        class _DetDB(_FakeDB):
+            def get_detected_camps(self, uid, include_dismissed=False):
+                if uid == "u1":
+                    return [{"domain": "mail.campminder.com",
+                             "camp_name": "Ramapo Country Day Camp",
+                             "confidence": 0.9}]
+                return []
+
+            def get_capture_log_for_user(self, uid, verdict=None, limit=200):
+                # The detected camp's mail is being DROPPED -> a gap.
+                rows = [{"gmail_id": "g1", "sender": "office@mail.campminder.com",
+                         "subject": "Camp update", "verdict": "dropped"}]
+                if verdict is not None:
+                    rows = [r for r in rows if r.get("verdict") == verdict]
+                return rows
+
+        return _DetDB(
+            users=[{"id": "u1", "email": "alix@e.com",
+                    "created_at": "2025-01-01 00:00:00"}],
+            digests={"u1": [{"digest_content": "<html>ok</html>",
+                             "sent_at": "2026-06-05 12:00:00",
+                             "items_extracted": 1}]},
+            children={"u1": []},  # NO camp on file — the 99% case
+            events={"u1": []}, actions={"u1": []})
+
+    def test_detected_camp_line_surfaces(self):
+        db = self._db_with_detection()
+        sent = {}
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-06", now_utc=NOW)
+        ds = summary.get("detected_camps")
+        assert ds is not None
+        assert ds["detected"] >= 1
+        assert ds["gaps"] >= 1
+        assert summary["sent"] is True
+        assert "detected camp" in sent["body"].lower()
+
+    def test_db_without_detection_accessor_is_fine(self):
+        summary = run_digest_qa(_make_db(), None, lambda s, b: None,
+                                today_iso="2026-06-06", now_utc=NOW)
+        assert summary["detected_camps"] is None

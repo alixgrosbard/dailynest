@@ -252,6 +252,45 @@ class TestCoverageReport:
         senders = {s['sender'] for s in rep['always_dropped_senders']}
         assert 'mixed@vendor.com' not in senders
 
+    # --- DETECTED-camp coverage (the switch off the empty children.camp field) -
+    def test_detected_camp_with_dropped_mail_flags_gap(self, tmp_path):
+        # The 99% case: NO camp on file, but we DETECTED a camp from the inbox,
+        # and its recent mail is being DROPPED. coverage_report must flag it.
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db, 'det@example.com')  # no children at all
+        db.upsert_detected_camp(uid, 'mail.campminder.com',
+                                camp_name='Ramapo Country Day Camp',
+                                confidence=0.9)
+        for i in range(2):
+            _log_drop(db, uid, f'd{i}', 'office@mail.campminder.com',
+                      f'Camp update {i}')
+        rep = recall_review.coverage_report(db, uid, days=60)
+        det = rep['detected_camp_gaps']
+        assert any('campminder.com' in g.get('domain', '') for g in det)
+        assert any(g.get('dropped', 0) >= 1 for g in det)
+
+    def test_detected_camp_all_captured_no_gap(self, tmp_path):
+        # Detected camp whose mail is being CAPTURED -> no gap.
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db, 'det2@example.com')
+        db.upsert_detected_camp(uid, 'mail.campminder.com',
+                                camp_name='Ramapo', confidence=0.9)
+        db.log_capture(str(uuid.uuid4()), uid, 'c1', 'office@mail.campminder.com',
+                       'Welcome', 'captured', tier='camp_detected')
+        rep = recall_review.coverage_report(db, uid, days=60)
+        assert rep['detected_camp_gaps'] == []
+
+    def test_registered_camp_still_works_alongside_detected(self, tmp_path):
+        # Registered camp gap still surfaces (detection is PRIMARY, registered
+        # stays as an additional source).
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db, 'both@example.com')
+        _mk_child(db, uid, 'Lyla', camp='Ramapo Country Day Camp')
+        rep = recall_review.coverage_report(db, uid, days=60)
+        gaps = rep['camp_coverage_gaps']
+        assert any('ramapo' in (g.get('message', '') + g.get('camp', '')).lower()
+                   for g in gaps)
+
 
 # --------------------------------------------------------------------------
 # C. recall_rescan — wider window re-scan; reports newly-capturable mail

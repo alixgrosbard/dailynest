@@ -2494,6 +2494,34 @@ class Database:
                 "ON capture_log(user_id, created_at DESC)"
             )
 
+            # detected_camps — INBOX-BASED camp detection (2026-06-13). One row
+            # per (user, sender-domain) we've inferred to be a camp the family is
+            # ENROLLED in, derived from their own scanner-seen mail
+            # (processed_emails + capture_log), NOT the sparse children.camp
+            # settings field. Drives the scanner force-include tier (every future
+            # mail from a detected domain is captured) + recall coverage. Never
+            # deleted — dismissable via dismissed_at (so a false positive can be
+            # parked without losing the audit trail). See camp_detection.py.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS detected_camps (
+                    user_id TEXT REFERENCES users(id),
+                    domain TEXT NOT NULL,
+                    camp_name TEXT,
+                    confidence REAL,
+                    signals TEXT,
+                    first_seen TIMESTAMP,
+                    last_seen TIMESTAMP,
+                    email_count INTEGER DEFAULT 0,
+                    detected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    dismissed_at TIMESTAMP,
+                    PRIMARY KEY (user_id, domain)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_detected_camps_user "
+                "ON detected_camps(user_id, dismissed_at)"
+            )
+
             # radar_run_snapshots — one row per digest run, holding the
             # structured JSON export (eval Digest shape, see radar_export.py)
             # of the items that went into that send. Founder-inspectable via
@@ -10581,6 +10609,138 @@ class Database:
                     (user_id, limit)
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---- detected_camps (inbox-based camp detection) ----
+
+    def get_scanner_seen_mail(self, user_id: str, limit: int = 2000) -> List[Dict]:
+        """Every email the scanner has SEEN for this user — captured OR dropped —
+        as [{gmail_id, sender, subject, date}], deduped by gmail_id. Unions
+        processed_emails (what we ingested) with capture_log (every verdict,
+        including drops). This is the source camp_detection reads: a camp's mail
+        that got DROPPED still tells us the family is enrolled there.
+
+        Read-only. Fail-open to []. Newest-ish first is not guaranteed (dedup by
+        id only); callers fold by domain, so order doesn't matter."""
+        if not user_id:
+            return []
+        seen = set()
+        out: List[Dict] = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                # processed_emails (ingested).
+                for r in conn.execute(
+                    "SELECT email_id AS gid, COALESCE(sender,'') AS sender, "
+                    "COALESCE(subject,'') AS subject, processed_at AS date "
+                    "FROM processed_emails WHERE user_id = ? "
+                    "ORDER BY processed_at DESC LIMIT ?",
+                    (user_id, limit),
+                ).fetchall():
+                    gid = r['gid']
+                    if not gid or gid in seen:
+                        continue
+                    seen.add(gid)
+                    out.append({'gmail_id': gid, 'sender': r['sender'],
+                                'subject': r['subject'], 'date': r['date']})
+                # capture_log (all verdicts — recovers dropped camp mail).
+                for r in conn.execute(
+                    "SELECT gmail_id AS gid, COALESCE(sender,'') AS sender, "
+                    "COALESCE(subject,'') AS subject, created_at AS date "
+                    "FROM capture_log WHERE user_id = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (user_id, limit),
+                ).fetchall():
+                    gid = r['gid']
+                    if not gid or gid in seen:
+                        continue
+                    seen.add(gid)
+                    out.append({'gmail_id': gid, 'sender': r['sender'],
+                                'subject': r['subject'], 'date': r['date']})
+        except Exception as e:
+            print(f"[DB] get_scanner_seen_mail failed: {e}")
+            return []
+        return out
+
+    def upsert_detected_camp(self, user_id: str, domain: str,
+                             camp_name: str = None, confidence: float = None,
+                             signals: str = None, email_count: int = None,
+                             first_seen=None, last_seen=None) -> None:
+        """Insert or refresh a detected camp row keyed on (user_id, domain).
+        Idempotent. Preserves dismissed_at — a re-detection does NOT un-dismiss a
+        camp the founder/user has parked. Fail-soft (logs, never raises)."""
+        if not user_id or not domain:
+            return
+        domain = domain.strip().lower()
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT 1 FROM detected_camps WHERE user_id = ? AND domain = ?",
+                    (user_id, domain))
+                exists = cur.fetchone() is not None
+                if exists:
+                    cur.execute(
+                        "UPDATE detected_camps SET "
+                        "camp_name = COALESCE(?, camp_name), "
+                        "confidence = COALESCE(?, confidence), "
+                        "signals = COALESCE(?, signals), "
+                        "email_count = COALESCE(?, email_count), "
+                        "first_seen = COALESCE(?, first_seen), "
+                        "last_seen = COALESCE(?, last_seen) "
+                        "WHERE user_id = ? AND domain = ?",
+                        (camp_name, confidence, signals, email_count,
+                         first_seen, last_seen, user_id, domain))
+                else:
+                    cur.execute(
+                        "INSERT INTO detected_camps "
+                        "(user_id, domain, camp_name, confidence, signals, "
+                        " email_count, first_seen, last_seen) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (user_id, domain, camp_name, confidence, signals,
+                         email_count or 0, first_seen, last_seen))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] upsert_detected_camp failed: {e}")
+
+    def get_detected_camps(self, user_id: str,
+                           include_dismissed: bool = False) -> List[Dict]:
+        """Detected camps for a user, highest-confidence first. Excludes
+        dismissed rows by default (so a dismissed camp never drives force-include
+        again); include_dismissed=True returns the full audit trail."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                q = ("SELECT * FROM detected_camps WHERE user_id = ? "
+                     + ("" if include_dismissed else "AND dismissed_at IS NULL ")
+                     + "ORDER BY confidence DESC, domain ASC")
+                rows = conn.execute(q, (user_id,)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] get_detected_camps failed: {e}")
+            return []
+
+    def get_detected_camp_domains(self, user_id: str) -> set:
+        """The set of ACTIVE (non-dismissed) detected camp domains for a user —
+        what the scanner force-include tier consults. Fail-open to empty set."""
+        return {r['domain'] for r in self.get_detected_camps(user_id)
+                if r.get('domain')}
+
+    def dismiss_detected_camp(self, user_id: str, domain: str) -> None:
+        """Soft-dismiss a detected camp (sets dismissed_at). Never deletes —
+        keeps the audit trail and lets the founder see what was parked."""
+        if not user_id or not domain:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE detected_camps SET dismissed_at = ? "
+                    "WHERE user_id = ? AND domain = ?",
+                    (datetime.now(), user_id, domain.strip().lower()))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] dismiss_detected_camp failed: {e}")
 
     def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
         """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
