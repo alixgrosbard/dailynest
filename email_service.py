@@ -619,7 +619,20 @@ def send_winback_email(to_email: str, user_name: str = None):
     """Send the win-back note to ONE customer. Reply-To is hi@dailynest.io
     (set by send_email), the founder's real reply address. Called only from
     scripts/winback_campaign.py --execute with an explicit recipient list —
-    never wired into any boot hook or cron."""
+    never wired into any boot hook or cron.
+
+    HARD APPROVAL GATE (founder directive 2026-06-13: "Don't send email until
+    I explicitly approve"): customer-campaign sends are BLOCKED in code until
+    the founder sets WINBACK_APPROVED=1 in the environment. This is enforced
+    here, not just by the script's --execute flag, so no code path can email
+    a customer the win-back without her explicit env approval. Does NOT affect
+    the daily product digest or founder-own test sends (different paths)."""
+    if (os.environ.get('WINBACK_APPROVED') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        raise RuntimeError(
+            'Win-back send BLOCKED: WINBACK_APPROVED is not set. The founder '
+            'must explicitly approve (set WINBACK_APPROVED=1 in Render env) '
+            'before any customer win-back email can be sent.')
     first_name = (user_name or '').split()[0] if user_name else ''
     send_email(
         to=to_email,

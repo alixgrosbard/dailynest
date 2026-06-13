@@ -80,10 +80,25 @@ def test_send_winback_email_uses_fixed_reply_to(monkeypatch):
         return {'id': 'msg-1'}
 
     monkeypatch.setattr(email_service, 'send_email', fake_send_email)
+    monkeypatch.setenv('WINBACK_APPROVED', '1')  # founder approval gate
     email_service.send_winback_email('parent@example.com', 'Sarah Smith')
     assert captured['to'] == 'parent@example.com'
     assert captured['subject'] == 'A note from Alix at DailyNest'
     assert 'Hi Sarah,' in captured['html_body']  # first name from display_name
+
+
+def test_send_winback_email_blocked_without_approval(monkeypatch):
+    """Founder directive 2026-06-13: customer-campaign sends are hard-blocked
+    in code until WINBACK_APPROVED is set. send_winback_email must RAISE (and
+    never call send_email) when approval is absent."""
+    import pytest
+    called = []
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **kw: called.append(kw))
+    monkeypatch.delenv('WINBACK_APPROVED', raising=False)
+    with pytest.raises(RuntimeError, match='WINBACK_APPROVED'):
+        email_service.send_winback_email('parent@example.com', 'Sarah Smith')
+    assert called == []  # nothing sent
 
 
 # ============================================================= segment query
