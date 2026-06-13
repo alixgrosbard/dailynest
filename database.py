@@ -1746,6 +1746,23 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
 
+            # Critic historical-cleanup sweep (2026-06-13): a lightweight
+            # per-row marker so the sweep reviews each renderable item ONCE
+            # and the backlog drains across days. NULL = never reviewed by the
+            # critic sweep; a timestamp = reviewed (KEEP/DROP/DEMOTE applied).
+            # The sweep prioritizes NULL rows; a capped batch per run means the
+            # whole backlog is covered over a few days without re-reviewing.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT critic_reviewed_at FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN critic_reviewed_at TIMESTAMP")
+                        print(f"[DB Migration] Added critic_reviewed_at column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.critic_reviewed_at warning: {e}")
+
             # B-16 (infra hardening): composite indexes on (user_id, hidden_at)
             # so the digest's get_hidden_items_for_user_since query stays
             # sub-linear at scale. Every digest render hits this query.
@@ -7083,6 +7100,150 @@ class Database:
             except Exception as e:
                 print(f"[DB] unhide_action failed: {e}")
                 return False
+
+    # ============ Critic historical-cleanup sweep (2026-06-13) ============
+    # The critic sweep reviews already-stored renderable items with the same
+    # AI critic used at extraction. These helpers are its store interface:
+    # pull a capped, never-yet-reviewed batch; stamp critic_reviewed_at when a
+    # row is judged; null a date on a DEMOTE_DATELESS verdict.
+
+    def get_renderable_items_for_critic_sweep(self, user_id: str,
+                                              limit: int = 40) -> dict:
+        """A CAPPED batch of the user's currently-renderable stored items
+        across BOTH bins (pending_events + action_items), prioritizing rows
+        the critic sweep has not yet reviewed (critic_reviewed_at IS NULL)
+        so the backlog drains once across days.
+
+        Renderable = active: NOT dismissed, NOT done (actions), NOT already
+        hidden. The cap is split across the two bins (unreviewed first, then
+        oldest-reviewed never re-selected because they're excluded by the
+        NULL filter). Returns {'events': [row, ...], 'actions': [row, ...]}.
+        Read-only; fail-safe (returns empty bins on any error)."""
+        out = {'events': [], 'actions': []}
+        if limit <= 0:
+            return out
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT * FROM pending_events
+                       WHERE user_id = ?
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NULL
+                         AND critic_reviewed_at IS NULL
+                       ORDER BY created_at ASC
+                       LIMIT ?""",
+                    (user_id, int(limit)))
+                out['events'] = [dict(r) for r in cursor.fetchall()]
+                remaining = int(limit) - len(out['events'])
+                if remaining > 0:
+                    cursor.execute(
+                        """SELECT * FROM action_items
+                           WHERE user_id = ?
+                             AND dismissed_at IS NULL
+                             AND (done IS NULL OR done = 0)
+                             AND hidden_at IS NULL
+                             AND critic_reviewed_at IS NULL
+                           ORDER BY created_at ASC
+                           LIMIT ?""",
+                        (user_id, remaining))
+                    out['actions'] = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_renderable_items_for_critic_sweep failed: {e}")
+        return out
+
+    def count_unreviewed_renderable_items(self, user_id: str) -> int:
+        """How many renderable stored items the critic sweep has not yet
+        reviewed (drives backlog-drain telemetry + tests). Fail-safe -> 0."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT
+                         (SELECT COUNT(*) FROM pending_events
+                          WHERE user_id = ? AND dismissed_at IS NULL
+                            AND hidden_at IS NULL AND critic_reviewed_at IS NULL)
+                       + (SELECT COUNT(*) FROM action_items
+                          WHERE user_id = ? AND dismissed_at IS NULL
+                            AND (done IS NULL OR done = 0)
+                            AND hidden_at IS NULL AND critic_reviewed_at IS NULL)""",
+                    (user_id, user_id))
+                return int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            print(f"[DB] count_unreviewed_renderable_items failed: {e}")
+            return 0
+
+    def mark_event_critic_reviewed(self, user_id: str, event_id: str) -> bool:
+        """Stamp critic_reviewed_at on an event so the sweep doesn't re-pick
+        it. Idempotent; never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events SET critic_reviewed_at = ? "
+                    "WHERE event_id = ? AND user_id = ?",
+                    (datetime.now(), event_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_event_critic_reviewed failed: {e}")
+            return False
+
+    def mark_action_critic_reviewed(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET critic_reviewed_at = ? "
+                    "WHERE item_id = ? AND user_id = ?",
+                    (datetime.now(), item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_action_critic_reviewed failed: {e}")
+            return False
+
+    def demote_event_dateless(self, user_id: str, event_id: str) -> bool:
+        """DEMOTE_DATELESS on a stored event: clear its date so it leaves the
+        dated week-ahead set but survives in the store (recoverable / shown as
+        on-your-plate). start_time is NOT NULL in schema, so we write '' (the
+        get_week_ahead_events date filter treats it as undated). Also stamps
+        critic_reviewed_at so the sweep doesn't revisit it. Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events "
+                    "SET start_time = '', end_time = NULL, all_day = 0, "
+                    "    critic_reviewed_at = ? "
+                    "WHERE event_id = ? AND user_id = ? "
+                    "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
+                    (datetime.now(), event_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] demote_event_dateless failed: {e}")
+            return False
+
+    def demote_action_dateless(self, user_id: str, item_id: str) -> bool:
+        """DEMOTE_DATELESS on a stored action: clear its deadline so it's no
+        longer a dated to-do but stays in the store. Stamps critic_reviewed_at.
+        Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items "
+                    "SET deadline = NULL, critic_reviewed_at = ? "
+                    "WHERE item_id = ? AND user_id = ? "
+                    "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
+                    (datetime.now(), item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] demote_action_dateless failed: {e}")
+            return False
 
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
         """Return all hidden items (events + actions) for this user

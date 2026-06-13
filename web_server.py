@@ -7800,6 +7800,92 @@ def debug_last_error():
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
+# In-process results store for the critic-sweep preview (LLM work runs in a
+# daemon thread so the lone gunicorn worker isn't tied up; the founder polls
+# the same endpoint with &job=<token>). Best-effort, lost on restart — that's
+# fine, it's a manual dry-run inspection surface.
+_CRITIC_SWEEP_JOBS = {}
+
+
+@app.route('/admin/critic-sweep/preview')
+def admin_critic_sweep_preview():
+    """DRY-RUN visibility into the historical-cleanup sweep (2026-06-13):
+    show what the critic WOULD hide/demote on a user's stored items WITHOUT
+    changing anything, so the founder can see the cleanup before trusting it.
+
+    Usage:
+      /admin/critic-sweep/preview?key=...&email=<addr>            -> dry run
+      /admin/critic-sweep/preview?key=...&email=<addr>&execute=1  -> apply
+      /admin/critic-sweep/preview?key=...&job=<token>            -> poll
+
+    The sweep does LLM work, so it runs in a background thread; the first call
+    returns a job token + status 'running', subsequent &job= polls return the
+    summary when done. Fail-closed on a missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _CRITIC_SWEEP_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &email=<addr>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = int(request.args.get('limit') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _CRITIC_SWEEP_JOBS[token] = {'status': 'running', 'email': email,
+                                 'execute': execute, 'dry_run': not execute}
+
+    def _run(app_context, uid, addr, dry_run, lim):
+        with app_context:
+            try:
+                import radar_critic_sweep as _rcs
+                import radar_critic as _rc
+                _llm = None
+                try:
+                    _llm = _rc.build_critic_llm_call()
+                except Exception as _le:
+                    print(f"[critic-sweep] preview llm unavailable: {_le}")
+                summary = _rcs.sweep_user(
+                    Database(), uid, addr,
+                    limit=(lim or _rcs.DEFAULT_LIMIT),
+                    llm_call=_llm, dry_run=dry_run)
+                _CRITIC_SWEEP_JOBS[token] = {
+                    'status': 'done', 'email': addr, 'dry_run': dry_run,
+                    'summary': summary}
+            except Exception as e:  # noqa: BLE001
+                _CRITIC_SWEEP_JOBS[token] = {
+                    'status': 'error', 'email': addr, 'error': str(e)}
+
+    threading.Thread(
+        target=_run,
+        args=(app.app_context(), user['id'], email, not execute, limit),
+        daemon=True).start()
+
+    return jsonify({
+        'status': 'running', 'job': token, 'email': email,
+        'execute': execute, 'dry_run': not execute,
+        'poll': f'/admin/critic-sweep/preview?key=...&job={token}',
+    }), 202
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.

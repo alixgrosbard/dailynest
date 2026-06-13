@@ -1452,6 +1452,21 @@ class DigestSender:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
 
+        # PRE-SEND SUBJECT + HEADLINE REVIEW (radar_critic, 2026-06-13).
+        # Founder directive: "ensure review of subject line and headline for
+        # now." A SHORT AI call checks the two most-visible strings against
+        # the real top items (accuracy, stale relative words, garble, em-dash,
+        # misleading). Founder/preview-gated (CRITIC_SUBJECT_REVIEW_ENABLED
+        # kill switch). Consistent with the loosened win-back gate: a flagged
+        # subject/headline SENDS but alerts the founder; when a high-confidence
+        # corrected SUBJECT exists it is applied before send (a bad subject
+        # kills opens). Fully fail-open: any error ships the original.
+        try:
+            base_subject = self._review_subject_headline(base_subject, base_html,
+                                                         parsed_data)
+        except Exception as _shr_err:
+            print(f"[subject-review] wiring skipped (non-fatal): {_shr_err}")
+
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
         # CATASTROPHIC verdict the digest is HELD (persisted + founder
@@ -2793,6 +2808,104 @@ class DigestSender:
     # appends the per-day " · Jun 13" stamp (which is the threading token and
     # must always survive in full). Keeps the visible lead+suffix scannable.
     _SUBJECT_LEAD_MAX = 60
+
+    def _review_subject_headline(self, base_subject, base_html, parsed_data):
+        """Pre-send AI sanity check on the SUBJECT + HEADLINE (founder-first,
+        2026-06-13). Returns the subject to send: the original, OR a
+        high-confidence corrected subject when the review flags it and
+        proposes one. Headline correction is NOT auto-applied (it lives inside
+        the assembled HTML); a flagged headline only alerts. Fully fail-open:
+        any error returns base_subject unchanged."""
+        try:
+            import radar_critic
+        except Exception:
+            return base_subject
+        # Resolve the user's email for gating.
+        user_email = ''
+        try:
+            u = self.db.get_user(self.user_id) if self.user_id else None
+            user_email = ((u or {}).get('email') or '').strip().lower()
+        except Exception:
+            pass
+        if not radar_critic.subject_review_enabled(user_email):
+            return base_subject
+
+        # Extract the hero headline text from the rendered HTML (same anchor
+        # the safety gate uses).
+        headline = ''
+        try:
+            m = re.search(r'<h1 class="dn-headline"[^>]*>(.*?)</h1>',
+                          base_html or '', re.S)
+            if m:
+                headline = ' '.join(re.sub(r'<[^>]+>', ' ', m.group(1)).split())
+                import html as _html_mod
+                headline = _html_mod.unescape(headline)
+        except Exception:
+            headline = ''
+
+        # Build the top-items list from the buckets the renderer computed.
+        top_items = []
+        try:
+            cached = getattr(self, '_v2_last_buckets', None)
+            if cached and len(cached) == 4:
+                schedule_changes, actions, this_week, coming_up = cached
+                for it in (list(schedule_changes or []) + list(this_week or [])
+                           + list(coming_up or []) + list(actions or []))[:12]:
+                    if isinstance(it, dict):
+                        top_items.append({
+                            'title': (it.get('title') or it.get('task')
+                                      or it.get('change') or ''),
+                            'date': (it.get('date') or it.get('start_time')
+                                     or it.get('deadline')),
+                        })
+        except Exception:
+            top_items = []
+
+        try:
+            llm_call = radar_critic.build_subject_review_llm_call()
+        except Exception:
+            llm_call = None
+        review = radar_critic.review_subject_headline(
+            base_subject, headline, top_items, llm_call=llm_call)
+
+        if review.get('subject_ok') and review.get('headline_ok'):
+            return base_subject
+
+        # Flagged: SEND with a founder alert (loosened win-back gate). Apply a
+        # corrected SUBJECT when one was proposed (subject drives opens).
+        issues = review.get('issues') or []
+        new_subject = base_subject
+        sub_sugg = review.get('suggested_subject')
+        applied = ''
+        if (not review.get('subject_ok')) and sub_sugg:
+            new_subject = sub_sugg
+            applied = (f'\nApplied corrected subject: "{sub_sugg}" '
+                       f'(was "{base_subject}").')
+        try:
+            import notifications
+            notifications.send_alert_email(
+                f'DailyNest subject/headline review flagged: {user_email}',
+                '\n'.join([
+                    f'The pre-send review flagged the digest for {user_email} '
+                    '(sent anyway, win-back gate):',
+                    '',
+                    f'SUBJECT: {base_subject}',
+                    f'HEADLINE: {headline}',
+                    '',
+                    'Issues:',
+                    *[f'- {i}' for i in issues],
+                    (review.get('suggested_headline')
+                     and f'\nSuggested headline: {review["suggested_headline"]}'
+                     or ''),
+                    applied,
+                ]))
+        except Exception as _ae:
+            print(f"[subject-review] founder alert failed (non-fatal): {_ae}")
+        print(f"[subject-review] FLAGGED user={user_email} "
+              f"subject_ok={review.get('subject_ok')} "
+              f"headline_ok={review.get('headline_ok')} "
+              f"issues={issues} applied_subject={bool(applied)}")
+        return new_subject
 
     def _v2_subject_lead(self, parsed_data: Dict) -> str:
         """Open-rate lever: build a subject that LEADS with the single

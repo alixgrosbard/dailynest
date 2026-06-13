@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 from email.utils import parsedate_to_datetime
 
@@ -368,6 +369,186 @@ def summarize(result):
         'critic_kept': len(kept),
         'critic_errors': int(result.get('errors') or 0),
     }
+
+
+# ============================================ subject + headline review
+# Founder directive 2026-06-13: "ensure review of subject line and headline
+# for now." The subject + hero headline are the most visible strings and
+# drive opens, so a SHORT dedicated AI check verifies they actually name
+# something present in the digest, on the right day, with no stale relative
+# words / garble / em-dash / misleading claim. Wired as a PRE-SEND check
+# (cheap, one short call) gated founder-first.
+
+# Founder + radar preview test bed — the first accounts whose subject is
+# AI-reviewed before send (don't review every customer's subject on the lone
+# worker yet — cost/latency; prove founder-first).
+_SUBJECT_REVIEW_FOUNDER = 'alixgrosbard@gmail.com'
+
+
+def _subject_review_allowlist() -> frozenset:
+    emails = {_SUBJECT_REVIEW_FOUNDER}
+    try:
+        from radar_preview import PREVIEW_ALLOWLIST
+        emails |= set(PREVIEW_ALLOWLIST)
+    except Exception:                       # noqa: BLE001 — shrink to founder
+        pass
+    return frozenset(e.lower().strip() for e in emails)
+
+
+def subject_review_enabled(user_email) -> bool:
+    """Founder-first gate + kill switch, read at CALL time (Render env-var
+    flip takes effect on the next digest run). CRITIC_SUBJECT_REVIEW_ENABLED
+    in 0/false/no/off forces OFF for everyone; otherwise allowlisted emails
+    only (founder + preview cohort)."""
+    v = (os.environ.get('CRITIC_SUBJECT_REVIEW_ENABLED') or '').strip().lower()
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    return (user_email or '').lower().strip() in _subject_review_allowlist()
+
+
+_SH_PROMPT_TEMPLATE = """You are the final sanity check on a parenting digest's \
+SUBJECT line and opening HEADLINE before it is emailed. These two strings are \
+the most visible part of the email and drive whether the parent opens it, so \
+they MUST be accurate and clean.
+
+TODAY: {today}
+
+SUBJECT: {subject}
+HEADLINE: {headline}
+
+The digest's actual top items (title + date):
+{items}
+
+Check the SUBJECT and the HEADLINE for:
+- ACCURACY: does it name something that is genuinely IN the digest above, on \
+the RIGHT day relative to TODAY? (A subject that names an item not present, or \
+puts a real item on the wrong day, is wrong.)
+- STALE RELATIVE WORDS: "yesterday", a past day name, or any time word that no \
+longer matches TODAY.
+- GARBLE: raw HTML entities (&rarr;, &#x27;), mangled names ("Charlie,louie"), \
+broken/cut-off text.
+- EM-DASH: an em-dash (the long dash) anywhere — the house style forbids it.
+- MISLEADING: overstating or implying something the digest does not contain.
+
+Be CONSERVATIVE: only flag a clear problem. A plain, accurate subject/headline \
+is OK even if it is not exciting.
+
+If you flag the SUBJECT and a clearly-better correction exists, put it in \
+suggested_subject (same shape: lead item + when + "+ N more" if applicable; \
+plain text, no em-dash). Same for the HEADLINE in suggested_headline. Omit a \
+suggestion (use null) when the original is fine or you are unsure.
+
+Return ONLY this JSON, no commentary:
+{{"subject_ok": true|false, "headline_ok": true|false, \
+"issues": ["short phrase", ...], \
+"suggested_subject": "..."|null, "suggested_headline": "..."|null}}"""
+
+
+def _sh_item_line(it):
+    if not isinstance(it, dict):
+        return f"- {str(it)}"
+    title = str(it.get('title') or it.get('task') or '').strip()
+    date = it.get('date') or it.get('start_time') or it.get('deadline') or 'none'
+    return f"- {title!r} ({str(date)[:10]})"
+
+
+def build_subject_headline_prompt(subject, headline, top_items, today=None):
+    today = today or datetime.date.today().isoformat()
+    lines = [_sh_item_line(it) for it in (top_items or [])][:12] or ['- (none)']
+    return _SH_PROMPT_TEMPLATE.format(
+        today=today,
+        subject=(subject or '(empty)'),
+        headline=(headline or '(empty)'),
+        items='\n'.join(lines),
+    )
+
+
+def _ship_original():
+    return {'subject_ok': True, 'headline_ok': True, 'issues': [],
+            'suggested_subject': None, 'suggested_headline': None,
+            'error': None}
+
+
+def review_subject_headline(subject, headline, top_items, llm_call,
+                            today=None):
+    """AI sanity-check the digest SUBJECT + HEADLINE against the real top
+    items. Returns
+        {'subject_ok', 'headline_ok', 'issues', 'suggested_subject',
+         'suggested_headline', 'error'}.
+
+    Fail-open: llm_call None / crash / garbage -> ship the original (both
+    ok=True, no issues, no suggestions; 'error' set on a real failure).
+    Never raises."""
+    if llm_call is None:
+        return _ship_original()
+    try:
+        prompt = build_subject_headline_prompt(subject, headline, top_items,
+                                               today=today)
+        raw = llm_call(prompt)
+    except Exception as e:                  # noqa: BLE001 — never block a send
+        print(f"[subject-review] call failed (shipping original): {e}")
+        out = _ship_original()
+        out['error'] = str(e)
+        return out
+
+    m = _JSON_BLOB_RE.search(raw or '') if isinstance(raw, str) else None
+    if not m:
+        out = _ship_original()
+        out['error'] = 'no_json_in_response'
+        return out
+    try:
+        data = json.loads(m.group(0))
+    except (ValueError, TypeError) as e:
+        out = _ship_original()
+        out['error'] = f'json_parse_failed: {e}'
+        return out
+    if not isinstance(data, dict):
+        out = _ship_original()
+        out['error'] = 'not_an_object'
+        return out
+
+    def _flag(v):
+        # Default to OK (ship) unless the model EXPLICITLY says not ok.
+        return v is not False
+    issues = [str(i).strip() for i in (data.get('issues') or [])
+              if str(i).strip()]
+    sub_sugg = data.get('suggested_subject')
+    head_sugg = data.get('suggested_headline')
+    return {
+        'subject_ok': _flag(data.get('subject_ok')),
+        'headline_ok': _flag(data.get('headline_ok')),
+        'issues': issues,
+        'suggested_subject': (str(sub_sugg).strip() if sub_sugg else None),
+        'suggested_headline': (str(head_sugg).strip() if head_sugg else None),
+        'error': None,
+    }
+
+
+def build_subject_review_llm_call(model=CRITIC_MODEL, timeout=30.0):
+    """Production llm_call for the subject/headline review — a SHORT, cheap
+    call (max_tokens small). Same client-builder pattern as
+    build_critic_llm_call; returns None when the client can't be built so the
+    caller fails open to shipping the original."""
+    try:
+        import anthropic
+        client = anthropic.Anthropic(timeout=timeout)
+    except Exception as e:                  # noqa: BLE001 — ship-original fallback
+        print(f"[subject-review] llm client unavailable: {e}")
+        return None
+
+    def _call(prompt):
+        resp = client.messages.create(
+            model=model, max_tokens=400, temperature=0,
+            messages=[{'role': 'user', 'content': prompt}],
+        )
+        try:
+            from claude_usage import log as _ulog
+            _ulog(resp, caller='radar_critic_subject', model=model)
+        except Exception:                   # noqa: BLE001 — best effort
+            pass
+        return resp.content[0].text
+
+    return _call
 
 
 # --------------------------------------------------------------- production

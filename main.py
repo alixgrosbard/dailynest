@@ -3127,6 +3127,28 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         print(f"Digest sent to {recipient_emails}")
 
+        # HISTORICAL CLEANUP SWEEP (radar_critic_sweep, 2026-06-13). Founder
+        # directive: "the per-item review needs to run on EXISTING items for a
+        # few days to ensure a historical cleanup." AFTER the send (never
+        # blocks delivery), founder-first via CRITIC_SWEEP_ENABLED + the sweep
+        # allowlist, capped per run so cost is bounded — the critic_reviewed_at
+        # marker drains the whole backlog across days without re-reviewing.
+        # Fully fail-open: the digest already shipped above, so any error here
+        # is logged and never propagates.
+        try:
+            import radar_critic_sweep as _rcs
+            if _rcs.sweep_enabled(user_email):
+                _sweep_llm = None
+                try:
+                    import radar_critic as _rc
+                    _sweep_llm = _rc.build_critic_llm_call()
+                except Exception as _le:
+                    print(f"[critic-sweep] llm unavailable (floor only): {_le}")
+                _rcs.sweep_user(db, user_id, user_email,
+                                limit=_rcs.DEFAULT_LIMIT, llm_call=_sweep_llm)
+        except Exception as _swe:
+            print(f"[critic-sweep] skipped (non-fatal): {_swe}")
+
         # Radar structured-export seam (Task 0.3): persist a per-run JSON
         # snapshot of the final parsed_data in the eval harness's Digest
         # shape (radar_export.py), so the eval harness + shadow-diff tool can
