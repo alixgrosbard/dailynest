@@ -138,26 +138,42 @@ def test_gs_block_renders_every_pile_member(gs_db):
 
 def test_small_gs_groups_stay_unbannered(gs_db):
     """Below the fold threshold the GS block keeps its plain shape —
-    no source line, no marker (the gate doesn't flag small groups)."""
+    no source line, no marker (the gate doesn't flag small groups). Uses 2
+    events: the same-source floor was lowered 4 -> 3 on 2026-06-14, so a
+    2-pile is the new 'small group'."""
     db, uid = gs_db
-    parsed = _parsed(_pile_events(3))
+    parsed = _parsed(_pile_events(2))
     s = _sender(db, uid)
     html = s._generate_html_v2(parsed, email_count=3)
     assert "From Maple Street School:" not in html
     assert gate.check_unfolded_source(html, parsed) == []
 
 
+def test_three_gs_rows_now_banner_at_lowered_threshold(gs_db):
+    """At the lowered floor (3), a 3-row same-source GS pile banners under one
+    source line and carries the fold marker — the eyesore the 4->3 drop
+    targets."""
+    db, uid = gs_db
+    parsed = _parsed(_pile_events(3))
+    s = _sender(db, uid)
+    html = s._generate_html_v2(parsed, email_count=3)
+    assert "From Maple Street School:" in html
+    assert fold_source_marker("jp-src-1", PILE_DAY) in html
+    assert gate.check_unfolded_source(html, parsed) == []
+
+
 def test_gs_pile_never_folds_across_sources(gs_db):
     db, uid = gs_db
-    events = _pile_events(3, gmail_id="src-a")
-    other = _pile_events(3, gmail_id="src-b")
+    # 2 + 2 from two different emails: each below the floor of 3, so neither
+    # bucket banners and no cross-source banner appears. (2-per-source keeps
+    # this a pure cross-source-isolation test after the 4 -> 3 floor drop.)
+    events = _pile_events(2, gmail_id="src-a")
+    other = _pile_events(2, gmail_id="src-b")
     for i, e in enumerate(other):
         e["event_id"] = e["id"] = f"gsb{i}"
     parsed = _parsed(events + other)
     s = _sender(db, uid)
     html = s._generate_html_v2(parsed, email_count=3)
-    # 3 + 3 from two different emails: neither bucket reaches the
-    # threshold; no cross-source banner appears.
     assert "From Maple Street School:" not in html
 
 
