@@ -454,6 +454,18 @@ _INSTRUCTION_LEAD_RE = re.compile(
     # action...", "Mail a check...", "Watch the TRP video", "Make sure the
     # Knicks gear is ready" are instructions ABOUT a thing, never anchors.
     r"take|mail|watch|make(?:\s+sure)?|"
+    # camp-prep shapes added 2026-06-13 (laurajill PPAC "Final Camp Info":
+    # one orientation email exploded into ~30 dated "events" — "If student
+    # uses an Epi-pen: provide...", "Explain to Sawyer...", "Set aside
+    # time...", "Reschedule...", "Personally review...", "Inform guests...",
+    # "Purchase tickets..." were each counted as a DISTINCT event because
+    # they don't lead with a known instruction verb). These are prep
+    # instructions ABOUT the camp, never separate events. Conditional "if"
+    # leads ("If X: do Y") are instruction-shaped by construction. Real
+    # events are NAMED ("Spring Concert", "Field Day"), never verb-led, so
+    # these additions can't over-collapse a distinct-events pile.
+    r"reschedule|explain|provide|inform|purchase|personally|set|store|"
+    r"escort|practice|learn|dress|plan|prepare|organize|avoid|come|use|if|"
     r"read|check|remember|note|park|do\s*not|don'?t|no)\b",
     re.I,
 )
@@ -479,6 +491,10 @@ _COMMON_TITLE_WORDS = frozenset({
     "confirm", "register", "pay", "order", "buy", "review", "read",
     "check", "remember", "park", "dont", "don't",
     "take", "mail", "watch", "make", "sure",
+    # camp-prep instruction verbs (mirrors _INSTRUCTION_LEAD_RE, 2026-06-13)
+    "reschedule", "explain", "provide", "inform", "purchase", "personally",
+    "set", "store", "escort", "practice", "learn", "dress", "plan",
+    "prepare", "organize", "avoid", "come", "use", "if",
 })
 
 

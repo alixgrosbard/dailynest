@@ -650,3 +650,64 @@ def test_generic_subject_detector():
     assert _fold_subject_is_generic("")
     assert not _fold_subject_is_generic("Spring Fair Volunteer Details")
     assert not _fold_subject_is_generic("Camp Ramapo Newsletter")
+
+
+# ---------------------------------------------------------------------------
+# Camp-prep over-extraction collapse (2026-06-13, laurajill PPAC defect).
+# One camp "Final Camp Info" email exploded into ~30 dated "events"; the
+# checklist lines must be recognized as instructions ABOUT the camp and
+# collapse to ONE camp row, not render as a banner over dozens of full rows.
+# ---------------------------------------------------------------------------
+
+from logistics_grouping import is_instruction_lead
+
+
+def test_camp_prep_instruction_shapes_recognized():
+    # These real PPAC lines used to be counted as distinct events because they
+    # didn't lead with a known instruction verb.
+    for t in [
+        "If student uses an Epi-pen or inhaler: provide TWO non-expired",
+        "Explain to Sawyer that productions include lead roles",
+        "Set aside time Monday-Thursday evenings for Sawyer to practice",
+        "Reschedule any conflicting appointments during camp week",
+        "Personally review all behavior rules with Sawyer",
+        "Inform performance guests: no food or drinks in the theater",
+        "Purchase tickets ($15 each) for the Friday performances",
+        "Provide a protective case for the phone",
+        "Store electronic devices in the backpack during camp hours",
+    ]:
+        assert is_instruction_lead(t) is True, t
+
+
+def test_camp_prep_pile_collapses_to_one_camp_row():
+    # The PPAC shape: one real anchor (Monday auditions) + a pile of camp-prep
+    # instructions. Must classify as one_thing (collapse), not distinct.
+    cls = classify_same_source_bucket([
+        _m("Monday auditions (morning) and cast announcement (afternoon)"),
+        _m("Reschedule any conflicting appointments during camp week"),
+        _m("If student uses an Epi-pen: provide TWO non-expired epi-pens"),
+        _m("Explain to Sawyer that all roles are of equal importance"),
+        _m("Set aside time Monday-Thursday evenings to practice"),
+        _m("Personally review all behavior rules with Sawyer"),
+        _m("Do NOT pack chewing gum"),
+        _m("Have Sawyer bathe or shower each morning"),
+        _m("Send a refillable water bottle each camp day"),
+        _m("Purchase tickets for the Friday performance"),
+    ])
+    assert cls["one_thing"] is True
+
+
+def test_distinct_school_events_not_overcollapsed_by_new_verbs():
+    # GUARD: the new camp-prep verbs must NOT collapse a genuine pile of
+    # distinct, NAMED same-day school events into one row (the founder's
+    # "school email with 10 different events" correction). None of these lead
+    # with an instruction verb, so each stays its own anchor.
+    cls = classify_same_source_bucket([
+        _m("Spring Concert in the auditorium", clock="18:00"),
+        _m("Kindergarten Graduation ceremony", clock="09:00"),
+        _m("Book Fair in the library"),
+        _m("Fifth Grade Moving Up Day"),
+        _m("PTA Ice Cream Social on the lawn"),
+    ])
+    assert cls["one_thing"] is False
+    assert len(cls["anchors"]) == 5
