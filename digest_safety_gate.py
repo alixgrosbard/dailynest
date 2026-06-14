@@ -204,6 +204,18 @@ _ROW_TITLE_RE = re.compile(
 _HERO_RE = re.compile(
     r'<h1 class="dn-headline"[^>]*>(.*?)</h1>(?:\s*<p[^>]*>(.*?)</p>)?', re.S)
 
+# A comma directly joining two name-shaped words with NO space
+# ("Charlie,louie") — the multi-kid name-jam render failure. Constrained to a
+# Capitalized first word + comma + an immediate letter so it never fires on
+# "Cambridge, MA" (space after the comma) or "1,000" (digits). Both sides need
+# >=2 letters; the second side's tail must be lowercase, so all-caps date
+# labels ("MON,JUN") and initialisms don't match.
+_NAME_JAM_RE = re.compile(r'\b[A-Z][a-z]+,[A-Za-z][a-z]+\b')
+
+# The subject's "+N more" claim. Compared to the body-true operational row
+# count so a future cache-coherence regression in the subject is caught.
+_SUBJECT_MORE_RE = re.compile(r'\+\s*(\d+)\s+more\b')
+
 
 def _strip_invisible(html: str) -> str:
     """Drop the parts the reader never sees: comments (incl. the founder-only
@@ -499,6 +511,79 @@ def check_unfolded_source(html, parsed_data=None):
     return []
 
 
+# =================================================== embarrassment-net checks
+# ALERT tier (2026-06-14, harm-reduction soak): high-precision, deterministic,
+# sub-millisecond checks that catch the long tail of render garble + future
+# regressions. ALERT severity NEVER holds (not even in strict mode) — it is
+# send + one throttled founder alert. A net, not a point fix: it can only make
+# the digest's monitoring better, never the digest worse.
+
+def check_row_truncation(html, parsed_data=None):
+    """ALERT: a rendered ROW TITLE ends mid-thought. Reuses the SAME
+    conservative looks_truncated detector the hero check uses (trailing dash,
+    dangling function word, unresolved '-- frag' tail), now applied per row —
+    so "class for Fi -" garble is caught in any row, not just the hero. The
+    kid-pill span is stripped first (it leads the title; truncation is a tail
+    signal). Alert-only: the row is still readable enough to deliver."""
+    try:
+        from eval.text_quality import looks_truncated
+    except Exception:
+        return []
+    cleaned = _strip_invisible(html)
+    for m in _ROW_TITLE_RE.finditer(cleaned):
+        inner = re.sub(r'<span\b[^>]*>.*?</span>', ' ', m.group(1), flags=re.S)
+        text = ' '.join(html_mod.unescape(_TAG_RE.sub(' ', inner)).split())
+        if text and looks_truncated(text):
+            return [Finding(
+                check_id='row_truncated', layer='pre_send', severity='alert',
+                message=(f'A row title ends mid-thought: "{text[-80:]}" — '
+                         'reads as a cut-off row.'),
+                can_pre_send=True)]
+    return []
+
+
+def check_comma_jammed_names(html, parsed_data=None):
+    """ALERT: a comma directly joining two name-shaped words with no space
+    ("Charlie,louie") in visible text — the multi-kid name-jam render failure.
+    Constrained (see _NAME_JAM_RE) so "Cambridge, MA" and "1,000" never fire."""
+    m = _NAME_JAM_RE.search(_visible_text(html))
+    if m:
+        return [Finding(
+            check_id='comma_jammed_names', layer='pre_send', severity='alert',
+            message=(f'Visible text contains a comma-jammed name "{m.group(0)}"'
+                     ' — likely a multi-kid name failed to render with a space.'),
+            can_pre_send=True)]
+    return []
+
+
+def check_subject_count_mismatch(subject, rendered_count, rendered_available):
+    """ALERT: the subject's "+N more" claim disagrees with the body-true
+    operational row count. Both are derived from the SAME recorded count
+    (digest_sender records it post-fold/post-trim and the subject consumes it),
+    so this can only fire on a future cache-coherence regression — e.g. a
+    revert to bucket-derived subject counts. Deterministic integers on both
+    sides, so it cannot false-fire. No-op when the count wasn't recorded
+    (rendered_available False) or the subject carries no "+N more". Not in
+    _ALL_CHECKS (which is html/parsed only) — evaluate_and_act calls it with
+    the subject + recorded count it already holds."""
+    if not rendered_available or not subject:
+        return []
+    m = _SUBJECT_MORE_RE.search(subject)
+    if not m:
+        return []                       # no claim to reconcile
+    claimed = int(m.group(1))
+    expected = max(0, int(rendered_count or 0) - 1)
+    if claimed != expected:
+        return [Finding(
+            check_id='subject_count_mismatch', layer='pre_send',
+            severity='alert',
+            message=(f'Subject claims "+{claimed} more" but the body has '
+                     f'{expected} more than the lead — a subject/body count '
+                     'mismatch (cache-coherence regression).'),
+            can_pre_send=True)]
+    return []
+
+
 _ALL_CHECKS = (
     check_size,                # cheapest first
     check_visible_entities,
@@ -507,6 +592,8 @@ _ALL_CHECKS = (
     check_render_swallowed,
     check_em_dash,
     check_unfolded_source,
+    check_row_truncation,      # embarrassment-net ALERT tier
+    check_comma_jammed_names,
 )
 
 
@@ -634,7 +721,8 @@ def record_pause_skip(db, user_id, user_email):
 
 def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
-                     base_url='https://dailynest.io'):
+                     base_url='https://dailynest.io',
+                     rendered_op_row_count=None, rendered_count_available=False):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -661,13 +749,25 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
             pass
 
         findings = run_checks(html, parsed_data)
+        # Subject-aware ALERT check (the subject + body-true count live here,
+        # not in run_checks' html/parsed-only signature). Fail-open.
+        try:
+            findings.extend(check_subject_count_mismatch(
+                subject, rendered_op_row_count, rendered_count_available) or [])
+        except Exception as e:
+            print(f'[safety-gate] check check_subject_count_mismatch '
+                  f'failed open: {e}')
         result['findings'] = findings
         catastrophic = [f for f in findings if f.severity == 'catastrophic']
         major = [f for f in findings if f.severity == 'major']
+        # ALERT tier: send + throttled alert, NEVER held (not even in strict
+        # mode). Kept out of hold_findings below by construction.
+        alerts = [f for f in findings if f.severity == 'alert']
 
         if not gate_enabled():
             print(f'[safety-gate] DISABLED — bypassed for {user_email or user_id} '
-                  f'({len(catastrophic)} catastrophic, {len(major)} major)')
+                  f'({len(catastrophic)} catastrophic, {len(major)} major, '
+                  f'{len(alerts)} alert)')
             return result
 
         # Opportunistic stale-hold sweep — piggybacks on every digest run.
@@ -702,9 +802,11 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                          html, text_body, subject, recipients, base_url,
                          result, strict_major=not catastrophic)
 
-        if catastrophic or major:
-            # Send + alert (exempt-account catastrophics land here too).
-            tag = 'EXEMPT-CATASTROPHIC' if catastrophic else 'MAJOR'
+        if catastrophic or major or alerts:
+            # Send + alert (exempt-account catastrophics land here too; ALERT
+            # tier always lands here — it never holds).
+            tag = ('EXEMPT-CATASTROPHIC' if catastrophic
+                   else 'MAJOR' if major else 'ALERT')
             print(f'[safety-gate] SEND+ALERT ({tag}) user={user_email or user_id} '
                   f'checks={[f.check_id for f in findings]}')
             try:

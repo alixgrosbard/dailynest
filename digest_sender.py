@@ -1543,6 +1543,13 @@ class DigestSender:
                 parsed_data=parsed_data,
                 recipients=list(to_emails),
                 base_url=self.base_url,
+                # Body-true operational row count (post-fold, post-trim) so the
+                # gate's subject_count_mismatch ALERT can reconcile the
+                # subject's "+N more" against the body it was derived from.
+                rendered_op_row_count=getattr(
+                    self, '_v2_rendered_op_row_count', 0),
+                rendered_count_available=bool(getattr(
+                    self, '_v2_rendered_count_available', False)),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "

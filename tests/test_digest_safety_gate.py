@@ -90,6 +90,8 @@ def test_healthy_real_render_passes_all_checks(tmp):
         f'healthy render must not be hold-worthy: {findings}')
     assert _sev(findings, 'major') == [], (
         f'healthy render must not alert: {findings}')
+    assert _sev(findings, 'alert') == [], (
+        f'healthy render must not trip the embarrassment net: {findings}')
 
 
 # -------------------------------------------- check (a): visible raw entities
@@ -1218,3 +1220,114 @@ def test_unfolded_hold_kill_switch_restores_send(tmp, monkeypatch, sent_emails):
     assert len(sends) == 1, 'UNFOLDED_SOURCE_HOLD=0 restores send+alert'
     assert db.list_held_digests() == []
     assert len(alerts) == 1
+# ==================================== embarrassment-net ALERT tier (2026-06-14)
+
+def _row_title_div(text):
+    """A row-title div shaped exactly like the renderer's Fraunces 17px title
+    so gate._ROW_TITLE_RE matches it."""
+    return ("<div style=\"font-family:'Fraunces',serif;font-size:17px;"
+            f"color:#1a1a1f;\">{text}</div>")
+
+
+def test_row_truncation_alerts_on_dangling_row_title(tmp):
+    html = '<html><body>' + _row_title_div('Bring the snacks and') + '</body></html>'
+    findings = gate.run_checks(html, {})
+    assert 'row_truncated' in _ids(findings)
+    assert _sev(findings, 'alert'), 'row truncation is the ALERT tier'
+    assert _sev(findings, 'catastrophic') == [] and _sev(findings, 'major') == []
+
+
+def test_row_truncation_alerts_on_trailing_dash_title(tmp):
+    html = '<html><body>' + _row_title_div('Wear a costume for the -') + '</body></html>'
+    assert 'row_truncated' in _ids(gate.run_checks(html, {}))
+
+
+def test_row_truncation_does_not_fire_on_clean_titles(tmp):
+    html = '<html><body>' + _row_title_div('Soccer Practice at the park') + '</body></html>'
+    assert 'row_truncated' not in _ids(gate.run_checks(html, {}))
+
+
+def test_row_truncation_ignores_intentional_ellipsis(tmp):
+    # A word-boundary ellipsis ends with terminal '.', not a mid-word cut.
+    html = '<html><body>' + _row_title_div('Science Fair Project details...') + '</body></html>'
+    assert 'row_truncated' not in _ids(gate.run_checks(html, {}))
+
+
+def test_comma_jammed_names_alerts(tmp):
+    html = '<html><body><div>Charlie,louie have a soccer game</div></body></html>'
+    findings = gate.run_checks(html, {})
+    assert 'comma_jammed_names' in _ids(findings)
+    assert _sev(findings, 'alert')
+
+
+def test_comma_jammed_fires_on_two_capitalized_names(tmp):
+    html = '<html><body><div>Charlie,Louie both have practice</div></body></html>'
+    assert 'comma_jammed_names' in _ids(gate.run_checks(html, {}))
+
+
+def test_comma_jammed_does_not_fire_on_city_state(tmp):
+    html = '<html><body><div>Soccer in Cambridge, MA at noon</div></body></html>'
+    assert 'comma_jammed_names' not in _ids(gate.run_checks(html, {}))
+
+
+def test_comma_jammed_does_not_fire_on_numbers(tmp):
+    html = '<html><body><div>Raised over 1,000 dollars this year</div></body></html>'
+    assert 'comma_jammed_names' not in _ids(gate.run_checks(html, {}))
+
+
+def test_subject_count_mismatch_alerts_when_claim_disagrees():
+    # Body has 2 operational rows -> expected "+1 more"; subject claims +3.
+    findings = gate.check_subject_count_mismatch(
+        'Today: Picture day + 3 more', rendered_count=2, rendered_available=True)
+    assert findings and findings[0].check_id == 'subject_count_mismatch'
+    assert findings[0].severity == 'alert'
+
+
+def test_subject_count_mismatch_silent_when_consistent():
+    # 4 rows -> expected "+3 more"; subject claims +3.
+    assert gate.check_subject_count_mismatch(
+        'Today: Picture day + 3 more', 4, True) == []
+
+
+def test_subject_count_mismatch_noop_without_recorded_count():
+    assert gate.check_subject_count_mismatch(
+        'Today: Picture day + 3 more', 4, False) == []
+
+
+def test_subject_count_mismatch_noop_when_subject_has_no_claim():
+    assert gate.check_subject_count_mismatch('Today: Picture day', 4, True) == []
+
+
+def _alert_finding():
+    from digest_qa_checks import Finding
+    return Finding(check_id='row_truncated', layer='pre_send', severity='alert',
+                   message='A row title ends mid-thought.', can_pre_send=True)
+
+
+def test_alert_tier_sends_and_alerts_never_holds_even_in_strict(
+        tmp, monkeypatch, sent_emails):
+    """The whole point of the ALERT tier: send + one founder alert, NEVER a
+    hold — even under DIGEST_GATE_STRICT=1, where a MAJOR would be held."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')   # strictest: major WOULD hold
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_alert_finding()])
+
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1, 'ALERT tier must SEND (it never holds)'
+    assert db.list_held_digests() == [], 'ALERT must never hold, even in strict'
+    assert len(alerts) == 1, 'founder still gets one alert'
+
+
+def test_alert_tier_alert_is_throttled_once_per_day(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_alert_finding()])
+
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert len(sends) == 2, 'both runs send'
+    assert len(alerts) == 1, 'second alert in one day is throttled'
