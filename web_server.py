@@ -16535,6 +16535,84 @@ def admin_last_digest(email):
     return html
 
 
+@app.route('/admin/radar/parity-log')
+def admin_radar_parity_log():
+    """READ-ONLY Gate 4 parity-clock monitor. Reads radar_parity.jsonl (the
+    passes-on vs passes-off divergence log the shadow preview appends when
+    RADAR_PARITY_LOG_ENABLED is on) and returns per-day records + a 5-day
+    summary. ANY diverged:true day resets the clean counter and MUST be
+    investigated before deleting the consolidation passes. Cheap file read;
+    writes/sends nothing; admin-key fail-closed.
+
+    Usage: /admin/radar/parity-log?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import json as _json
+    try:
+        from radar_parity import _parity_log_path
+        path = _parity_log_path()
+    except Exception as e:                       # noqa: BLE001
+        return {'error': f'parity module unavailable: {e}'}, 500
+    if not os.path.exists(path):
+        return {'status': 'no records yet',
+                'note': ('clock not started, or no morning preview has run with '
+                         'RADAR_PARITY_LOG_ENABLED on yet'),
+                'log_path': path, 'records': []}
+    records = []
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(_json.loads(line))
+                except Exception:                # noqa: BLE001 — skip bad line
+                    continue
+    except Exception as e:                        # noqa: BLE001
+        return {'error': f'could not read log: {e}', 'log_path': path}, 500
+
+    by_date = {}
+    for r in records:
+        by_date.setdefault(str(r.get('date') or '')[:10], []).append(r)
+    days = sorted(d for d in by_date if d)
+    diverged_dates = sorted({d for d in days
+                             if any(rr.get('diverged') for rr in by_date[d])})
+    # consecutive clean days from the most recent backward (a divergence resets)
+    consecutive_clean = 0
+    for d in reversed(days):
+        if any(rr.get('diverged') for rr in by_date[d]):
+            break
+        consecutive_clean += 1
+    alert = None
+    if diverged_dates:
+        alert = ("!!! DIVERGENCE DETECTED on " + str(len(diverged_dates))
+                 + " day(s): " + ", ".join(diverged_dates)
+                 + " — INVESTIGATE; the 5-day clean counter is reset; do NOT "
+                   "delete the consolidation passes.")
+    first_date = days[0] if days else None
+    summary = (f"{consecutive_clean}/5 clean consecutive days"
+               + (f" | clock started {first_date}" if first_date else "")
+               + " | last divergence: "
+               + (diverged_dates[-1] if diverged_dates else "none"))
+    return {
+        'ALERT': alert,                          # null when clean
+        'summary': summary,
+        'consecutive_clean_days': consecutive_clean,
+        'ready_to_delete': bool(consecutive_clean >= 5 and not diverged_dates),
+        'clock_start_date': first_date,
+        'total_records': len(records),
+        'diverged_dates': diverged_dates,
+        'per_day': [{'date': d,
+                     'diverged': any(rr.get('diverged') for rr in by_date[d]),
+                     'records': by_date[d]} for d in days],
+        'log_path': path,
+    }
+
+
 @app.route('/admin/gap-report')
 def admin_gap_report():
     """READ-ONLY gap report: for a user + day window, list the inbox emails that
