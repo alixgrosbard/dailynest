@@ -1763,6 +1763,25 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.critic_reviewed_at warning: {e}")
 
+            # Reversible DEMOTE (2026-06-13, never-destroy fix): the critic
+            # sweep's DEMOTE nulled a row's date with no way back — destruction,
+            # violating the "removal is a status change, never destroy"
+            # invariant. We now stash the pre-demote date BEFORE nulling it, so
+            # a demote is a RECOVERABLE status change (restore_event_date /
+            # restore_action_date put it back). NULL/'' stash = not demoted.
+            for table, cols in (
+                    ('pending_events', ('demoted_start_time', 'demoted_end_time')),
+                    ('action_items', ('demoted_deadline',))):
+                for col in cols:
+                    try:
+                        cursor.execute(f"SELECT {col} FROM {table} LIMIT 1")
+                    except sqlite3.OperationalError:
+                        try:
+                            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+                            print(f"[DB Migration] Added {col} column to {table}")
+                        except sqlite3.OperationalError as e:
+                            print(f"[DB Migration] {table}.{col} warning: {e}")
+
             # B-16 (infra hardening): composite indexes on (user_id, hidden_at)
             # so the digest's get_hidden_items_for_user_since query stays
             # sub-linear at scale. Every digest render hits this query.
@@ -2722,15 +2741,6 @@ class Database:
 
     def get_user_by_email(self, email: str) -> Optional[Dict]:
         """Get a user by email."""
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-    def get_user_by_email(self, email: str) -> Optional[Dict]:
-        """Get a user by email address."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -7244,16 +7254,31 @@ class Database:
 
     def demote_event_dateless(self, user_id: str, event_id: str) -> bool:
         """DEMOTE_DATELESS on a stored event: clear its date so it leaves the
-        dated week-ahead set but survives in the store (recoverable / shown as
-        on-your-plate). start_time is NOT NULL in schema, so we write '' (the
+        dated week-ahead set but survives in the store (shown as on-your-plate).
+        start_time is NOT NULL in schema, so we write '' (the
         get_week_ahead_events date filter treats it as undated). Also stamps
-        critic_reviewed_at so the sweep doesn't revisit it. Never raises."""
+        critic_reviewed_at so the sweep doesn't revisit it. Never raises.
+
+        REVERSIBLE (2026-06-13 never-destroy fix): the original date is stashed
+        into demoted_start_time/demoted_end_time BEFORE nulling, so a wrong
+        demote can be undone with restore_event_date — removal is a status
+        change, never destruction. SQLite evaluates the SET right-hand sides
+        against the pre-update row, so the stash captures the old start_time
+        even though the same statement also clears it. The stash is only
+        written on the FIRST demote (CASE guard) so a re-demote can't overwrite
+        the true original."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "UPDATE pending_events "
-                    "SET start_time = '', end_time = NULL, all_day = 0, "
+                    "SET demoted_start_time = CASE "
+                    "        WHEN demoted_start_time IS NULL OR demoted_start_time = '' "
+                    "        THEN start_time ELSE demoted_start_time END, "
+                    "    demoted_end_time = CASE "
+                    "        WHEN demoted_end_time IS NULL THEN end_time "
+                    "        ELSE demoted_end_time END, "
+                    "    start_time = '', end_time = NULL, all_day = 0, "
                     "    critic_reviewed_at = ? "
                     "WHERE event_id = ? AND user_id = ? "
                     "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
@@ -7264,16 +7289,46 @@ class Database:
             print(f"[DB] demote_event_dateless failed: {e}")
             return False
 
+    def restore_event_date(self, user_id: str, event_id: str) -> bool:
+        """Reverse a critic DEMOTE on an event: put the stashed pre-demote date
+        back and clear the stash. The never-destroy counterpart to
+        demote_event_dateless. No-op (returns False) on a row that wasn't
+        demoted. Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events "
+                    "SET start_time = demoted_start_time, "
+                    "    end_time = demoted_end_time, "
+                    "    demoted_start_time = NULL, demoted_end_time = NULL "
+                    "WHERE event_id = ? AND user_id = ? "
+                    "  AND demoted_start_time IS NOT NULL "
+                    "  AND demoted_start_time != ''",
+                    (event_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] restore_event_date failed: {e}")
+            return False
+
     def demote_action_dateless(self, user_id: str, item_id: str) -> bool:
         """DEMOTE_DATELESS on a stored action: clear its deadline so it's no
         longer a dated to-do but stays in the store. Stamps critic_reviewed_at.
-        Never raises."""
+        Never raises.
+
+        REVERSIBLE (2026-06-13 never-destroy fix): the original deadline is
+        stashed into demoted_deadline BEFORE nulling, so restore_action_date
+        can undo a wrong demote. Stash written only on the first demote."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "UPDATE action_items "
-                    "SET deadline = NULL, critic_reviewed_at = ? "
+                    "SET demoted_deadline = CASE "
+                    "        WHEN demoted_deadline IS NULL OR demoted_deadline = '' "
+                    "        THEN deadline ELSE demoted_deadline END, "
+                    "    deadline = NULL, critic_reviewed_at = ? "
                     "WHERE item_id = ? AND user_id = ? "
                     "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
                     (datetime.now(), item_id, user_id))
@@ -7281,6 +7336,26 @@ class Database:
                 return cursor.rowcount > 0
         except Exception as e:
             print(f"[DB] demote_action_dateless failed: {e}")
+            return False
+
+    def restore_action_date(self, user_id: str, item_id: str) -> bool:
+        """Reverse a critic DEMOTE on an action: put the stashed deadline back
+        and clear the stash. No-op (False) if the row wasn't demoted. Never
+        raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items "
+                    "SET deadline = demoted_deadline, demoted_deadline = NULL "
+                    "WHERE item_id = ? AND user_id = ? "
+                    "  AND demoted_deadline IS NOT NULL "
+                    "  AND demoted_deadline != ''",
+                    (item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] restore_action_date failed: {e}")
             return False
 
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
