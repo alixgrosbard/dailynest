@@ -95,8 +95,12 @@ CASES = {
     'N6_begins_vs_ends': (
         [{'events': [_ev("Camp Walden starts June 25", '2026-06-25', src='cs')]},
          {'events': [_ev("Camp Walden ends August 14", '2026-08-14', src='ce')]}],
-        # LOCKED expectation: one camp item spanning start->end (radar "one thing").
-        lambda it: _n(it) == 1),
+        # LOCKED (2026-06-14, founder): TWO clearly-labeled items. A multi-week
+        # camp's first day and last day surface months apart, so two rows
+        # ("starts" / "ends") read better than one merged range; distinct titles
+        # disambiguate so they never look like a duplicate. (One-row-range UX is
+        # a later refinement, not a gate blocker.)
+        lambda it: _n(it) == 2),
 }
 
 

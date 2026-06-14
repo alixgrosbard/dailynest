@@ -35,6 +35,43 @@ _NUM = re.compile(r"\d+")
 _START_WORDS = ("begin", "start", "first day", "opens", "kickoff")
 _END_WORDS = ("ends", "last day", "concludes", "closes", "final day")
 
+# Authorized guard strengthening (2026-06-14, N2): a curated ACTIVITY lexicon +
+# the program words it qualifies. "Summer Art Camp" vs "Summer Sports Camp" are
+# different real-world camps — same template, different distinctive activity
+# RIGHT BEFORE the program word. We key on the activity token IMMEDIATELY before
+# camp/class/program/... (not anywhere in the title) precisely so a season or
+# generic modifier ("summer camp") and a same-camp-described-differently pair
+# ("Performing Arts ... summer camp" vs "musical theater camp") do NOT trip it —
+# the P2 canary must still collapse. Conservative: it only refuses MORE merges
+# (strengthening), never fewer.
+_PROGRAM_WORDS = (r"camp|class|classes|program|programme|league|team|club|"
+                  r"lesson|lessons|clinic|academy|workshop|intensive|session")
+_ACTIVITY_LEXICON = frozenset({
+    "art", "arts", "sport", "sports", "soccer", "dance", "ballet", "science",
+    "stem", "chess", "music", "musical", "drama", "theater", "theatre",
+    "basketball", "baseball", "football", "volleyball", "tennis", "golf",
+    "hockey", "lacrosse", "swim", "swimming", "gymnastics", "cheer",
+    "cheerleading", "cooking", "baking", "coding", "robotics", "lego",
+    "photography", "film", "writing", "debate", "math", "reading", "language",
+    "spanish", "french", "equestrian", "riding", "sailing", "surf", "surfing",
+    "ski", "skiing", "climbing", "yoga", "fitness", "karate", "martial",
+    "circus", "magic", "guitar", "piano", "band", "orchestra", "choir",
+    "vocal", "pottery", "painting", "nature", "adventure", "engineering",
+})
+_PROGRAM_ACTIVITY_RE = re.compile(
+    r"\b(\w+)\s+(?:" + _PROGRAM_WORDS + r")\b", re.I)
+
+
+def _program_activity(title: str):
+    """The curated ACTIVITY token immediately before a program word (camp/class/
+    program/...), or None. "Summer Art Camp" -> "art"; "summer camp" -> None
+    (season, not an activity); "musical theater camp" -> "theater"."""
+    for m in _PROGRAM_ACTIVITY_RE.finditer(title or ""):
+        tok = (m.group(1) or "").lower()
+        if tok in _ACTIVITY_LEXICON:
+            return tok
+    return None
+
 
 def _title(ev) -> str:
     if isinstance(ev, dict):
@@ -67,6 +104,15 @@ def distinctive_conflict(a: str, b: str) -> bool:
     b_start = any(w in b for w in _START_WORDS)
     b_end = any(w in b for w in _END_WORDS)
     if (a_start and b_end and not b_start) or (a_end and b_start and not a_start):
+        return True
+
+    # Different ACTIVITY/PROGRAM token (N2, 2026-06-14 authorized strengthening):
+    # "Summer Art Camp" vs "Summer Sports Camp" -> different camps, must not
+    # merge. Only fires when BOTH titles name a curated activity immediately
+    # before the program word AND they differ; a season/generic modifier or a
+    # same-camp-worded-differently pair yields None and passes (P2 canary safe).
+    pa, pb = _program_activity(a), _program_activity(b)
+    if pa and pb and pa != pb:
         return True
 
     return False

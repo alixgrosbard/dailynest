@@ -130,3 +130,56 @@ def test_e2e_true_duplicate_appointment_still_merges():
     assert res["applied"]["merged"] == 1
     assert len(pd["events"]) == 1                    # collapsed to one
     assert res["rolled_back"] is None                # no false rollback
+
+
+# --------------------------------------------------------------------------- #
+# N2 — authorized guard strengthening (2026-06-14): different ACTIVITY/PROGRAM
+# token => different real-world camp, must not merge. P2 (same camp, worded
+# differently) must STILL be allowed (canary).
+# --------------------------------------------------------------------------- #
+from reconcile_guard import distinctive_conflict, _program_activity
+
+
+def test_program_activity_extraction():
+    assert _program_activity("Summer Art Camp registration confirmed") == "art"
+    assert _program_activity("Summer Sports Camp registration confirmed") == "sports"
+    assert _program_activity("Soccer League sign-ups") == "soccer"
+    assert _program_activity("musical theater camp starts Monday") == "theater"
+    # season / generic modifier before camp is NOT an activity
+    assert _program_activity("Seussical KIDS Summer Camp at PPAC") is None
+    assert _program_activity("Welcome to Plymouth Performing Arts summer camp") is None
+    assert _program_activity("Picture day") is None
+
+
+def test_n2_different_activity_camps_conflict():
+    # THE N2 fix: these two are different camps -> must conflict (block merge).
+    assert distinctive_conflict("Summer Art Camp registration confirmed",
+                                "Summer Sports Camp registration confirmed") is True
+    assert distinctive_conflict("Soccer Camp", "Chess Camp") is True
+    assert distinctive_conflict("Dance Class", "Science Class") is True
+
+
+def test_p2_same_camp_worded_differently_does_not_conflict():
+    # CANARY: the same camp described three ways must NOT be blocked, or P2
+    # stops collapsing. (Immediate-before-camp tokens are summer/summer/theater;
+    # only one is a lexicon activity, so no pair has BOTH set + different.)
+    p2 = ["Seussical KIDS Summer Camp at PPAC",
+          "Welcome to Plymouth Performing Arts summer camp",
+          "Your child's musical theater camp starts Monday"]
+    for i in range(len(p2)):
+        for j in range(i + 1, len(p2)):
+            assert distinctive_conflict(p2[i], p2[j]) is False, (p2[i], p2[j])
+
+
+def test_same_activity_camp_still_merges():
+    # Same activity before the program word -> NOT a conflict (still mergeable).
+    assert distinctive_conflict("Summer Art Camp", "Art Camp welcome packet") is False
+
+
+def test_existing_markers_unchanged():
+    # Regression: honoree / session-number / begins-ends still conflict.
+    assert distinctive_conflict("Gabe's birthday party", "Celina's birthday party") is True
+    assert distinctive_conflict("Camp Ramaquois Week 1", "Camp Ramaquois Week 8") is True
+    assert distinctive_conflict("Camp starts June 25", "Camp ends August 14") is True
+    # and a genuine same-thing pair still passes
+    assert distinctive_conflict("Spring Concert", "Spring Concert") is False
