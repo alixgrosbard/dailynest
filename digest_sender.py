@@ -2933,30 +2933,30 @@ class DigestSender:
         return new_subject
 
     def _v2_subject_lead(self, parsed_data: Dict) -> str:
-        """Open-rate lever: build a subject that LEADS with the single
-        highest-priority item plus a count of the rest.
+        """Open-rate lever: subject LEADS with the soonest EVENT, framed by
+        when, plus a count of the rest.
 
-        Shape: "<clean lead> <when> + N more"  e.g.
-          "Benny's party today + 2 more"
-          "Picture day tomorrow + 3 more"
-          "Camp forms due Mon + 4 more"
-        A single-item day drops the "+ N more". An empty day returns a clean
-        forward-looking fallback. The per-day date token is intentionally NOT
-        added here: generate_and_send passes this through _thread_unique_subject
-        which appends " · <Mon D>", preserving Gmail one-thread-per-day. The
-        lead+count is truncated at a WORD boundary so the whole visible subject
-        stays under _SUBJECT_LEAD_MAX while the " <when> + N more" suffix stays
-        intact.
+        Shape: "<When>: <clean event title>[ <weekday>] + N more"  e.g.
+          "Today: Picture day + 3 more"
+          "Tomorrow: Dance with Miss Rachel + 11 more"
+          "Coming up: Field Day Fri + 3 more"
 
-        Priority for the one lead item (mirrors the hero/marquee selection so
-        subject and body agree):
-          1. a schedule change today           (highest signal)
-          2. a TODAY timed/dated event still live
-          3. a TODAY deadline (action)
-          4. a TOMORROW event
-          5. the nearest high-urgency to-do
-          6. the nearest dated item (event, then action)
-        Falls through to the empty-day fallback when nothing is datable.
+        Founder spec (2026-06-13):
+          - Lead with EVENTS ONLY. Payment/deadline to-dos never lead the
+            subject (they still count toward "+ N more").
+          - Soonest first: today -> tomorrow -> nearest future event. A
+            same-day schedule change (closure/early dismissal) leads ahead of
+            a regular event.
+          - Open with a time word: "Today:" / "Tomorrow:" / "Coming up:". The
+            last carries the event's weekday since the prefix isn't specific.
+          - "+ N more" is the body-true count of everything else; it is
+            DROPPED, never guessed, when body truth isn't available.
+
+        The per-day " · <Mon D>" thread stamp is added later by
+        _thread_unique_subject (Gmail one-thread-per-day), not here. The title
+        is truncated at a WORD boundary so the whole subject stays under
+        _SUBJECT_LEAD_MAX while the prefix + suffix survive intact. Falls back
+        to the empty-day voice when there is no leadable event.
         """
         # Reuse the buckets the HTML generator already computed.
         cached = getattr(self, '_v2_last_buckets', None)
@@ -3026,107 +3026,103 @@ class DigestSender:
                 return 'tomorrow'
             return dt.strftime('%a %b %-d')
 
-        # 1. Schedule change today — highest signal.
-        sc_today = [s for s in (schedule_changes or [])
-                    if (s.get('date') or '')[:10] == today_str]
-        if sc_today:
-            lead_text = _clean(sc_today[0].get('change') or sc_today[0].get('title'),
-                               sc_today[0].get('child'))
-            when = 'today'
+        # EVENT-LED, SOONEST-FIRST (founder spec 2026-06-13).
+        # The subject leads with the soonest EVENT only. Payment/deadline
+        # to-dos NEVER lead the subject (they still count toward "+ N more").
+        # Candidates: schedule changes (day-of disruptions, event-like) and
+        # real events (today still-live, tomorrow, future). We pick the
+        # nearest, frame it with a WHEN prefix (Today: / Tomorrow: / Coming
+        # up:), and append the body-true rest count.
+        def _days_away(iso: str):
+            try:
+                dt = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+            except Exception:
+                return None
+            return (dt.date() - _now.date()).days
 
-        # 2. TODAY event still live.
-        if not lead_text:
-            ev_today = [e for e in (this_week or [])
-                        if (e.get('date') or '')[:10] == today_str]
-            if ev_today and time_aware:
-                ev_today = [e for e in ev_today
-                            if self._v2_marquee_still_live(e, True, _now)]
-            if ev_today:
-                ev = ev_today[0]
-                lead_text = _clean(ev.get('title'), ev.get('child'))
-                when = 'today'
+        candidates = []  # (days_away, type_rank, order, raw, kid, iso)
+        _order = 0
+        # Schedule changes — today + future (a closure/early dismissal is a
+        # real day-of event, not a to-do, so it may lead).
+        for s in (schedule_changes or []):
+            iso = (s.get('date') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            candidates.append((da, 0, _order,
+                               s.get('change') or s.get('title') or '',
+                               s.get('child'), iso))
+            _order += 1
+        # Events — today (time-aware live filter), tomorrow, future.
+        for e in (this_week or []):
+            iso = (e.get('date') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            if da == 0 and time_aware and not self._v2_marquee_still_live(
+                    e, True, _now):
+                continue
+            candidates.append((da, 1, _order, e.get('title') or '',
+                               e.get('child') or e.get('child_name'), iso))
+            _order += 1
+        # Far-future events that bucketed into Coming Up.
+        for e in (coming_up or []):
+            iso = (e.get('date') or e.get('start_time') or '')
+            da = _days_away(iso)
+            if da is None or da < 0:
+                continue
+            candidates.append((da, 1, _order, e.get('title') or '',
+                               e.get('child') or e.get('child_name'), iso))
+            _order += 1
 
-        # 3. TODAY deadline (action). Prefer high-urgency among today's.
-        if not lead_text:
-            ac_today = [a for a in (actions or [])
-                        if (a.get('deadline') or '')[:10] == today_str]
-            if ac_today and time_aware:
-                ac_today = [a for a in ac_today
-                            if self._v2_marquee_still_live(a, False, _now)]
-            if ac_today:
-                high = [a for a in ac_today
-                        if (a.get('urgency') or '').lower() == 'high']
-                pick = (high or ac_today)[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = 'today'
+        # Soonest first; same-day -> schedule change before event; then stable.
+        candidates.sort(key=lambda c: (c[0], c[1], c[2]))
 
-        # 4. TOMORROW event.
-        if not lead_text:
-            ev_tom = [e for e in (this_week or [])
-                      if (e.get('date') or '')[:10] == tomorrow_str]
-            ev_tom.sort(key=lambda e: (e.get('date') or ''))
-            if ev_tom:
-                ev = ev_tom[0]
-                lead_text = _clean(ev.get('title'), ev.get('child'))
-                when = 'tomorrow'
+        chosen_iso = None
+        for da, _rank, _o, raw, kid, iso in candidates:
+            cleaned = self._v2_strip_session_qualifier(_clean(raw, kid))
+            if cleaned:
+                lead_text = cleaned
+                chosen_iso = iso
+                break
 
-        # 5. Nearest high-urgency to-do (any future date).
-        if not lead_text:
-            hi = [a for a in (actions or [])
-                  if (a.get('urgency') or '').lower() == 'high'
-                  and (a.get('deadline') or '')]
-            hi.sort(key=lambda a: (a.get('deadline') or ''))
-            if hi:
-                pick = hi[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = _day_label(pick.get('deadline')) or None
-
-        # 6. Nearest dated item — event first, then action.
-        if not lead_text:
-            upcoming = sorted(
-                list(this_week or []) + list(coming_up or []),
-                key=lambda e: (e.get('date') or e.get('start_time') or ''))
-            if upcoming:
-                ev = upcoming[0]
-                lead_text = _clean(ev.get('title'),
-                                   ev.get('child') or ev.get('child_name'))
-                when = _day_label(ev.get('date') or ev.get('start_time')) or None
-        if not lead_text:
-            dated_actions = sorted(
-                [a for a in (actions or []) if (a.get('deadline') or '')],
-                key=lambda a: (a.get('deadline') or ''))
-            if dated_actions:
-                pick = dated_actions[0]
-                lead_text = _clean(pick.get('task'), pick.get('child'))
-                when = _day_label(pick.get('deadline')) or None
-            elif actions:
-                # Undated to-do: still better than the generic constant.
-                lead_text = _clean((actions[0].get('task') or ''),
-                                   actions[0].get('child'))
-                when = None
-
-        # Empty day -> clean forward-looking fallback (existing empty-state
-        # voice). No count, no crash.
+        # No leadable EVENT. Founder rule: the subject leads with events only,
+        # so we do NOT fall back to a to-do here. Clean empty-day voice instead.
         if not lead_text:
             return "Your day's clear"
 
-        # Build the suffix the lead must keep intact: " <when> + N more".
-        # The count is the rendered rest (body rows minus the lead). When the
-        # body truth isn't available we OMIT the count — never guess it from
-        # raw buckets. Clamp at >=0 so a single-row body never produces "+0".
-        when_part = f" {when}" if when else ""
+        # WHEN prefix from the chosen event's distance.
+        chosen_da = _days_away(chosen_iso)
+        if chosen_da == 0:
+            prefix = "Today: "
+            when_suffix = ""
+        elif chosen_da == 1:
+            prefix = "Tomorrow: "
+            when_suffix = ""
+        else:
+            prefix = "Coming up: "
+            # The "Coming up:" prefix isn't date-specific, so name the weekday.
+            try:
+                when_suffix = " " + datetime.strptime(
+                    (chosen_iso or '')[:10], '%Y-%m-%d').strftime('%a')
+            except Exception:
+                when_suffix = ""
+
+        # "+ N more" = the BODY-TRUE rest (rendered rows minus the lead). When
+        # the body truth isn't available we OMIT the count — never guess it
+        # from raw buckets. Clamp >=0 so a single-row body never makes "+0".
         if rendered_available:
             rest = max(0, rendered_count - 1)
             count_part = f" + {rest} more" if rest >= 1 else ""
         else:
             count_part = ""
-        suffix = f"{when_part}{count_part}"
+        suffix = f"{when_suffix}{count_part}"
 
-        # Truncate the lead at a word boundary so the WHOLE subject fits the
-        # inbox-preview budget while the suffix survives in full.
-        budget = self._SUBJECT_LEAD_MAX - len(suffix)
+        # Truncate the TITLE at a word boundary so the WHOLE subject (prefix +
+        # title + suffix) stays under budget while prefix + suffix survive whole.
+        budget = self._SUBJECT_LEAD_MAX - len(prefix) - len(suffix)
         lead = truncate_at_word(lead_text, max(8, budget))
-        return f"{lead}{suffix}".strip()
+        return f"{prefix}{lead}{suffix}".strip()
 
     def _v2_subject_for_v3_empty(self, state: str) -> str:
         """Forward-looking subject for the three v3 empty states.
@@ -3205,6 +3201,36 @@ class DigestSender:
         directly from title_utils."""
         from title_utils import strip_trailing_time_ref
         return strip_trailing_time_ref(title)
+
+    @staticmethod
+    def _v2_strip_session_qualifier(title: str) -> str:
+        """Drop a trailing season/session qualifier that reads as noise in a
+        subject line. "Dance with Miss Rachel Winter/Spring Session" ->
+        "Dance with Miss Rachel".
+
+        Conservative on purpose (subject lines are zero-error): only strips a
+        trailing season PAIR (e.g. "Winter/Spring", optionally + a session
+        word), OR a single season followed by an EXPLICIT session word
+        (e.g. "Spring Session"). A lone season that is meaningful content is
+        left intact — "Spring Concert" and a bare trailing "Spring" both
+        survive untouched.
+        """
+        if not title:
+            return title or ''
+        seasons = r'(?:winter|spring|summer|fall|autumn)'
+        sess = (r'(?:session|sessions|term|semester|'
+                r'program|programs|series|registration)')
+        t = title.rstrip()
+        # season PAIR (+ optional session word): "Winter/Spring", "Fall & Winter Term"
+        t2 = re.sub(rf'\s+{seasons}\s*[/&]\s*{seasons}(?:\s+{sess})?\s*$',
+                    '', t, flags=re.IGNORECASE)
+        if t2 != t:
+            return t2.rstrip(' -–—/&,').strip()
+        # single season + EXPLICIT session word: "Spring Session"
+        t3 = re.sub(rf'\s+{seasons}\s+{sess}\s*$', '', t, flags=re.IGNORECASE)
+        if t3 != t:
+            return t3.rstrip(' -–—/&,').strip()
+        return t
 
     def _roster_prefix_cache(self) -> list:
         """Return all registered kid name variants for this user

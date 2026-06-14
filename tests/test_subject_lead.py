@@ -204,7 +204,10 @@ def test_today_single_event_no_count():
 #  Shape: TODAY deadline (action) leads when there's no live today event
 # --------------------------------------------------------------------------- #
 
-def test_today_deadline_shape():
+def test_today_deadline_does_not_lead_events_only():
+    # Founder rule (2026-06-13): the subject leads with EVENTS ONLY.
+    # A day of nothing-but-to-dos (even a high-urgency today deadline) does
+    # NOT promote a to-do into the lead — it falls to the empty-day voice.
     s = _sender(FOUNDER)
     parsed = {
         'events': [],
@@ -217,10 +220,8 @@ def test_today_deadline_shape():
         'schedule_changes': [], 'items_to_bring': [],
     }
     subj = _subj(s, parsed)
-    assert 'Camp forms' in subj
-    assert 'today' in subj.lower()
-    # 2 other items remain (tomorrow + later)
-    assert '+ 2' in subj
+    assert 'Camp forms' not in subj
+    assert subj == "Your day's clear"
 
 
 # --------------------------------------------------------------------------- #
@@ -572,7 +573,9 @@ def test_schedule_change_today_leads():
     assert body_count <= _final_html_op_row_count(html)
 
 
-def test_high_urgency_future_todo_leads_when_no_today_tomorrow():
+def test_future_todo_does_not_lead_events_only():
+    # Founder rule (2026-06-13): to-dos never lead, even a high-urgency one,
+    # even when there is no event today or tomorrow. Events-only lead.
     s = _sender(FOUNDER)
     parsed = {
         'events': [],
@@ -585,10 +588,8 @@ def test_high_urgency_future_todo_leads_when_no_today_tomorrow():
         'schedule_changes': [], 'items_to_bring': [],
     }
     subj, html, body_count, ev_titles = _rendered_count(s, parsed)
-    assert 'camp medical forms' in subj.lower()
-    n = _parse_plus_n(subj)
-    assert n is None or n == body_count - 1
-    assert body_count <= _final_html_op_row_count(html)
+    assert 'camp medical forms' not in subj.lower()
+    assert subj == "Your day's clear"
 
 
 def test_all_emoji_title_falls_through_not_blank():
@@ -648,3 +649,143 @@ def test_subject_fits_budget_after_threading_stamp():
     full = s._thread_unique_subject(subj)
     assert 'Jun 13' in full
     assert full.count('Jun 13') == 1
+
+
+# --------------------------------------------------------------------------- #
+#  Founder rework 2026-06-13: event-led, soonest-first, WHEN-prefix, clean title
+# --------------------------------------------------------------------------- #
+
+def test_today_event_uses_today_prefix():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Picture day', 'date': TODAY_STR + ' 09:00',
+                    'child': 'Family'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Today: ')
+    assert 'Picture day' in subj
+
+
+def test_tomorrow_event_uses_tomorrow_prefix():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Field trip', 'date': TOMORROW_STR + ' 08:30',
+                    'child': 'Jack'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Tomorrow: ')
+    assert 'Field trip' in subj
+
+
+def test_future_event_uses_coming_up_prefix_with_weekday():
+    # LATER_STR = 2026-06-16 is a Tuesday; nothing today/tomorrow.
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Swim meet', 'date': LATER_STR + ' 10:00',
+                    'child': 'Lucie'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Coming up: ')
+    assert 'Swim meet' in subj
+    assert 'Tue' in subj          # weekday named because prefix isn't specific
+
+
+def test_soonest_event_leads_over_later_event():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [
+            {'title': 'Swim meet', 'date': LATER_STR + ' 10:00', 'child': 'Lucie'},
+            {'title': 'Field trip', 'date': TOMORROW_STR + ' 08:30', 'child': 'Jack'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Tomorrow: ')
+    assert 'Field trip' in subj
+    assert 'Swim meet' not in subj
+
+
+def test_event_leads_even_when_a_todo_is_sooner():
+    # A payment to-do due TODAY must NOT beat a real event tomorrow.
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Dance recital', 'date': TOMORROW_STR + ' 17:00',
+                    'child': 'Lucie'}],
+        'action_items': [{'task': 'Pay $326.09 for Lucie by Monday',
+                          'deadline': TODAY_STR, 'urgency': 'high',
+                          'child': 'Lucie'}],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Tomorrow: ')
+    assert 'Dance recital' in subj
+    assert '326' not in subj          # the payment never reaches the subject
+    assert 'Pay' not in subj
+
+
+def test_session_qualifier_stripped_from_lead_title():
+    # The real-data case the founder flagged: long session qualifier garbled
+    # the truncated title. Now stripped so it leads clean.
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Dance with Miss Rachel Winter/Spring Session',
+                    'date': TOMORROW_STR + ' 16:00', 'child': 'Lucie'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Tomorrow: ')
+    assert 'Dance with Miss Rachel' in subj
+    assert 'Session' not in subj
+    assert '/' not in subj            # no "Winter/ Spring..." fragment
+
+
+def test_session_strip_does_not_eat_meaningful_season():
+    # "Spring Concert" must survive — only season+session-word / season-pair go.
+    assert (DigestSender._v2_strip_session_qualifier('Spring Concert')
+            == 'Spring Concert')
+    assert (DigestSender._v2_strip_session_qualifier('Winter Wonderland')
+            == 'Winter Wonderland')
+    # season pair + session word -> stripped
+    assert (DigestSender._v2_strip_session_qualifier(
+        'Dance with Miss Rachel Winter/Spring Session')
+        == 'Dance with Miss Rachel')
+    # single season + explicit session word -> stripped
+    assert (DigestSender._v2_strip_session_qualifier('Soccer Spring Session')
+            == 'Soccer')
+
+
+def test_schedule_change_today_leads_over_event_today():
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Recital', 'date': TODAY_STR + ' 18:00',
+                    'child': 'Lucie'}],
+        'action_items': [],
+        'schedule_changes': [{'change': 'Early dismissal at noon',
+                              'date': TODAY_STR, 'child': 'Family'}],
+        'items_to_bring': [],
+    }
+    subj = _subj(s, parsed)
+    assert subj.startswith('Today: ')
+    assert 'Early dismissal' in subj
+
+
+def test_todos_still_counted_in_plus_n_even_though_they_dont_lead():
+    # The lead is an event; to-dos don't lead but DO count toward "+ N more".
+    s = _sender(FOUNDER)
+    parsed = {
+        'events': [{'title': 'Picture day', 'date': TODAY_STR + ' 09:00',
+                    'child': 'Family'}],
+        'action_items': [
+            {'task': 'Sign permission slip', 'deadline': TODAY_STR},
+            {'task': 'Pay dues', 'deadline': LATER_STR},
+        ],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    subj, html, body_count, ev_titles = _rendered_count(s, parsed)
+    assert subj.startswith('Today: ')
+    assert 'Picture day' in subj
+    n = _parse_plus_n(subj)
+    assert n is None or n == body_count - 1
