@@ -65,7 +65,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 
 | File | What it does |
 |---|---|
-| `web_server.py` | All Flask routes — customer dashboard, onboarding, admin, billing, blog. Long file (~3400 lines) but flat and grep-able. |
+| `web_server.py` | All Flask routes — customer dashboard, onboarding, admin, billing, blog. Very long file (~22,000 lines, ~200 routes on this branch) but flat and grep-able. |
 | `main.py` | Per-user digest pipeline entry point (`run_digest_for_user`). |
 | `database.py` | All SQLite schema + access methods. Migrations live inline inside `_init_db()`. |
 | `scheduler.py` | APScheduler setup. **Per-user digest jobs.** Don't touch unless you understand the file lock + catch-up logic. |
