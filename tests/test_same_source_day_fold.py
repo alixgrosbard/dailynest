@@ -711,3 +711,53 @@ def test_distinct_school_events_not_overcollapsed_by_new_verbs():
     ])
     assert cls["one_thing"] is False
     assert len(cls["anchors"]) == 5
+
+
+# ---------------------------------------------------------------------------
+# Shared-seam hardening (2026-06-13 review #5): the classifier is the SPOF for
+# BOTH tracks. Make alignment robust, not lucky, and prove the merge-safety
+# guard is actually wired (the old try/except: pass could lose it silently).
+# ---------------------------------------------------------------------------
+
+from logistics_grouping import _get_distinctive_conflict
+
+
+def _camp_bucket(anchor_kind):
+    # one real anchor + camp-prep instructions, anchor tagged with the given kind
+    return classify_same_source_bucket([
+        _m("Field trip to the science museum", kind=anchor_kind),
+        _m("Pack a disposable lunch", kind="action"),
+        _m("Return the permission slip", kind="action"),
+        _m("Send in $12 for admission", kind="action"),
+    ])
+
+
+def test_classifier_robust_to_radar_dated_kind():
+    # digest_sender passes kind='event'; radar items are kind='dated'. The
+    # classifier must treat them identically WITHOUT relying on every caller
+    # converting first.
+    ev = _camp_bucket("event")
+    dated = _camp_bucket("dated")
+    assert ev["one_thing"] is True
+    assert dated["one_thing"] is True
+    assert ev["anchor"] == dated["anchor"] == 0
+
+
+def test_dated_anchor_outranks_action_in_distinct_pile():
+    # A dated (radar-shape) event beats an action for the anchor slot, same as
+    # an 'event' would — proves 'dated' is treated event-like, not last.
+    cls = classify_same_source_bucket([
+        _m("Pay the $640 tuition refund plan by Friday", kind="action"),
+        _m("Spring Concert in the auditorium", clock="18:00", kind="dated"),
+    ])
+    # The dated concert (index 1) is the stronger anchor candidate.
+    assert 1 in (cls.get("anchors") or [cls.get("anchor")])
+
+
+def test_distinctive_conflict_guard_is_wired():
+    # The merge-safety rail must be importable, not silently absent.
+    fn = _get_distinctive_conflict()
+    assert callable(fn)
+    # And it actually discriminates: two different honorees conflict.
+    assert fn("Mia's birthday party", "Noah's birthday party") is True
+    assert fn("Spring Concert", "Spring Concert") is False

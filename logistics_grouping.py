@@ -613,6 +613,34 @@ def title_containment(text, anchor_text) -> float:
     return len(d & a) / len(d)
 
 
+# reconcile_guard imports from THIS module at load time, so we import its
+# distinctive_conflict lazily (cycle avoidance) — but ONCE and LOUDLY. That
+# guard is the rail that stops a wrong merge across both tracks; if it ever
+# fails to import we must SEE it (a one-time CRITICAL log), never lose
+# merge-safety silently the way the old `try/except: pass` did (2026-06-13
+# shared-seam hardening). Behavior on failure is unchanged (fall through to
+# the conservative containment check) — only the silence is fixed.
+_distinctive_conflict_fn = None
+_distinctive_conflict_import_failed = False
+
+
+def _get_distinctive_conflict():
+    global _distinctive_conflict_fn, _distinctive_conflict_import_failed
+    if _distinctive_conflict_fn is not None:
+        return _distinctive_conflict_fn
+    if _distinctive_conflict_import_failed:
+        return None
+    try:
+        from reconcile_guard import distinctive_conflict
+        _distinctive_conflict_fn = distinctive_conflict
+        return _distinctive_conflict_fn
+    except Exception as e:                   # noqa: BLE001
+        _distinctive_conflict_import_failed = True
+        print("[logistics_grouping] CRITICAL: reconcile_guard.distinctive_conflict "
+              f"import FAILED — cross-track merge-safety guard is OFF: {e}")
+        return None
+
+
 def _is_bucket_restatement(text, clock, anchor_text, anchor_clock) -> bool:
     """Is this member a restatement of (or logistics about) the anchor?
     Imperative-led -> yes. Its OWN clock time differing from the anchor's
@@ -627,15 +655,10 @@ def _is_bucket_restatement(text, clock, anchor_text, anchor_clock) -> bool:
     toks = title_distinctive_tokens(text)
     if not toks:
         return True                   # nothing of its own — boilerplate
-    try:
-        # Lazy import: reconcile_guard imports from this module at load
-        # time; importing it lazily here avoids the cycle.
-        from reconcile_guard import distinctive_conflict
-        if distinctive_conflict(strip_clock_times(anchor_text),
-                                strip_clock_times(text)):
-            return False              # markers of a DIFFERENT instance
-    except Exception:
-        pass
+    _dc = _get_distinctive_conflict()
+    if _dc is not None and _dc(strip_clock_times(anchor_text),
+                               strip_clock_times(text)):
+        return False                  # markers of a DIFFERENT instance
     return title_containment(text, anchor_text) >= 0.6
 
 
@@ -679,10 +702,14 @@ def classify_same_source_bucket(members):
     nonlog = [i for i in range(n) if i not in logistics_set]
     # Events make better anchors than to-dos, and a TIMED event beats an
     # untimed one (anchor preference order, 2026-06-12).
+    # Event-like kind: accept BOTH the digest_sender shape ('event') and the
+    # radar shape ('dated') so the seam is robust, not dependent on every
+    # caller remembering to convert dated->event (2026-06-13 shared-seam
+    # hardening). Anything else (action / deadline / dateless) ranks last.
     cand_order = sorted(
         nonlog,
-        key=lambda i: ((0 if clocks[i] else 1) if kinds[i] == "event" else 2,
-                       i))
+        key=lambda i: ((0 if clocks[i] else 1)
+                       if kinds[i] in ("event", "dated") else 2, i))
 
     anchors: list = []
     attach: dict = {}
