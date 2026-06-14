@@ -38,6 +38,7 @@ digest_preview.html
 ~$*
 
 # One-off scratch / generated assets (not tracked in repo)
+scratch/
 *.docx
 dailynest_first_post.png
 dailynest_ig_post_v1.png
