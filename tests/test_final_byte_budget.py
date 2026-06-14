@@ -429,3 +429,124 @@ def test_under_budget_render_is_untouched():
         assert 'Soccer Practice Cleats Reminder' in html
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Camp reserve (2026-06-14): a far-future camp start date is trimmed LAST,
+# after generic far-future rows, so it stays visible in the body.
+# ---------------------------------------------------------------------------
+
+def test_camp_reserve_keeps_camp_start_date_visible():
+    """The farthest-future row is a camp start date; generic far rows sit
+    nearer. Old logic would trim the camp row first (farthest-first). The
+    reserve must keep it and sacrifice the nearer generic far rows instead."""
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        today = s._v2_now_local()
+
+        def k(n):
+            return (today + timedelta(days=n)).strftime('%Y-%m-%d')
+
+        pad = 'q' * 3000
+        # Camp is the FARTHEST row (day 40); generics are nearer (days 30-22).
+        camp = (k(40), f'<tr><td>CAMP-START-ramaquois {pad}</td></tr>',
+                'ramaquois.com')
+        generics = [(k(30 - 2 * i), f'<tr><td>generic-far-{i} {pad}</td></tr>',
+                     None) for i in range(5)]   # days 30,28,26,24,22
+        la_rows = [camp] + generics
+        # Size so trimming ~2 rows fits.
+        filler = 'x' * 84000
+        html = ('<html><body>' + filler + '<table>'
+                + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
+        out = s._v2_enforce_final_byte_budget(html, la_rows)
+        assert len(out.encode('utf-8')) <= s.FINAL_BYTE_BUDGET
+        # Camp start date survives even though it was the farthest row.
+        assert 'CAMP-START-ramaquois' in out
+        # The nearest-to-cut generic far rows are sacrificed first.
+        assert 'generic-far-0' not in out   # day 30, farthest generic
+        assert 'more coming up' in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_camp_reserve_only_protects_two_per_camp():
+    """The reserve caps at 2 rows per camp — a single camp's flood of
+    far-future theme days can't all be protected, so the rest stay trimmable
+    and the email still fits."""
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        today = s._v2_now_local()
+
+        def k(n):
+            return (today + timedelta(days=n)).strftime('%Y-%m-%d')
+
+        pad = 'q' * 3000
+        # 8 far-future rows, ALL the same camp. Only the soonest 2 are reserved.
+        la_rows = [(k(20 + i), f'<tr><td>camp-themeday-{i} {pad}</td></tr>',
+                    'vega.com') for i in range(8)]
+        filler = 'x' * 84000
+        html = ('<html><body>' + filler + '<table>'
+                + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
+        out = s._v2_enforce_final_byte_budget(html, la_rows)
+        # Reserve never blocks fit.
+        assert len(out.encode('utf-8')) <= s.FINAL_BYTE_BUDGET
+        # The soonest theme day (day 20) is among the reserved 2 -> survives.
+        assert 'camp-themeday-0' in out
+        # The farthest theme days are trimmable despite being camp rows.
+        assert 'camp-themeday-7' not in out
+
+
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_camp_reserve_releases_when_nothing_else_left_to_trim():
+    """Bounded reserve: when the camp rows are the ONLY far rows and the
+    email is still over budget, the reserved rows themselves get trimmed —
+    the never-clip guarantee outranks the reserve."""
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        today = s._v2_now_local()
+
+        def k(n):
+            return (today + timedelta(days=n)).strftime('%Y-%m-%d')
+
+        pad = 'q' * 6000
+        # Two camp rows only (both reserved), but together far over budget.
+        la_rows = [(k(20), f'<tr><td>camp-only-0 {pad}</td></tr>', 'vega.com'),
+                   (k(25), f'<tr><td>camp-only-1 {pad}</td></tr>', 'vega.com')]
+        filler = 'x' * 92000
+        html = ('<html><body>' + filler + '<table>'
+                + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
+        out = s._v2_enforce_final_byte_budget(html, la_rows)
+        # The reserve does not prevent the trim that keeps us under the clip.
+        assert len(out.encode('utf-8')) <= s.FINAL_BYTE_BUDGET
+        assert 'more coming up' in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_byte_budget_tolerates_legacy_two_tuple_la_rows():
+    """Older callers pass (key, html) 2-tuples; the pass must still trim."""
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        today = s._v2_now_local()
+
+        def k(n):
+            return (today + timedelta(days=n)).strftime('%Y-%m-%d')
+
+        pad = 'q' * 3000
+        la_rows = [(k(30 - 2 * i), f'<tr><td>legacy-far-{i} {pad}</td></tr>')
+                   for i in range(5)]
+        filler = 'x' * 84000
+        html = ('<html><body>' + filler + '<table>'
+                + ''.join(r for _, r in la_rows) + '</table></body></html>')
+        out = s._v2_enforce_final_byte_budget(html, la_rows)
+        assert len(out.encode('utf-8')) <= s.FINAL_BYTE_BUDGET
+        assert 'more coming up' in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

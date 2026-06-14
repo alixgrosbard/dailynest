@@ -3805,8 +3805,16 @@ class DigestSender:
             # needs the EXACT rendered row strings for the Looking Ahead
             # section so it can trim far-future rows out of the assembled
             # email when the FINAL size is over Gmail's clip threshold.
+            # Third element (2026-06-14): the camp group key (None for
+            # non-camp), so the byte-budget pass can keep the soonest 1-2
+            # far-future rows per camp visible instead of trimming a camp
+            # start date like any generic far-future row.
             if row_sink is not None:
-                row_sink.append((key, row_html))
+                try:
+                    _camp_key = _camp_group_key(it)
+                except Exception:
+                    _camp_key = None
+                row_sink.append((key, row_html, _camp_key))
 
         for key, kind, it in items:
             sg = it.get('_source_group') or {}
@@ -9206,6 +9214,21 @@ class DigestSender:
         never silently dropped: the items live in the durable store and
         re-enter as their dates approach or volume drops. Fail-open on any
         error.
+
+        CAMP RESERVE (2026-06-14, harm-reduction soak): a far-future *camp
+        start date* is higher-value than a generic far-future row, but tier 1
+        trimmed it farthest-first like any other. Within the FAR group only,
+        the soonest CAMP_RESERVE_PER_GROUP rows per camp (keyed on the row's
+        camp group key, captured in the row_sink) are reordered to trim LAST —
+        after every generic far row, but still before the within-14d `nearer`
+        rows. This is a trim-ORDER change, not a hard exclusion: reserved camp
+        rows stay in the candidate list, so if trimming literally everything
+        else still isn't enough they too get trimmed. The reserve therefore
+        can never block the email from fitting (the never-clip guarantee +
+        tiers 2-5 are untouched); it just sacrifices generic far-future rows
+        before camp start dates. la_rows entries may be (key, html) or
+        (key, html, camp_key); the camp key is None for non-camp rows and for
+        the older 2-tuple callers.
         """
         if budget is None:
             budget = self.FINAL_BYTE_BUDGET
@@ -9219,23 +9242,49 @@ class DigestSender:
                         + _td(days=14)).strftime('%Y-%m-%d')
         except Exception:
             near_cut = today_str
-        dated = [(k, row) for k, row in (la_rows or [])
-                 if k and k != '9999' and row]
+        def _unpack(entry):
+            # Tolerate (key, html) and (key, html, camp_key) sink shapes.
+            k = entry[0]
+            row = entry[1]
+            camp = entry[2] if len(entry) >= 3 else None
+            return k, row, camp
+
+        dated = [_unpack(e) for e in (la_rows or [])]
+        dated = [c for c in dated if c[0] and c[0] != '9999' and c[1]]
         # Tier 1 candidates first (beyond 14d, farthest-future first), then
         # tier 2 (the remaining dated Looking Ahead rows, farthest-first).
         # The loop walks them in order, so near-cut rows are only touched
         # when trimming every far-future row still wasn't enough.
-        far = sorted([c for c in dated if (c[0] or '')[:10] > near_cut],
-                     key=lambda x: x[0], reverse=True)
+        far = [c for c in dated if (c[0] or '')[:10] > near_cut]
         nearer = sorted([c for c in dated if (c[0] or '')[:10] <= near_cut],
                         key=lambda x: x[0], reverse=True)
-        cands = far + nearer
+        # Camp reserve: among FAR rows, keep the soonest N per camp out of the
+        # generic farthest-first trim — they go to the END of the far group
+        # (trimmed only if every generic far row wasn't enough), so a camp
+        # start date survives in the body while generic far rows are
+        # sacrificed first. Walk far rows soonest-first to pick the soonest
+        # per camp; still bounded — reserved rows stay trimmable as the last
+        # far-tier step, so the reserve never blocks fit.
+        CAMP_RESERVE_PER_GROUP = 2
+        _camp_seen: dict = {}
+        far_trimmable, far_reserved = [], []
+        for c in sorted(far, key=lambda x: x[0]):       # soonest-first
+            ck = c[2]
+            if ck and _camp_seen.get(ck, 0) < CAMP_RESERVE_PER_GROUP:
+                _camp_seen[ck] = _camp_seen.get(ck, 0) + 1
+                far_reserved.append(c)
+            else:
+                far_trimmable.append(c)
+        far_trimmable.sort(key=lambda x: x[0], reverse=True)   # farthest-first
+        far_reserved.sort(key=lambda x: x[0], reverse=True)
+        cands = far_trimmable + far_reserved + nearer
         placeholder = '<!--dn-final-trim-signpost-->'
         # Once anything is trimmed, the "+N more" signpost is inserted — leave
         # headroom for it so the FINAL size (signpost included) fits the budget.
         SIGNPOST_RESERVE = 250
         trimmed = 0
-        for _k, row in cands:
+        for _entry in cands:
+            row = _entry[1]
             if size <= budget - (SIGNPOST_RESERVE if trimmed else 0):
                 break
             if row not in html_out:
@@ -9264,10 +9313,10 @@ class DigestSender:
                                 + _td(days=1)).strftime('%Y-%m-%d')
             except Exception:
                 tomorrow_str = today_str
-            cand3 = [(k, row) for k, row in
+            cand3 = [(c[0], c[1]) for c in
                      (list(tw_rows or []) + list(gs_rows or []))
-                     if k and k != '9999' and row
-                     and (k or '')[:10] > tomorrow_str]
+                     if c[0] and c[0] != '9999' and c[1]
+                     and (c[0] or '')[:10] > tomorrow_str]
             cand3.sort(key=lambda x: x[0], reverse=True)
             placeholder3 = '<!--dn-final-trim-week-signpost-->'
             WEEK_SIGNPOST_RESERVE = 450
