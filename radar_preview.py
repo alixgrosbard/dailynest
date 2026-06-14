@@ -671,6 +671,24 @@ def _run_extract_pipeline(db, user, today, emails, gmail_client,
                              llm_call=resolver_llm_call)
     summary['extract_docs'] = len(docs)
     summary['extract_errors'] = extract_errors
+
+    # Gate 4 parity clock (2026-06-14) — OFF by default. The founder flips
+    # RADAR_PARITY_LOG_ENABLED to start the ~5-day soak: resolve THIS run's
+    # extracted docs passes-on vs passes-off on EPHEMERAL DBs and log any
+    # divergence. Never touches the real store; fail-open (never breaks the
+    # preview). ~5 clean days => the consolidation passes are provably
+    # redundant and safe to delete.
+    try:
+        from radar_parity import parity_enabled, log_parity_from_extracted
+        if parity_enabled():
+            _kids = [c.get('name') for c in (db.get_user_children(user_id) or [])
+                     if c.get('name')]
+            _rec = log_parity_from_extracted(extracted, user_email, today,
+                                             resolver_llm_call, _kids)
+            print(f"[radar-parity] {user_email}: diverged={_rec['diverged']} "
+                  f"on={_rec['n_on']} off={_rec['n_off']}")
+    except Exception as _pe:                # noqa: BLE001 — never break preview
+        print(f"[radar-parity] non-fatal: {_pe}")
     return summary
 
 

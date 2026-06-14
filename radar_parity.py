@@ -80,3 +80,57 @@ def parity_divergence(parsed_seq, user_email, today, llm_call=None, kids=None):
         'only_without': only_without,
         'diverged': bool(only_with or only_without),
     }
+
+
+def _parity_log_path(log_path=None):
+    """Where the daily parity record is appended. Defaults next to the live DB
+    (runtime disk, founder-readable, never committed) — it carries item titles
+    (PII) so it must NOT go to git/stdout-only."""
+    if log_path:
+        return log_path
+    import os.path as _p
+    base = _p.dirname(os.environ.get('DATABASE_PATH') or '') or '.'
+    return _p.join(base, 'radar_parity.jsonl')
+
+
+def _run_extracted_path(extracted, user_email, today, llm_call, kids, with_passes):
+    """resolve_things(extracted) on a throwaway DB with the consolidation passes
+    either on or off. Returns the active item keys. Never touches the real store."""
+    db = Database(db_path=os.path.join(tempfile.mkdtemp(), 'parity.db'))
+    uid = db.create_user(user_email, 'g-parity', 'Parity')
+    for k in (kids or []):
+        db.add_child(uid, k)
+    saved = radar_resolver._post_resolution_passes
+    if not with_passes:
+        radar_resolver._post_resolution_passes = lambda *a, **k: None
+    try:
+        radar_resolver.resolve_things(db, uid, user_email, extracted, today,
+                                      llm_call=llm_call)
+    finally:
+        radar_resolver._post_resolution_passes = saved       # always restore
+    return sorted(_item_key(it)
+                  for it in db.get_radar_items_for_user(uid, status='active'))
+
+
+def log_parity_from_extracted(extracted, user_email, today, llm_call=None,
+                              kids=None, log_path=None):
+    """Gate 4 daily soak (extract path): resolve `extracted` passes-on vs
+    passes-off on EPHEMERAL DBs, diff, append one JSONL record to the parity
+    log. The caller gates on parity_enabled(); this is fail-open. ~5 clean
+    (diverged=False) days => the consolidation passes are provably redundant in
+    production. Returns the record dict."""
+    import json
+    on = _run_extracted_path(extracted, user_email, today, llm_call, kids, True)
+    off = _run_extracted_path(extracted, user_email, today, llm_call, kids, False)
+    son, soff = set(on), set(off)
+    rec = {'date': str(today), 'user': user_email,
+           'diverged': bool(son ^ soff), 'n_on': len(on), 'n_off': len(off),
+           'only_with_passes': sorted(son - soff),
+           'only_without_passes': sorted(soff - son)}
+    path = _parity_log_path(log_path)
+    try:
+        with open(path, 'a') as f:
+            f.write(json.dumps(rec, default=str) + '\n')
+    except Exception as e:                       # noqa: BLE001
+        print(f"[radar-parity] log write failed ({path}): {e}")
+    return rec
