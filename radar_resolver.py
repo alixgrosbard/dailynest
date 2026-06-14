@@ -58,6 +58,7 @@ from logistics_grouping import (
     is_logistic_lead,
     is_party_parent,
     promoted_party_title,
+    rsvp_promoted_party_title,
     strip_clock_times,
 )
 from reconcile_guard import distinctive_conflict
@@ -326,59 +327,66 @@ def _kind_compatible(entity, item):
     return kind in ('dated', 'dateless')   # 'event' and 'bring'
 
 
-def _leads_with_event_phrase(title):
-    """True when the title LEADS with its own clean event phrase — i.e. it IS
-    the event name (optionally enriched, "Benny's birthday party at Chelsea
-    Piers"), not a wrapper that buries the phrase behind noise ("Thanks for
-    RSVPing to Daniel's party", "Reminder: Daniel's Birthday Party") or an
-    instruction about it ("Have child wear ... to Benny's party"). Reuses the
-    shared `event_headline`; non-party titles return False (no phrase)."""
+# Calendar/RSVP boilerplate LEADS that should never be an item's canonical
+# title when a real name exists (Gate 0 election rule, deletion-gate doc). The
+# named promote helpers (rsvp_promoted_party_title) only fire on RSVP
+# IMPERATIVES ("RSVP for X"), so thank-you / confirmation / reminder wrappers
+# need this explicit drop. is_detail_marker_lead already covers "Reminder:" /
+# "Note:" / "FYI"; this adds the RSVP/confirmation thank-you shapes.
+_TITLE_BOILERPLATE_LEAD = re.compile(
+    r"^\s*(?:thanks?\s+for\s+rsvp|thank\s+you\s+for\s+rsvp|"
+    r"you'?re\s+confirmed|you\s+are\s+confirmed|rsvp\s+confirmed|"
+    r"confirmation\s*[:\-]|your\s+rsvp\b|we'?ve\s+received\s+your\s+rsvp)",
+    re.I)
+
+
+def _is_boilerplate_title(title):
+    """A calendar/RSVP boilerplate wrapper that should yield to a real name."""
     t = _normalize_quotes((title or '').strip())
-    h = event_headline(t)
-    return bool(h) and t.lower().startswith(h.lower())
+    return bool(_TITLE_BOILERPLATE_LEAD.match(t)) or is_detail_marker_lead(t)
 
 
-def _richer_title(new, old):
-    """True when `new` should replace `old`: non-placeholder beats placeholder,
-    then a title that LEADS with its clean event phrase beats one that buries
-    it behind wrapper/instruction noise, then longer wins. Titles are RANKED
-    and stored raw — never rewritten (so enrichment and instruction content are
-    preserved).
+def _promote_title(title, is_event=True):
+    """Promote an RSVP-imperative EVENT title to its clean party phrase via the
+    SHARED helper ("RSVP for Daniel's 7th Birthday Party" -> "Daniel's 7th
+    Birthday Party"); otherwise return the title unchanged. Gated on is_event
+    (mirrors radar_brief, which only promotes kind=='dated'): a genuine to-do
+    ("Reply to indicate the drop-off option for Benny's party") must keep its
+    actionable text, never collapse to the bare party phrase. No new title
+    logic."""
+    if not is_event:
+        return title or ''
+    return rsvp_promoted_party_title(title) or (title or '')
 
-    Title election (2026-06-14, review Q2): the consolidation passes being
-    retired did collapse AND title promotion. Owning the rank here is what
-    stops the naming regression the spike showed ("Thanks for RSVPing to
-    Daniel's party" winning over "Daniel's 7th Birthday Party") WITHOUT
-    promoting an instruction or truncating an enriched title.
 
-    Honoree-title protection (R4 fix 1, 2026-06-11): once an item carries a
-    title that NAMES the party, a re-extracted instruction ("Have child wear
-    Knicks gear to Benny's birthday party") or a generic venue title ("Event at
-    The Dalton School...") must never clobber it — the leads-with-phrase test
-    enforces this directly (the instruction does NOT lead with the phrase)."""
-    new_ph, old_ph = _is_placeholder_title(new), _is_placeholder_title(old)
-    if new_ph and not old_ph:
-        return False
-    if old_ph and not new_ph:
-        return True
-    # Anchor hardening (2026-06-12): a detail-marker lead ("Note: ...",
-    # "Alternatively, ...") never replaces a real title, however long.
-    if is_detail_marker_lead(new) and not is_detail_marker_lead(old):
-        return False
-    # Title election: a clean event-name lead beats a wrapper/instruction,
-    # regardless of length.
-    new_clean = _leads_with_event_phrase(new)
-    old_clean = _leads_with_event_phrase(old)
-    if new_clean and not old_clean:
-        return True
-    if old_clean and not new_clean:
-        return False
-    if event_key(old):
-        if not event_key(new):
-            return False
-        if is_logistic_lead(new) and not is_logistic_lead(old):
-            return False
-    return len(new or '') > len(old or '')
+def _elect_title(new_title, old_title, is_event=True):
+    """Canonical-title election for a radar item (Gate 0, 2026-06-14). The
+    consolidation passes being retired did collapse AND title promotion; the
+    resolver must own the canonical name or it ships the spike's naming
+    regression ("Thanks for RSVPing to Daniel's party" winning over "Daniel's
+    7th Birthday Party").
+
+    Deterministic rule, reusing the SHARED helpers (no new title logic beyond
+    the boilerplate-lead list the gate doc prescribes):
+      0) promote RSVP-imperatives to their party phrase;
+      1) a non-placeholder beats a placeholder;
+      2) a non-boilerplate name beats a calendar/RSVP/reminder wrapper;
+      3) an honoree/proper-noun-bearing title is preferred;
+      4) otherwise the richer (longer) wins.
+    Returns the title to STORE. Titles are otherwise preserved verbatim, so
+    enrichment ("... at Chelsea Piers") and instruction content are not lost."""
+    new_t = _promote_title(new_title, is_event)
+    old_t = _promote_title(old_title, is_event)
+    new_ph, old_ph = _is_placeholder_title(new_t), _is_placeholder_title(old_t)
+    if new_ph != old_ph:
+        return old_t if new_ph else new_t
+    new_bp, old_bp = _is_boilerplate_title(new_t), _is_boilerplate_title(old_t)
+    if new_bp != old_bp:
+        return old_t if new_bp else new_t
+    new_h, old_h = bool(event_key(new_t)), bool(event_key(old_t))
+    if new_h != old_h:
+        return new_t if new_h else old_t
+    return new_t if len(new_t or '') > len(old_t or '') else old_t
 
 
 def _honoree_window_ok(item_day, today):
@@ -486,8 +494,9 @@ def _new_item(db, user_id, obs_id, view, active, summary,
     kids = _view_kid_names(view) or None
     item_kind = kind or view['kind']
     end_date = _day(view.get('end_date'))
+    init_title = _promote_title(view['title'], item_kind == 'dated')
     db.add_radar_item(item_id=item_id, user_id=user_id, kind=item_kind,
-                      title=view['title'], date=view['day'], time=view['time'],
+                      title=init_title, date=view['day'], time=view['time'],
                       end_date=end_date,
                       kids=kids, category=view['category'],
                       description=view.get('description'))
@@ -507,7 +516,7 @@ def _new_item(db, user_id, obs_id, view, active, summary,
     _link(db, obs_id, item_id, 'new_item', 1.0, decided_by,
           'blocked' if guard_blocked else None)
     item = {'item_id': item_id, 'user_id': user_id, 'kind': item_kind,
-            'title': view['title'],
+            'title': init_title,
             'date': view['day'], 'time': view['time'], 'end_date': end_date,
             'kids': kids or [], 'facets': [], 'status': 'active',
             'category': view['category'],
@@ -586,8 +595,10 @@ def _attach(db, item, obs_id, view, summary, decided_by, confidence,
     append-only ``change_log`` entry so the brief can SURFACE it."""
     updates = {}
     change_entries = []
-    if _richer_title(view['title'], item.get('title')):
-        updates['title'] = view['title']
+    _title_is_event = (item.get('kind') == 'dated') or (view.get('kind') == 'dated')
+    elected = _elect_title(view['title'], item.get('title'), _title_is_event)
+    if elected != (item.get('title') or ''):
+        updates['title'] = elected
     new_day, old_day = view['day'], _day(item.get('date'))
     if new_day and not old_day:
         # The item never had a date and the new observation does: fill it in
