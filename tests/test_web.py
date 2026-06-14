@@ -177,3 +177,64 @@ class TestOnboardChildrenContinue:
         assert resp.status_code == 302
         user = temp_db.get_user(uid)
         assert user.get('roster_confirmed_at') in (None, '')
+
+
+class TestSettingsDigestSyncsHousehold:
+    """The /settings/digest save must push the chosen timezone/time into the
+    HOUSEHOLD row (which the scheduler reads), not only the per-user row.
+    Regression guard for the 2026-05-29 "6 AM instead of 7 AM" bug.
+    """
+
+    def _post(self, app, uid, form_data):
+        from flask import session
+        from web_server import settings_digest
+        with app.test_request_context('/settings/digest', method='POST', data=form_data):
+            session['user_id'] = uid
+            return settings_digest()
+
+    def test_post_syncs_household_timezone(self, app, temp_db, mock_user):
+        uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
+        # grandfathered=1 lets the request clear the onboarding_required
+        # billing gate so the route body actually runs.
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        hh_id = temp_db.get_user(uid)['household_id']
+        assert temp_db.fetch_household(hh_id)['timezone'] == 'America/New_York'
+
+        resp = self._post(app, uid, {
+            'digest_time': '07:00',
+            'timezone': 'America/Chicago',
+            'digest_frequency': 'daily',
+        })
+
+        assert resp.status_code == 302
+        hh = temp_db.fetch_household(hh_id)
+        assert hh['timezone'] == 'America/Chicago'
+        assert hh['digest_time'] == '07:00'
+
+
+class TestScheduleDriftAudit:
+    """Read-only /admin/household/schedule-drift blast-radius audit."""
+
+    def test_404_without_admin_key(self, client, app, monkeypatch):
+        monkeypatch.setenv("ADMIN_KEY", "secret-key")
+        resp = client.get("/admin/household/schedule-drift")
+        assert resp.status_code == 404
+
+    def test_lists_drifted_household_only(self, client, app, temp_db, monkeypatch):
+        monkeypatch.setenv("ADMIN_KEY", "secret-key")
+        # Drifted: user picked Chicago, household stuck on NY (bypass sync to
+        # mimic the pre-fix state).
+        drift = temp_db.create_user("drift@example.com", "g-d", "Drift")
+        with temp_db._connection() as conn:
+            conn.execute("UPDATE users SET timezone='America/Chicago' WHERE id=?", (drift,))
+        # In sync: should NOT appear.
+        ok = temp_db.create_user("ok@example.com", "g-ok", "OK")
+        temp_db.sync_household_schedule_from_primary(ok)
+
+        resp = client.get("/admin/household/schedule-drift?key=secret-key")
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        assert "drift@example.com" in html
+        assert "ok@example.com" not in html
+        assert "America/New_York &rarr; America/Chicago" in html or \
+               "America/New_York → America/Chicago" in html

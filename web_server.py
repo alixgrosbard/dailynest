@@ -1946,6 +1946,18 @@ def onboard_schedule():
             flash('Something went wrong saving your preferences. Please try again.', 'error')
             return redirect(url_for('onboard_schedule'))
 
+        # Propagate the chosen schedule into the household row the scheduler
+        # reads. The household was created at signup with placeholder defaults
+        # (America/New_York / 07:00); update_user above wrote only the per-user
+        # row. Without this sync the digest cron fires at the NY default time,
+        # not the parent's choice. (2026-05-29 "6 AM instead of 7 AM" bug.)
+        db.sync_household_schedule_from_primary(user_id)
+        try:
+            if hasattr(app, '_scheduler') and app._scheduler:
+                app._scheduler.update_user_schedule(user_id)
+        except Exception as e:
+            print(f"[Onboarding] Failed to refresh scheduler for {user_id}: {e}")
+
         # Grandfathered users (internal testing, OAuth reviewers, pre-Apr-28
         # signups) skip Stripe checkout entirely — they never get charged.
         # They also get their first digest auto-fired here for instant value.
@@ -2872,6 +2884,12 @@ def settings_digest():
         digest_days=digest_days,
         saturday_recap_enabled=saturday_recap_enabled,
     )
+
+    # Push the schedule into the household row the scheduler actually reads.
+    # update_user above only touches the per-user row; the digest cron is
+    # built from the household. Without this the new time/timezone never
+    # reaches the cron. (2026-05-29 "6 AM instead of 7 AM" bug.)
+    db.sync_household_schedule_from_primary(user_id)
 
     # Refresh the in-memory cron job for this user so the new schedule takes effect immediately.
     try:
@@ -12651,6 +12669,116 @@ def admin_marketing_audit():
     return (
         f'<!DOCTYPE html><html><head><meta charset="utf-8">'
         f'<title>Marketing audit — DailyNest</title></head>'
+        f'<body style="margin:32px;background:#FDF8F3">{body}</body></html>'
+    )
+
+
+@app.route('/admin/household/schedule-drift')
+def admin_household_schedule_drift():
+    """Read-only audit: households whose digest schedule (timezone / time /
+    frequency / days) has drifted from their PRIMARY user's record.
+
+    This is the blast radius of the 2026-05-29 "6 AM instead of 7 AM" bug:
+    the scheduler builds each cron from the household row, but onboarding /
+    settings only wrote the per-user row, so a drifted household fires at the
+    wrong wall-clock time. backfill_household_schedules() repairs these on the
+    next boot — so AFTER deploy this page should read 0. Before deploy it
+    shows exactly who is currently mis-firing.
+
+    Never mutates anything. Usage: /admin/household/schedule-drift?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import sqlite3
+    db = Database()
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT u.email                                            AS email,
+                   substr(u.created_at, 1, 10)                        AS signed_up,
+                   COALESCE(NULLIF(u.timezone,''),'America/New_York') AS u_tz,
+                   h.timezone                                         AS h_tz,
+                   COALESCE(NULLIF(u.digest_time,''),'07:00')         AS u_time,
+                   h.digest_time                                      AS h_time,
+                   COALESCE(NULLIF(u.digest_frequency,''),'daily')    AS u_freq,
+                   h.digest_frequency                                 AS h_freq,
+                   COALESCE(NULLIF(u.digest_days,''),'everyday')      AS u_days,
+                   h.digest_days                                      AS h_days,
+                   h.id                                               AS hh_id
+              FROM households h
+              JOIN users u ON u.id = h.primary_user_id
+             WHERE (h.is_active IS NULL OR h.is_active = 1)
+               AND (COALESCE(NULLIF(u.timezone,''),'America/New_York')      <> h.timezone
+                 OR COALESCE(NULLIF(u.digest_time,''),'07:00')             <> h.digest_time
+                 OR COALESCE(NULLIF(u.digest_frequency,''),'daily')        <> h.digest_frequency
+                 OR COALESCE(NULLIF(u.digest_days,''),'everyday')          <> h.digest_days)
+             ORDER BY u.created_at
+            """
+        ).fetchall()
+
+    # Split pre/post the multi-account launch (2026-05-24) so the founder can
+    # see that this isn't only new signups — anyone who edited settings after
+    # the launch drifted too.
+    MULTI_ACCOUNT_LAUNCH = '2026-05-24'
+    pre = [r for r in rows if (r['signed_up'] or '') < MULTI_ACCOUNT_LAUNCH]
+    post = [r for r in rows if (r['signed_up'] or '') >= MULTI_ACCOUNT_LAUNCH]
+
+    import html as _html
+
+    def _summarize(r):
+        parts = []
+        if r['u_tz'] != r['h_tz']:
+            parts.append(f"tz: {r['h_tz']} → {r['u_tz']}")
+        if r['u_time'] != r['h_time']:
+            parts.append(f"time: {r['h_time']} → {r['u_time']}")
+        if r['u_freq'] != r['h_freq']:
+            parts.append(f"freq: {r['h_freq']} → {r['u_freq']}")
+        if r['u_days'] != r['h_days']:
+            parts.append(f"days: {r['h_days']} → {r['u_days']}")
+        return '; '.join(parts)
+
+    def _table(rs):
+        if not rs:
+            return '<p style="color:#888;font-family:sans-serif">None.</p>'
+        head = ''.join(
+            f'<th style="text-align:left;padding:6px 14px;border-bottom:2px solid #4A7AE5;font-family:sans-serif">{h}</th>'
+            for h in ('email', 'signed up', 'currently sending (household) → should be (user)')
+        )
+        trs = []
+        for r in rs:
+            cells = [r['email'] or '', r['signed_up'] or '', _summarize(r)]
+            tds = ''.join(
+                f'<td style="padding:5px 14px;border-bottom:1px solid #EFE8DD">{_html.escape(str(c))}</td>'
+                for c in cells
+            )
+            trs.append(f'<tr>{tds}</tr>')
+        return (
+            '<table style="border-collapse:collapse;font-family:monospace;font-size:13px;background:#fff;'
+            'border:1px solid #E4DCD0;border-radius:8px;margin-bottom:24px">'
+            f'<thead><tr>{head}</tr></thead><tbody>{"".join(trs)}</tbody></table>'
+        )
+
+    body = (
+        '<h1 style="font-family:Fraunces,Georgia,serif;color:#E8726A;font-weight:400">'
+        f'Household schedule drift <em style="color:#4A7AE5">— {len(rows)} affected.</em></h1>'
+        '<p style="font-family:sans-serif;color:#3A3A3C;max-width:760px">'
+        'These households send their digest from a stale household row instead of the '
+        'primary\'s chosen schedule (the 6 AM-instead-of-7 AM bug). '
+        '<b>The arrow shows what they\'re getting now → what they should get.</b> '
+        'Deploying the fix runs a one-time repair that clears every row here; reload '
+        'this page after deploy and it should read <b>0 affected</b>.</p>'
+        f'<h2 style="font-family:sans-serif;color:#1A1A1F">Signed up after {MULTI_ACCOUNT_LAUNCH} ({len(post)})</h2>'
+        f'{_table(post)}'
+        f'<h2 style="font-family:sans-serif;color:#1A1A1F">Signed up before {MULTI_ACCOUNT_LAUNCH} — edited settings since ({len(pre)})</h2>'
+        f'{_table(pre)}'
+    )
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<title>Household schedule drift — DailyNest</title></head>'
         f'<body style="margin:32px;background:#FDF8F3">{body}</body></html>'
     )
 
