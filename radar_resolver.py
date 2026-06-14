@@ -326,16 +326,36 @@ def _kind_compatible(entity, item):
     return kind in ('dated', 'dateless')   # 'event' and 'bring'
 
 
+def _leads_with_event_phrase(title):
+    """True when the title LEADS with its own clean event phrase — i.e. it IS
+    the event name (optionally enriched, "Benny's birthday party at Chelsea
+    Piers"), not a wrapper that buries the phrase behind noise ("Thanks for
+    RSVPing to Daniel's party", "Reminder: Daniel's Birthday Party") or an
+    instruction about it ("Have child wear ... to Benny's party"). Reuses the
+    shared `event_headline`; non-party titles return False (no phrase)."""
+    t = _normalize_quotes((title or '').strip())
+    h = event_headline(t)
+    return bool(h) and t.lower().startswith(h.lower())
+
+
 def _richer_title(new, old):
     """True when `new` should replace `old`: non-placeholder beats placeholder,
-    then longer wins. Never swaps in a placeholder.
+    then a title that LEADS with its clean event phrase beats one that buries
+    it behind wrapper/instruction noise, then longer wins. Titles are RANKED
+    and stored raw — never rewritten (so enrichment and instruction content are
+    preserved).
+
+    Title election (2026-06-14, review Q2): the consolidation passes being
+    retired did collapse AND title promotion. Owning the rank here is what
+    stops the naming regression the spike showed ("Thanks for RSVPing to
+    Daniel's party" winning over "Daniel's 7th Birthday Party") WITHOUT
+    promoting an instruction or truncating an enriched title.
 
     Honoree-title protection (R4 fix 1, 2026-06-11): once an item carries a
-    title that NAMES the party ("Benny's 7th Birthday Party"), a re-extracted
-    instruction ("Have child wear Knicks gear to Benny's birthday party") or a
-    generic venue title ("Event at The Dalton School...") must never clobber
-    it, however long — otherwise the daily store re-ingest regresses the
-    consolidated parent's title every morning."""
+    title that NAMES the party, a re-extracted instruction ("Have child wear
+    Knicks gear to Benny's birthday party") or a generic venue title ("Event at
+    The Dalton School...") must never clobber it — the leads-with-phrase test
+    enforces this directly (the instruction does NOT lead with the phrase)."""
     new_ph, old_ph = _is_placeholder_title(new), _is_placeholder_title(old)
     if new_ph and not old_ph:
         return False
@@ -344,6 +364,14 @@ def _richer_title(new, old):
     # Anchor hardening (2026-06-12): a detail-marker lead ("Note: ...",
     # "Alternatively, ...") never replaces a real title, however long.
     if is_detail_marker_lead(new) and not is_detail_marker_lead(old):
+        return False
+    # Title election: a clean event-name lead beats a wrapper/instruction,
+    # regardless of length.
+    new_clean = _leads_with_event_phrase(new)
+    old_clean = _leads_with_event_phrase(old)
+    if new_clean and not old_clean:
+        return True
+    if old_clean and not new_clean:
         return False
     if event_key(old):
         if not event_key(new):
