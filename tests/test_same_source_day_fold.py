@@ -339,12 +339,38 @@ def _mk_logi_actions(n, gmail_id="g1", deadline=FOLD_DAY, child="Jack",
             for i in range(n)]
 
 
-def test_three_rows_do_not_fold():
+def test_two_rows_do_not_fold():
+    # Below the fold floor (lowered 4 -> 3 on 2026-06-14): a 2-row source
+    # pile is left to stand on its own.
     s = _sender()
-    actions, events = s._v2_fold_same_source_day([], _mk_events(3))
-    assert len(events) == 3
+    actions, events = s._v2_fold_same_source_day([], _mk_events(2))
+    assert len(events) == 2
     assert not any(e.get("_sublines") or e.get("_source_group")
                    for e in events)
+
+
+def test_three_distinct_rows_group_under_banner_not_collapse():
+    # At the lowered floor (3), three distinct same-source same-day events
+    # now GROUP under one banner — full rows preserved, nothing collapsed.
+    s = _sender()
+    actions, events = s._v2_fold_same_source_day([], _mk_events(3))
+    assert len(events) == 3, "distinct events must stay full rows"
+    assert not any(e.get("_sublines") for e in events)
+    gids = {(e.get("_source_group") or {}).get("gid") for e in events}
+    assert gids == {fold_source_marker("g1", FOLD_DAY)}
+
+
+def test_three_logistics_rows_collapse_to_one_parent():
+    # At the lowered floor (3), a 3-row logistics (one-thing) pile collapses
+    # to one synthetic parent + sub-lines.
+    s = _sender()
+    actions, events = s._v2_fold_same_source_day(_mk_logi_actions(3), [])
+    assert events == []
+    assert len(actions) == 1
+    parent = actions[0]
+    assert len(parent.get("_sublines") or []) == 3
+    assert not parent.get("_action_id") and not parent.get("id")
+    assert (parent.get("deadline") or "")[:10] == FOLD_DAY
 
 
 def test_four_distinct_rows_group_under_banner_not_collapse():
@@ -380,21 +406,26 @@ def test_one_event_plus_logistics_folds_under_the_events_bin():
 
 
 def test_never_folds_across_source_emails():
+    # 2 rows per source (each below the floor of 3): the combined input clears
+    # the function's entry guard, but each source buckets separately and
+    # neither folds — proving the keyer never merges across source emails.
     s = _sender()
-    events = _mk_events(3, gmail_id="g1") + _mk_events(3, gmail_id="g2")
+    events = _mk_events(2, gmail_id="g1") + _mk_events(2, gmail_id="g2")
     actions, out = s._v2_fold_same_source_day([], events)
-    assert len(out) == 6
+    assert len(out) == 4
     assert not any(e.get("_sublines") or e.get("_source_group") for e in out)
 
 
 def test_never_folds_across_days():
+    # 2 rows per day (each below the floor of 3): same email id, two days,
+    # neither day's bucket folds — proving the keyer never merges across days.
     s = _sender()
-    events = _mk_events(3) + _mk_events(3, date="2026-06-13")
+    events = _mk_events(2) + _mk_events(2, date="2026-06-13")
     for i, e in enumerate(events):
         e["event_id"] = f"x{i}"
     actions, out = s._v2_fold_same_source_day([], events)
-    assert len(out) == 6
-    assert not any(e.get("_source_group") for e in out)
+    assert len(out) == 4
+    assert not any(e.get("_sublines") or e.get("_source_group") for e in out)
 
 
 def test_source_email_id_fallback_buckets_like_gmail_id():

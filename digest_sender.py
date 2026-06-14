@@ -1273,9 +1273,15 @@ _TITLE_PROMO_CUE_RE = re.compile(
 # ---- General same-source same-day fold (2026-06-12) -------------------------
 # ONE email that yields a pile of same-day rows renders as ONE parent row.
 # Threshold: below this, rows are fine standing alone. The safety gate's
-# unfolded_source MAJOR fires at 6 — 4 here keeps every foldable bucket well
+# unfolded_source MAJOR fires at 6 — 3 here keeps every foldable bucket well
 # under it.
-SAME_SOURCE_FOLD_MIN = 4
+# 2026-06-14 (harm-reduction soak): lowered 4 -> 3. A 2-3 row pile from one
+# email was skipping the fold and rendering as separate rows — the most common
+# visible eyesore — yet sat below the gate's 6-row alert, so it was invisible.
+# The fold never drops data (one-thing collapses to a parent + sub-lines;
+# distinct events GROUP under a banner with every full row preserved), so a
+# lower floor only tightens the "one email = one visual unit" guarantee.
+SAME_SOURCE_FOLD_MIN = 3
 
 # "Re:/Fwd:" reply prefixes on a subject reused as a fold-parent title.
 _FOLD_SUBJECT_PREFIX_RE = re.compile(r'^\s*(?:(?:re|fwd?|fw)\s*:\s*)+', re.I)

@@ -181,13 +181,30 @@ def test_net_leaves_already_marked_pile_untouched(sw_user):
 
 
 def test_net_ignores_subthreshold_piles(sw_user):
-    """Fewer than SAME_SOURCE_FOLD_MIN rows from one source is not a pile."""
+    """Fewer than SAME_SOURCE_FOLD_MIN rows from one source is not a pile.
+    Uses n=2 so the assertion tracks the threshold (lowered to 3 on
+    2026-06-14): a 2-row source pile is still left to stand on its own."""
     db, uid, email = sw_user
     s = _sender(db, uid)
-    pile = _net_pile(n=3)
+    assert ds.SAME_SOURCE_FOLD_MIN == 3
+    pile = _net_pile(n=ds.SAME_SOURCE_FOLD_MIN - 1)
     body = "".join(f"<div>{p['title']}</div>" for p in pile)
     out = s._v2_stamp_residual_fold_markers(body, {"events": pile})
     assert fold_source_marker("net-1", DAY) not in out
+
+
+def test_net_stamps_three_row_pile_at_lowered_threshold(sw_user):
+    """At the lowered threshold (3), a 3-row same-source same-day pile that
+    rendered unmarked IS now caught by the net — the eyesore the 4->3 drop
+    targets. Mirrors test_net_stamps_pile_that_rendered_unmarked at n=3."""
+    db, uid, email = sw_user
+    s = _sender(db, uid)
+    pile = _net_pile(n=3)
+    body = "".join(f"<div>{p['title']} on Jul 5</div>" for p in pile)
+    assert fold_source_marker("net-1", DAY) not in body
+    out = s._v2_stamp_residual_fold_markers(body, {"events": pile})
+    assert fold_source_marker("net-1", DAY) in out
+    assert gate.check_unfolded_source(out, {"events": pile}) == []
 
 
 def test_coming_up_pile_folds_through_normal_path(sw_user):
