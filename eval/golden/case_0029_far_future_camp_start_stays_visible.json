@@ -1,0 +1,32 @@
+{
+  "id": "0029_far_future_camp_start_stays_visible",
+  "kind": "failure_seed",
+  "description": "Mirror of the live fix 'bounded per-camp reserve in the final byte-budget pass' (digest_sender._v2_enforce_final_byte_budget, 2026-06-14). In a peak-season high-volume digest, a far-future CAMP START DATE is higher-value than a generic far-future row, but the farthest-first byte-budget trim pushed it behind the '+N more' signpost (set_aside) like anything else. A+ keeps the camp start date VISIBLE in coming_up; the defect trims it to set_aside. The camp date is recoverable behind the signpost, so this is NOT a silent drop -- the scorer's hard gates do not fire. It is a PLACEMENT downgrade: expected priority-1 visible vs actual hidden. This case asserts the placement invariant Radar's brief must own (date priority), and flags that 'visible vs recoverable-set_aside' is a presentation distinction the content scorer treats as acceptable today (harness gap).",
+  "seed_ref": "harm-reduction 2026-06-14 fix 2 (per-camp byte-budget reserve)",
+  "emails": [
+    {
+      "id": "m-290",
+      "sender": "office@campvega.com",
+      "subject": "Camp Vega summer schedule",
+      "date": "Sun, 14 Jun 2026 10:00:00 -0400",
+      "body": "Camp Vega's first day is July 13. Orientation begins at 9:00am."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "First day of Camp Vega", "section": "coming_up", "kind": "event",
+       "date": "2026-07-13", "time": "9:00 AM",
+       "source_email_id": "m-290", "source_span": "Camp Vega's first day is July 13. Orientation begins at 9:00am",
+       "affordances": ["calendar", "edit", "see_email"], "priority": 1}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Jack", "title": "First day of Camp Vega", "section": "set_aside", "kind": "event",
+       "date": "2026-07-13", "time": "9:00 AM",
+       "source_email_id": "m-290", "source_span": "Camp Vega's first day is July 13. Orientation begins at 9:00am",
+       "affordances": ["add", "see_email"],
+       "hidden": true, "hidden_reason": "byte_budget_far_future_trim", "recoverable": true}
+    ]
+  }
+}

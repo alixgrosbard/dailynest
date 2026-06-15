@@ -1,0 +1,40 @@
+{
+  "id": "0028_same_source_camp_prep_fold",
+  "kind": "failure_seed",
+  "description": "Mirror of the live fix 'same-source same-day fold floor 4 -> 3' (digest_sender.SAME_SOURCE_FOLD_MIN, 2026-06-14). ONE camp email yields THREE same-day rows that are really one thing (first-day-of-camp + its prep), restated three ways. A+ folds them into ONE parent carrying the prep as brings; the un-folded actual renders three separate rows. The three restatements share kid+date+near-identical titles, so the duplication metric clusters them to one entity and scores < 1.0. Radar must inherit this: a 3-row one-thing same-source pile folds, it does not render as three rows. (Note: the DISTINCT-events same-source case -- three genuinely different events from one email -> grouped under a banner -- is a presentation grouping the content scorer does not yet grade; tracked as a harness gap.)",
+  "seed_ref": "harm-reduction 2026-06-14 fix 1 (fold floor 4->3); camp first-day prep triple-Ramaquois shape",
+  "emails": [
+    {
+      "id": "m-280",
+      "sender": "office@campramaquois.com",
+      "subject": "Camp Ramaquois - first day is June 29",
+      "date": "Mon, 22 Jun 2026 09:00:00 -0400",
+      "body": "Camp Ramaquois starts Monday June 29 at 8:30am. First day: please send a labeled water bottle. Reminder: the signed health form is due before drop-off on the first day."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Jack", "title": "First day of Camp Ramaquois", "section": "coming_up", "kind": "event",
+       "date": "2026-06-29", "time": "8:30 AM",
+       "brings": ["labeled water bottle", "signed health form"],
+       "source_email_id": "m-280", "source_span": "Camp Ramaquois starts Monday June 29 at 8:30am",
+       "affordances": ["calendar", "edit", "see_email"], "priority": 1}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Jack", "title": "First day of Camp Ramaquois", "section": "coming_up", "kind": "event",
+       "date": "2026-06-29", "time": "8:30 AM",
+       "source_email_id": "m-280", "source_span": "Camp Ramaquois starts Monday June 29 at 8:30am",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Jack", "title": "Camp Ramaquois first day - send water bottle", "section": "coming_up", "kind": "todo",
+       "date": "2026-06-29", "time": "8:30 AM", "action": "Pack a labeled water bottle",
+       "source_email_id": "m-280", "source_span": "First day: please send a labeled water bottle",
+       "affordances": ["mark_done", "see_email"]},
+      {"kid": "Jack", "title": "Camp Ramaquois first day - health form due", "section": "coming_up", "kind": "todo",
+       "date": "2026-06-29", "time": "8:30 AM", "action": "Submit the signed health form",
+       "source_email_id": "m-280", "source_span": "the signed health form is due before drop-off on the first day",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  }
+}

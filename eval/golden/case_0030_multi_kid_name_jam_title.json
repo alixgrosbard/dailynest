@@ -1,0 +1,32 @@
+{
+  "id": "0030_multi_kid_name_jam_title",
+  "kind": "failure_seed",
+  "description": "Mirror of the live fix 'embarrassment net: comma_jammed_names ALERT' (digest_safety_gate.check_comma_jammed_names, 2026-06-14). A multi-kid row renders two names jammed with no space ('Charlie,louie'); A+ renders them spaced ('Charlie and Louie', or a Family pill). Same kid-set+date so the rows align; the jammed actual title scores low on the offline title-quality judge's _GARBLE_RE -- the SAME comma-jam signal the pre-send net uses, so the Radar title-quality eval already inherits this check. The OTHER net check (row_truncated) leans on a dangling-word heuristic that intentionally stays alert-only and is NOT imported into the harness ruler (it false-fires on legit titles ending in 'class'/'bring'); that is a deliberate precision choice, noted as a harness gap. Maintenance-mode rule (founder, 2026-06-14): a net ALERT in production feeds UPSTREAM (Understand / Resolve) or becomes a golden case like this -- never another render-time filter.",
+  "seed_ref": "harm-reduction 2026-06-14 fix 3 (embarrassment net, comma_jammed_names check)",
+  "emails": [
+    {
+      "id": "m-300",
+      "sender": "Coach Dave <coach@example-league.org>",
+      "subject": "Saturday game",
+      "date": "Wed, 10 Jun 2026 12:00:00 -0400",
+      "body": "Reminder for Charlie and Louie: soccer game Saturday June 13 at 10am. Bring shin guards."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Family", "title": "Charlie and Louie's soccer game", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "10:00 AM",
+       "brings": ["shin guards"],
+       "source_email_id": "m-300", "source_span": "soccer game Saturday June 13 at 10am",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Family", "title": "Charlie,louie soccer game", "section": "this_week", "kind": "event",
+       "date": "2026-06-13", "time": "10:00 AM",
+       "source_email_id": "m-300", "source_span": "soccer game Saturday June 13 at 10am",
+       "affordances": ["calendar", "edit", "see_email"]}
+    ]
+  }
+}
