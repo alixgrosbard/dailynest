@@ -96,6 +96,27 @@ def is_exempt(user_email) -> bool:
     return (user_email or '').lower().strip() in _exempt_emails()
 
 
+# Wall-of-rows hold (2026-06-15). A same-source over-extraction pile
+# (unfolded_source: many rows from ONE email that failed to fold — the
+# mark.anfang / jen.k.himmel / jfasbender camp-season incidents) must NEVER
+# SEND. Founder directive ("test then expand to all users"): HOLD it for ALL
+# non-exempt accounts (held + founder-alerted + releasable), even in the
+# loosened win-back window where a MAJOR normally sends. is_exempt
+# (founder/preview) still never holds. Kill switch UNFOLDED_SOURCE_HOLD=0
+# reverts to send+alert fleet-wide.
+_WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
+
+
+def _wall_hold_enabled() -> bool:
+    """Hold (don't send) a same-source over-extraction wall for every
+    non-exempt account. Default ON (founder directive 2026-06-15, after three
+    camp-season incidents shipped walls to customers). Kill switch:
+    UNFOLDED_SOURCE_HOLD=0/false/no/off reverts to send+alert. Read at call
+    time so a Render flip takes effect on the next digest with no redeploy."""
+    v = (os.environ.get('UNFOLDED_SOURCE_HOLD') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
 def running_commit() -> str:
     """The running build's commit, read the same way /health surfaces it
     (Render injects RENDER_GIT_COMMIT; 'unknown' locally). Stored on a hold
@@ -651,8 +672,24 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
 
         # In STRICT mode any finding is hold-worthy; otherwise only the
         # narrow catastrophic tier holds. Test-bed accounts are never held.
-        hold_findings = (catastrophic + major if strict_mode_enabled()
-                         else catastrophic)
+        hold_findings = list(catastrophic + major if strict_mode_enabled()
+                             else catastrophic)
+        # Wall-of-rows hold (2026-06-15): a same-source over-extraction pile
+        # (unfolded_source) must never SEND — for ANY account, even in the
+        # win-back window where a MAJOR normally sends. HOLD it (founder-
+        # alerted + releasable). is_exempt (founder/preview) still bypasses the
+        # hold below. Kill switch UNFOLDED_SOURCE_HOLD=0. Fail-open: any error
+        # here leaves the prior send+alert path.
+        try:
+            if _wall_hold_enabled():
+                for f in findings:
+                    if (f.check_id in _WALL_HOLD_CHECKS
+                            and f not in hold_findings):
+                        hold_findings.append(f)
+                        print('[safety-gate] WALL HOLD escalation '
+                              f'({f.check_id}) user={user_email or user_id}')
+        except Exception as e:
+            print(f'[safety-gate] wall-hold escalation failed open: {e}')
         if hold_findings and not is_exempt(user_email):
             return _hold(db, user_id, user_email, findings, hold_findings,
                          html, text_body, subject, recipients, base_url,

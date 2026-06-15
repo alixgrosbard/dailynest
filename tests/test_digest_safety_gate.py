@@ -1143,3 +1143,78 @@ def test_gate_day_stats_empty_day_is_zero(tmp):
     db = Database(db_path=os.path.join(tmp, 'stats2.db'))
     stats = db.gate_day_stats('2020-01-01')
     assert stats == {'sent': 0, 'alerted': 0, 'held': 0, 'released': 0}
+
+
+# ==================== wall-of-rows hold — ALL accounts (2026-06-15) ==========
+# A same-source over-extraction wall (unfolded_source MAJOR) must HOLD, never
+# send, for EVERY non-exempt account — even when strict mode is OFF (the
+# win-back window where a MAJOR normally sends). Founder directive after the
+# mark.anfang / jen.k.himmel / jfasbender camp-season incidents. Kill switch
+# UNFOLDED_SOURCE_HOLD=0 reverts to send+alert.
+
+def _unfolded_finding():
+    from digest_qa_checks import Finding
+    return Finding(check_id='unfolded_source', layer='pre_send',
+                   severity='major',
+                   message='10 same-day rows from one source email did not fold.',
+                   can_pre_send=True)
+
+
+def _backdate_user(db, uid, days):
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET created_at = datetime('now', ?) WHERE id = ?",
+            (f'-{int(days)} days', uid))
+
+
+def test_new_account_unfolded_pile_holds_not_sends(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert sends == [], 'a new user must NOT receive the un-folded wall'
+    assert len(db.list_held_digests(status='held')) == 1, 'wall is HELD, not sent'
+    assert len(alerts) == 1
+
+
+def test_established_account_unfolded_pile_also_holds(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
+    s, db, uid = _sender_with_db(tmp)
+    _backdate_user(db, uid, 60)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
+    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert sends == [], 'an established account also must NOT receive the wall'
+    assert len(db.list_held_digests(status='held')) == 1, 'held for any account'
+    assert len(alerts) == 1
+
+
+def test_unfolded_pile_clean_digest_sends(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1, 'a clean digest still sends normally'
+    assert db.list_held_digests() == []
+
+
+def test_unfolded_hold_kill_switch_restores_send(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
+    monkeypatch.setenv('UNFOLDED_SOURCE_HOLD', '0')
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
+    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
+    assert result is True
+    assert len(sends) == 1, 'UNFOLDED_SOURCE_HOLD=0 restores send+alert'
+    assert db.list_held_digests() == []
+    assert len(alerts) == 1
