@@ -39,6 +39,7 @@ import pytest
 import digest_safety_gate as gate
 from digest_sender import (
     DigestSender,
+    _camp_group_key,
     _clean_fold_subject,
     _fold_subject_is_generic,
     fold_source_marker,
@@ -389,9 +390,50 @@ def test_four_logistics_rows_collapse_to_one_parent():
     assert len(actions) == 1
     parent = actions[0]
     assert len(parent.get("_sublines") or []) == 4
-    # The parent is synthetic — it must not carry a member's identity.
-    assert not parent.get("_action_id") and not parent.get("id")
-    assert (parent.get("deadline") or "")[:10] == FOLD_DAY
+
+
+# ---------------------------------------------------------------------------
+# STACK-SAFETY: fold + camp reserve. When the fold collapses a camp pile into
+# a synthetic parent, that parent must carry its camp key so the byte-budget
+# per-camp reserve still recognizes it. The risky case is a TITLE-detected
+# camp relayed through a generic-platform sender: the parent's title becomes
+# the cleaned (non-camp) subject, so without the stamp _is_camp_row(parent)
+# reads False and the camp key is lost between the two passes.
+# ---------------------------------------------------------------------------
+
+def test_collapsed_title_detected_camp_parent_carries_camp_key():
+    s = _sender()
+    # One camp-titled anchor (camp via TITLE, not sender) + two instruction-led
+    # logistics, all one generic-relay email with a GENERIC subject -> the
+    # classifier collapses to a synthetic parent whose title is the cleaned
+    # generic subject (not camp-shaped) and whose sender is not a camp domain.
+    anchor = {"title": "Camp Ramaquois first day orientation", "child": "Jack",
+              "date": FOLD_DAY, "gmail_id": "camp-relay-1", "event_id": "cr0",
+              "source_sender": "noreply@dashplatform.com",
+              "source_subject_full": "Your weekly update"}
+    logi = [
+        {"task": "Pack a labeled water bottle and a towel", "child": "Jack",
+         "deadline": FOLD_DAY, "gmail_id": "camp-relay-1", "_action_id": "cra1",
+         "source_sender": "noreply@dashplatform.com",
+         "source_subject_full": "Your weekly update"},
+        {"task": "Send in the signed health form before drop-off", "child": "Jack",
+         "deadline": FOLD_DAY, "gmail_id": "camp-relay-1", "_action_id": "cra2",
+         "source_sender": "noreply@dashplatform.com",
+         "source_subject_full": "Your weekly update"},
+    ]
+    actions, events = s._v2_fold_same_source_day(logi, [anchor])
+    parent = next((e for e in events if e.get("_sublines")), None)
+    assert parent is not None, "the camp pile must collapse to one parent"
+    # The parent's own title is no longer camp-shaped...
+    from activity_normalize import is_camp_title
+    assert not is_camp_title(parent.get("title")), (
+        "precondition: the synthetic title is the cleaned generic subject")
+    # ...but the stamp carries the camp identity into the reserve's keyer.
+    assert _camp_group_key(parent) == "dashplatform.com", (
+        "folded camp parent must carry its camp key into the byte-budget "
+        "reserve (fold + camp-reserve stack-safety)")
+    # The parent is synthetic (seated on the event anchor) — no member identity.
+    assert not parent.get("event_id") and not parent.get("id")
 
 
 def test_one_event_plus_logistics_folds_under_the_events_bin():

@@ -529,6 +529,78 @@ def test_camp_reserve_releases_when_nothing_else_left_to_trim():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _oversized_with_farthest_camp(s):
+    """A generic far-future flood (days 15-25, all >14d so far-tier and inside
+    the 30-day render horizon) PLUS a same-source camp pile dated FARTHEST
+    (day 29). The camp pile folds (camp first-day cross-bin) into one parent;
+    being the farthest Looking-Ahead row, a plain farthest-first trim would
+    cut it first."""
+    rng = random.Random(11)
+    today = s._v2_now_local()
+    near = (today + timedelta(days=2)).strftime('%Y-%m-%d')
+    events = [{'title': 'Soccer Practice Cleats Reminder', 'date': near, 'child': 'Jack'}]
+    actions = []
+    for i in range(34):
+        d = (today + timedelta(days=15 + (i % 11))).strftime('%Y-%m-%d')
+        events.append({'title': ' '.join(_fat_word(rng) for _ in range(40)),
+                       'date': d, 'child': 'Jack',
+                       'description': ' '.join(_fat_word(rng) for _ in range(300)) + '.',
+                       'location': ' '.join(_fat_word(rng) for _ in range(12))})
+    for i in range(20):
+        d = (today + timedelta(days=15 + (i % 11))).strftime('%Y-%m-%d')
+        actions.append({'task': ' '.join(_fat_word(rng) for _ in range(35)),
+                        'deadline': d, 'urgency': 'low', 'child': 'Jack',
+                        'description': ' '.join(_fat_word(rng) for _ in range(300)) + '.'})
+    camp_day = (today + timedelta(days=29)).strftime('%Y-%m-%d')
+    CAMP = 'office@campvega.com'          # camp-domain sender
+    SUBJ = 'Camp Vega Summer Schedule Details'
+    events.append({'title': 'Camp Vega first day orientation', 'date': camp_day,
+                   'child': 'Jack', 'gmail_id': 'campvega-1', 'event_id': 'cv0',
+                   'source_sender': CAMP, 'source_subject_full': SUBJ})
+    actions.extend([
+        {'task': 'Pack a labeled water bottle and towel for camp',
+         'deadline': camp_day, 'child': 'Jack', 'urgency': 'low',
+         'gmail_id': 'campvega-1', 'source_sender': CAMP, 'source_subject_full': SUBJ},
+        {'task': 'Send in the signed camp health form before drop-off',
+         'deadline': camp_day, 'child': 'Jack', 'urgency': 'low',
+         'gmail_id': 'campvega-1', 'source_sender': CAMP, 'source_subject_full': SUBJ},
+    ])
+    return {'summary': '', 'events': events, 'action_items': actions,
+            'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+
+def test_folded_camp_pile_survives_byte_budget_via_reserve():
+    """STACK-SAFETY (founder ask): fold + camp reserve + byte-budget together,
+    not each in isolation. A same-source camp pile folds into ONE parent that
+    is the FARTHEST Looking-Ahead row. A plain farthest-first trim would cut
+    it first; the reserve must keep the folded camp row in the body while the
+    generic flood is trimmed — i.e. the folded parent carried its camp key
+    from the fold all the way into the reserve."""
+    import copy
+    tmp = tempfile.mkdtemp()
+    try:
+        s = _sender_with_db(tmp)
+        parsed = _oversized_with_farthest_camp(s)
+        # Precondition: without the byte budget this genuinely overflows AND
+        # the camp content renders (so survival below is meaningful).
+        s._render_variant = 'old'
+        raw = s._generate_html_v2(copy.deepcopy(parsed), email_count=55)
+        assert len(raw.encode('utf-8')) > 100000, 'fixture must overflow'
+        assert 'Camp Vega' in raw, 'camp must render before any trim'
+
+        s2 = _sender_with_db(tempfile.mkdtemp())
+        html = s2._generate_html_v2(copy.deepcopy(parsed), email_count=55)
+        size = len(html.encode('utf-8'))
+        assert size < 100000, f'must clear Gmail clip, got {size} bytes'
+        assert 'more coming up' in html, 'byte budget must have trimmed (signpost)'
+        # The folded camp row survived the trim even though it was the farthest
+        # Looking-Ahead row — the camp key reached the reserve through the fold.
+        assert 'Camp Vega' in html, (
+            'folded camp start date must survive the per-camp reserve')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_byte_budget_tolerates_legacy_two_tuple_la_rows():
     """Older callers pass (key, html) 2-tuples; the pass must still trim."""
     tmp = tempfile.mkdtemp()

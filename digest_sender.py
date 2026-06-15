@@ -490,7 +490,18 @@ def _is_camp_row(event) -> bool:
 def _camp_group_key(event) -> 'str | None':
     """Per-camp grouping key for the byte-cap reservation: the row's sender address
     (so one camp's many far-future theme days share a bucket and a day-camp flood is
-    capped per camp). Only meaningful for camp rows; returns None for non-camp."""
+    capped per camp). Only meaningful for camp rows; returns None for non-camp.
+
+    A pre-stamped `_camp_group_key` wins (2026-06-15, fold+reserve stack-safety):
+    when the same-source fold collapses a camp pile into a SYNTHETIC parent, the
+    parent's title becomes the cleaned subject and its `_is_camp_row` signal can be
+    lost (title-detected camps relayed through a generic-platform sender). The fold
+    stamps the members' camp key onto the parent so the reserve still recognizes it
+    after collapse."""
+    if isinstance(event, dict):
+        stamped = (event.get('_camp_group_key') or '').strip()
+        if stamped:
+            return stamped
     if not _is_camp_row(event):
         return None
     sender = (event.get('source_sender') or '').strip().lower()
@@ -5764,6 +5775,17 @@ class DigestSender:
                         if k and k.lower() not in ('family', 'unknown', 'both')}
                 parent['child'] = (next(iter(kids)) if len(kids) == 1
                                    else 'Family')
+
+                # Stack-safety (fold + camp reserve): carry camp identity onto
+                # the synthetic parent. The parent's title is now the cleaned
+                # subject, so _is_camp_row(parent) can read False even when its
+                # members were camp rows (title-detected camps via a generic
+                # relay sender). Stamp the members' camp key so the byte-budget
+                # per-camp reserve still protects this folded camp row.
+                _ck = next((_camp_group_key(m['row']) for m in foldable
+                            if _camp_group_key(m['row'])), None)
+                if _ck:
+                    parent['_camp_group_key'] = _ck
 
                 if anchor['kind'] == 'event':
                     parent['title'] = title
