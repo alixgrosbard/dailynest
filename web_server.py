@@ -13747,6 +13747,12 @@ def admin_collapse_overextraction():
     (dismissed / already-hidden rows are skipped). Render/store only — does not
     touch the parser, resolver, or the Radar parity soak.
 
+    BANDAID — REMOVE_WHEN_PARSER_NESTS_CONTEXT. A one-time recoverable mop for
+    walls the parser already created; not standing logic. When the parser /
+    Understand emits one thing with its context nested as details, no new walls
+    are created and this endpoint can be retired. Grep
+    REMOVE_WHEN_PARSER_NESTS_CONTEXT for every over-extraction band-aid.
+
     Usage:
       ?key=...&user=jen.k.himmel@gmail.com&dry=1     -> preview one user
       ?key=...&user=...&execute=1                      -> apply

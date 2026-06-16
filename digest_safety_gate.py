@@ -104,6 +104,13 @@ def is_exempt(user_email) -> bool:
 # loosened win-back window where a MAJOR normally sends. is_exempt
 # (founder/preview) still never holds. Kill switch UNFOLDED_SOURCE_HOLD=0
 # reverts to send+alert fleet-wide.
+#
+# BANDAID — REMOVE_WHEN_PARSER_NESTS_CONTEXT. This hold is a backstop for the
+# parser shredding one email into many rows, not the cure. When the parser /
+# Understand emits one thing with its context nested as details, there are no
+# walls to hold and this escalation should be deleted (the kill switch can stay
+# as generic insurance). Same removal discipline as the FOLD_PATCH markers in
+# digest_sender.py — grep REMOVE_WHEN_PARSER_NESTS_CONTEXT for every band-aid.
 _WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
 
 
