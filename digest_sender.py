@@ -7907,7 +7907,21 @@ class DigestSender:
         self._v2_shadowed_titles = shadowed_titles
         self._v2_intentionally_dropped_event_ids = intentionally_dropped_ids
 
-        # WHOLE-DIGEST FOLD (2026-06-16, leak path a). The root cause of the
+        # WHOLE-DIGEST FOLD (2026-06-16, leak path a).
+        #
+        # REMOVAL MARKER (founder, 2026-06-16): this is a BAND-AID on an
+        # upstream defect — the parser/extractor shreds ONE email into many
+        # rows when it should emit ONE thing with the rest nested as details.
+        # Fold-on-fold-on-net-on-gate is the render-layer patch treadmill this
+        # rebuild exists to END. DELETE this whole-digest pass (and leak path
+        # c's net collapse) when the parser / Understand step nests an email's
+        # context as details natively — the new model does this. Greppable:
+        # FOLD_PATCH_REMOVE_WHEN_PARSER_NESTS_CONTEXT. Mirrored as Radar golden
+        # cases (eval/golden case_0031 + case_0032) so the new engine inherits
+        # the behavior before these passes come out. Do NOT extend this; a new
+        # wall goes UPSTREAM (parser / golden case), never a new render filter.
+        #
+        # The root cause of the
         # same-source "wall" in customer inboxes: the cross-bin folds run at
         # SECTION render, but date-banding (below) first splits ONE email's
         # same-day rows across Today / This week / Coming up, so the per-section
@@ -12393,6 +12407,15 @@ class DigestSender:
                         continue
                     groups.setdefault((src, day), []).append(it)
 
+            # REMOVAL MARKER (founder, 2026-06-16): this net + its collapse is a
+            # BAND-AID on the same upstream defect as the whole-digest fold —
+            # the parser shredding one email into many rows. DELETE the collapse
+            # (and the whole-digest fold) when the parser / Understand nests an
+            # email's context as details natively. Greppable:
+            # FOLD_PATCH_REMOVE_WHEN_PARSER_NESTS_CONTEXT. The net FEEDS UPSTREAM
+            # (see digest_safety_gate DIRECTION RULE): if a wall escapes, the fix
+            # goes into the parser or a Radar golden case — NEVER a new
+            # render-time filter here.
             stamp_spans = []
             for (src, day), items in groups.items():
                 if len(items) < SAME_SOURCE_FOLD_MIN:

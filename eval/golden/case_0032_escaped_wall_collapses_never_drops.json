@@ -1,0 +1,50 @@
+{
+  "id": "0032_escaped_wall_collapses_never_drops",
+  "kind": "failure_seed",
+  "description": "Mirror of the residual fold-net's COLLAPSE (digest_sender._v2_stamp_residual_fold_markers, leak path c, 2026-06-16). When a same-source same-day pile slips past the upstream fold and reaches the render as a wall, the net collapses it into ONE grouped unit (a source banner + every member beneath it) -- presentation only, NOTHING dropped. The cardinal rule: the net must NEVER satisfy the safety gate by HIDING members. A+ keeps every newsletter item present (grouped); the defect (the old behavior this replaced) silenced the gate while a member silently vanished. Modeled as a school-newsletter pile where the defect drops one item -> a SILENT DROP, gate fails. BAND-AID: greppable FOLD_PATCH_REMOVE_WHEN_PARSER_NESTS_CONTEXT; the net feeds UPSTREAM (a new wall becomes a parser fix or a golden case, never a new render filter).",
+  "seed_ref": "harm-reduction 2026-06-16 leak path c (net collapse, never-drop)",
+  "emails": [
+    {
+      "id": "m-320",
+      "sender": "Maple PTA <news@maplestreetpta.org>",
+      "subject": "Spring Fair - station schedule",
+      "date": "Mon, 15 Jun 2026 12:00:00 -0400",
+      "body": "Spring Fair this Friday June 19. Bake sale at the gym entrance, dunk tank behind the cafeteria, face painting in the art room, silent auction in the library, and the raffle on the main stage."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Family", "title": "Spring Fair: bake sale", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "Bake sale at the gym entrance",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: dunk tank", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "dunk tank behind the cafeteria",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: face painting", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "face painting in the art room",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: silent auction", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "silent auction in the library",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: raffle", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "the raffle on the main stage",
+       "affordances": ["calendar", "see_email"]}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Family", "title": "Spring Fair: bake sale", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "Bake sale at the gym entrance",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: dunk tank", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "dunk tank behind the cafeteria",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: face painting", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "face painting in the art room",
+       "affordances": ["calendar", "see_email"]},
+      {"kid": "Family", "title": "Spring Fair: silent auction", "section": "this_week", "kind": "event",
+       "date": "2026-06-19", "source_email_id": "m-320", "source_span": "silent auction in the library",
+       "affordances": ["calendar", "see_email"]}
+    ]
+  }
+}

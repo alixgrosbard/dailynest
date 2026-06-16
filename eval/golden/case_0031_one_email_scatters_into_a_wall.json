@@ -1,0 +1,44 @@
+{
+  "id": "0031_one_email_scatters_into_a_wall",
+  "kind": "failure_seed",
+  "description": "Mirror of the live whole-digest fold (digest_sender._v2_bucket_items, leak path a, 2026-06-16). ONE camp guide email is the first-day event plus its same-day logistics (bus, packing, health form, theme day). A+ presents it as ONE unit -- the first day with the rest NESTED as details/brings. The defect shreds it into a WALL of separate rows (the mark.anfang / jen.himmel camp-season shape). The actual rows share kid+date and restate one thing, so the duplication metric clusters them and scores < 1.0. This is a BAND-AID golden case: the real fix is the parser/Understand emitting one thing with nested context (the new model does this natively), at which point the live whole-digest fold is deleted -- greppable FOLD_PATCH_REMOVE_WHEN_PARSER_NESTS_CONTEXT. The new engine must inherit this 'one email = one unit' behavior before that deletion.",
+  "seed_ref": "harm-reduction 2026-06-16 leak path a (whole-digest fold); camp-season same-source wall (mark.anfang / jen.himmel)",
+  "emails": [
+    {
+      "id": "m-310",
+      "sender": "Camp Ramaquois <office@campramaquois.com>",
+      "subject": "Camp Ramaquois - Week 1 first day details",
+      "date": "Sun, 14 Jun 2026 09:00:00 -0400",
+      "body": "Week 1 starts Monday June 16. Bus pickup is 8:00am at the JCC lot. Please pack a labeled water bottle and towel, and send in the signed health form before drop-off. Monday is World Cup Jersey Day."
+    }
+  ],
+  "expected": {
+    "items": [
+      {"kid": "Sawyer", "title": "First day of Camp Ramaquois Week 1", "section": "today", "kind": "event",
+       "date": "2026-06-16", "time": "8:00 AM",
+       "brings": ["labeled water bottle", "towel", "signed health form"],
+       "source_email_id": "m-310", "source_span": "Week 1 starts Monday June 16. Bus pickup is 8:00am at the JCC lot",
+       "affordances": ["calendar", "edit", "see_email"], "priority": 1}
+    ]
+  },
+  "actual": {
+    "items": [
+      {"kid": "Sawyer", "title": "Camp Ramaquois Week 1 first day", "section": "today", "kind": "event",
+       "date": "2026-06-16", "time": "8:00 AM",
+       "source_email_id": "m-310", "source_span": "Week 1 starts Monday June 16. Bus pickup is 8:00am",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Sawyer", "title": "Camp Ramaquois bus pickup at the JCC lot", "section": "today", "kind": "event",
+       "date": "2026-06-16", "time": "8:00 AM",
+       "source_email_id": "m-310", "source_span": "Bus pickup is 8:00am at the JCC lot",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Sawyer", "title": "Camp Ramaquois World Cup Jersey Day", "section": "today", "kind": "event",
+       "date": "2026-06-16", "time": "8:00 AM",
+       "source_email_id": "m-310", "source_span": "Monday is World Cup Jersey Day",
+       "affordances": ["calendar", "edit", "see_email"]},
+      {"kid": "Sawyer", "title": "Camp Ramaquois pack water bottle and towel", "section": "today", "kind": "todo",
+       "date": "2026-06-16", "time": "8:00 AM", "action": "Pack a labeled water bottle and towel",
+       "source_email_id": "m-310", "source_span": "pack a labeled water bottle and towel",
+       "affordances": ["mark_done", "see_email"]}
+    ]
+  }
+}
