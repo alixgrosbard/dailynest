@@ -7873,6 +7873,34 @@ class DigestSender:
         self._v2_shadowed_titles = shadowed_titles
         self._v2_intentionally_dropped_event_ids = intentionally_dropped_ids
 
+        # WHOLE-DIGEST FOLD (2026-06-16, leak path a). The root cause of the
+        # same-source "wall" in customer inboxes: the cross-bin folds run at
+        # SECTION render, but date-banding (below) first splits ONE email's
+        # same-day rows across Today / This week / Coming up, so the per-section
+        # fold only ever sees a slice and a scattered pile never folds. Run the
+        # three folds HERE — over the ENTIRE population, before any banding —
+        # in the SAME precedence order as the per-section pass (honoree + camp
+        # title/nesting win before the generic same-source collapse, so a party
+        # keeps "Daniel's party", not the email subject). After this, one email
+        # is one visual unit regardless of how its rows date-band: a collapsed
+        # parent is a single row that bands by its anchor's date; a grouped
+        # distinct-events pile is same-day so it bands into one section intact.
+        # The per-section folds in _v2_render_sorted_rows still run — idempotent
+        # on these results (parents carry _sublines and are exempt; grouped
+        # members re-group to the same marker) — to catch rows re-injected AFTER
+        # bucketing (today-safety net, completeness floor). This is the same
+        # (source, day) population the safety gate's unfolded_source check sees,
+        # so the fold and the gate can no longer disagree. Fail-open.
+        try:
+            actions, events_for_render = self._v2_fold_honoree_cross_bin(
+                actions, events_for_render)
+            actions, events_for_render = self._v2_fold_camp_firstday_cross_bin(
+                actions, events_for_render)
+            actions, events_for_render = self._v2_fold_same_source_day(
+                actions, events_for_render)
+        except Exception as _wdf_e:
+            print(f"[v2 whole-digest fold] skipped (non-fatal): {_wdf_e}")
+
         # STEP 3 — apply past-event filter and bucket into this_week
         # vs coming_up.
         this_week_events = []

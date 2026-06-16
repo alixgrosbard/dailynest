@@ -423,8 +423,11 @@ def test_count_matches_rendered_unfolded_today():
 
 def test_count_matches_rendered_folded_party_pile():
     """THE BUG. One party email -> the cross-bin honoree fold collapses the
-    pile at RENDER time (after the buckets are cached). The raw bucket total
-    overstates; the count MUST track the rendered rows, never the buckets."""
+    pile into one row. The raw INPUT total overstates; the count MUST track
+    the rendered rows, never the input. (As of the 2026-06-16 whole-digest
+    fold the collapse happens at bucket time, so the cached buckets are
+    already folded -- strictly better -- hence the baseline here is the raw
+    parsed input, not the post-bucket total.)"""
     s = _sender(FOUNDER)
     D = TOMORROW_STR
     src = {'gmail_id': 'party-1', 'source_subject_full': "Benny's Party",
@@ -437,11 +440,10 @@ def test_count_matches_rendered_folded_party_pile():
                 'Wear costume to Benny party', 'Drop off at Benny party venue'])]
     parsed = {'events': evs, 'action_items': acts,
               'schedule_changes': [], 'items_to_bring': []}
-    # The raw bucket total is GREATER than what renders.
-    _sc, a, tw, cu = s._v2_bucket_items(parsed)
-    raw_total = len(_sc) + len(a) + len(tw) + len(cu)
+    # The raw INPUT total (5 rows) is GREATER than what renders (1 folded row).
+    raw_total = len(evs) + len(acts)
     subj, html, body_count, ev_titles = _rendered_count(s, parsed)
-    assert body_count < raw_total, "fixture must actually fold at render time"
+    assert body_count < raw_total, "fixture must actually fold"
     n = _parse_plus_n(subj)
     # The count equals the rendered rest, and never overstates the body.
     assert n == body_count - 1, (
