@@ -13733,6 +13733,179 @@ def admin_reattribute_all_users():
     })
 
 
+@app.route('/admin/collapse-overextraction')
+def admin_collapse_overextraction():
+    """Retroactive cleanup for the same-source over-extraction "wall": one
+    email parser-shredded into many rows. For each (source email, day) pile of
+    >= min ACTIVE rows, run the SAME classifier the render fold uses
+    (logistics_grouping.classify_same_source_bucket) and HIDE only the
+    restatement / logistics members it would demote to sub-lines, keeping the
+    anchor event(s) and every genuinely-distinct row. Recoverable: hidden rows
+    carry hidden_reason='source_overextraction', surface in the "we hid N
+    items" footer, and can be unhidden. NEVER hides a whole pile (an anchor
+    always stays); when there is no clear anchor it hides nothing. Idempotent
+    (dismissed / already-hidden rows are skipped). Render/store only — does not
+    touch the parser, resolver, or the Radar parity soak.
+
+    Usage:
+      ?key=...&user=jen.k.himmel@gmail.com&dry=1     -> preview one user
+      ?key=...&user=...&execute=1                      -> apply
+      ?key=...&all_users=1&dry=1                        -> preview the fleet
+      ?key=...&all_users=1&execute=1&min=4&days=45     -> apply fleet-wide
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'}, 400
+    all_users = (request.args.get('all_users') or '').strip() in ('1', 'true', 'yes')
+    user_arg = (request.args.get('user') or '').strip()
+    if not all_users and not user_arg:
+        return {'error': 'missing required param: user (or all_users=1)'}, 400
+    try:
+        min_pile = max(3, min(int(request.args.get('min', '4')), 50))
+    except (TypeError, ValueError):
+        min_pile = 4
+    try:
+        days = max(1, min(int(request.args.get('days', '45')), 365))
+    except (TypeError, ValueError):
+        days = 45
+    mode = (request.args.get('mode') or 'safe').strip().lower()
+    if mode not in ('safe', 'aggressive'):
+        mode = 'safe'
+
+    import sqlite3 as _sqlite3
+    import re as _re_oe
+    from datetime import datetime as _dt, timedelta as _td
+    from digest_safety_gate import source_identity as _sid, source_day as _sday
+    from logistics_grouping import (classify_same_source_bucket as _classify,
+                                    is_instruction_lead as _IL,
+                                    is_camp_prep_task as _CP)
+    # A "noise" row in an over-extracted pile: an imperative/prep instruction
+    # ("Pack X", "Send camper wearing Y", "Apply sunscreen") — but NEVER a real
+    # paperwork to-do (consent/medical/registration form). Genuine distinct
+    # events are noun phrases ("Ice Cream Social", "Field Day") and are not
+    # instruction-leads, so a multi-event newsletter is left fully intact.
+    _PAPERWORK = _re_oe.compile(
+        r'\b(submit|complete|sign|return|fill out|rsvp|registe?r|enroll|renew|'
+        r'pay|deposit|permission|consent|waiver|form|medical|payment|'
+        r'registration|application)\b', _re_oe.I)
+
+    def _is_noise(t):
+        return (_IL(t) or _CP(t)) and not _PAPERWORK.search(t or '')
+
+    cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    db = Database()
+
+    targets = []
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if all_users:
+            cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+            targets = [(r['id'], r['email']) for r in cur.fetchall()]
+        else:
+            col = 'email' if '@' in user_arg else 'id'
+            cur.execute(f'SELECT id, email FROM users WHERE {col} = ?', (user_arg,))
+            r = cur.fetchone()
+            if r:
+                targets = [(r['id'], r['email'])]
+    if not targets:
+        return {'error': 'no user(s) found'}, 404
+
+    def _clock(val):
+        v = str(val or '')
+        return v[11:16] if (len(v) > 10 and ':' in v[10:]) else ''
+
+    per_user = []
+    total_hidden = 0
+    for uid, uemail in targets:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT * FROM pending_events WHERE user_id = ?
+                   AND created_at >= ? AND dismissed_at IS NULL
+                   AND hidden_at IS NULL""", (uid, cutoff_iso))
+            events = [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                """SELECT * FROM action_items WHERE user_id = ?
+                   AND created_at >= ? AND dismissed_at IS NULL
+                   AND hidden_at IS NULL""", (uid, cutoff_iso))
+            actions = [dict(r) for r in cur.fetchall()]
+
+        piles = {}
+        for e in events:
+            src, day = _sid(e), _sday(e, 'event')
+            if src and day:
+                piles.setdefault((src, day), []).append({
+                    'kind': 'event', 'id': e.get('event_id'),
+                    'text': e.get('title') or '',
+                    'clock': _clock(e.get('start_time')),
+                    'created': e.get('created_at') or ''})
+        for a in actions:
+            src, day = _sid(a), _sday(a, 'action')
+            if src and day:
+                piles.setdefault((src, day), []).append({
+                    'kind': 'action', 'id': a.get('item_id'),
+                    'text': a.get('task') or '',
+                    'clock': _clock(a.get('deadline')),
+                    'created': a.get('created_at') or ''})
+
+        u_hidden, piles_collapsed = [], 0
+        for (src, day), members in piles.items():
+            if len(members) < min_pile:
+                continue
+            members = sorted(members, key=lambda m: (str(m['created']), str(m['id'])))
+            n = len(members)
+            cls = _classify([{'text': m['text'], 'clock': m['clock'],
+                              'kind': m['kind']} for m in members])
+            if mode == 'aggressive':
+                # Hide imperative/prep "wall" rows; KEEP events (noun phrases),
+                # paperwork to-dos, and the classifier's anchors. Safe against
+                # multi-event newsletters: noun-phrase events survive.
+                anchors = set(cls.get('anchors') or [])
+                if cls.get('anchor') is not None:
+                    anchors.add(cls.get('anchor'))
+                hide_idx = [i for i in range(n)
+                            if i not in anchors and _is_noise(members[i]['text'])]
+            elif cls.get('one_thing'):
+                anchor = cls.get('anchor')
+                hide_idx = [i for i in range(n) if i != anchor]
+            else:
+                hide_idx = sorted({j for lst in (cls.get('attach') or {}).values()
+                                   for j in lst})
+            if not hide_idx:
+                continue
+            # SAFETY: never hide a whole pile; one representative row remains.
+            if len(hide_idx) >= n:
+                hide_idx = hide_idx[1:]
+                if not hide_idx:
+                    continue
+            piles_collapsed += 1
+            for i in hide_idx:
+                m = members[i]
+                u_hidden.append({'kind': m['kind'], 'id': m['id'],
+                                 'title': m['text'][:90], 'day': day})
+                if execute:
+                    if m['kind'] == 'event':
+                        db.mark_event_hidden(uid, m['id'], 'source_overextraction')
+                    else:
+                        db.mark_action_hidden(uid, m['id'], 'source_overextraction')
+        total_hidden += len(u_hidden)
+        if u_hidden or piles_collapsed:
+            per_user.append({'email': uemail, 'piles_collapsed': piles_collapsed,
+                             'rows_hidden': len(u_hidden), 'sample': u_hidden[:15]})
+
+    return {'action': 'execute' if execute else 'dry-run', 'mode': mode,
+            'min_pile': min_pile, 'days': days, 'users_touched': len(per_user),
+            'total_rows_hidden': total_hidden, 'users': per_user}
+
+
 @app.route('/admin/reattribute')
 def admin_reattribute_existing():
     """B-18: comprehensive retroactive re-attribution + marketing
