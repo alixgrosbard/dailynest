@@ -251,22 +251,30 @@ def test_em_dash_in_html_comment_does_not_fire(tmp):
 
 # ------------------------------- major: same-day same-source rows didn't fold
 
-def test_six_same_day_same_source_rows_is_major(tmp):
+def test_six_same_source_rows_group_and_do_not_flag(tmp):
+    """2026-06-16: six DISTINCT same-source same-day rows now render GROUPED
+    under a banner (data-dn-fold marker), all rows visible, nothing dropped — so
+    unfolded_source must NOT flag. The gate flags only a GENUINE wall where the
+    rows actually rendered as separate, un-grouped lines (rendered-row tests
+    below). Replaces the old assertion, which predated fold grouping and used
+    near-identical titles the fuzzy dedup correctly collapses."""
     s, _db, _uid = _sender_with_db(tmp)
     today = s._v2_now_local()
     d = (today + timedelta(days=3)).strftime('%Y-%m-%d')
+    titles = ['Field Day at the park', 'Picture Day in uniform',
+              'Book Fair in the library', 'Pizza Lunch fundraiser',
+              'Spring Concert rehearsal', 'Spirit Week pajama day']
     parsed = {
         'summary': '', 'action_items': [], 'schedule_changes': [],
         'items_to_bring': [], 'coming_up': [],
-        'events': [
-            {'title': f'Distinct thing number {i} entirely', 'date': d,
-             'child': 'Jack', 'gmail_id': 'msg-1'}
-            for i in range(6)
-        ],
+        'events': [{'title': t, 'date': d, 'child': 'Jack', 'gmail_id': 'msg-1'}
+                   for t in titles],
     }
     html = s._generate_html_v2(parsed, email_count=6)
     findings = gate.run_checks(html, parsed)
-    assert 'unfolded_source' in _ids(_sev(findings, 'major'))
+    assert 'unfolded_source' not in _ids(findings), 'a grouped pile is not a wall'
+    for t in titles:                       # nothing dropped
+        assert t in html
 
 
 def test_folded_same_source_pile_passes_the_full_render(tmp):
@@ -1331,3 +1339,48 @@ def test_alert_tier_alert_is_throttled_once_per_day(tmp, monkeypatch, sent_email
     assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
     assert len(sends) == 2, 'both runs send'
     assert len(alerts) == 1, 'second alert in one day is throttled'
+
+
+# ============ unfolded_source false positive: consolidated != wall (2026-06-16)
+# The alixgrosbard incident: a school health email over-extracted into 13 "form"
+# rows, but the render CONSOLIDATED them into one "Forms Due" row (rest in its
+# description) WITHOUT stamping a fold marker. The gate counted the 13 data
+# items, found no marker, and falsely flagged a digest that rendered fine. Fix:
+# count rows that ACTUALLY rendered (data-dn-src tags); 13-in-data but 1-rendered
+# is consolidated, not a wall.
+
+def _magnus_pile(src='magnus-1', day='2026-06-30', n=13):
+    return {'events': [], 'action_items': [
+        {'task': f'Complete Form {i} on Magnus Health', 'deadline': day,
+         'gmail_id': src, 'source_sender': 'ECFS <health@ecfs.org>'}
+        for i in range(n)]}
+
+
+def test_consolidated_pile_does_not_flag_unfolded():
+    from digest_sender import row_src_token
+    pd = _magnus_pile()
+    tag = row_src_token('magnus-1', '2026-06-30')
+    html = (f'<table><tr data-dn-src="{tag}"><td>Medical Forms Due '
+            f'(13 forms summarized here)</td></tr></table>')
+    assert gate.check_unfolded_source(html, pd) == [], (
+        '13 data items rendered as ONE consolidated row is not a wall')
+
+
+def test_true_wall_still_flags_when_rows_actually_render():
+    from digest_sender import row_src_token
+    pd = _magnus_pile(n=13)
+    tag = row_src_token('magnus-1', '2026-06-30')
+    html = '<table>' + ''.join(
+        f'<tr data-dn-src="{tag}"><td>Complete form {i}</td></tr>'
+        for i in range(13)) + '</table>'
+    ids = [f.check_id for f in gate.check_unfolded_source(html, pd)]
+    assert ids == ['unfolded_source'], 'a genuine 13-row wall must still flag'
+
+
+def test_untagged_render_path_still_flags_from_data_count():
+    # rendered==0 (no data-dn-src tags at all) falls back to the data count so a
+    # true explosion through an un-instrumented path is still caught.
+    pd = _magnus_pile(n=13)
+    html = '<table><tr><td>some unrelated content</td></tr></table>'
+    ids = [f.check_id for f in gate.check_unfolded_source(html, pd)]
+    assert ids == ['unfolded_source']

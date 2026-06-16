@@ -440,6 +440,20 @@ def _fold_marker(src, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def _row_src_token(src, date) -> str:
+    """Import-free mirror of digest_sender.row_src_token — the per-ROW
+    ``data-dn-src`` tag every rendered row carries (leak path c). Counting these
+    in the HTML tells us how many rows of a pile ACTUALLY rendered, vs how many
+    were in the data. A pile that consolidated into one row (e.g. 13 Magnus
+    health forms folded into one "Forms Due" row with the rest in its
+    description) without stamping a fold MARKER must not be mistaken for a wall
+    (the alixgrosbard false-positive, 2026-06-16). DISTINCT 'dn-src:' namespace
+    from the 'dn-fold:' marker on purpose."""
+    return ('dn-src:'
+            + hashlib.sha1(str(src or '').encode('utf-8')).hexdigest()[:12]
+            + ':' + str(date or '')[:10])
+
+
 def source_identity(item) -> str:
     """THE source-identity keyer — ONE function, shared by this gate's
     check_unfolded_source AND digest_sender's same-source fold + General
@@ -500,7 +514,22 @@ def check_unfolded_source(html, parsed_data=None):
         if n < UNFOLDED_SOURCE_MIN:
             continue
         if html and _fold_marker(src, date) in html:
-            continue                      # rendered folded — not an explosion
+            continue                      # rendered folded (marked) — exempt
+        # Count what ACTUALLY rendered for this pile. Every rendered row carries
+        # a data-dn-src tag; if FEWER than the threshold rendered, the pile was
+        # consolidated into one/few rows (e.g. 13 forms folded into one "Forms
+        # Due" row with the rest in its description) even though no fold MARKER
+        # was stamped — that is NOT a wall. Only a render where the rows ARE a
+        # wall (>= threshold actually rendered) flags. rendered==0 means an
+        # untagged render path / no html — fall back to the data count so a true
+        # explosion through an un-instrumented path is still caught.
+        if html:
+            rendered = html.count(f'data-dn-src="{_row_src_token(src, date)}"')
+            if rendered:
+                if rendered < UNFOLDED_SOURCE_MIN:
+                    continue              # consolidated into few rows — not a wall
+                worst = max(worst, rendered)
+                continue
         worst = max(worst, n)
     if worst:
         return [Finding(
