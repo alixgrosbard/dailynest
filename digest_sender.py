@@ -1342,6 +1342,20 @@ def fold_source_marker(source_id, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def row_src_token(source_id, date) -> str:
+    """Per-(source email, day) token for the PER-ROW `data-dn-src` tag the
+    residual fold-net reads (leak path c, 2026-06-16). DISTINCT prefix from
+    fold_source_marker on purpose: the safety gate substring-matches the
+    'dn-fold:' marker to decide a pile rendered folded, so a per-row tag must
+    NOT carry that token or every tagged row would falsely satisfy the gate.
+    Same hash+day as the fold marker so the net can pair a pile's row tags with
+    its fold marker, just under a different ('dn-src:') namespace."""
+    import hashlib as _hl
+    return ('dn-src:'
+            + _hl.sha1(str(source_id or '').encode('utf-8')).hexdigest()[:12]
+            + ':' + str(date or '')[:10])
+
+
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -6039,6 +6053,26 @@ class DigestSender:
             f'{joined}</div>'
         )
 
+    def _v2_src_day_tag(self, item, kind) -> str:
+        """A stable ` data-dn-src="<marker>"` attribute for a rendered row so the
+        residual fold-net (_v2_stamp_residual_fold_markers) can locate a
+        same-source same-day pile's EXACT rows — by attribute, never by fragile
+        title-substring guessing. The marker is the shared fold_source_marker
+        (the same token the data-dn-fold fold marker uses), so a pile's row tags
+        and its fold marker live in one key space. '' when the row has no
+        provable source/day (those rows are never a pile member). Render-only,
+        invisible (the gate reads data-dn-fold, not data-dn-src)."""
+        try:
+            from digest_safety_gate import (source_identity as _sid,
+                                            source_day as _sday)
+            src = _sid(item)
+            day = _sday(item, kind)
+            if src and day:
+                return f' data-dn-src="{_esc(row_src_token(src, day))}"'
+        except Exception:
+            pass
+        return ''
+
     def _v2_render_action_row(self, action_dict: Dict) -> str:
         """Render an action item (RSVP, signup, permission slip, etc).
 
@@ -6164,7 +6198,7 @@ class DigestSender:
         # Trade-off accepted: minor desktop-aesthetic loss for fully
         # reliable mobile rendering across all clients.
         return (
-            f'<tr>'
+            f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
             f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
@@ -6865,7 +6899,7 @@ class DigestSender:
         # by time-distance clipping). Always '' even if a stale tag survives.
         group_more_html = ''
         return (
-            f'<tr>'
+            f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
             f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
@@ -12328,6 +12362,14 @@ class DigestSender:
         try:
             if not html:
                 return html
+            # Respect the fold kill switch: LOGISTICS_FOLD_DISABLED rolls back
+            # ALL same-source folding, including this net's collapse/stamp, so a
+            # clean rollback leaves piles unfolded and lets the safety gate catch
+            # them (its intended last-resort role when folding is off).
+            import os as _os_net
+            if (_os_net.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in (
+                    '1', 'true', 'yes', 'on'):
+                return html
             from digest_safety_gate import (source_identity as _sid,
                                             source_day as _sday)
             pd = parsed_data or {}
@@ -12349,29 +12391,78 @@ class DigestSender:
                     day = _sday(it, kind)
                     if not src or not day:
                         continue
-                    title = _norm(it.get('title') or it.get('task') or '')
-                    groups.setdefault((src, day), []).append(title)
+                    groups.setdefault((src, day), []).append(it)
 
             stamp_spans = []
-            for (src, day), titles in groups.items():
-                if len(titles) < SAME_SOURCE_FOLD_MIN:
+            for (src, day), items in groups.items():
+                if len(items) < SAME_SOURCE_FOLD_MIN:
                     continue
                 marker = fold_source_marker(src, day)
-                if marker in html:
-                    continue                       # a fold already marked it
-                # Did the rows actually render? Count members whose (first ~40
-                # chars of) title appears in the visible body text.
+                if f'data-dn-fold="{_esc(marker)}"' in html:
+                    continue                       # a fold/banner already grouped it
+
+                # EXACT detection (leak path c, 2026-06-16): every rendered row
+                # carries data-dn-src="<marker>" (_v2_src_day_tag). Count THIS
+                # pile's tagged rows directly — no title-substring guessing,
+                # which mis-counted when a title was sanitized / truncated /
+                # camp-enriched between the data and the render.
+                tag = f'data-dn-src="{_esc(row_src_token(src, day))}"'
+                tag_count = html.count(tag)
+                if tag_count >= SAME_SOURCE_FOLD_MIN:
+                    # ACTUALLY COLLAPSE the pile: insert a visible source banner
+                    # (carrying data-dn-fold so the gate passes) immediately
+                    # before the pile's FIRST tagged row, so N flat rows read as
+                    # ONE grouped unit — not a hidden marker that silences the
+                    # alarm while the reader still sees a wall.
+                    idx = html.find(f'<tr {tag}')
+                    if idx == -1:
+                        _p = html.find(tag)
+                        idx = html.rfind('<tr', 0, _p) if _p != -1 else -1
+                    if idx != -1:
+                        subj = next(((it.get('source_subject_full')
+                                      or it.get('source_subject') or '').strip()
+                                     for it in items
+                                     if (it.get('source_subject_full')
+                                         or it.get('source_subject') or '').strip()), '')
+                        sender = next(((it.get('source_sender') or '').strip()
+                                       for it in items
+                                       if (it.get('source_sender') or '').strip()), '')
+                        org = self._v2_extract_org_name(sender)
+                        cleaned = _clean_fold_subject(subj)
+                        if cleaned and org:
+                            label = f'From {org}: {cleaned}'
+                        elif org:
+                            label = f'From {org}: {tag_count} items'
+                        elif cleaned:
+                            label = cleaned
+                        else:
+                            label = f'{tag_count} items from one email'
+                        banner = self._v2_source_group_banner_html(
+                            {'gid': marker, 'banner': label})
+                        if banner:
+                            html = html[:idx] + banner + html[idx:]
+                            print(f"[fold-net] collapsed residual same-source "
+                                  f"pile under a source banner (src={src!r} "
+                                  f"date={day} rows={tag_count}).")
+                            continue
+
+                # FALLBACK — an untagged render path (no data-dn-src on the
+                # rows). Use the old title-substring present-check: if the rows
+                # visibly rendered, stamp a hidden marker so the gate passes,
+                # and log LOUDLY because that path should be tagged + collapsed
+                # like everything else. A pile whose members did NOT render is
+                # a genuine drop -> leave unstamped so the gate fires.
                 present = 0
-                for t in titles:
-                    probe = t[:40].strip()
+                for it in items:
+                    probe = _norm(it.get('title') or it.get('task') or '')[:40].strip()
                     if probe and probe in text_only:
                         present += 1
                 if present < SAME_SOURCE_FOLD_MIN:
                     continue                       # genuine drop — let gate fire
-                print(f"[fold-net] residual same-source pile rendered without "
-                      f"a fold marker — stamping (src={src!r} date={day} "
-                      f"members={len(titles)} rendered={present}). An upstream "
-                      f"render path should fold this pile directly.")
+                print(f"[fold-net] residual same-source pile rendered through an "
+                      f"UNTAGGED path — stamping hidden marker (src={src!r} "
+                      f"date={day} members={len(items)} rendered={present}). "
+                      f"That render path should carry data-dn-src + fold.")
                 stamp_spans.append(
                     f'<span data-dn-fold="{_esc(marker)}" '
                     f'style="display:none;"></span>')
