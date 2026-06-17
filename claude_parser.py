@@ -2534,7 +2534,7 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
         instruction from one chunk, resolving relative dates against the email
         send date. Returns {'events': [...], 'action_items': [...]}."""
         email_date = self._email_date_to_iso(email.get('date', ''))
-        prompt = f"""You are exhaustively extracting items from a multi-item school/activity email.
+        prompt = f"""You are reading ONE email for a busy parent and capturing what it asks of them, by date. Be COMPLETE, but group by the REAL THING — never shred one event into many rows.
 
 EMAIL SEND DATE: {email_date or 'unknown'}
 TODAY'S DATE: {today_iso(self.timezone)}
@@ -2542,23 +2542,23 @@ TODAY'S DATE: {today_iso(self.timezone)}
 EMAIL BODY:
 {body}
 
-YOUR JOB: list EVERY actionable item in the body. Be exhaustive. Do NOT sample, summarize, or pick a representative item. Two kinds:
-
-1. EVENTS — something happening on a specific date the parent should know about (assemblies, parties, last day of school, field trips, performances).
-2. ACTION ITEMS — something the parent must DO (send something in, return a form/folder, pack or bring an item, sign up, RSVP, complete a task). These are imperative instructions, often with a relative date ("by Monday", "tomorrow", "this Friday").
+DECIDE THE SHAPE FIRST, then extract:
+- If this email is about ONE event/activity (one camp session, one party, one trip, one travel day, one class) and the rest of the email is that event's instructions, packing list, rules, schedule, or restatements, emit EXACTLY ONE event. Put the instructions/packing/rules/details into its "description" as a short readable summary (e.g. "Pack a nut-free lunch, label the backpack, no cell phones"). Do NOT emit those details as separate events or action items.
+- Emit MULTIPLE events ONLY when the email genuinely describes DIFFERENT activities/programs/registrations (e.g. three different summer programs you could sign up for). Each genuinely-distinct thing is its own event.
+- A genuine to-do WITH STAKES (submit a form, pay a balance, register before a deadline, RSVP, send medication) is its OWN action_item even when it belongs to the one event — it is NOT a packing detail. Keep these.
 
 CRITICAL — resolve relative dates against the EMAIL SEND DATE. A weekday name means the NEXT occurrence of that weekday on/after the send date. Example: "send it back on Monday" in an email sent Friday 2026-06-05 -> deadline 2026-06-08.
 
 Return JSON:
 {{
-  "events": [{{"title": "<short title>", "date": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM", "all_day": true|false}}],
-  "action_items": [{{"task": "<imperative task, e.g. 'Send Jack to school with a reusable bag'>", "deadline": "YYYY-MM-DD" or null, "urgency": "low|medium|high"}}]
+  "events": [{{"title": "<short title>", "date": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" or null, "all_day": true|false, "description": "<short summary of this event's instructions/details, or empty>"}}],
+  "action_items": [{{"task": "<imperative task with stakes>", "deadline": "YYYY-MM-DD" or null, "urgency": "low|medium|high"}}]
 }}
 
 RULES:
-- Include EVERY item, even minor or optional ones (mark optional ones urgency="low").
-- Classify by what the parent does: a purely informational date is an EVENT; something the parent must act on is an ACTION ITEM. Do NOT emit the same thing as both.
-- NEVER invent or guess a date. If an action has no stated date, deadline=null.
+- Capture everything, but as ONE event's description when it's one event's logistics — not as separate rows. The test: would a parent see these as ONE thing (this camp, this trip) or as separate things? Group accordingly.
+- A purely informational date is an EVENT; a real task the parent must act on is an ACTION ITEM. Do NOT emit the same thing as both.
+- NEVER invent or guess a date. If no date is stated, date is null (event) or deadline is null (action).
 - Past dates relative to TODAY are fine; the validator filters them.
 
 Return ONLY the JSON object. No commentary."""
@@ -2736,6 +2736,24 @@ STRICT RULES:
 1. NEVER INVENT OR GUESS DATES. If the email does not state a specific date, DO NOT create an event.
    - BAD: Email mentions a birthday with no date -> you invent "April 5" -> WRONG
    - GOOD: Email mentions a birthday with no date -> SKIP (no actionable info)
+
+1a. ONE EVENT PLUS ITS LOGISTICS IS ONE EVENT — DO NOT SHRED IT.
+   When an email is about ONE thing (a camp session or first day, a party, a trip, a travel day, a
+   class) and the rest of the email is THAT thing's instructions, packing list, rules, schedule, or
+   restatements, emit EXACTLY ONE event and put the instructions/packing/rules into its
+   "description" as a short readable summary (e.g. "Pack a nut-free lunch, label the backpack,
+   sunscreen, no cell phones"). Do NOT emit those instructions as separate events, separate
+   action_items, or a long list of items_to_bring rows. A camp welcome email with a 12-line packing
+   list is ONE camp event with a one-line packing summary, NOT 12 rows. A camp first day IS the
+   event — emit it; the consent form / ID tag are its to-dos, not the event itself.
+   - items_to_bring is ONLY for a SHORT list (1-3) of distinct physical items tied to a specific
+     dated event the parent must remember separately — NEVER a shredded packing list.
+   - KEEP SEPARATE: (a) a genuine to-do WITH STAKES (submit a form, pay a balance, register before a
+     deadline, RSVP, send medication) is its own action_item even when it belongs to the one event;
+     (b) when the email genuinely describes DIFFERENT events/programs/registrations (e.g. three
+     different summer programs to sign up for), each distinct one is its own event.
+   - THE TEST: would a parent see these as ONE thing (this camp, this trip) or as separate things?
+     Group accordingly. When in doubt for an email centered on one activity, nest into one event.
 
 2. EXPLICIT DATES ALWAYS WIN OVER RELATIVE PHRASES.
    - If an email contains an explicit "Month Day" date (e.g. "Sun. Jun. 7" or "June 7th"), THAT is
