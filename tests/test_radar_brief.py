@@ -9,7 +9,7 @@ Sunday 2026-06-14. 2026-06-13 is a SATURDAY (week-boundary case).
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -806,11 +806,13 @@ class TestBudgetRebalance:
 
     def _coming(self, n, fat=True):
         items = []
+        # All within the 60-day display horizon (TODAY=2026-06-10) so this
+        # fixture exercises BUDGET trimming in isolation, not the horizon drop.
+        base = date(2026, 6, 15)
         for i in range(n):
-            mm = 7 + (i // 28) % 6
-            dd = i % 28 + 1
+            day = base + timedelta(days=(i % 50))   # 0..49d out; share days for big n
             items.append(_item(f'Future outing number {i:02d}',
-                               d=f'2026-{mm:02d}-{dd:02d}',
+                               d=day.isoformat(),
                                description=(self.FAT if fat else None),
                                facets=[{'text': 'Bring a snack and a water '
                                                 'bottle for the trip'}]))
@@ -1257,3 +1259,29 @@ class TestBriefTitleQuality:
         assert '\U0001F4DD' not in out['html']
         assert '\U0001F389' not in out['html']
         assert 'Sign the form today' in out['html']
+
+
+class TestDisplayHorizon:
+    """Items beyond DISPLAY_HORIZON_DAYS (60) don't render — matches the live
+    digest's ~61d cap, so a clean June digest never shows September rows. The
+    item stays ACTIVE in the store (horizon is presentation-only)."""
+
+    def test_far_future_items_are_not_rendered(self):
+        items = [
+            _item('Near', d='2026-06-20'),                       # +10  keep
+            _item('Edge in', d='2026-08-09'),                    # +60  keep
+            _item('Edge out', d='2026-08-10'),                   # +61  drop
+            _item('Sept registration', d='2026-09-09'),          # +91  drop
+            _item('Fall deadline', d='2026-09-12', kind='deadline'),  # drop
+        ]
+        out = _build(items)
+        assert out['section_counts']['coming_up'] == 2
+        assert 'Sept registration' not in out['html']
+        assert 'Fall deadline' not in out['html']
+        assert 'Edge in' in out['html']
+
+    def test_horizon_does_not_touch_dateless_plate(self):
+        # Dateless items have no date to compare to the horizon — never dropped.
+        items = [_item('Standing todo', kind='dateless')]
+        out = _build(items)
+        assert out['section_counts']['on_your_plate'] == 1

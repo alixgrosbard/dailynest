@@ -89,6 +89,13 @@ FACET_LINES_MAX = 3
 # rows ran unbounded in On your plate. Floors and caps:
 COMING_UP_PROTECTED_MIN = 8    # nearest Coming-up rows that always render
 PLATE_CAP = 12                 # On-your-plate hard display cap (signposted)
+# Display horizon (2026-06-17): dated/deadline items more than this many days
+# out do not render — they're real but too far away to belong in a daily
+# glance. Matches the live digest (get_week_ahead_events / get_open_action_items
+# both cap at today+61d), which is why a clean June digest never shows
+# September fall-registration rows. Items stay ACTIVE in the store; the horizon
+# is presentation-only, so a later run surfaces them as their date approaches.
+DISPLAY_HORIZON_DAYS = 60
 
 # Change-surfacing lookback (supersession, 2026-06-13). An item whose
 # change_log carries an entry dated within CHANGE_FLAG_LOOKBACK_DAYS of `today`
@@ -976,6 +983,12 @@ def _bucket(radar_items, today: date):
                     ('0', d.isoformat(), '99:99', title.lower(), item_id),
                     change_flag=cf))
             # Past DATED events are history, not unfinished to-dos: absent.
+            continue
+
+        if (d - today).days > DISPLAY_HORIZON_DAYS:
+            # Beyond the display horizon — real, but too far out for a daily
+            # glance (the live digest caps the same way). Stays ACTIVE in the
+            # store; surfaces on a later run as its date approaches.
             continue
 
         eyebrow = _fmt_day_eyebrow(d)
