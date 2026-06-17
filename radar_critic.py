@@ -238,19 +238,35 @@ def _demote_dateless(thing):
 
 # --------------------------------------------------------------- deterministic
 
-def _deterministic_reject(thing):
+def _deterministic_reject(thing, sender_is_marketing=False):
     """Reason string when the family_filters floor flags this thing, else None.
     Guarded so a family_filters import problem can never take the critic down
-    (fail-open: not flagged)."""
+    (fail-open: not flagged).
+
+    Marketing floor (2026-06-17): reuses the live pipeline's proven, conservative
+    rules so Radar's marketing defense >= today's + the LLM critic on top.
+    `sender_is_marketing` (computed once per doc from attribution_rules.
+    is_marketing_sender, which already exempts school .edu/.org + camp platforms)
+    drops the whole doc; the high-precision promo-title regexes catch per-title
+    sale/now-booking blasts. Both are tuned for near-zero false positives, and
+    every drop is recoverable (stored DISMISSED)."""
     try:
         from family_filters import (is_entertainment_festival_noise,
                                      is_legal_boilerplate_task)
     except Exception:                       # noqa: BLE001 — fail-open
         return None
     title = str(thing.get('title') or '')
+    if sender_is_marketing:
+        return 'marketing_sender'
     try:
         if is_legal_boilerplate_task(title):
             return 'legal_boilerplate'
+    except Exception:                       # noqa: BLE001
+        pass
+    try:
+        from family_filters import _PROMO_TITLE_RE, _REGISTRATION_PROMO_RE
+        if _PROMO_TITLE_RE.search(title) or _REGISTRATION_PROMO_RE.search(title):
+            return 'promo_title'
     except Exception:                       # noqa: BLE001
         pass
     try:
@@ -262,6 +278,17 @@ def _deterministic_reject(thing):
     except Exception:                       # noqa: BLE001
         pass
     return None
+
+
+def _sender_is_marketing(source_meta):
+    """True when this document's sender is a known marketing sender (reuses the
+    live pipeline's attribution_rules.is_marketing_sender, with its school /
+    camp-platform exemptions). Guarded: any failure -> False (fail-open KEEP)."""
+    try:
+        from attribution_rules import is_marketing_sender
+        return bool(is_marketing_sender((source_meta or {}).get('sender')))
+    except Exception:                       # noqa: BLE001 — fail-open
+        return False
 
 
 # --------------------------------------------------------------- public API
@@ -283,12 +310,13 @@ def review_things(things, source_meta, roster, llm_call=None, today=None):
     errors = 0
 
     # 1. Deterministic floor — always, even with llm_call=None.
+    sender_is_marketing = _sender_is_marketing(source_meta)
     survivors = []
     for t in things:
         if not isinstance(t, dict):
             kept.append(t)             # nothing to judge -> keep
             continue
-        floor = _deterministic_reject(t)
+        floor = _deterministic_reject(t, sender_is_marketing=sender_is_marketing)
         if floor:
             rejected.append(t)
             reasons[id(t)] = floor

@@ -389,3 +389,46 @@ class TestReportCounts:
         assert c['critic_dropped'] == 15   # 14 floor + 1 AI drop
         assert c['critic_kept'] == 1
         assert c['critic_errors'] == 0
+
+
+# --- marketing floor (2026-06-17): reuse the live pipeline's proven rules -----
+
+class TestMarketingFloor:
+    def test_marketing_sender_drops_whole_doc(self):
+        things = [_thing('Summer camp open house', date='2026-06-20'),
+                  _thing('Pizza night', date='2026-06-21')]
+        out = radar_critic.review_things(
+            things, _meta(sender='deals@mg.chuckecheese.com'),
+            ROSTER, llm_call=None)
+        assert out['kept'] == []
+        assert len(out['rejected']) == 2
+        assert all(out['reasons'][id(t)] == 'marketing_sender'
+                   for t in out['rejected'])
+
+    def test_promo_title_dropped_from_normal_sender(self):
+        things = [_thing('Enroll now for fall classes', date='2026-06-20'),
+                  _thing('Spots filling fast for summer camp', date='2026-06-21')]
+        out = radar_critic.review_things(
+            things, _meta(sender='office@ramapocamp.org'),
+            ROSTER, llm_call=None)
+        assert out['kept'] == []
+        assert all(out['reasons'][id(t)] == 'promo_title'
+                   for t in out['rejected'])
+
+    def test_legit_registration_deadline_survives(self):
+        # "Fall Registration Deadline" is real logistics, NOT a promo blast.
+        things = [_thing('Fall Registration Deadline', kind='deadline',
+                         date='2026-06-25')]
+        out = radar_critic.review_things(
+            things, _meta(sender='registrar@ecfs.edu'),
+            ROSTER, llm_call=None)
+        assert len(out['kept']) == 1
+        assert out['rejected'] == []
+
+    def test_school_camp_senders_are_exempt(self):
+        things = [_thing('First day of camp', date='2026-06-29')]
+        out = radar_critic.review_things(
+            things, _meta(sender='office@ramapocamp.org'),
+            ROSTER, llm_call=None)
+        assert len(out['kept']) == 1
+        assert out['rejected'] == []
