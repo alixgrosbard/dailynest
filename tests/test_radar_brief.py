@@ -1321,3 +1321,19 @@ class TestRenderedItemsProjection:
             assert len(out['rendered_items']) < 40
         finally:
             radar_brief.BYTE_CAP = old
+
+
+class TestSectionOrdering:
+    def test_later_shelf_ranks_above_on_your_plate(self):
+        # A confirmed DATED commitment (camp in Aug) outranks undated to-dos.
+        items = [
+            _item('Standing permission slip', kind='dateless'),
+            _item('Camp Walden starts', d='2026-08-25'),
+        ]
+        out = _build(items)
+        html = out['html']
+        assert 'LATER' in html and 'ON YOUR PLATE' in html
+        assert html.index('LATER') < html.index('ON YOUR PLATE')
+        # text mirror too
+        txt = out['text']
+        assert txt.index('LATER') < txt.index('ON YOUR PLATE')

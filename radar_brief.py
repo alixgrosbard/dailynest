@@ -926,8 +926,8 @@ def _split_elapsed_today(rows, now, today: date):
 
 
 def _bucket(radar_items, today: date):
-    """Split active items into sections; count hidden. Returns
-    (buckets dict, hidden_count)."""
+    """Split active items into sections; count hidden; collect beyond-horizon
+    confirmed events for the Later shelf. Returns (buckets, hidden, later)."""
     tomorrow = today + timedelta(days=1)
     week_end = today + timedelta(days=6 - today.weekday())   # Sunday
     buckets = {key: [] for key, _ in SECTIONS}
@@ -1323,14 +1323,19 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 
     sections_html = []
     for key, label in SECTIONS:
+        if key == 'on_your_plate':
+            # The muted Later shelf (confirmed DATED events past the horizon)
+            # renders ABOVE On your plate (undated to-dos): a dated commitment
+            # outranks undated maybes — the digest is a calendar first.
+            lh = _later_section_html(later)
+            if lh:
+                sections_html.append(lh)
         rows = shown[key]
         more_text = _section_more_text(key, more, plate_more)
         if not rows and not more_text:
             continue
         sections_html.append(_section_html(label, rows, canon,
                                            more_text=more_text))
-
-    later_html = _later_section_html(later)
 
     hidden_html = ''
     if hidden:
@@ -1384,7 +1389,6 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 </h1>
 
 {''.join(sections_html)}
-{later_html}
 {hidden_html}
 
 <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 20px;">&nbsp;</div>
@@ -1442,6 +1446,11 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
             lines.append(f"  See email: {row['see_url']}")
 
     for key, label in SECTIONS:
+        if key == 'on_your_plate':
+            lt = _later_section_text(later)       # Later ranks above On your plate
+            if lt:
+                lines.append(lt.lstrip('\n'))
+                lines.append('')
         rows = shown[key]
         more_text = _section_more_text(key, more, plate_more)
         if not rows and not more_text:
@@ -1478,11 +1487,6 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
             _text_row(row)
         if more_text:
             lines.append(more_text)
-        lines.append('')
-
-    later_text = _later_section_text(later)
-    if later_text:
-        lines.append(later_text.lstrip('\n'))
         lines.append('')
 
     if hidden:
