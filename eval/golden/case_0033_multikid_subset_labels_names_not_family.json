@@ -1,0 +1,58 @@
+{
+    "id": "0033_multikid_subset_labels_names_not_family",
+    "kind": "failure_seed",
+    "description": "Founder design decision 2026-06-18 (multi-kid events = ONE general rule, no per-event patches). The household has THREE kids: Jack, Lucie, and Maya. ONE camp email describes the SAME camp's first day for Jack and for Lucie (same camp + same date + same session shape, differing only by which kid), plus an info-only 'camp season dates' line; Maya is NOT enrolled. The new facet this case guards is the SUBSET-LABELING rule: the merged event applies to the subset {Jack, Lucie}, so the brief renders the NAMES 'Jack & Lucie' -- NEVER 'Family', because Family means everyone and Maya is not on it (the explicit 2-of-3 guard). The same general rule covers the schoolwide case (an event both kids attend -> 'Family'); it is NOT a camp special-case. Resolver merges the two per-kid observations into ONE item via the SAME reconcile_guard.distinctive_conflict check (same camp/date -> merge), no new logic; the info-only 'camp season dates' nests as a detail, not its own row. The failure-seed actual shows the specific bug this kills: the subset merged but mislabeled 'Family'. The collapse/nest facet itself is already golden (case_0028, case_0031); this case adds ONLY the subset-labeling facet. Dependency: rides on attribution being right (which kids an event applies to), so it lands with the soak-locked kid-bindings-into-attribution work, not as a standalone render fix.",
+    "seed_ref": "founder design decision 2026-06-18 (multi-kid events: event -> kid-set -> label; Family = everyone, never a subset)",
+    "emails": [
+        {
+            "id": "m-330",
+            "sender": "office@ramapocountryday.com",
+            "subject": "Ramapo Country Day Camp - first day is Monday June 29",
+            "date": "Mon, 22 Jun 2026 09:00:00 -0400",
+            "body": "Ramapo Country Day Camp begins Monday June 29 at drop-off. Jack's session (Flex 6) and Lucie's session (Flex 6) both start that morning. Camp season runs June 29 through August 21. (Maya is not enrolled this summer.)"
+        }
+    ],
+    "expected": {
+        "items": [
+            {
+                "kid": "Jack & Lucie",
+                "title": "Ramapo Country Day Camp starts",
+                "section": "coming_up",
+                "kind": "event",
+                "date": "2026-06-29",
+                "brings": [
+                    "Camp season runs June 29 through August 21"
+                ],
+                "source_email_id": "m-330",
+                "source_span": "Ramapo Country Day Camp begins Monday June 29",
+                "affordances": [
+                    "calendar",
+                    "edit",
+                    "see_email"
+                ],
+                "priority": 1
+            }
+        ]
+    },
+    "actual": {
+        "items": [
+            {
+                "kid": "Family",
+                "title": "Ramapo Country Day Camp starts",
+                "section": "coming_up",
+                "kind": "event",
+                "date": "2026-06-29",
+                "brings": [
+                    "Camp season runs June 29 through August 21"
+                ],
+                "source_email_id": "m-330",
+                "source_span": "Ramapo Country Day Camp begins Monday June 29",
+                "affordances": [
+                    "calendar",
+                    "edit",
+                    "see_email"
+                ]
+            }
+        ]
+    }
+}

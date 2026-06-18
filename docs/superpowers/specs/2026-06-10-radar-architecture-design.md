@@ -116,6 +116,25 @@ a query.
    the silent-drop sin wearing a fold costume. The shared classifier is
    `logistics_grouping.classify_same_source_bucket` — one implementation for both
    engines, never forked.
+7. **One real-world event = one row, attributed to the kids it applies to (founder rule,
+   2026-06-18).** When observations describe the SAME event — same date + same
+   activity/program/source, differing ONLY by which kid — they resolve to ONE item whose
+   `kids` is the union (multi-kid is first-class; `kids` is already a list). This rides on
+   the SAME guard as #4, no new merge logic: `reconcile_guard.distinctive_conflict` merges
+   "Jack's Flex-6" + "Lucie's Flex-6" (same camp/date/session) and REFUSES "Jack's soccer" +
+   "Lucie's ballet" the same day (different activity = distinctive conflict). The brief (pure
+   projection) LABELS by kid-set size: one → the name; a SUBSET → the names ("Jack & Lucie");
+   the WHOLE household, or a genuinely-everyone event like a schoolwide one both kids attend,
+   → "Family". **"Family" means everyone, NEVER a subset** — the explicit guard against the
+   2-of-3 case. An info-only restatement of the same event ("Camp season dates") nests as a
+   detail under the merged event (same nest-logistics as #6 / case_0028 / case_0031), not its
+   own row. This is ONE general rule — event → kid-set → label — in the resolver + brief. An
+   `if camp == "Ramapo"` / `if schoolwide` branch is a symptom-patch and is rejected; camp and
+   schoolwide are the SAME rule, not two cases. **Dependency:** rides on attribution being
+   right (the engine must know which kids an event applies to), so it sequences WITH the
+   soak-locked kid-bindings-into-attribution work, NOT as a standalone render fix. The
+   collapse/nest facet is already golden (case_0028, case_0031); the new subset-labeling facet
+   is golden case_0033 (a subset of a 3-kid household renders the names, never "Family").
 
 ### Stage 1 — Capture (recall-first)
 
