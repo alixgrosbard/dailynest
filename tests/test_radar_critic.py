@@ -391,44 +391,65 @@ class TestReportCounts:
         assert c['critic_errors'] == 0
 
 
-# --- marketing floor (2026-06-17): reuse the live pipeline's proven rules -----
+# --- marketing floor (2026-06-17, corrected): delegate to the live pipeline's
+# PUBLIC deterministic_verdict (keep-fences BEFORE drops). These tests assert the
+# two regressions the first version reintroduced are NOT present, plus the real
+# drops. llm_call=None so only the deterministic floor runs. -----------------
 
 class TestMarketingFloor:
-    def test_marketing_sender_drops_whole_doc(self):
-        things = [_thing('Summer camp open house', date='2026-06-20'),
-                  _thing('Pizza night', date='2026-06-21')]
+    def _floor(self, title, sender, **kw):
         out = radar_critic.review_things(
-            things, _meta(sender='deals@mg.chuckecheese.com'),
-            ROSTER, llm_call=None)
-        assert out['kept'] == []
-        assert len(out['rejected']) == 2
-        assert all(out['reasons'][id(t)] == 'marketing_sender'
-                   for t in out['rejected'])
+            [_thing(title, date='2026-06-20', **kw)],
+            _meta(sender=sender), ROSTER, llm_call=None)
+        return out
 
-    def test_promo_title_dropped_from_normal_sender(self):
-        things = [_thing('Enroll now for fall classes', date='2026-06-20'),
-                  _thing('Spots filling fast for summer camp', date='2026-06-21')]
-        out = radar_critic.review_things(
-            things, _meta(sender='office@ramapocamp.org'),
-            ROSTER, llm_call=None)
-        assert out['kept'] == []
-        assert all(out['reasons'][id(t)] == 'promo_title'
-                   for t in out['rejected'])
+    # --- REGRESSION GUARDS (these are the cases the first version got wrong) ---
 
-    def test_legit_registration_deadline_survives(self):
-        # "Fall Registration Deadline" is real logistics, NOT a promo blast.
-        things = [_thing('Fall Registration Deadline', kind='deadline',
-                         date='2026-06-25')]
-        out = radar_critic.review_things(
-            things, _meta(sender='registrar@ecfs.edu'),
-            ROSTER, llm_call=None)
+    def test_real_camp_on_com_bulkmail_subdomain_survives(self):
+        # audit Finding P0 #1: is_marketing_sender (broad heuristic) dropped this
+        # real camp on a .com bulk-mail subdomain. deterministic_verdict (strict
+        # domain + camp-keep fence) must KEEP it.
+        out = self._floor('New Camper Orientation',
+                          'hi@email.steveandkate.com')
         assert len(out['kept']) == 1
         assert out['rejected'] == []
 
-    def test_school_camp_senders_are_exempt(self):
-        things = [_thing('First day of camp', date='2026-06-29')]
-        out = radar_critic.review_things(
-            things, _meta(sender='office@ramapocamp.org'),
-            ROSTER, llm_call=None)
+    def test_all_school_signup_language_survives(self):
+        # all-school keep-fence runs BEFORE the promo-language drop, so a
+        # "sign up now" all-school item is never lost.
+        out = self._floor('Sign up now for the all-school food drive',
+                          'news@email.ecfs.org')
+        assert len(out['kept']) == 1
+        assert out['rejected'] == []
+
+    def test_real_registration_deadline_survives(self):
+        out = self._floor('Fall Registration Deadline', 'registrar@ecfs.edu',
+                          kind='deadline')
+        assert len(out['kept']) == 1
+        assert out['rejected'] == []
+
+    def test_camp_org_sender_survives(self):
+        out = self._floor('First day of camp', 'office@ramapocamp.org')
+        assert len(out['kept']) == 1
+        assert out['rejected'] == []
+
+    # --- REAL DROPS (recoverable, reason 'marketing') -------------------------
+
+    def test_strict_marketing_domain_drops(self):
+        out = self._floor('Order food now', 'noreply@doordash.com')
+        assert out['kept'] == []
+        assert len(out['rejected']) == 1
+        assert out['reasons'][id(out['rejected'][0])] == 'marketing'
+
+    def test_explicit_promo_title_drops(self):
+        out = self._floor('20% off summer sale', 'deals@somestore.com')
+        assert out['kept'] == []
+        assert out['reasons'][id(out['rejected'][0])] == 'marketing'
+
+    def test_ambiguous_marketing_falls_through_to_llm_not_floor(self):
+        # Chuck E. Cheese is NOT a strict-known-marketing domain, so the floor
+        # does NOT hard-drop it — it survives the floor and is left for the LLM
+        # critic (the right place for ambiguous commercial mail).
+        out = self._floor('Pizza night', 'marketing@chuckecheese.com')
         assert len(out['kept']) == 1
         assert out['rejected'] == []
