@@ -96,6 +96,7 @@ PLATE_CAP = 12                 # On-your-plate hard display cap (signposted)
 # September fall-registration rows. Items stay ACTIVE in the store; the horizon
 # is presentation-only, so a later run surfaces them as their date approaches.
 DISPLAY_HORIZON_DAYS = 60
+LATER_CAP = 6                  # named rows on the muted "Later" shelf (rest -> +N)
 
 # Change-surfacing lookback (supersession, 2026-06-13). An item whose
 # change_log carries an entry dated within CHANGE_FLAG_LOOKBACK_DAYS of `today`
@@ -931,7 +932,7 @@ def _bucket(radar_items, today: date):
     week_end = today + timedelta(days=6 - today.weekday())   # Sunday
     buckets = {key: [] for key, _ in SECTIONS}
     hidden = 0
-    beyond_horizon = 0   # dated items past DISPLAY_HORIZON_DAYS (signposted, not silent)
+    later = []           # dated items past DISPLAY_HORIZON_DAYS -> named muted shelf
 
     for item in radar_items or []:
         if not isinstance(item, dict):
@@ -987,13 +988,18 @@ def _bucket(radar_items, today: date):
             continue
 
         if (d - today).days > DISPLAY_HORIZON_DAYS:
-            # Beyond the display horizon — real, but too far out for a daily
-            # glance (the live digest caps the same way). NOT silently dropped:
-            # counted here, folded into the Coming-up "+N further out" signpost
-            # and exposed as section_counts['beyond_horizon'], so a registered
-            # late-summer camp is never invisible. Stays ACTIVE in the store and
-            # surfaces in full as its date approaches.
-            beyond_horizon += 1
+            # Beyond the display horizon — real, but too far for a daily glance.
+            # NOT silently dropped and NOT a bare integer: a confirmed event
+            # (a registered late-summer camp) lands NAMED on the muted "Later"
+            # shelf ("AUG 25 · Camp Walden starts"). Stays ACTIVE in the store
+            # and promotes into the main sections as its date approaches.
+            far_eyebrow = _fmt_day_eyebrow(d)
+            if kind == 'deadline':
+                far_eyebrow = 'DUE ' + far_eyebrow
+            later.append(_make_row(
+                item, far_eyebrow,
+                (d.isoformat(), _time_sort_key(item.get('time')),
+                 title.lower(), item_id), change_flag=cf))
             continue
 
         eyebrow = _fmt_day_eyebrow(d)
@@ -1019,7 +1025,8 @@ def _bucket(radar_items, today: date):
     for rows in buckets.values():
         rows.sort(key=lambda r: r['sort'])
     buckets['on_your_plate'] = _plate_priority_order(buckets['on_your_plate'])
-    return buckets, hidden, beyond_horizon
+    later.sort(key=lambda r: r['sort'])
+    return buckets, hidden, later
 
 
 def _plate_priority_order(rows):
@@ -1269,6 +1276,53 @@ def _earlier_section_html(earlier) -> str:
     return header + lines
 
 
+def _later_row_label(row) -> str:
+    """'AUG 25 · Camp Walden starts' — compact named one-liner for the muted
+    Later shelf (beyond-horizon confirmed events)."""
+    item = row['item']
+    title = str(item.get('title') or '').strip() or 'Untitled item'
+    eb = str(row.get('eyebrow') or '').strip()
+    return f'{eb} · {title}' if eb else title
+
+
+def _later_section_html(later) -> str:
+    """Muted 'Later' shelf: confirmed events past the 60-day horizon, NAMED
+    (date · title), nearest first, capped at LATER_CAP with a '+N more further
+    out' tail. No pills/facets — calm, but a registered late-summer camp is
+    never a bare integer. Mirrors the Earlier-today shelf idiom."""
+    if not later:
+        return ''
+    shown = later[:LATER_CAP]
+    extra = len(later) - len(shown)
+    header = (
+        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        f'font-weight:800;color:{TEXT_MUTE};letter-spacing:2.4px;'
+        f'text-transform:uppercase;margin:26px 0 8px 2px;">LATER</div>')
+    lines = ''.join(
+        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        f'color:{TEXT_MUTE};line-height:1.7;margin:0 0 2px 2px;">'
+        f'{_esc(_later_row_label(row))}</div>'
+        for row in shown)
+    if extra:
+        lines += (
+            f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+            f'color:{TEXT_MUTE};line-height:1.7;margin:0 0 2px 2px;">'
+            f'+{extra} more further out</div>')
+    return header + lines
+
+
+def _later_section_text(later) -> str:
+    if not later:
+        return ''
+    shown = later[:LATER_CAP]
+    extra = len(later) - len(shown)
+    out = ['', 'LATER']
+    out.extend(f'  {_later_row_label(row)}' for row in shown)
+    if extra:
+        out.append(f'  +{extra} more further out')
+    return '\n'.join(out)
+
+
 def _section_more_text(key: str, more: int, plate_more: int) -> str:
     if key == 'coming_up' and more:
         return _coming_up_more_copy(more)
@@ -1279,7 +1333,7 @@ def _section_more_text(key: str, more: int, plate_more: int) -> str:
 
 def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
-                 earlier=()) -> str:
+                 earlier=(), later=()) -> str:
     weekday = today.strftime('%A')
     safe_first = _esc(str(first_name).strip()) if first_name and str(first_name).strip() else ''
     greeting = f'{greeting_phrase}{", " + safe_first if safe_first else ""}.'
@@ -1293,6 +1347,7 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
         sections_html.append(_section_html(label, rows, canon,
                                            more_text=more_text))
 
+    later_html = _later_section_html(later)
     earlier_html = _earlier_section_html(earlier)
 
     hidden_html = ''
@@ -1347,6 +1402,7 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 </h1>
 
 {''.join(sections_html)}
+{later_html}
 {earlier_html}
 {hidden_html}
 
@@ -1367,7 +1423,7 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 
 def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
-                 earlier=()) -> str:
+                 earlier=(), later=()) -> str:
     weekday = today.strftime('%A')
     first = str(first_name).strip() if first_name and str(first_name).strip() else ''
     greeting = f'{greeting_phrase}{", " + first if first else ""}. Here\'s {weekday} at a glance.'
@@ -1443,6 +1499,11 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
             lines.append(more_text)
         lines.append('')
 
+    later_text = _later_section_text(later)
+    if later_text:
+        lines.append(later_text.lstrip('\n'))
+        lines.append('')
+
     if earlier:
         lines.append('EARLIER TODAY')
         for row in earlier:
@@ -1490,9 +1551,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         text: plain-text mirror (sections, rows, facets indented)
         section_counts: per-section RENDERED row counts (before grouping/byte-cap
             trim, which only collapse/defer rows, never lose content), plus
-            'hidden', 'earlier_today', and 'beyond_horizon' (dated items past the
-            60-day display horizon — counted + folded into the "+N further out"
-            signpost, never silently dropped)
+            'hidden', 'earlier_today', and 'later' (confirmed events past the
+            60-day horizon — rendered NAMED on the muted Later shelf, never a
+            bare integer)
         bytes: len(html.encode('utf-8'))
         trimmed: how many Coming-up rows the byte cap removed
     """
@@ -1500,7 +1561,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     canon = {str(k).strip().lower(): str(k).strip()
              for k in (kid_names or []) if k and str(k).strip()}
 
-    buckets, hidden, beyond_horizon = _bucket(radar_items, today_d)
+    buckets, hidden, later_rows = _bucket(radar_items, today_d)
     buckets['today'], earlier_rows = _split_elapsed_today(
         buckets['today'], now, today_d)
     greeting_phrase = _greeting_phrase(now)
@@ -1533,7 +1594,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
     section_counts['earlier_today'] = len(earlier_rows)
-    section_counts['beyond_horizon'] = beyond_horizon
+    section_counts['later'] = len(later_rows)
 
     total_coming = len(buckets['coming_up'])
     total_plate = len(buckets['on_your_plate'])
@@ -1542,14 +1603,15 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         shown = dict(buckets)
         shown['coming_up'] = buckets['coming_up'][:keep_coming]
         shown['on_your_plate'] = buckets['on_your_plate'][:keep_plate]
-        # Beyond-horizon items are folded into the "+N further out" signpost so
-        # they are surfaced (count visible), never silently dropped.
-        more = total_coming - keep_coming + beyond_horizon
+        # "+N further out" is BYTE-TRIM only (reappears next send); beyond-horizon
+        # confirmed events render NAMED on the muted Later shelf — the two are
+        # different promises and must never share a number.
+        more = total_coming - keep_coming
         plate_more = total_plate - keep_plate
         html = _render_html(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
-                            earlier=earlier_rows)
+                            earlier=earlier_rows, later=later_rows)
         return html, shown, more, plate_more
 
     # Budget ladder (R4 fix 3): the plate hard cap always applies; when over
@@ -1592,14 +1654,15 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
                 hi = mid - 1
         keep_plate = best
         html_out, shown, more, plate_more = render(keep_coming, keep_plate)
-    # `more` (= byte-trimmed coming-up + beyond-horizon) is what the "+N further
-    # out" signpost shows; report the same number so diagnostics match the email.
+    # `more` is byte-trimmed coming-up only (reappears next send) — what the
+    # "+N further out" signpost shows. Beyond-horizon items are NAMED on the
+    # Later shelf, counted separately as section_counts['later'].
     trimmed = more
 
     text_out = _render_text(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
-                            earlier=earlier_rows)
+                            earlier=earlier_rows, later=later_rows)
     subject = (f"NEW · {today_d.strftime('%A')} preview · "
                f"{today_d.strftime('%b')} {today_d.day}")
 

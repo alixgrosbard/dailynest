@@ -1266,32 +1266,39 @@ class TestDisplayHorizon:
     digest's ~61d cap, so a clean June digest never shows September rows. The
     item stays ACTIVE in the store (horizon is presentation-only)."""
 
-    def test_far_future_items_are_not_rendered_as_rows(self):
+    def test_far_future_items_leave_the_main_sections(self):
         items = [
-            _item('Near', d='2026-06-20'),                       # +10  keep
-            _item('Edge in', d='2026-08-09'),                    # +60  keep
-            _item('Edge out', d='2026-08-10'),                   # +61  beyond
-            _item('Sept registration', d='2026-09-09'),          # +91  beyond
-            _item('Fall deadline', d='2026-09-12', kind='deadline'),  # beyond
+            _item('Near', d='2026-06-20'),                       # +10  coming up
+            _item('Edge in', d='2026-08-09'),                    # +60  coming up
+            _item('Camp Walden starts', d='2026-08-25'),         # +76  Later shelf
+            _item('Fall deadline', d='2026-09-12', kind='deadline'),  # Later shelf
         ]
         out = _build(items)
         assert out['section_counts']['coming_up'] == 2
-        assert 'Sept registration' not in out['html']   # title not rendered
-        assert 'Fall deadline' not in out['html']
+        assert out['section_counts']['later'] == 2
         assert 'Edge in' in out['html']
 
-    def test_beyond_horizon_is_counted_and_signposted_not_silent(self):
+    def test_confirmed_far_future_event_is_NAMED_not_a_bare_integer(self):
+        # The UX rule: a registered late-summer camp must never be hidden behind
+        # a count. It renders NAMED on the muted Later shelf.
         items = [
             _item('Near', d='2026-06-20'),
-            _item('Far A', d='2026-09-01'),
-            _item('Far B', d='2026-09-02'),
-            _item('Far C', d='2026-10-01'),
+            _item('Camp Walden starts', d='2026-08-25'),
         ]
         out = _build(items)
-        # Exposed for the dashboard/preview, and folded into the "+N further
-        # out" signpost so nothing vanishes silently.
-        assert out['section_counts']['beyond_horizon'] == 3
-        assert 'further out' in out['html']
+        assert 'LATER' in out['html']
+        assert 'Camp Walden starts' in out['html']    # named, not "+1 more"
+        assert 'Camp Walden starts' in out['text']
+
+    def test_later_shelf_caps_and_signposts_the_tail(self):
+        # nearest LATER_CAP named; the rest fold to "+N more further out".
+        items = [_item(f'Far camp {i:02d}', d=f'2026-09-{(i % 28) + 1:02d}')
+                 for i in range(10)]
+        out = _build(items)
+        assert out['section_counts']['later'] == 10
+        assert 'more further out' in out['html']        # tail signposted
+        # the nearest few are named
+        assert 'Far camp 00' in out['html']
 
     def test_horizon_does_not_touch_dateless_plate(self):
         # Dateless items have no date to compare to the horizon — never dropped.
