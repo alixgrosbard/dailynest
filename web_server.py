@@ -19052,20 +19052,41 @@ def admin_radar_shadow_diff():
     # Anchor section bucketing to the snapshot's run day so both sides are
     # projected against the same "today".
     today = (digest.get('meta') or {}).get('today')
-    radar_items = project_radar_items(radar_rows, today=today)
+    # DEFAULT mode='rendered' (2026-06-18): diff what the user would ACTUALLY
+    # receive (build_brief's rendered named rows — post horizon / Later shelf /
+    # byte-cap / plate-cap) against the shipped digest. The old mode='store'
+    # diffed the RAW active store vs the rendered digest, which overstates
+    # 'extra' by including rows the brief never renders. Use ?mode=store to see
+    # the legacy raw-store view.
+    mode = (request.args.get('mode') or 'rendered').strip().lower()
+    if mode == 'store':
+        radar_items = project_radar_items(radar_rows, today=today)
+    else:
+        mode = 'rendered'
+        from radar_brief import build_brief
+        from datetime import date as _date
+        anchor = today or _date.today().isoformat()
+        try:
+            brief = build_brief(radar_rows, anchor, user_id=user_id)
+            radar_items = brief.get('rendered_items') or []
+        except Exception as _e:           # fail soft to the legacy view
+            radar_items = project_radar_items(radar_rows, today=today)
+            mode = f'rendered_failed_fell_back_to_store: {_e}'
     result = diff_digests(radar_items, shipped_items)
     response = {
         'user_email': snap.get('user_email'),
         'snapshot_id': snap.get('snapshot_id'),
         'snapshot_created_at': snap.get('created_at'),
+        'mode': mode,
         'summary': result['summary'],
         'missing': result['missing'],
         'extra': result['extra'],
         'date_mismatch': result['date_mismatch'],
         'merged_differently': result['merged_differently'],
-        'skew_note': ('shipped side is point-in-time at send; radar side is '
-                      'CURRENT active items. missing entries may reflect '
-                      'post-send dismiss/done activity, not a real drop.'),
+        'skew_note': ('rendered mode compares the brief the user would receive '
+                      'vs the shipped digest. "missing" can still reflect '
+                      'post-send dismiss/done on the shipped side; read missing '
+                      '+ merged_differently together, never missing alone.'),
     }
     if not radar_rows:
         response['note'] = ('radar_items is unpopulated for this user '

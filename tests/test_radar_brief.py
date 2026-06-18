@@ -1027,8 +1027,9 @@ class TestHouseRules:
     def test_return_shape(self):
         out = _build([_item('A', d='2026-06-10')])
         assert set(out.keys()) == {'subject', 'html', 'text', 'section_counts',
-                                   'bytes', 'trimmed'}
+                                   'bytes', 'trimmed', 'rendered_items'}
         assert isinstance(out['section_counts'], dict)
+        assert isinstance(out['rendered_items'], list)
         assert out['bytes'] == len(out['html'].encode('utf-8'))
 
 
@@ -1284,3 +1285,39 @@ class TestDisplayHorizon:
         items = [_item('Standing todo', kind='dateless')]
         out = _build(items)
         assert out['section_counts']['on_your_plate'] == 1
+
+
+class TestRenderedItemsProjection:
+    """build_brief exposes the NAMED rows the user actually receives, for the
+    rendered-vs-rendered scoreboard (not the raw store)."""
+
+    def test_rendered_items_reflect_what_renders(self):
+        items = [
+            _item('Soccer today', d='2026-06-10'),
+            _item('Camp Walden starts', d='2026-08-25'),       # Later shelf (named)
+            _item('Standing todo', kind='dateless'),            # on_your_plate
+            _item('Bus pickup', d='2026-06-10', time='8:00 AM'),  # elapsed -> dropped
+        ]
+        out = _build(items, now=EVENING)
+        titles = {r['title'] for r in out['rendered_items']}
+        assert 'Soccer today' in titles
+        assert 'Camp Walden starts' in titles      # named Later row is rendered
+        assert 'Standing todo' in titles
+        assert 'Bus pickup' not in titles          # elapsed -> not rendered
+        # every projected row carries the diff shape
+        for r in out['rendered_items']:
+            assert set(r) >= {'kid', 'title', 'section', 'kind', 'date'}
+
+    def test_rendered_items_exclude_byte_trimmed_tail(self):
+        import radar_brief
+        old = radar_brief.BYTE_CAP
+        radar_brief.BYTE_CAP = 9000
+        try:
+            items = [_item(f'Outing {i:02d}', d=f'2026-07-{(i % 28) + 1:02d}',
+                           description='x' * 200) for i in range(40)]
+            out = _build(items)
+            # fewer rendered rows than total items (tail byte-trimmed); the
+            # trimmed tail is NOT in rendered_items.
+            assert len(out['rendered_items']) < 40
+        finally:
+            radar_brief.BYTE_CAP = old

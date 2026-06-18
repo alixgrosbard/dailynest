@@ -1653,4 +1653,50 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         'section_counts': section_counts,
         'bytes': len(html_out.encode('utf-8')),
         'trimmed': trimmed,
+        # The NAMED rows the user actually receives (post horizon / Later shelf /
+        # byte-cap / plate-cap), so the shadow-diff scoreboard can compare
+        # rendered-vs-rendered instead of raw-store-vs-rendered.
+        'rendered_items': _project_rendered(shown, later_rows),
     }
+
+
+def _project_rendered(shown, later):
+    """Project the rows that ACTUALLY render into the shadow-diff item shape
+    (kid/title/section/kind/date/time/item_id), matching
+    radar_shadow.project_radar_items. Group/banner rows expand to their members;
+    byte-trimmed and plate-overflow rows are excluded (they don't render as
+    named rows); the Later shelf contributes its named (capped) rows."""
+    out = []
+
+    def add(item, section):
+        if not isinstance(item, dict):
+            return
+        title = str(item.get('title') or '').strip()
+        if not title:
+            return
+        kids = item.get('kids')
+        kid = ((str(kids[0]).strip() or None)
+               if isinstance(kids, (list, tuple)) and kids else None)
+        d = item.get('date')
+        out.append({
+            'kid': kid,
+            'title': title,
+            'section': section,
+            'kind': str(item.get('kind') or 'dated'),
+            'date': (str(d)[:10] if d else None),
+            'time': item.get('time'),
+            'item_id': item.get('item_id'),
+        })
+
+    for key in ('today', 'tomorrow', 'rest_of_week', 'coming_up',
+                'on_your_plate'):
+        for row in shown.get(key, []):
+            members = row.get('members')
+            if members:
+                for m in members:
+                    add(m.get('item'), key)
+            else:
+                add(row.get('item'), key)
+    for row in (later or [])[:LATER_CAP]:
+        add(row.get('item'), 'later')
+    return out
