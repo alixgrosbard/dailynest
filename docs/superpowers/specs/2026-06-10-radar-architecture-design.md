@@ -123,18 +123,29 @@ a query.
    the SAME guard as #4, no new merge logic: `reconcile_guard.distinctive_conflict` merges
    "Jack's Flex-6" + "Lucie's Flex-6" (same camp/date/session) and REFUSES "Jack's soccer" +
    "Lucie's ballet" the same day (different activity = distinctive conflict). The brief (pure
-   projection) LABELS by kid-set size: one → the name; a SUBSET → the names ("Jack & Lucie");
-   the WHOLE household, or a genuinely-everyone event like a schoolwide one both kids attend,
-   → "Family". **"Family" means everyone, NEVER a subset** — the explicit guard against the
-   2-of-3 case. An info-only restatement of the same event ("Camp season dates") nests as a
-   detail under the merged event (same nest-logistics as #6 / case_0028 / case_0031), not its
-   own row. This is ONE general rule — event → kid-set → label — in the resolver + brief. An
+   projection) LABELS by who it concerns (founder update 2026-06-18): **NAME the specific
+   kid(s) whenever the system knows which** — one, a subset, or all: "Jack", "Jack & Lucie",
+   "Jack, Lucie & Maya". Naming is the default. **No kid label (no pill)** for a household/
+   parent-level item (tuition, parent social, gala) OR when it genuinely can't tell — the title
+   carries it. **"Family" is RETIRED** as the catch-all; keep an "Everyone" shorthand only as an
+   optional nicety for 4+ kid households where naming all is unwieldy. The hard invariant: **a
+   pill ALWAYS means "these exact kids"; a missing pill means "read the title"** — no overloaded
+   labels. **Title quality (founder rule 2026-06-18):** every event title leads with its full
+   program/activity name + what's happening — "Elite NYC Gymnastics: session ends", "Camp Ramapo:
+   theme day", "Twinkle Toes Ballet: last class" — never a bare "Session ends" / "Theme Day".
+   (Rendered with a clean separator, never an em-dash, per the no-em-dash house rule.) The unit is
+   the ACTIVITY/PROGRAM, NOT the word "camp": some programs are 1–3 week activities, so use the
+   real name + span — don't assume "camp = whole summer"; the multi-kid / shared-program merge
+   keys on the activity, not on "camp". An info-only restatement of the same event ("Camp season
+   dates") nests as a detail under the merged event (same nest-logistics as #6 / case_0028 /
+   case_0031), not its own row. This is ONE general rule — event → kid-set → label — in the resolver + brief. An
    `if camp == "Ramapo"` / `if schoolwide` branch is a symptom-patch and is rejected; camp and
    schoolwide are the SAME rule, not two cases. **Dependency:** rides on attribution being
    right (the engine must know which kids an event applies to), so it sequences WITH the
    soak-locked kid-bindings-into-attribution work, NOT as a standalone render fix. The
-   collapse/nest facet is already golden (case_0028, case_0031); the new subset-labeling facet
-   is golden case_0033 (a subset of a 3-kid household renders the names, never "Family").
+   collapse/nest facet is already golden (case_0028, case_0031); the labeling facets are golden
+   case_0033 (a SUBSET of a 3-kid household renders the NAMES, not the retired "Family") and
+   case_0034 (a household/parent-level item renders NO pill — the title carries it).
 
 ### Stage 1 — Capture (recall-first)
 

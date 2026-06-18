@@ -29,6 +29,11 @@ SECTION_ORDER = ["today", "this_week", "coming_up", "ongoing", "set_aside"]
 KNOWN_AFFORDANCES = {"calendar", "edit", "dismiss", "assign", "mark_done", "see_email", "add"}
 
 FAMILY = "Family"
+# No kid pill: a household/parent-level item (tuition, gala, parent social) or a
+# genuinely-can't-tell item — the title carries it (founder rule 2026-06-18, which
+# retires "Family" as the catch-all). An item that OMITS "kid" still defaults to
+# FAMILY for backward compatibility; only an EXPLICIT null/"" means no pill.
+NO_PILL = ""
 
 
 @dataclass
@@ -85,7 +90,8 @@ class DigestItem:
     @staticmethod
     def from_dict(d: dict) -> "DigestItem":
         return DigestItem(
-            kid=(d.get("kid") or FAMILY),
+            # explicit null/"" -> NO_PILL (household/parent item); missing -> FAMILY
+            kid=((d["kid"] or NO_PILL) if "kid" in d else FAMILY),
             title=d.get("title", ""),
             section=d.get("section", "today"),
             kind=d.get("kind", "event"),

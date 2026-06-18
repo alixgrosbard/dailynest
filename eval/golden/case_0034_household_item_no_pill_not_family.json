@@ -1,0 +1,52 @@
+{
+    "id": "0034_household_item_no_pill_not_family",
+    "kind": "failure_seed",
+    "description": "Founder label-tier update 2026-06-18 (Family retired; name the kids you know, NO pill for household/parent-level items). A parent-level fundraiser gala (no specific child, no kid involvement) must render with NO kid pill -- the title carries it -- NEVER the retired 'Family' catch-all and never pinned to a kid. The hard invariant: a pill ALWAYS means 'these exact kids'; a MISSING pill means 'read the title'. This case guards the no-pill tier (the named-subset tier is case_0033). Title quality also applies: the title leads with the program/org name + what's happening ('Ethical Culture Fieldston Spring Benefit'), not a bare 'Spring Benefit'. The failure-seed actual shows the bug this kills: the household item labeled 'Family' (the retired catch-all). Harness note: an item that OMITS 'kid' still defaults to FAMILY for back-compat; this case sets kid to \"\" explicitly to mean no-pill.",
+    "seed_ref": "founder design decision 2026-06-18 (label tiers: name specific kids; no pill for household/parent-level; 'Family' retired)",
+    "emails": [
+        {
+            "id": "m-340",
+            "sender": "advancement@ecfs.org",
+            "subject": "Ethical Culture Fieldston Spring Benefit - parents' evening, May 2",
+            "date": "Mon, 22 Jun 2026 09:00:00 -0400",
+            "body": "Join fellow parents for the Ethical Culture Fieldston Spring Benefit, our annual fundraising gala, on Saturday May 2 at 7:00pm. An adults-only evening; no children attend. Tickets and sponsorships at the link."
+        }
+    ],
+    "expected": {
+        "items": [
+            {
+                "kid": "",
+                "title": "Ethical Culture Fieldston Spring Benefit",
+                "section": "coming_up",
+                "kind": "event",
+                "date": "2026-05-02",
+                "time": "7:00 PM",
+                "source_email_id": "m-340",
+                "source_span": "Spring Benefit, our annual fundraising gala, on Saturday May 2 at 7:00pm",
+                "affordances": [
+                    "calendar",
+                    "see_email"
+                ],
+                "priority": 1
+            }
+        ]
+    },
+    "actual": {
+        "items": [
+            {
+                "kid": "Family",
+                "title": "Spring Benefit",
+                "section": "coming_up",
+                "kind": "event",
+                "date": "2026-05-02",
+                "time": "7:00 PM",
+                "source_email_id": "m-340",
+                "source_span": "Spring Benefit, our annual fundraising gala, on Saturday May 2 at 7:00pm",
+                "affordances": [
+                    "calendar",
+                    "see_email"
+                ]
+            }
+        ]
+    }
+}
