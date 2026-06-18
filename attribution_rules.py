@@ -912,6 +912,31 @@ def match_camp_kid(children, sender='', subject='', body=''):
     return _match_camp(children, sender, subject, body)[0]
 
 
+def match_camp_kids(children, sender='', subject='', body=''):
+    """The LIST of registered kids whose camp this email matches -- the matched
+    SET, not collapsed to None/one. Empty list = no match. Lets a caller make a
+    CONSISTENT shared-program decision (a camp 2+ kids share -> one label for
+    those kids) instead of the Jack/Lucie/Family roulette."""
+    name, _camp = _match_camp(children, sender, subject, body)
+    return [k.strip() for k in (name or '').split(',') if k.strip()]
+
+
+def _names_one_kid(text, kid_names):
+    """If `text` distinctively names exactly ONE of `kid_names` (first name,
+    word-boundary), return that kid; else None. Used to tell a genuinely
+    kid-specific shared-program item ("Jack's session ends") from a generic one
+    ("Theme Day") so the consistent-label override never clobbers a real
+    single-kid item."""
+    low = (text or '').lower()
+    named = []
+    for n in (kid_names or []):
+        first = (str(n).split() or [''])[0].lower()
+        if first and re.search(r'\b' + re.escape(first) + r'\b', low):
+            if n not in named:
+                named.append(n)
+    return named[0] if len(named) == 1 else None
+
+
 def apply_camp_routing(items, children):
     """Post-extraction pass: for each item whose source email matches exactly
     one kid's camp, route it to that kid (when currently unattributed/Family)
@@ -928,12 +953,35 @@ def apply_camp_routing(items, children):
         )
         if not kid:
             continue
+        matched = [k.strip() for k in kid.split(',') if k.strip()]
         field = 'child' if ('child' in it and 'child_name' not in it) else 'child_name'
-        cur = (it.get(field) or '').strip().lower()
-        if cur in ('', 'family', 'both', 'unknown', 'none'):
+        cur = (it.get(field) or '').strip()
+        cur_l = cur.lower()
+        if cur_l in ('', 'family', 'both', 'unknown', 'none'):
+            # Fill a blank/Family tag (original behavior).
             it[field] = kid
             it['_routing_source'] = 'camp_kid'
             routed += 1
+        elif len(matched) >= 2:
+            # SHARED program: 2+ registered kids attend this camp. Make the label
+            # CONSISTENT instead of leaving the parser's over-specific single-kid
+            # guess (the Jack/Lucie/Family roulette). If the item distinctively
+            # names ONE kid ("Jack's session ends"), that one is correct; else a
+            # generic shared item ("Theme Day") tagged to a subset is relabeled
+            # with the full matched set. Only touches a tag that is one of the
+            # matched kids -- never clobbers an unrelated kid.
+            item_text = (f"{it.get('title', '')} {it.get('task', '')} "
+                         f"{it.get('description', '')}")
+            specific = _names_one_kid(item_text, matched)
+            if specific:
+                if cur != specific:
+                    it[field] = specific
+                    it['_routing_source'] = 'camp_kid_corrected'
+                    routed += 1
+            elif cur != kid and cur_l in {m.lower() for m in matched}:
+                it[field] = kid
+                it['_routing_source'] = 'camp_kid_shared'
+                routed += 1
         if it.get('title'):
             it['title'] = camp_milestone_title(it['title'], camp)
         elif it.get('task'):
@@ -961,7 +1009,30 @@ def camp_milestone_title(title, camp_name):
     if ('phone call' in t or 'phone reservation' in t or 'call reservation' in t
             or ('reserve' in t and 'call' in t)):
         return f"Reserve Phone Calls, {camp}"
+    # Theme/spirit/water-day-style camp days (B2, 2026-06-18): lead with the
+    # PROGRAM name, never a bare "Theme Day". Format mirrors "{camp} Visiting
+    # Day"; no em-dash (house rule). Skip if the title already names the camp.
+    for kw, label in _CAMP_DAY_MILESTONES:
+        if kw in t:
+            if _camp_compress(camp) and _camp_compress(camp) in _camp_compress(title):
+                return title
+            return f"{camp} {label}"
     return title
+
+
+# Camp "special day" milestones (B2). Bare in a parser title ("Theme Day") ->
+# program-qualified ("Camp Ramapo Theme Day"). General over camps, not per-camp.
+_CAMP_DAY_MILESTONES = [
+    ('theme day', 'Theme Day'),
+    ('spirit day', 'Spirit Day'),
+    ('water day', 'Water Day'),
+    ('color war', 'Color War'),
+    ('pajama day', 'Pajama Day'),
+    ('crazy hair day', 'Crazy Hair Day'),
+    ('talent show', 'Talent Show'),
+    ('carnival', 'Carnival'),
+    ('field trip', 'Field Trip'),
+]
 
 
 # ===================== school -> kid attribution =======================
@@ -1050,10 +1121,28 @@ def apply_school_routing(items, children):
         )[0]
         if not kid:
             continue
+        matched = [k.strip() for k in kid.split(',') if k.strip()]
         field = 'child' if ('child' in it and 'child_name' not in it) else 'child_name'
-        cur = (it.get(field) or '').strip().lower()
-        if cur in ('', 'family', 'both', 'unknown', 'none'):
+        cur = (it.get(field) or '').strip()
+        cur_l = cur.lower()
+        if cur_l in ('', 'family', 'both', 'unknown', 'none'):
             it[field] = kid
             it['_routing_source'] = 'school_kid'
             routed += 1
+        elif len(matched) >= 2:
+            # SHARED school (2+ siblings, both distinctively named): consistent
+            # label, overriding an over-specific single-kid tag. Same rule as the
+            # camp router; a genuinely kid-specific item is preserved.
+            item_text = (f"{it.get('title', '')} {it.get('task', '')} "
+                         f"{it.get('change', '')} {it.get('description', '')}")
+            specific = _names_one_kid(item_text, matched)
+            if specific:
+                if cur != specific:
+                    it[field] = specific
+                    it['_routing_source'] = 'school_kid_corrected'
+                    routed += 1
+            elif cur != kid and cur_l in {m.lower() for m in matched}:
+                it[field] = kid
+                it['_routing_source'] = 'school_kid_shared'
+                routed += 1
     return routed

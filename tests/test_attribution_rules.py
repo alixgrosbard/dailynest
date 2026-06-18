@@ -429,8 +429,63 @@ def test_camp_milestone_titles():
     assert camp_milestone_title('Camp Ends', 'Camp Vega') == 'Last Day of Camp Vega'
     assert camp_milestone_title('Visiting Day', 'Camp Vega') == 'Camp Vega Visiting Day'
     assert camp_milestone_title('Phone Call Reservation System opens', 'Camp Vega') == 'Reserve Phone Calls, Camp Vega'
-    assert camp_milestone_title('Color War', 'Camp Vega') == 'Color War'   # unchanged
     assert camp_milestone_title('Opening Day', '') == 'Opening Day'        # no camp -> unchanged
+
+
+def test_camp_milestone_titles_special_days_qualified():
+    # B2 (2026-06-18): theme/water/spirit/color-war days lead with the PROGRAM
+    # name, never bare. No em-dash (house rule). Mirrors "{camp} Visiting Day".
+    from attribution_rules import camp_milestone_title
+    assert camp_milestone_title('Theme Day', 'Camp Ramapo') == 'Camp Ramapo Theme Day'
+    assert camp_milestone_title('Water Day', 'Camp Ramapo') == 'Camp Ramapo Water Day'
+    assert camp_milestone_title('Spirit Day', 'Camp Ramapo') == 'Camp Ramapo Spirit Day'
+    assert camp_milestone_title('Color War', 'Camp Vega') == 'Camp Vega Color War'
+    # already names the camp -> left as-is (no double-prefix)
+    assert camp_milestone_title('Camp Ramapo Theme Day: Green Out', 'Camp Ramapo') \
+        == 'Camp Ramapo Theme Day: Green Out'
+    # never an em-dash
+    assert '—' not in camp_milestone_title('Theme Day', 'Camp Ramapo')
+
+
+def test_match_camp_kids_returns_the_set():
+    from attribution_rules import match_camp_kids
+    kids = [{'name': 'Jack', 'camp': 'Camp Vega'}, {'name': 'Lucie', 'camp': 'Camp Vega'},
+            {'name': 'Maya', 'camp': 'Other Camp'}]
+    got = match_camp_kids(kids, sender='x@campvega.com', subject='', body='Camp Vega theme day')
+    assert got == ['Jack', 'Lucie']        # the matched SET, Maya excluded
+    assert match_camp_kids([{'name': 'A', 'camp': None}], sender='x@campvega.com') == []
+
+
+def test_shared_camp_overrides_overspecific_tag():
+    # The roulette killer: a GENERIC shared-camp item the parser over-tagged to
+    # ONE kid is relabeled with the full shared set for consistency.
+    from attribution_rules import apply_camp_routing
+    kids = [{'name': 'Jack', 'camp': 'Camp Vega'}, {'name': 'Lucie', 'camp': 'Camp Vega'}]
+    items = [{'title': 'Theme Day', 'date': '2026-07-15', 'child_name': 'Jack',
+              'source_sender': 'noreply@campvega.com', 'source_subject': 'Week 3'}]
+    apply_camp_routing(items, kids)
+    assert items[0]['child_name'] == 'Jack,Lucie'              # consistent
+    assert items[0]['title'] == 'Camp Vega Theme Day'         # qualified
+
+
+def test_shared_camp_preserves_genuinely_specific_item():
+    # An item that distinctively NAMES one kid is NOT clobbered.
+    from attribution_rules import apply_camp_routing
+    kids = [{'name': 'Jack', 'camp': 'Camp Vega'}, {'name': 'Lucie', 'camp': 'Camp Vega'}]
+    items = [{'title': "Jack's session ends", 'date': '2026-07-30', 'child_name': 'Jack',
+              'source_sender': 'noreply@campvega.com', 'source_subject': 'Week 5'}]
+    apply_camp_routing(items, kids)
+    assert items[0]['child_name'] == 'Jack'                   # kept, not relabeled
+
+
+def test_shared_camp_corrects_wrong_specific_tag():
+    # Item names Lucie but the parser tagged Jack -> corrected to the named kid.
+    from attribution_rules import apply_camp_routing
+    kids = [{'name': 'Jack', 'camp': 'Camp Vega'}, {'name': 'Lucie', 'camp': 'Camp Vega'}]
+    items = [{'title': "Lucie's water day", 'date': '2026-07-22', 'child_name': 'Jack',
+              'source_sender': 'noreply@campvega.com', 'source_subject': 'Week 4'}]
+    apply_camp_routing(items, kids)
+    assert items[0]['child_name'] == 'Lucie'
 
 
 def test_apply_camp_routing_routes_and_titles():
