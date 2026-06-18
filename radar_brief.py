@@ -931,6 +931,7 @@ def _bucket(radar_items, today: date):
     week_end = today + timedelta(days=6 - today.weekday())   # Sunday
     buckets = {key: [] for key, _ in SECTIONS}
     hidden = 0
+    beyond_horizon = 0   # dated items past DISPLAY_HORIZON_DAYS (signposted, not silent)
 
     for item in radar_items or []:
         if not isinstance(item, dict):
@@ -987,8 +988,12 @@ def _bucket(radar_items, today: date):
 
         if (d - today).days > DISPLAY_HORIZON_DAYS:
             # Beyond the display horizon — real, but too far out for a daily
-            # glance (the live digest caps the same way). Stays ACTIVE in the
-            # store; surfaces on a later run as its date approaches.
+            # glance (the live digest caps the same way). NOT silently dropped:
+            # counted here, folded into the Coming-up "+N further out" signpost
+            # and exposed as section_counts['beyond_horizon'], so a registered
+            # late-summer camp is never invisible. Stays ACTIVE in the store and
+            # surfaces in full as its date approaches.
+            beyond_horizon += 1
             continue
 
         eyebrow = _fmt_day_eyebrow(d)
@@ -1014,7 +1019,7 @@ def _bucket(radar_items, today: date):
     for rows in buckets.values():
         rows.sort(key=lambda r: r['sort'])
     buckets['on_your_plate'] = _plate_priority_order(buckets['on_your_plate'])
-    return buckets, hidden
+    return buckets, hidden, beyond_horizon
 
 
 def _plate_priority_order(rows):
@@ -1483,8 +1488,11 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         subject: per-day unique 'NEW · {Weekday} preview · {Mon D}'
         html: branded HTML body (byte-capped at 70,000)
         text: plain-text mirror (sections, rows, facets indented)
-        section_counts: full per-section row counts BEFORE any byte-cap trim,
-            plus 'hidden'
+        section_counts: per-section RENDERED row counts (before grouping/byte-cap
+            trim, which only collapse/defer rows, never lose content), plus
+            'hidden', 'earlier_today', and 'beyond_horizon' (dated items past the
+            60-day display horizon — counted + folded into the "+N further out"
+            signpost, never silently dropped)
         bytes: len(html.encode('utf-8'))
         trimmed: how many Coming-up rows the byte cap removed
     """
@@ -1492,7 +1500,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     canon = {str(k).strip().lower(): str(k).strip()
              for k in (kid_names or []) if k and str(k).strip()}
 
-    buckets, hidden = _bucket(radar_items, today_d)
+    buckets, hidden, beyond_horizon = _bucket(radar_items, today_d)
     buckets['today'], earlier_rows = _split_elapsed_today(
         buckets['today'], now, today_d)
     greeting_phrase = _greeting_phrase(now)
@@ -1525,6 +1533,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
     section_counts['earlier_today'] = len(earlier_rows)
+    section_counts['beyond_horizon'] = beyond_horizon
 
     total_coming = len(buckets['coming_up'])
     total_plate = len(buckets['on_your_plate'])
@@ -1533,7 +1542,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         shown = dict(buckets)
         shown['coming_up'] = buckets['coming_up'][:keep_coming]
         shown['on_your_plate'] = buckets['on_your_plate'][:keep_plate]
-        more = total_coming - keep_coming
+        # Beyond-horizon items are folded into the "+N further out" signpost so
+        # they are surfaced (count visible), never silently dropped.
+        more = total_coming - keep_coming + beyond_horizon
         plate_more = total_plate - keep_plate
         html = _render_html(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
@@ -1581,7 +1592,9 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
                 hi = mid - 1
         keep_plate = best
         html_out, shown, more, plate_more = render(keep_coming, keep_plate)
-    trimmed = total_coming - keep_coming
+    # `more` (= byte-trimmed coming-up + beyond-horizon) is what the "+N further
+    # out" signpost shows; report the same number so diagnostics match the email.
+    trimmed = more
 
     text_out = _render_text(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,

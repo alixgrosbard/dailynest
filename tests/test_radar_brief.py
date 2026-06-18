@@ -1266,19 +1266,32 @@ class TestDisplayHorizon:
     digest's ~61d cap, so a clean June digest never shows September rows. The
     item stays ACTIVE in the store (horizon is presentation-only)."""
 
-    def test_far_future_items_are_not_rendered(self):
+    def test_far_future_items_are_not_rendered_as_rows(self):
         items = [
             _item('Near', d='2026-06-20'),                       # +10  keep
             _item('Edge in', d='2026-08-09'),                    # +60  keep
-            _item('Edge out', d='2026-08-10'),                   # +61  drop
-            _item('Sept registration', d='2026-09-09'),          # +91  drop
-            _item('Fall deadline', d='2026-09-12', kind='deadline'),  # drop
+            _item('Edge out', d='2026-08-10'),                   # +61  beyond
+            _item('Sept registration', d='2026-09-09'),          # +91  beyond
+            _item('Fall deadline', d='2026-09-12', kind='deadline'),  # beyond
         ]
         out = _build(items)
         assert out['section_counts']['coming_up'] == 2
-        assert 'Sept registration' not in out['html']
+        assert 'Sept registration' not in out['html']   # title not rendered
         assert 'Fall deadline' not in out['html']
         assert 'Edge in' in out['html']
+
+    def test_beyond_horizon_is_counted_and_signposted_not_silent(self):
+        items = [
+            _item('Near', d='2026-06-20'),
+            _item('Far A', d='2026-09-01'),
+            _item('Far B', d='2026-09-02'),
+            _item('Far C', d='2026-10-01'),
+        ]
+        out = _build(items)
+        # Exposed for the dashboard/preview, and folded into the "+N further
+        # out" signpost so nothing vanishes silently.
+        assert out['section_counts']['beyond_horizon'] == 3
+        assert 'further out' in out['html']
 
     def test_horizon_does_not_touch_dateless_plate(self):
         # Dateless items have no date to compare to the horizon — never dropped.
