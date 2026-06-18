@@ -1,99 +1,206 @@
 # Radar Cutover Gate
 
-**Status:** Draft — defines the bar Radar must clear BEFORE it replaces the live
-digest for any real user. Written to the same rigor as
-`RADAR_RESOLVER_DELETION_GATE_2026-06-14.md`, because a reviewer correctly noted
-that the trivial internal refactor (deleting two consolidation passes) had a
-world-class gate while the product-defining cutover had only a hand-wave
-("matches or beats production"). This is the missing gate.
+**Status:** v2 (bake-in). Defines the bar Radar must clear BEFORE it replaces the
+live digest for any real user. Written to the same rigor as
+`RADAR_RESOLVER_DELETION_GATE_2026-06-14.md`.
+
+**Changelog vs v1 (2026-06-18 first draft).** v1 was C1–C11 flat with an "any
+fail resets" rule. v2 bakes in the review findings:
+1. **U5 intelligence-layer criterion** (Dismiss wired + LUP + learning flows) — hard blocker.
+2. **U4 "missing real content"** criterion (0 dropped dated events; ≤N dropped undated; auto via comparator `source_email_id` match).
+3. **Cap rule fixed** (Q3/Q6): a cap means *nested-or-"+N more"*, NEVER a silent drop; required/high-value items always make the visible cut.
+4. **Reset rule rewritten**: unrecoverable (hard-0, reset-on-any) vs quality (fix-and-continue, small tolerance), with **escalate-to-reset when a previously-fixed class reoccurs** (chronic-bug-laundromat guard).
+5. **Auto-vs-sampled column** + a quantified human-sample size/cadence/owner (esp. at fleet).
+6. **C3 → relative-to-live** Family-share + a separate **right-kid accuracy** metric.
+7. **Latency criterion** (worst-case account, not p95; re-measured each ramp step).
+8. **Regression SQL filled** (schema-valid proxy + the precise follow-up); **same-source tolerance lowered to the live fold floor of 3**.
 
 ## Why this exists
 
 "Soak is green" ≠ "Radar is ready to cut over." The parity soak
-(`radar_parity.py`) measures only whether the resolver's two consolidation
-passes are deletable (passes-ON vs passes-OFF on ephemeral DBs). It says NOTHING
-about whether Radar's *digest* is as good as the live one. Cutover is gated by
-THIS doc, not by the soak.
+(`radar_parity.py`) measures only whether the resolver's two consolidation passes
+are deletable (passes-ON vs passes-OFF on ephemeral DBs). It says NOTHING about
+whether Radar's *digest* is as good as the live one. Cutover is gated by THIS
+doc, not by the soak.
 
 ## The instrument
 
-All criteria below are measured with the **rebuilt scoreboard**
-(`/admin/radar/shadow-diff`, post-rebuild): it must diff the **rendered Radar
-brief** (post-horizon, post-Later-shelf, post-plate-cap — i.e. what the user
-would actually receive) against the **rendered live digest** for the same
-account+day, and exclude post-send dismiss/done activity from "missing." Numbers
-from the OLD store-vs-digest diff (e.g. the "18 vs 108") are NOT valid for this
-gate — they compare a raw store to a rendered digest and overstate the gap.
+Two read-only instruments, both run per account per ramp day:
 
-## Per-class pass criteria (per account, per day)
+- **Scoreboard** `/admin/radar/shadow-diff?mode=rendered`: diffs the **rendered
+  Radar brief** (what the user would actually receive — post horizon / Later
+  shelf / byte-cap / plate-cap) against the **rendered live digest**. Numbers
+  from the OLD store-vs-digest diff (the "18 vs 108") are NOT valid here.
+- **Comparator** (`radar_comparator` → `radar_compare_results`): matches Radar
+  vs live by **`source_email_id`**, so "did a specific source email's content
+  survive into Radar" and "did Radar attribute the same kid" are answerable
+  automatically (not by title-guessing).
 
-Every criterion is measured on the rendered brief. A day "passes" only if ALL hold.
+## Criteria
 
-| # | Criterion | Threshold | Rationale |
+Every criterion is measured on the **rendered** brief. "Measured by" = **Auto**
+(scoreboard/comparator, covers 100% of accounts) or **Sample** (human eyeball;
+see the human-sample plan). A ramp day "passes" only if ALL Tier-1 hold and Tier-2
+is within tolerance.
+
+### Tier 1 — Unrecoverable (hard threshold; ANY single fail on ANY account resets the ramp-stage clean-day counter to 0)
+
+These are the failures where the parent is *harmed*: misses a real obligation,
+sees wrong info, or loses the ability to correct/learn.
+
+| # | Criterion | Threshold | Measured by |
 |---|---|---|---|
-| C1 | **Marketing leaks** | **0** | The founder's #1 embarrassment. Any promo/sale/roundup rendered = fail. |
-| C2 | **Kid misattribution** | **0** wrong-kid rows | A row pinned to the wrong child = fail. Family is acceptable (see C3). |
-| C3 | **Family-share ceiling** | **≤ 35%** of kid-attributable rows are "Family" | Conservative-when-unsure is correct, but a digest that's mostly "Family" reads generic and undercuts "Bodie's week." Above the ceiling → investigate attribution, don't ship. |
-| C4 | **Required dated forms present** | **100%** | Every required dated form/medication item the live digest shows must be present (medical forms, send-medication). A dropped required item is the worst miss. |
-| C5 | **Over-extraction wall** | **0** piles ≥ 6 same-source rows | The multi-event wall. One email must not explode into a row pile. |
-| C6 | **Dateless "On your plate" pile** | **≤ 5 rows** | The 61-item plate is the current failure. Calendar-only model must hold it down. NOTE: reconcile the code — `radar_brief.PLATE_CAP` (display cap) drops from 12 → 6 when the resolver dateless fix lands, so the cap matches this target instead of contradicting it. |
-| C7 | **Net row delta vs live** | **no more than +10% OVER** live's row count; no lower bound | Showing FEWER rows than the proven digest is the point of Radar (less noise) and is protected against over-culling by C4 (required items present). Showing MORE is a regression toward the old pile. Asymmetric on purpose. |
-| C8 | **Nothing in the past** | **0** elapsed/past rows rendered | Forward-looking only (Earlier-today deleted). All-day-today items must still appear in a morning send (only timed-elapsed items drop). |
-| C9 | **Glanceability** (the calm-glance thesis) | **≤ 16 total rendered named rows** | The 70KB byte cap is a TRANSPORT limit, not a UX limit — a 69KB email is a wall of text that passes every other criterion. A premium "calm glance" needs a hard ceiling on total rows the eye must scan. |
-| C10 | **No duplicate rows** | **0** items rendered in two sections | The live digest had this class (B-11 "Early dismissal in both blocks"). The same item must never appear twice. Cheap to check, embarrassing to ship. |
-| C11 | **Voice** (manual) | passes | No em-dashes, no exclamation stacks, section copy matches `static/brand/BRAND.md` voice (calm, capable friend). Metrics gate eligibility; taste gates a premium product. |
+| **U1** | Marketing leaks rendered | **0** | Auto (scoreboard) + Sample |
+| **U2** | Wrong-kid rows (kid positively wrong, not merely "Family") | **0** | Auto (comparator right-kid) + Sample |
+| **U3** | Required dated forms / medication present | **100%** | Auto (comparator `source_email_id`) |
+| **U4** | **Missing real content** — real DATED events dropped vs live | **0**; real UNDATED items dropped **≤ 2** | Auto (comparator `source_email_id` match: a source email whose live digest produced a row that Radar has none for) |
+| **U5** | **Intelligence layer intact** (see below) | all three TRUE | Auto (presence/wiring checks) + Sample |
 
-## Ramp stages (each stage gates the next)
+**U5 detail (the hard blocker the first draft omitted):** Radar must not cut over
+with a lobotomized learning loop. All three must hold:
+- **Dismiss affordance present and wired** to the learning signal — a user can
+  dismiss a Radar row and that dismiss is logged as an engagement signal (today
+  `radar_brief` is read-only; this must be wired before cutover).
+- **LUP filtering preserved or consciously dropped** — the live digest applies
+  `learned_patterns.should_hide_item`. Radar must apply it too, OR there is a
+  written, dated decision to drop it with the rationale. Silent loss is a fail.
+- **Learning signals flow post-cutover** — dismiss + calendar-add (and any other
+  signal the LUP aggregator consumes) are emitted from the Radar path, so the
+  personalization that exists today does not regress the day a user is migrated.
 
-1. **Founder solo.** ALL of C1–C8 pass on `alixgrosbard@gmail.com` for **7
-   consecutive days**. Any fail resets the counter. Founder eyeballs each day's
-   side-by-side (not just the metrics).
-2. **Friendly cohort (~5 accounts).** Re-expand `PREVIEW_ALLOWLIST` to the paused
-   friendlies (shadow, no send-cutover yet). ALL of C1–C8 pass across the cohort
-   for **5 consecutive days**. This is the diversity check the founder-solo N=1
-   can't give.
-3. **First real cutover cohort (~10–20 accounts).** Flip these from "live digest
-   is the morning email" to "Radar brief is the morning email" behind a per-user
-   send-time flag (instant Render rollback). Watch for **5 days**: zero support
-   complaints, C1/C2/C4 (the unrecoverable-mistake classes) stay at 0/0/100%.
-4. **Fleet ramp.** Expand in cohorts of increasing size, each behind the flag,
-   each with the same 5-day clean watch, until 100%.
+### Tier 2 — Quality (fix-and-continue within tolerance; a NEW one-off fail does NOT reset the counter — BUT a class that was already fixed reoccurring escalates to a Tier-1-style reset; the "chronic-bug-laundromat" guard)
+
+| # | Criterion | Threshold | Measured by |
+|---|---|---|---|
+| **Q1** | Family-share **relative to live** | Radar's Family-share ≤ live's + **10 pp** (don't penalize a genuinely Family-heavy household) | Auto (comparator) |
+| **Q1b** | Right-kid accuracy | of rows live attributes to a SPECIFIC kid, Radar attributes the SAME kid ≥ **90%** | Auto (comparator) |
+| **Q2** | Over-extraction wall | **0** same-source same-day piles ≥ **3** rows (the live fold floor, lowered from 6) | Auto |
+| **Q3** | Dateless "On your plate" | ≤ **5 VISIBLE** rows; the cap is **nested-or-"+N more", NEVER a silent drop**; required/high-value always make the visible cut | Auto |
+| **Q4** | Net row delta vs live | **no more than +10% OVER** live; no lower bound (fewer is the point; U4 protects the downside) | Auto |
+| **Q5** | Nothing in the past | **0** elapsed/past rows rendered (all-day-today still shows in a morning send) | Auto |
+| **Q6** | Glanceability | ≤ **16 VISIBLE** rows; same **nested-or-"+N more", never silent**; required/high-value always visible | Auto |
+| **Q7** | No duplicate rows | **0** items rendered in two sections | Auto |
+| **Q8** | Voice | no em-dashes, no exclamation stacks, copy matches `static/brand/BRAND.md` | Sample |
+| **Q9** | **Cost / latency** | **worst-case account** (heaviest household, NOT p95) end-to-end preview under the ceiling; **re-measured at EVERY ramp step** (the worst case grows as cohorts expand) | Auto |
+
+**Cap rule (Q3/Q6), explicit:** "cap" never means "vanish." Over-cap items are
+nested under a parent OR rolled into a visible "+N more" signpost. A required or
+high-value item (dated required form, medication, a confirmed dated event) is
+**exempt from cap-trimming** — it always makes the visible cut, even if that
+pushes total rows over the soft ceiling. Glanceability bends for a real
+obligation; it never hides one.
+
+## Reset rule (the chronic-bug-laundromat guard)
+
+- **Tier 1 fail** → the ramp-stage clean-day counter resets to **0**. No
+  exceptions. These are the harms.
+- **Tier 2 fail, first occurrence of a class** → **fix-and-continue**: log it,
+  fix it, the counter does NOT reset (within a small per-class tolerance). A
+  cosmetic one-off shouldn't burn a 7-day clock.
+- **Tier 2 fail, a class that was already fixed once reoccurs** → **escalate**:
+  the counter resets AND that class is promoted to a hard blocker for the rest of
+  the ramp. This stops "we keep fixing the same bug and never finishing" — a
+  regression of a fixed class is treated as seriously as an unrecoverable harm.
+
+## Human sample (quantified; pairs with the Auto-vs-Sample column)
+
+Auto covers 100% of accounts every day. The human eyeball is a taste check the
+metrics can't do ("correct but reads robotic"). Defined size/cadence/owner:
+
+- **Stage 1 (founder solo):** founder eyeballs ALL 7 days.
+- **Stage 2 (friendly cohort ~5):** founder eyeballs **≥ 1 day per account**
+  across the 5-day window (every account seen at least once).
+- **Stage 3 (first cutover cohort ~10–20):** **≥ 5 accounts OR 20% of the cohort
+  (whichever larger), every ramp day**, reviewed by the founder (or a named
+  delegate).
+- **Stage 4 (fleet):** a **rotating random sample of 10 accounts/day** reviewed
+  by the on-call owner. Auto still gates 100%; the sample is the taste net.
+
+## Ramp stages (each gates the next)
+
+1. **Founder solo** (`alixgrosbard@gmail.com`): all Tier-1 pass + Tier-2 within
+   tolerance for **7 consecutive days**.
+2. **Friendly cohort (~5):** re-expand `PREVIEW_ALLOWLIST` (shadow). Same bar for
+   **5 consecutive days** — the diversity check N=1 can't give.
+3. **First cutover cohort (~10–20):** flip from "live is the morning email" to
+   "Radar is the morning email" behind a per-user send-time flag (instant Render
+   rollback). **5 clean days**; zero support complaints.
+4. **Fleet ramp:** increasing cohorts, each behind the flag, same 5-day watch,
+   until 100%.
 
 ## Hard stops (any one halts the ramp and reverts the cohort)
 
-- A real camp/school confirmation found in DISMISSED (C1 false positive) — the
+- A real camp/school confirmation found in DISMISSED (U1 false positive) — the
   single most expensive mistake for this audience.
-- A wrong-kid row reported by a real user (C2).
-- A required form missing from a delivered digest (C4).
-- Family-share trending up across a cohort (C3) — attribution regressing.
+- A wrong-kid row reported by a real user (U2).
+- A required form or real dated event missing from a delivered digest (U3/U4).
+- The intelligence layer regressing — dismisses not logging, LUP silently lost (U5).
+- A previously-fixed quality class reoccurring (the escalation rule).
+
+## Daily readout (one-glance)
+
+The whole gate must be a **single one-glance table**: one row per ramp account,
+columns = each criterion as a boolean, plus the worst-case latency number and the
+key counts (marketing leaks, missing-content, dupes). A regression on any day is
+visible at a glance without re-running any diff by hand. (Implement as a summary
+view over the scoreboard + comparator results, refreshed daily.)
 
 ## Sign-off
 
-The founder signs off on each ramp-stage transition. No automated promotion
-between stages — the metrics gate eligibility, a human gates the ramp. A
-**sampled human eyeball** (the founder, a few accounts) happens at EVERY ramp
-stage, not just stage 1 — because the bar is "nothing the founder is embarrassed
-by," and metrics don't catch a digest that's correct but reads robotic.
+The founder signs off on each ramp-stage transition. Metrics gate eligibility; a
+human gates the ramp. The human sample (above) runs at EVERY stage, not just
+stage 1.
 
-## Planned follow-up (not blocking the gate, but tracked)
+## Regression checks (Production Log Recurrence-check set)
 
-- **Bound-sender marketing recovery line.** The one expensive silent failure is a
-  real camp/school confirmation misclassified as marketing (a false NEGATIVE the
-  parent never learns about, so the dashboard recovery path — which assumes they
-  suspect something's missing — doesn't help). Planned: when the marketing floor
-  drops a message from a sender matching a known school/camp binding, surface ONE
-  muted aggregate line in the email ("We held 1 message from [Camp Walden] as
-  promotional. Tap if that's wrong."). Only for bound senders; everything else
-  stays fully silent. Converts the most expensive silent failure into a one-tap
-  fix + a live correction signal.
+**Marketing false-positive (schema-valid proxy, runs today).** `radar_items` does
+not store the sender, so we proxy on title-mentions-the-family's-school. Must be
+**0**:
+
+```sql
+SELECT count(*)
+FROM radar_items ri
+JOIN children c ON c.user_id = ri.user_id
+WHERE ri.status = 'dismissed'
+  AND ri.status_reason LIKE 'critic_drop:marketing%'
+  AND c.school IS NOT NULL AND trim(c.school) <> ''
+  AND lower(ri.title) LIKE '%' || lower(c.school) || '%';
+```
+
+**Precise version (follow-up, needs one schema add).** The proxy misses camp
+(no `children.camp` column) and school emails that don't name the school in the
+title. The real check is sender-based and belongs in the **comparator** (which
+sees the source email's sender) OR requires denormalizing `source_sender` onto
+`radar_items` at resolve time, after which:
+
+```sql
+-- AFTER adding radar_items.source_sender (resolver-populated):
+SELECT count(*)
+FROM radar_items ri
+WHERE ri.status = 'dismissed'
+  AND ri.status_reason LIKE 'critic_drop:marketing%'
+  AND EXISTS (
+    SELECT 1 FROM sender_kid_bindings b
+    WHERE b.user_id = ri.user_id
+      AND lower(ri.source_sender) LIKE '%' || lower(b.domain) || '%'
+  );
+```
+
+**Daily per-account readout row** (the one-glance table above): the Tier-1/Tier-2
+booleans + worst-case latency + counts, one row per ramp account per day.
+
+## Planned follow-ups (tracked, not blocking the gate text)
+
+- **U5 wiring** is the biggest dependency — Radar's read-only brief must gain a
+  wired Dismiss + LUP application before any real cutover.
+- **`radar_items.source_sender`** denormalization (enables the precise regression
+  SQL above).
+- **Bound-sender marketing recovery line** — when the floor drops a message from
+  a sender matching a school/camp binding, surface ONE muted aggregate line
+  ("We held 1 message from [Camp Walden] as promotional. Tap if that's wrong.").
+  Only for bound senders; everything else stays silent. Turns the most expensive
+  silent failure into a one-tap fix + a live correction signal.
+- **`PLATE_CAP` 12 → 6** (reconcile the display cap with Q3's ≤5 target) when the
+  resolver dateless fix lands.
 - **Rename "On your plate"** to a less nagging phrase ("Loose ends" / "No date
-  yet") when the resolver dateless fix reshapes the section — the current phrase
-  reads as guilt, off-voice for "calm capable friend."
-
-## Regression checks (add to the Production Log Recurrence-check set)
-
-- `SELECT count(*) FROM radar_items WHERE status='dismissed' AND status_reason
-  LIKE 'critic_drop:marketing%' AND <sender matches a known camp/school binding>`
-  → must be **0** (no real camp/school dropped as marketing).
-- A daily scoreboard summary row per ramp account: the 8 criteria as booleans,
-  so a regression on any day is visible without re-running the diff by hand.
+  yet") — off-voice for "calm capable friend."

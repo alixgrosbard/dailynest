@@ -105,11 +105,15 @@ Review with `git log main..radar-substance --oneline` and `git diff main..radar-
   receives, group rows expanded), and the endpoint defaults to `mode=rendered`
   (rendered-vs-rendered). `?mode=store` keeps the legacy view.
 
-- **Cutover gate (`docs/RADAR_CUTOVER_GATE_2026-06-18.md`).** Per-class pass
-  criteria (0 marketing leaks, 0 wrong-kid, 100% required forms, ≤35%
-  Family-share, plate ≤5, ≤16 rendered rows for glanceability, no duplicate
-  rows, voice), a 4-stage cohort ramp behind per-user flags, hard stops, human
-  sign-off at every stage.
+- **Cutover gate (`docs/RADAR_CUTOVER_GATE_2026-06-18.md`, v2).** Two tiers:
+  **Unrecoverable** (marketing leak=0, wrong-kid=0, required forms=100%, missing
+  real dated content=0, intelligence-layer intact — hard-0, any fail resets the
+  ramp clock) vs **Quality** (Family-share relative-to-live + right-kid accuracy,
+  over-extraction ≥3, plate/glanceability caps that nest-or-"+N more" and never
+  silently drop, latency worst-case-not-p95 — fix-and-continue, but a
+  previously-fixed class reoccurring escalates to a reset). Adds an
+  Auto-vs-sampled measurement column, a quantified human sample per ramp stage, a
+  one-glance daily readout, and filled regression SQL.
 
 ## Honest notes / things to scrutinize
 
