@@ -1259,23 +1259,6 @@ def _earlier_row_label(row) -> str:
     return f'{t} · {title}' if t else title
 
 
-def _earlier_section_html(earlier) -> str:
-    """Muted, collapsed 'Earlier today' shelf: small rows, no pills, no
-    facets, no descriptions, no See-email affordance."""
-    if not earlier:
-        return ''
-    header = (
-        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
-        f'font-weight:800;color:{TEXT_MUTE};letter-spacing:2.4px;'
-        f'text-transform:uppercase;margin:26px 0 8px 2px;">EARLIER TODAY</div>')
-    lines = ''.join(
-        f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
-        f'color:{TEXT_MUTE};line-height:1.7;margin:0 0 2px 2px;">'
-        f'{_esc(_earlier_row_label(row))}</div>'
-        for row in earlier)
-    return header + lines
-
-
 def _later_row_label(row) -> str:
     """'AUG 25 · Camp Walden starts' — compact named one-liner for the muted
     Later shelf (beyond-horizon confirmed events)."""
@@ -1333,7 +1316,7 @@ def _section_more_text(key: str, more: int, plate_more: int) -> str:
 
 def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
-                 earlier=(), later=()) -> str:
+                 later=()) -> str:
     weekday = today.strftime('%A')
     safe_first = _esc(str(first_name).strip()) if first_name and str(first_name).strip() else ''
     greeting = f'{greeting_phrase}{", " + safe_first if safe_first else ""}.'
@@ -1348,7 +1331,6 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
                                            more_text=more_text))
 
     later_html = _later_section_html(later)
-    earlier_html = _earlier_section_html(earlier)
 
     hidden_html = ''
     if hidden:
@@ -1403,7 +1385,6 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 
 {''.join(sections_html)}
 {later_html}
-{earlier_html}
 {hidden_html}
 
 <div style="height:1px;line-height:1px;font-size:0;background:{LINE};margin:40px 0 20px;">&nbsp;</div>
@@ -1423,7 +1404,7 @@ def _render_html(shown, hidden: int, more: int, plate_more: int, today: date,
 
 def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
                  first_name, canon: dict, greeting_phrase='Good morning',
-                 earlier=(), later=()) -> str:
+                 later=()) -> str:
     weekday = today.strftime('%A')
     first = str(first_name).strip() if first_name and str(first_name).strip() else ''
     greeting = f'{greeting_phrase}{", " + first if first else ""}. Here\'s {weekday} at a glance.'
@@ -1504,12 +1485,6 @@ def _render_text(shown, hidden: int, more: int, plate_more: int, today: date,
         lines.append(later_text.lstrip('\n'))
         lines.append('')
 
-    if earlier:
-        lines.append('EARLIER TODAY')
-        for row in earlier:
-            lines.append(f'- {_earlier_row_label(row)}')
-        lines.append('')
-
     if hidden:
         lines.append(_hidden_line_copy(hidden))
         lines.append('')
@@ -1551,9 +1526,10 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         text: plain-text mirror (sections, rows, facets indented)
         section_counts: per-section RENDERED row counts (before grouping/byte-cap
             trim, which only collapse/defer rows, never lose content), plus
-            'hidden', 'earlier_today', and 'later' (confirmed events past the
-            60-day horizon — rendered NAMED on the muted Later shelf, never a
-            bare integer)
+            'hidden', 'elapsed_dropped' (timed-today items already past — dropped,
+            never rendered; the digest is forward-looking), and 'later' (confirmed
+            events past the 60-day horizon — rendered NAMED on the muted Later
+            shelf, never a bare integer)
         bytes: len(html.encode('utf-8'))
         trimmed: how many Coming-up rows the byte cap removed
     """
@@ -1562,14 +1538,17 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
              for k in (kid_names or []) if k and str(k).strip()}
 
     buckets, hidden, later_rows = _bucket(radar_items, today_d)
-    buckets['today'], earlier_rows = _split_elapsed_today(
+    # Elapsed timed-today items are split out of Today so a passed 9am event
+    # never lingers in Today — and then DROPPED entirely. The digest is
+    # forward-looking: nothing in the past renders (no "Earlier today" shelf).
+    buckets['today'], elapsed_rows = _split_elapsed_today(
         buckets['today'], now, today_d)
     greeting_phrase = _greeting_phrase(now)
     # Facet dedup runs over EVERY row that will render (earlier-today rows
     # included — their titles count as rendered even though their facets
     # never show).
     _dedup_facets_against_rows(
-        [r for rows in buckets.values() for r in rows] + list(earlier_rows))
+        [r for rows in buckets.values() for r in rows])
     # Section counts stay ITEM counts (computed below before grouping makes
     # N transport rows render as 1) — the counts never under-report content.
     section_counts_pre_group = {key: len(rows) for key, rows in buckets.items()}
@@ -1593,7 +1572,8 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     buckets['on_your_plate'] = _collapse_camp_notes(buckets['on_your_plate'])
     section_counts = section_counts_pre_group
     section_counts['hidden'] = hidden
-    section_counts['earlier_today'] = len(earlier_rows)
+    # Diagnostic: elapsed timed-today items that were dropped (never rendered).
+    section_counts['elapsed_dropped'] = len(elapsed_rows)
     section_counts['later'] = len(later_rows)
 
     total_coming = len(buckets['coming_up'])
@@ -1611,7 +1591,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
         html = _render_html(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
-                            earlier=earlier_rows, later=later_rows)
+                            later=later_rows)
         return html, shown, more, plate_more
 
     # Budget ladder (R4 fix 3): the plate hard cap always applies; when over
@@ -1662,7 +1642,7 @@ def build_brief(radar_items, today, user_first_name=None, kid_names=None,
     text_out = _render_text(shown, hidden, more, plate_more, today_d,
                             user_first_name, canon,
                             greeting_phrase=greeting_phrase,
-                            earlier=earlier_rows, later=later_rows)
+                            later=later_rows)
     subject = (f"NEW · {today_d.strftime('%A')} preview · "
                f"{today_d.strftime('%b')} {today_d.day}")
 

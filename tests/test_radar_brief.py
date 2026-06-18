@@ -517,76 +517,55 @@ class TestEarlierToday:
             _item('Untimed today thing', d='2026-06-10'),
         ]
 
-    def test_elapsed_items_move_to_earlier_today(self):
+    def test_elapsed_items_are_dropped_not_shelved(self):
+        # The digest is forward-looking: nothing in the past shows. Elapsed
+        # timed-today items leave Today and are DROPPED (no "Earlier today").
         out = _build(self._bus_day(), now=EVENING)
         assert out['section_counts']['today'] == 2          # recital + untimed
-        assert out['section_counts']['earlier_today'] == 2
-        assert 'EARLIER TODAY' in out['html']
-        assert 'EARLIER TODAY' in out['text']
-        # Never silently dropped: every title still present in both bodies.
-        for t in ('Bus pickup at 79th St', "Lucie's Mini-Day early move",
-                  'Evening recital', 'Untimed today thing'):
+        assert out['section_counts']['elapsed_dropped'] == 2
+        assert 'EARLIER TODAY' not in out['html']
+        assert 'EARLIER TODAY' not in out['text']
+        # The elapsed items render NOWHERE.
+        for t in ('Bus pickup at 79th St', "Lucie's Mini-Day early move"):
+            assert t not in out['html']
+            assert t not in out['text']
+        # The still-upcoming + untimed today items stay.
+        for t in ('Evening recital', 'Untimed today thing'):
             assert t in out['html']
-            assert t in out['text']
-
-    def test_earlier_today_renders_at_the_bottom(self):
-        out = _build(self._bus_day() + [_item('Order yearbook',
-                                              kind='dateless')],
-                     now=EVENING)
-        html = out['html']
-        # The elapsed bus row renders AFTER the live Today row and AFTER
-        # On your plate — it never leads the email.
-        assert html.index('Evening recital') < html.index('Bus pickup')
-        assert html.index('Order yearbook') < html.index('Bus pickup')
 
     def test_future_timed_today_item_stays_in_today(self):
         out = _build([_item('Evening recital', d='2026-06-10', time='22:00')],
                      now=EVENING)
         assert out['section_counts']['today'] == 1
-        assert out['section_counts']['earlier_today'] == 0
-        assert 'EARLIER TODAY' not in out['html']
+        assert out['section_counts']['elapsed_dropped'] == 0
 
     def test_one_hour_grace(self):
         items = [
             _item('Just finished pickup at school', d='2026-06-10',
                   time='8:45 PM'),       # 30 min ago at 9:15 -> stays (grace)
             _item('Long done thing', d='2026-06-10', time='7:45 PM'),
-        ]                                 # 90 min ago -> earlier today
+        ]                                 # 90 min ago -> dropped
         out = _build(items, now=EVENING)
         assert out['section_counts']['today'] == 1
-        assert out['section_counts']['earlier_today'] == 1
-        assert 'Just finished' not in out['text'].split('EARLIER TODAY')[-1]
+        assert out['section_counts']['elapsed_dropped'] == 1
+        assert 'Long done thing' not in out['text']
+        assert 'Just finished pickup at school' in out['text']
 
     def test_morning_send_unchanged(self):
         out = _build(self._bus_day(), now=MORNING)
         assert out['section_counts']['today'] == 4
-        assert out['section_counts']['earlier_today'] == 0
-        assert 'EARLIER TODAY' not in out['html']
+        assert out['section_counts']['elapsed_dropped'] == 0
 
-    def test_no_now_means_no_earlier_today(self):
+    def test_no_now_means_nothing_dropped(self):
         out = _build(self._bus_day())
         assert out['section_counts']['today'] == 4
-        assert out['section_counts'].get('earlier_today', 0) == 0
-
-    def test_earlier_today_rows_are_small_no_buttons(self):
-        item = _item('Bus pickup at 79th St', d='2026-06-10', time='8:00 AM',
-                     description='Full instructions here',
-                     facets=[{'text': 'wear sneakers'}])
-        item['_source_gmail_id'] = 'gid9'
-        out = _build([item], now=EVENING, user_id='user-1')
-        # No See-email affordance, no facet chips, no description on the
-        # muted earlier rows; the title + time stay (never silently dropped).
-        assert 'See email' not in out['html']
-        assert 'wear sneakers' not in out['html']
-        assert 'Full instructions here' not in out['html']
-        assert 'Bus pickup at 79th St' in out['html']
-        assert '8:00 AM' in out['html']
+        assert out['section_counts'].get('elapsed_dropped', 0) == 0
 
     def test_untimed_today_item_never_moves(self):
         out = _build([_item('Untimed today thing', d='2026-06-10')],
                      now=EVENING)
         assert out['section_counts']['today'] == 1
-        assert out['section_counts']['earlier_today'] == 0
+        assert out['section_counts']['elapsed_dropped'] == 0
 
     def test_no_em_dash_in_evening_brief(self):
         out = _build(self._bus_day(), now=EVENING, user_first_name='Alix')
@@ -667,11 +646,11 @@ class TestTransportGrouping:
         assert 'Field day' in out['html']
         assert 'Picture day' in out['html']
 
-    def test_elapsed_transport_moves_to_earlier_not_group(self):
-        # 9:15 PM: all three transport rows are long past -> Earlier today,
-        # so nothing is left to group.
+    def test_elapsed_transport_is_dropped_not_grouped(self):
+        # 9:15 PM: all three transport rows are long past -> dropped (forward-
+        # looking digest), so nothing is left to group.
         out = _build(self._transport_day(), now=EVENING)
-        assert out['section_counts']['earlier_today'] == 3
+        assert out['section_counts']['elapsed_dropped'] == 3
         assert "Today's pickups" not in out['text']
 
     def test_untimed_transport_sub_line_sorts_last(self):
@@ -998,14 +977,14 @@ class TestItemTextHygiene:
         assert '—' not in out['html']
         assert 'Recital, arrive early' in out['html']
 
-    def test_earlier_today_rows_are_cleaned_too(self):
+    def test_elapsed_today_row_is_dropped_entirely(self):
+        # A timed-today item already past renders nowhere (forward-looking).
         out = _build([_item('Jack -- Morning drop-off — gate B',
                             d='2026-06-10', time='8:00 AM', kids=['Jack'])],
                      now=EVENING)
-        assert out['section_counts']['earlier_today'] == 1
-        assert '—' not in out['html']
-        assert 'Jack --' not in out['html']
-        assert 'Morning drop-off, gate B' in out['html']
+        assert out['section_counts']['elapsed_dropped'] == 1
+        assert 'Morning drop-off' not in out['html']
+        assert out['section_counts']['today'] == 0
 
 
 # ============ House rules ============
