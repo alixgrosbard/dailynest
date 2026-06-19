@@ -126,12 +126,22 @@ class TestOrchestrator:
         out, applied = af.apply_autofixes(html)
         assert out == html and applied == []
 
-    def test_never_grows_visible_text(self):
+    def test_never_grows_meaningfully(self):
         html = ('<div>Pack lunch — no nuts</div>'
                 '<div>Jack &amp;amp; Lucie</div>')
         out, applied = af.apply_autofixes(html)
-        assert len(af._quote(out, 99999)) <= len(af._quote(html, 99999))
+        before = len(af._quote(html, 99999))
+        after = len(af._quote(out, 99999))
+        assert after <= before + af.GROWTH_FLOOR    # bounded, not strictly <=
         assert applied
+
+    def test_bare_em_dash_grows_one_char_and_is_still_applied(self):
+        # The bug a strict never-grows guard would wrongly reject: a BARE em-dash
+        # (no surrounding spaces) -> ', ' adds a char. It must STILL be applied.
+        html = '<div>Camp Ramapo—theme day</div>'
+        out, applied = af.apply_autofixes(html)
+        assert out == '<div>Camp Ramapo, theme day</div>'
+        assert any(a['fix'] == 'em_dash' for a in applied)
 
     def test_style_and_script_are_never_edited(self):
         html = ('<style>.x{content:"a — b"}</style>'

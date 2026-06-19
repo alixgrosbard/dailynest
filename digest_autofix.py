@@ -55,6 +55,13 @@ def enabled(user_email) -> bool:
 # The house separator an em-dash collapses to (mirrors digest_sender._soften_dashes).
 HOUSE_SEPARATOR = ', '
 
+# "Never grows MEANINGFULLY" tolerance for the orchestrator's safety check: the
+# em-dash separator swap can add up to one char per occurrence, so allow a small
+# bounded growth (max of GROWTH_FLOOR chars or 1/GROWTH_DIVISOR of the visible
+# length); reject only a runaway expansion (a fix gone wrong).
+GROWTH_FLOOR = 8
+GROWTH_DIVISOR = 200
+
 # Only edit text OUTSIDE these tags.
 _SKIP_TAGS = ('style', 'script')
 _SPLIT_RE = re.compile(r'(<[^>]+>)')
@@ -230,8 +237,12 @@ def apply_autofixes(html):
     for q in dup_quotes:
         applied.append({'fix': 'duplicate_row', 'before': q, 'after': 'dropped'})
 
-    # Belt-and-suspenders: the visible text must not have grown (repairs only
-    # remove/shorten/normalize). If it somehow did, return the original.
-    if applied and len(after_vis) > len(before_vis):
+    # Belt-and-suspenders: a repair must never MEANINGFULLY grow the visible
+    # text — a fix gone wrong (duplicating or expanding content) is refused. The
+    # em-dash -> ', ' swap legitimately adds at most ONE char per em-dash
+    # ('Camp—theme' -> 'Camp, theme'), so a small bounded growth is allowed;
+    # only a runaway expansion (a broken fix) is rejected.
+    grow_budget = max(GROWTH_FLOOR, len(before_vis) // GROWTH_DIVISOR)
+    if applied and len(after_vis) > len(before_vis) + grow_budget:
         return html, []
     return fixed, applied

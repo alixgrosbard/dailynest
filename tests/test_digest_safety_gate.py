@@ -511,6 +511,35 @@ def test_alert_redesign_folds_into_trend_no_email(tmp, monkeypatch, sent_emails)
     assert 'em_dash' in summ['flagged_by_type']
 
 
+def test_autofix_runs_before_gate_on_the_mutated_html(tmp, monkeypatch, sent_emails):
+    # Ordering contract: the deterministic auto-fix mutates base_html, and the
+    # gate then re-checks the FIXED html (not the original render). Stub the
+    # auto-fix to stamp the html and assert run_checks sees the stamp.
+    import digest_autofix
+    monkeypatch.setenv('PRESEND_AUTOFIX_ENABLED', '1')
+    monkeypatch.setenv('PRESEND_AUTOFIX_ALLOWLIST', 'parent@example.com')
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _healthy_parsed(s)
+
+    def fake_autofix(html):
+        return (html or '') + '<!--AUTOFIXED-->', [
+            {'fix': 'em_dash', 'before': '—', 'after': ', '}]
+    monkeypatch.setattr(digest_autofix, 'apply_autofixes', fake_autofix)
+
+    seen = {}
+
+    def capture(html, pd):
+        seen['html'] = html
+        return []        # gate sees clean -> sends
+    monkeypatch.setattr(gate, 'run_checks', capture)
+
+    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
+    assert '<!--AUTOFIXED-->' in (seen.get('html') or ''), \
+        'the gate must re-check the AUTOFIXED html, not the original render'
+    summ = db.quality_events_summary('2000-01-01', '2999-01-01')
+    assert summ['auto_fixed'] >= 1      # the fix is logged for the health trend
+
+
 # ============================================= duplicate hold is deduped
 
 def test_second_catastrophic_run_dedupes_into_existing_hold(tmp, monkeypatch,

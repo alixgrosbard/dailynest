@@ -52,3 +52,6 @@ static/instagram-profile.svg
 
 # Git worktrees (isolated workspaces for in-progress feature work)
 .worktrees/
+
+# Brainstorm/tooling session state (process pids etc. — never tracked)
+.superpowers/
