@@ -124,6 +124,17 @@ def _wall_hold_enabled() -> bool:
     return v not in ('0', 'false', 'no', 'off')
 
 
+def _alerts_to_trend_enabled() -> bool:
+    """Alert redesign (presend-quality system, 2026-06-19): fold the per-incident
+    SEND+ALERT founder emails into the daily 'digest health' trend instead of
+    paging on every flagged-but-sent digest. Default OFF (keeps the existing
+    per-incident emails until the founder turns it on — founder-facing, no
+    cohort). The real-time founder PAGE on a real-customer catastrophic HOLD is
+    unaffected. Read at call time. PRESEND_ALERTS_TO_TREND=1/true/on."""
+    return (os.environ.get('PRESEND_ALERTS_TO_TREND') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def running_commit() -> str:
     """The running build's commit, read the same way /health surfaces it
     (Render injects RENDER_GIT_COMMIT; 'unknown' locally). Stored on a hold
@@ -827,6 +838,16 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception as e:
             print(f'[safety-gate] wall-hold escalation failed open: {e}')
         if hold_findings and not is_exempt(user_email):
+            # Trend data (always-on, append-only, founder-invisible): a real-
+            # customer HOLD is a 'held' event. The real-time founder PAGE is in
+            # _hold (unchanged) — the one alert we keep.
+            try:
+                for f in hold_findings:
+                    db.log_quality_event(user_id=user_id, user_email=user_email,
+                                         kind='held', detail=f.check_id,
+                                         severity=f.severity)
+            except Exception:
+                pass
             return _hold(db, user_id, user_email, findings, hold_findings,
                          html, text_body, subject, recipients, base_url,
                          result, strict_major=not catastrophic)
@@ -838,6 +859,19 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                    else 'MAJOR' if major else 'ALERT')
             print(f'[safety-gate] SEND+ALERT ({tag}) user={user_email or user_id} '
                   f'checks={[f.check_id for f in findings]}')
+            # Trend data (always-on): every flagged-but-sent finding is logged
+            # for the daily 'digest health' section, by type.
+            try:
+                for f in findings:
+                    db.log_quality_event(user_id=user_id, user_email=user_email,
+                                         kind='flagged', detail=f.check_id,
+                                         severity=f.severity)
+            except Exception:
+                pass
+            # Alert redesign (flag-gated, default OFF): fold the per-incident
+            # founder email into the daily trend instead of paging. Still SENDS.
+            if _alerts_to_trend_enabled():
+                return result
             try:
                 if not db.gate_alert_sent_today(user_id):
                     db.record_gate_alert(

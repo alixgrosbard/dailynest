@@ -2627,6 +2627,28 @@ class Database:
                 "ON held_digests(user_id, status, created_at DESC)"
             )
 
+            # Pre-send quality events (presend-quality system, 2026-06-19): one
+            # row per quality event so the daily 'digest health' section can
+            # aggregate a week-over-week trend (sent / held / auto_fixed /
+            # hidden / flagged) instead of firing per-incident alerts. kind is
+            # the event class; detail is the fix name / finding type / reason;
+            # severity is set for flagged/held. Append-only; never user-facing.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS digest_quality_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT,
+                    user_email TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    kind TEXT NOT NULL,
+                    detail TEXT,
+                    severity TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_quality_events_day "
+                "ON digest_quality_events(created_at, kind)"
+            )
+
             # Migration: record WHICH build attempted a hold's auto-rerun, so
             # the stale-hold sweep can re-arm ONE more rerun after a new
             # deploy (loop-safe per commit). 2026-06-11: 3 held digests sat
@@ -11176,3 +11198,50 @@ class Database:
                 "  AND date(released_at) = ?", (day_iso,)).fetchone()[0]
         return {'sent': int(sent), 'alerted': int(alerted),
                 'held': int(held), 'released': int(released)}
+
+    def log_quality_event(self, user_id: str = None, kind: str = '',
+                          detail: str = None, severity: str = None,
+                          user_email: str = None) -> None:
+        """Append one pre-send quality event (presend-quality system). kind in
+        {'auto_fixed','hidden','flagged','held','sent'}; detail is the fix name
+        / finding type / hide reason. Fail-soft: a logging failure must never
+        affect a send."""
+        if not kind:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_id, user_email, kind, detail, severity) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (user_id, user_email, kind, detail, severity))
+                conn.commit()
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[quality-events] log skipped (non-fatal): {e}")
+
+    def quality_events_summary(self, start_iso: str, end_iso: str) -> Dict:
+        """Aggregate quality events in [start_iso, end_iso) (UTC days) for the
+        daily 'digest health' section. Returns top-line counts per kind plus
+        by-type breakdowns for auto_fixed and flagged."""
+        out = {'auto_fixed': 0, 'hidden': 0, 'flagged': 0, 'held': 0,
+               'sent': 0, 'flagged_by_type': {}, 'auto_fixed_by_type': {}}
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT kind, detail, COUNT(*) FROM digest_quality_events "
+                    "WHERE date(created_at) >= ? AND date(created_at) < ? "
+                    "GROUP BY kind, detail",
+                    (start_iso, end_iso)).fetchall()
+            for kind, detail, n in rows:
+                n = int(n)
+                if kind in out and isinstance(out[kind], int):
+                    out[kind] += n
+                if kind == 'flagged' and detail:
+                    out['flagged_by_type'][detail] = \
+                        out['flagged_by_type'].get(detail, 0) + n
+                if kind == 'auto_fixed' and detail:
+                    out['auto_fixed_by_type'][detail] = \
+                        out['auto_fixed_by_type'].get(detail, 0) + n
+        except Exception as e:                       # noqa: BLE001
+            print(f"[quality-events] summary skipped (non-fatal): {e}")
+        return out

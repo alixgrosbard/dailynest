@@ -156,10 +156,75 @@ def quality_topline(gate_stats):
             f"yesterday; {held} held (strict), {released} released.")
 
 
+def digest_health_section(db, today_iso=None):
+    """The daily 'digest health' vital-sign block (presend-quality §5): this week
+    vs the prior week — sent / held / auto-fixed / hidden / flagged-by-type, from
+    the quality-events log + digest_history. A vital sign, not a stream of
+    alarms. A rising auto-fix or flag count is surfaced as a root-cause signal
+    (auto-fix must never hide a worsening trend). Read-only; fail-soft to ''."""
+    from datetime import datetime as _dt, timedelta as _td
+    try:
+        today = (_dt.strptime(today_iso, '%Y-%m-%d').date()
+                 if today_iso else _dt.utcnow().date())
+    except Exception:
+        today = _dt.utcnow().date()
+    # 7 days ending TODAY (inclusive) vs the prior 7. Upper bound is exclusive,
+    # so this_e = today+1 includes today's sends.
+    this_s = (today - _td(days=6)).isoformat()
+    this_e = (today + _td(days=1)).isoformat()
+    prior_s = (today - _td(days=13)).isoformat()
+    prior_e = (today - _td(days=6)).isoformat()
+
+    def _sent(s, e):
+        try:
+            with db._connection() as conn:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM digest_history "
+                    "WHERE date(sent_at) >= ? AND date(sent_at) < ?",
+                    (s, e)).fetchone()[0]
+        except Exception:
+            return 0
+
+    try:
+        cur = db.quality_events_summary(this_s, this_e)
+        prev = db.quality_events_summary(prior_s, prior_e)
+    except Exception:
+        return ''
+    cur_sent, prev_sent = _sent(this_s, this_e), _sent(prior_s, prior_e)
+
+    def _delta(c, p):
+        if not c and not p:
+            return ''
+        d = c - p
+        return f"({'+' if d >= 0 else ''}{d} vs prior week)"
+
+    lines = [
+        'DIGEST HEALTH (last 7 days)',
+        f"  Sent: {cur_sent} {_delta(cur_sent, prev_sent)}".rstrip(),
+        f"  Held before send: {cur['held']} {_delta(cur['held'], prev['held'])}".rstrip(),
+        f"  Auto-fixed: {cur['auto_fixed']} {_delta(cur['auto_fixed'], prev['auto_fixed'])}".rstrip(),
+        f"  Hidden (recoverable): {cur['hidden']} {_delta(cur['hidden'], prev['hidden'])}".rstrip(),
+        f"  Flagged (sent anyway): {cur['flagged']} {_delta(cur['flagged'], prev['flagged'])}".rstrip(),
+    ]
+    if cur['flagged_by_type']:
+        lines.append('  By type: ' + ', '.join(
+            f'{t} {n}' for t, n in sorted(
+                cur['flagged_by_type'].items(), key=lambda x: -x[1])))
+    if cur['auto_fixed_by_type']:
+        lines.append('  Fixes: ' + ', '.join(
+            f'{t} {n}' for t, n in sorted(
+                cur['auto_fixed_by_type'].items(), key=lambda x: -x[1])))
+    if cur['auto_fixed'] > prev['auto_fixed'] or cur['flagged'] > prev['flagged']:
+        lines.append('  Note: auto-fixes/flags rose vs prior week — worth a look '
+                     'at the upstream cause (a fix is a patch, not a cure).')
+    return '\n'.join(lines)
+
+
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, radar_comparison=None, gate_stats=None,
-                    recall_summary=None, detected_camps_summary=None):
+                    recall_summary=None, detected_camps_summary=None,
+                    health_section=''):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -258,6 +323,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
             + ([topline, ""] if topline else [])
+            + ([health_section, ""] if health_section else [])
             + [f"Read {n_read} digests. All looked clean today.", "", footer])
         return subject, body
 
@@ -276,6 +342,8 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     lines = [f"Digest spot-check - {date_str}", ""]
     if topline:
         lines += [topline, ""]
+    if health_section:
+        lines += [health_section, ""]
     n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
     lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
                  f"within the last {MAX_DIGEST_AGE_HOURS} hours. "
@@ -654,6 +722,12 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] gate stats read failed (fail-open): {e}")
 
+    # Daily 'digest health' vital-sign block (presend-quality §5): rides along
+    # whenever the report goes out. Read-only, fail-soft.
+    try:
+        health = digest_health_section(db, today_iso)
+    except Exception:
+        health = ''
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
@@ -661,7 +735,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     radar_comparison=radar_comparison,
                                     gate_stats=gate_stats,
                                     recall_summary=recall_summary,
-                                    detected_camps_summary=detected_camps_summary)
+                                    detected_camps_summary=detected_camps_summary,
+                                    health_section=health)
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,

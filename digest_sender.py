@@ -1523,6 +1523,31 @@ class DigestSender:
         except Exception as _shr_err:
             print(f"[subject-review] wiring skipped (non-fatal): {_shr_err}")
 
+        # PRE-SEND DETERMINISTIC AUTO-FIX (presend-quality system, 2026-06-19).
+        # Repair the safe, can't-make-it-worse class (em-dash -> house separator,
+        # double-escaped entity, mid-word truncation, exact dup row) on the FINAL
+        # render BEFORE the gate re-checks it, so a fixable finding never holds or
+        # alerts. Deterministic only (never semantic/AI). Per-user flag (default
+        # OFF; PRESEND_AUTOFIX_ENABLED + allowlist). Fully fail-open. Each fix is
+        # logged as a quality event for the daily 'digest health' trend.
+        try:
+            import digest_autofix as _af
+            _uemail = getattr(self, '_cached_user_email', '') or ''
+            if not _uemail and self.db:
+                _uemail = (self.db.get_user(self.user_id) or {}).get('email') or ''
+            if _af.enabled(_uemail):
+                _fixed_html, _applied = _af.apply_autofixes(base_html)
+                if _applied:
+                    base_html = _fixed_html
+                    for _fx in _applied:
+                        self.db.log_quality_event(
+                            user_id=self.user_id, user_email=_uemail,
+                            kind='auto_fixed', detail=_fx.get('fix'))
+                    print(f"[autofix] user {self.user_id}: "
+                          + ', '.join(_fx['fix'] for _fx in _applied))
+        except Exception as _af_err:
+            print(f"[autofix] skipped (non-fatal): {_af_err}")
+
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
         # CATASTROPHIC verdict the digest is HELD (persisted + founder

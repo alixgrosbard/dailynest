@@ -27,7 +27,30 @@ count is a signal to fix the root cause upstream, never a thing to hide.
 from __future__ import annotations
 
 import html as _html
+import os
 import re
+
+# Per-user ramp flag (default OFF until the founder ramps Stage 1). Parked
+# frozenset for the founder cohort; an env allowlist can add emails without a
+# deploy. The global kill switch is PRESEND_AUTOFIX_ENABLED.
+_AUTOFIX_ALLOWLIST = frozenset()
+
+
+def enabled(user_email) -> bool:
+    """True when pre-send auto-fix is on for this user. Default OFF: returns
+    False unless PRESEND_AUTOFIX_ENABLED is set AND the email is in the
+    PRESEND_AUTOFIX_ALLOWLIST env (comma-separated) or the parked frozenset.
+    Read at call time, so a Render env flip takes effect with no redeploy."""
+    if os.environ.get('PRESEND_AUTOFIX_ENABLED', '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return False
+    email = (user_email or '').strip().lower()
+    if not email:
+        return False
+    env_list = {e.strip().lower()
+                for e in os.environ.get('PRESEND_AUTOFIX_ALLOWLIST', '').split(',')
+                if e.strip()}
+    return email in env_list or email in _AUTOFIX_ALLOWLIST
 
 # The house separator an em-dash collapses to (mirrors digest_sender._soften_dashes).
 HOUSE_SEPARATOR = ', '
