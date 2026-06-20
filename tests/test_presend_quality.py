@@ -88,3 +88,21 @@ class TestAutofixFlag:
         monkeypatch.setenv('PRESEND_AUTOFIX_ENABLED', '1')
         monkeypatch.delenv('PRESEND_AUTOFIX_ALLOWLIST', raising=False)
         assert digest_autofix.enabled('anyone@x.com') is False
+
+    def test_wildcard_enables_everyone(self, monkeypatch):
+        monkeypatch.setenv('PRESEND_AUTOFIX_ENABLED', '1')
+        monkeypatch.setenv('PRESEND_AUTOFIX_ALLOWLIST', '*')
+        assert digest_autofix.enabled('anyone@x.com') is True
+        assert digest_autofix.enabled('someone.else@y.com') is True
+
+    def test_wildcard_off_when_kill_switch_off(self, monkeypatch):
+        # the wildcard is still gated by the global PRESEND_AUTOFIX_ENABLED switch.
+        monkeypatch.delenv('PRESEND_AUTOFIX_ENABLED', raising=False)
+        monkeypatch.setenv('PRESEND_AUTOFIX_ALLOWLIST', '*')
+        assert digest_autofix.enabled('anyone@x.com') is False
+
+    def test_wildcard_with_surrounding_whitespace(self, monkeypatch):
+        # a stray space around the '*' must still be treated as the wildcard.
+        monkeypatch.setenv('PRESEND_AUTOFIX_ENABLED', '1')
+        monkeypatch.setenv('PRESEND_AUTOFIX_ALLOWLIST', '  *  ')
+        assert digest_autofix.enabled('anyone@x.com') is True

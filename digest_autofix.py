@@ -40,15 +40,22 @@ def enabled(user_email) -> bool:
     """True when pre-send auto-fix is on for this user. Default OFF: returns
     False unless PRESEND_AUTOFIX_ENABLED is set AND the email is in the
     PRESEND_AUTOFIX_ALLOWLIST env (comma-separated) or the parked frozenset.
-    Read at call time, so a Render env flip takes effect with no redeploy."""
+    The single value '*' enables ALL users (fleet-wide) — the deterministic
+    fixers are can't-make-it-worse, so a wildcard is safe once the founder
+    chooses to skip the cohort ramp. An empty allowlist still means nobody
+    (the safe default). Read at call time, so a Render env flip takes effect
+    with no redeploy."""
     if os.environ.get('PRESEND_AUTOFIX_ENABLED', '').strip().lower() not in (
             '1', 'true', 'yes', 'on'):
         return False
+    raw_allowlist = os.environ.get('PRESEND_AUTOFIX_ALLOWLIST', '').strip()
+    if raw_allowlist == '*':
+        return True
     email = (user_email or '').strip().lower()
     if not email:
         return False
     env_list = {e.strip().lower()
-                for e in os.environ.get('PRESEND_AUTOFIX_ALLOWLIST', '').split(',')
+                for e in raw_allowlist.split(',')
                 if e.strip()}
     return email in env_list or email in _AUTOFIX_ALLOWLIST
 
