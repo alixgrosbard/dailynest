@@ -1058,9 +1058,12 @@ def _event_elapsed(item, today):
 
 def _resolve_dateless_pile(db, user_id, today, summary):
     """Calendar-only POST-PASS (Stage 1a): after every event in the run exists,
-    settle every remaining standalone DATELESS item. Each nests under its
-    covering event (org + compatible kid, UNIQUE, not elapsed) as facets, or
-    drops RECOVERABLY (status_reason='dateless_uncovered').
+    settle every remaining standalone DATELESS item. Each either nests under
+    its covering event (org + compatible kid, UNIQUE, not elapsed) as facets
+    (then status 'dismissed' — content preserved on the event), or drops
+    RECOVERABLY to status 'hidden' (status_reason='dateless_uncovered') so the
+    brief counts it into the recoverable hidden-footer line — never deleted,
+    never a standalone row.
 
     Runs as a post-pass — not inline — so the covering set is COMPLETE; an
     inline decision would wrong-drop a note that arrived before its event in
@@ -1077,14 +1080,20 @@ def _resolve_dateless_pile(db, user_id, today, summary):
         try:
             target = _covering_item_for_dateless(item, events, today)
             if target is not None:
+                # Content moved onto the event -> 'dismissed' (nothing lost; it
+                # is now nested context, so no footer entry is needed).
                 _nest_item_as_facets(db, target, item, summary)
                 db.update_radar_item_status(
                     item['item_id'], 'dismissed', 'nested_dateless')
                 summary['dateless_nested'] = \
                     summary.get('dateless_nested', 0) + 1
             else:
+                # No covering event -> 'hidden', NOT 'dismissed': the brief
+                # COUNTS hidden items into the recoverable "items hidden, they
+                # stay recoverable" footer line, so an uncovered-but-matters
+                # item lands recoverably instead of vanishing.
                 db.update_radar_item_status(
-                    item['item_id'], 'dismissed', 'dateless_uncovered')
+                    item['item_id'], 'hidden', 'dateless_uncovered')
                 summary['dateless_dropped'] = \
                     summary.get('dateless_dropped', 0) + 1
         except Exception as e:                  # noqa: BLE001 — never kill run

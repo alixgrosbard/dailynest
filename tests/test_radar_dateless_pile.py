@@ -7,9 +7,11 @@ DATE is structurally immune from the drop; only dateless-and-no-match can drop.
 """
 
 import uuid
+from datetime import date
 
 import pytest
 
+import radar_brief
 import radar_resolver as R
 
 
@@ -88,7 +90,7 @@ class TestNesting:
                     org='Ramapo Day Camp', kid='Jack')
         summ = _settle(temp_db, user)
         assert summ['dateless_dropped'] == 1
-        assert _status(temp_db, note) == ('dismissed', 'dateless_uncovered')
+        assert _status(temp_db, note) == ('hidden', 'dateless_uncovered')
 
 
 # --------------------------------------------------------------- negative 1
@@ -100,10 +102,11 @@ class TestRecoverableDrop:
                     title='Volunteer sign-up sheet', org='PTA', kid='Jack')
         summ = _settle(temp_db, user)
         assert summ['dateless_dropped'] == 1
-        # recoverable: still in the store, dismissed with an inspectable reason
+        # recoverable: still in the store, 'hidden' (so the brief counts it into
+        # the recoverable hidden footer) with an inspectable reason
         it = temp_db.get_radar_item(note)
         assert it is not None
-        assert it['status'] == 'dismissed'
+        assert it['status'] == 'hidden'
         assert it['status_reason'] == 'dateless_uncovered'
 
     def test_no_org_dateless_drops(self, temp_db, user):
@@ -172,4 +175,22 @@ class TestDateImmunity:
         note = _add(temp_db, user, kind='dateless', title='Sign permission slip',
                     org='School', kid='Jack')
         _settle(temp_db, user)
-        assert _status(temp_db, note) == ('dismissed', 'dateless_uncovered')
+        assert _status(temp_db, note) == ('hidden', 'dateless_uncovered')
+
+
+# ----------------------------------------------- brief surfaces the drop (E2E)
+
+class TestBriefSurfacesDrop:
+    def test_hidden_uncovered_item_counts_into_recoverable_footer(self):
+        # negative case 1, end to end: a dropped (hidden) item is COUNTED into
+        # the brief's recoverable hidden footer — it lands recoverably, not gone.
+        items = [
+            {'kind': 'dated', 'title': 'Field day', 'date': '2026-06-25',
+             'kids': ['Jack'], 'facets': [], 'status': 'active'},
+            {'kind': 'dateless', 'title': 'Volunteer sheet', 'kids': ['Jack'],
+             'facets': [], 'status': 'hidden',
+             'status_reason': 'dateless_uncovered'},
+        ]
+        _buckets, hidden, _later = radar_brief._bucket(items, date(2026, 6, 20))
+        assert hidden == 1
+        assert 'recoverable' in radar_brief._hidden_line_copy(hidden)
