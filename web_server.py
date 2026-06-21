@@ -19074,21 +19074,29 @@ def admin_radar_shadow_diff():
     return response
 
 
+_DATELESS_PROOF_CACHE = {}   # email -> {'status', 'result'|'error', 'at'}
+
+
 @app.route('/admin/radar/dateless-proof')
 def admin_radar_dateless_proof():
-    """Stage 1a proof: certify the calendar-only dateless change on REAL data
+    """Stage 1a/1b proof: certify the calendar-only dateless change on REAL data
     without writing to it. Replays the user's stored extract-observations
     through the REAL resolve_things TWICE on ephemeral throwaway DBs — once
     with RADAR_DATELESS_CALENDAR_ONLY on, once off (the only difference; both
     runs use llm_call=None so the flag is the sole variable). Returns the
     dated-event recall diff (hard pass/fail: must be identical) and, with
-    view=on|off, the fully rendered brief HTML so the org-name-variant footer
-    problem is eyeballable.
+    view=on|off, the fully rendered brief HTML.
 
     Read-only on real data; the temp DBs are destroyed after the run.
 
-      /admin/radar/dateless-proof?key=...&email=<user email>            (JSON)
-      /admin/radar/dateless-proof?key=...&email=...&view=on|off         (HTML)
+    OFF-WORKER + CACHED: the double-resolve takes ~30s (it would 502 behind the
+    proxy and block the single gunicorn worker if run inline). So the first call
+    kicks off a background thread and returns 'computing'; once ready, JSON and
+    view=on|off serve instantly from the in-memory cache. &refresh=1 recomputes.
+
+      start/poll:  /admin/radar/dateless-proof?key=...&email=<email>     (JSON)
+      view:        /admin/radar/dateless-proof?key=...&email=...&view=on|off (HTML)
+      recompute:   ...&refresh=1
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -19097,22 +19105,55 @@ def admin_radar_dateless_proof():
     email = (request.args.get('email') or '').strip()
     if not email:
         return {'error': 'email parameter required'}, 400
+    view = (request.args.get('view') or '').strip().lower()
+    refresh = request.args.get('refresh') == '1'
+
     db = Database()
     user = db.get_user_by_email(email)
     if not user:
         return {'error': f'no user for {email}'}, 404
-    import radar_dateless_proof
-    result = radar_dateless_proof.run_dateless_proof(db, user)
+
+    entry = _DATELESS_PROOF_CACHE.get(email)
+    running = bool(entry and entry.get('status') == 'running')
+
+    # Kick off a background compute when there's nothing usable yet (or refresh).
+    if (refresh and not running) or entry is None:
+        _DATELESS_PROOF_CACHE[email] = {'status': 'running'}
+
+        def _run(uemail):
+            try:
+                import radar_dateless_proof as _p
+                jdb = Database()
+                juser = jdb.get_user_by_email(uemail)
+                res = _p.run_dateless_proof(jdb, juser)
+                _DATELESS_PROOF_CACHE[uemail] = {'status': 'done', 'result': res}
+            except Exception as e:                  # noqa: BLE001
+                _DATELESS_PROOF_CACHE[uemail] = {'status': 'error',
+                                                 'error': str(e)}
+
+        threading.Thread(target=_run, args=(email,), daemon=True).start()
+        entry = _DATELESS_PROOF_CACHE[email]
+
+    status = entry.get('status')
+    if status == 'running':
+        msg = ('Proof is computing (~30-40s, two full resolves on throwaway '
+               'DBs). Reload this URL in ~40 seconds.')
+        if view in ('on', 'off'):
+            return Response(f'<html><body style="font:16px system-ui;padding:'
+                            f'2rem">{msg}</body></html>', mimetype='text/html')
+        return {'status': 'computing', 'hint': msg}
+    if status == 'error':
+        return {'status': 'error', 'error': entry.get('error')}, 500
+
+    result = entry.get('result') or {}
     if result.get('error'):
         return result, 400
-    view = (request.args.get('view') or '').strip().lower()
     if view in ('on', 'off'):
-        html = result.get(f'_brief_html_{view}', '')
-        return Response(html, mimetype='text/html')
+        return Response(result.get(f'_brief_html_{view}', ''),
+                        mimetype='text/html')
     # JSON view drops the raw HTML blobs (fetch them with view=on|off).
-    result.pop('_brief_html_on', None)
-    result.pop('_brief_html_off', None)
-    return result
+    slim = {k: v for k, v in result.items() if not k.startswith('_brief_html_')}
+    return slim
 
 
 _RADAR_PREVIEW_JOBS = {}   # token -> {status, result}
