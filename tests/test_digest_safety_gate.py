@@ -493,7 +493,9 @@ def test_alert_redesign_folds_into_trend_no_email(tmp, monkeypatch, sent_emails)
     # flagged-but-sent digest STILL SENDS but does NOT fire a per-incident
     # founder email — it logs a 'flagged' quality event for the daily health
     # trend instead. The real-time page on a real HOLD is unaffected.
-    from datetime import date, timedelta
+    # Window computed in UTC to match SQLite CURRENT_TIMESTAMP storage; a LOCAL
+    # date.today() drifts off the stored row in the evening ET.
+    from datetime import datetime, timedelta
     sends, alerts = sent_emails
     monkeypatch.setenv('DIGEST_GATE_STRICT', '0')
     monkeypatch.setenv('PRESEND_ALERTS_TO_TREND', '1')
@@ -504,9 +506,10 @@ def test_alert_redesign_folds_into_trend_no_email(tmp, monkeypatch, sent_emails)
     assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
     assert len(sends) == 1, 'flagged digest still sends'
     assert alerts == [], 'no per-incident founder email in trend mode'
+    utc_today = datetime.utcnow().date()
     summ = db.quality_events_summary(
-        (date.today() - timedelta(days=1)).isoformat(),
-        (date.today() + timedelta(days=1)).isoformat())
+        (utc_today - timedelta(days=1)).isoformat(),
+        (utc_today + timedelta(days=1)).isoformat())
     assert summ['flagged'] >= 1
     assert 'em_dash' in summ['flagged_by_type']
 

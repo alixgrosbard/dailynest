@@ -20,8 +20,13 @@ def db(tmp_path, monkeypatch):
 
 
 def _window(db_):
-    return ((date.today() - timedelta(days=1)).isoformat(),
-            (date.today() + timedelta(days=1)).isoformat())
+    # Rows are stamped with SQLite CURRENT_TIMESTAMP (UTC) and
+    # quality_events_summary filters on UTC days, so the test window must be
+    # computed in UTC too. Using date.today() (LOCAL) drifts off the stored
+    # rows in the evening ET and silently misses a just-inserted record.
+    utc_today = _dt.datetime.utcnow().date()
+    return ((utc_today - timedelta(days=1)).isoformat(),
+            (utc_today + timedelta(days=1)).isoformat())
 
 
 class TestQualityEventsLog:
@@ -59,7 +64,9 @@ class TestHealthSection:
         db.log_quality_event(user_id='u1', kind='auto_fixed', detail='em_dash')
         db.log_quality_event(user_id='u2', kind='flagged', detail='bare_title',
                              severity='major')
-        out = digest_qa.digest_health_section(db, date.today().isoformat())
+        # events are stored in UTC; drive the section's window with the UTC day.
+        out = digest_qa.digest_health_section(
+            db, _dt.datetime.utcnow().date().isoformat())
         assert 'DIGEST HEALTH' in out
         assert 'Auto-fixed: 1' in out
         assert 'Flagged (sent anyway): 1' in out
