@@ -19074,6 +19074,47 @@ def admin_radar_shadow_diff():
     return response
 
 
+@app.route('/admin/radar/dateless-proof')
+def admin_radar_dateless_proof():
+    """Stage 1a proof: certify the calendar-only dateless change on REAL data
+    without writing to it. Replays the user's stored extract-observations
+    through the REAL resolve_things TWICE on ephemeral throwaway DBs — once
+    with RADAR_DATELESS_CALENDAR_ONLY on, once off (the only difference; both
+    runs use llm_call=None so the flag is the sole variable). Returns the
+    dated-event recall diff (hard pass/fail: must be identical) and, with
+    view=on|off, the fully rendered brief HTML so the org-name-variant footer
+    problem is eyeballable.
+
+    Read-only on real data; the temp DBs are destroyed after the run.
+
+      /admin/radar/dateless-proof?key=...&email=<user email>            (JSON)
+      /admin/radar/dateless-proof?key=...&email=...&view=on|off         (HTML)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'email parameter required'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    import radar_dateless_proof
+    result = radar_dateless_proof.run_dateless_proof(db, user)
+    if result.get('error'):
+        return result, 400
+    view = (request.args.get('view') or '').strip().lower()
+    if view in ('on', 'off'):
+        html = result.get(f'_brief_html_{view}', '')
+        return Response(html, mimetype='text/html')
+    # JSON view drops the raw HTML blobs (fetch them with view=on|off).
+    result.pop('_brief_html_on', None)
+    result.pop('_brief_html_off', None)
+    return result
+
+
 _RADAR_PREVIEW_JOBS = {}   # token -> {status, result}
 
 
