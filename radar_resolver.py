@@ -62,6 +62,7 @@ from logistics_grouping import (
     strip_clock_times,
 )
 from reconcile_guard import distinctive_conflict
+from attribution_rules import distinctive_tokens
 from semantic_reconciliation import _days_apart, _kid_compatible
 
 PARSE_VERSION = 1
@@ -1057,7 +1058,6 @@ def _org_same(a, b):
       'Camp Ramapo' <-> 'Camp Ramaquois'          -> {ramapo} vs {ramaquois} -> DIFFERENT
       'Camp Vega Week 1' <-> 'Camp Vega Week 8'   -> share {vega} BUT week#  -> DIFFERENT
     """
-    from attribution_rules import distinctive_tokens
     shared = set(distinctive_tokens(a)) & set(distinctive_tokens(b))
     if not any(len(t) >= 4 for t in shared):   # need a real shared name token
         return False
@@ -1072,6 +1072,185 @@ def _event_elapsed(item, today):
     if not last or not t:
         return False
     return last < t
+
+
+# --- universal multi-kid merge (Invariant #7, 2026-06-21) --------------------
+# Events that are the SAME real-world event — same date, same org, differing
+# ONLY by which kid (or a kid-less program-general row of the same thing) —
+# collapse into ONE event with the union of kids and the cleanest non-kid title.
+# Universal (camp / school / league / studio that sends per-kid emails); keyed
+# on structure, never a hardcoded org/title. Over-merge is the danger, so it
+# merges only when kid-stripped titles MATCH (or a side is program-general) and
+# no distinctive_conflict survives — else it leaves them (under-merge is safe).
+
+# Generic scheduling words: a title that is only org-name + these (after kid
+# strip) is a "program-general" row (e.g. "Camp season dates", "Fall schedule").
+_SCHEDULING_GENERIC = frozenset({
+    'season', 'dates', 'date', 'starts', 'start', 'begins', 'begin', 'opening',
+    'opens', 'open', 'welcome', 'schedule', 'kickoff', 'info', 'information',
+    'overview', 'general', 'first', 'returns', 'resumes', 'reopens',
+})
+
+
+def _kid_first_names(db, user_id):
+    out = set()
+    try:
+        for c in (db.get_user_children(user_id) or []):
+            n = (c.get('name') or '').strip()
+            if n:
+                out.add(n.split()[0].lower())
+    except Exception:                           # noqa: BLE001
+        pass
+    return out
+
+
+def _strip_kids(title, kid_firsts):
+    """Title with registered-kid first names (and possessives) removed —
+    'Jack's Camp Ramapo Flex 6 session' -> 'Camp Ramapo Flex 6 session'. Casing
+    preserved; layout punctuation trimmed."""
+    s = title or ''
+    for k in kid_firsts:
+        s = re.sub(r"\b" + re.escape(k) + r"(?:'s|’s)?\b", ' ', s,
+                   flags=re.I)
+    return re.sub(r'\s+', ' ', s).strip(" -–—:·,&")
+
+
+def _merge_core(title, kid_firsts):
+    return re.sub(r'\s+', ' ', _strip_kids(title, kid_firsts).lower()).strip()
+
+
+def _is_program_general(title, org, kid_firsts):
+    """True when a title is just the org/program name + generic scheduling words
+    (no distinctive activity of its own) — the camp's 'season dates' welcome row,
+    a school's 'Fall schedule'. Keyed on structure (distinctive tokens minus the
+    org's own tokens minus scheduling-generic == empty), never on the word
+    'camp' or a title string."""
+    core = _strip_kids(title, kid_firsts)
+    toks = (set(distinctive_tokens(core)) - set(distinctive_tokens(org or ''))
+            - _SCHEDULING_GENERIC)
+    return len(toks) == 0
+
+
+def _cluster_by_org(events):
+    """Greedy org clusters (same distinctive-token org). Events with no org each
+    stand alone (never merge — no strong key)."""
+    clusters = []
+    for e in events:
+        if not _norm_org(e.get('org')):
+            clusters.append([e])
+            continue
+        for c in clusters:
+            if c and _org_same(e.get('org'), c[0].get('org')):
+                c.append(e)
+                break
+        else:
+            clusters.append([e])
+    return clusters
+
+
+def _do_multikid_merge(db, group, kid_firsts, summary):
+    """Collapse a group of same-event-different-kid rows into one. Survivor =
+    richest (most facets); union kids + facets; elect cleanest non-kid-specific
+    title; losers -> dismissed 'merged_multikid:<id>' (recoverable) with their
+    observations re-linked to the survivor (source coverage)."""
+    group = sorted(group, key=lambda e: -len(e.get('facets') or []))
+    survivor, losers = group[0], group[1:]
+    cands = [_strip_kids(e.get('title') or '', kid_firsts) for e in group
+             if not _is_program_general(e.get('title') or '', e.get('org'),
+                                        kid_firsts)]
+    cands = [c for c in cands if c]
+    elected = (max(cands, key=len) if cands
+               else (_strip_kids(survivor.get('title') or '', kid_firsts)
+                     or survivor.get('title')))
+    kids = []
+    for e in group:
+        for k in (e.get('kids') or []):
+            if k and k not in kids:
+                kids.append(k)
+    facets = list(survivor.get('facets') or [])
+    seen = {_norm(f.get('text')) for f in facets if isinstance(f, dict)}
+    for e in losers:
+        for f in (e.get('facets') or []):
+            t = (f.get('text') if isinstance(f, dict)
+                 else (f if isinstance(f, str) else ''))
+            if t and _norm(t) not in seen:
+                seen.add(_norm(t))
+                facets.append({'text': str(t).strip(), 'obs_id': None})
+    db.update_radar_item_fields(survivor['item_id'], title=elected,
+                                kids=kids or None, facets=facets)
+    survivor['title'], survivor['kids'], survivor['facets'] = elected, kids, facets
+    for e in losers:
+        db.update_radar_item_status(
+            e['item_id'], 'dismissed', f"merged_multikid:{survivor['item_id']}")
+        e['status'] = 'dismissed'
+        try:                                    # re-link for source coverage
+            for link in db.get_obs_links_for_item(e['item_id']):
+                _link(db, link.get('obs_id'), survivor['item_id'], 'merge',
+                      1.0, 'deterministic', 'merged_multikid')
+        except Exception as le:                 # noqa: BLE001
+            print(f"[radar-resolver] multikid relink failed: {le}")
+    summary['multikid_merges'] = summary.get('multikid_merges', 0) + 1
+    summary['multikid_absorbed'] = \
+        summary.get('multikid_absorbed', 0) + len(losers)
+
+
+def _merge_multikid_events(db, user_id, today, summary):
+    """Universal multi-kid merge pass. Same date + same org-cluster, where the
+    rows differ ONLY by kid (equal kid-stripped title) or a side is the
+    program-general row -> one event, union kids. Leaves everything else
+    (different activity, different week/session, ambiguous) as separate rows —
+    under-merge is the safe degrade. Gated by RADAR_MULTIKID_MERGE (default on)."""
+    if not _multikid_merge_enabled():
+        return
+    try:
+        items = db.get_radar_items_for_user(user_id, status='active')
+    except Exception as e:                      # noqa: BLE001
+        print(f"[radar-resolver] multikid read failed: {e}")
+        return
+    events = [it for it in items
+              if it.get('kind') == 'dated' and _day(it.get('date'))]
+    kid_firsts = _kid_first_names(db, user_id)
+    by_date = {}
+    for e in events:
+        by_date.setdefault(e.get('date'), []).append(e)
+    for _date, evs in by_date.items():
+        if len(evs) < 2:
+            continue
+        for cluster in _cluster_by_org(evs):
+            if len(cluster) < 2:
+                continue
+            try:
+                _merge_one_cluster(db, cluster, kid_firsts, summary)
+            except Exception as e:              # noqa: BLE001 — never kill run
+                summary['errors'] = summary.get('errors', 0) + 1
+                print(f"[radar-resolver] multikid cluster failed: {e}")
+
+
+def _merge_one_cluster(db, cluster, kid_firsts, summary):
+    core_groups = {}
+    general = []
+    for e in cluster:
+        title = e.get('title') or ''
+        if _is_program_general(title, e.get('org'), kid_firsts):
+            general.append(e)
+        else:
+            core_groups.setdefault(_merge_core(title, kid_firsts), []).append(e)
+    if len(core_groups) == 1:
+        # one real event in this cluster: its kid-variants + the program-general
+        # rows all collapse together (the 'Camp season dates + Jack + Lucie' case).
+        only_core, members = next(iter(core_groups.items()))
+        foldable = [g for g in general
+                    if not distinctive_conflict(
+                        only_core, _merge_core(g.get('title') or '', kid_firsts))]
+        group = members + foldable
+        if len(group) >= 2:
+            _do_multikid_merge(db, group, kid_firsts, summary)
+        return
+    # multiple distinct activities on the same day/org: merge each kid-variant
+    # set on its own; leave program-general rows alone (ambiguous -> safe).
+    for members in core_groups.values():
+        if len(members) >= 2:
+            _do_multikid_merge(db, members, kid_firsts, summary)
 
 
 def _resolve_dateless_pile(db, user_id, today, summary):
@@ -2089,6 +2268,15 @@ def _dateless_calendar_only_enabled():
     return v.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def _multikid_merge_enabled():
+    """The multi-kid merge gate (Invariant #7). ON by default; env
+    RADAR_MULTIKID_MERGE is the kill switch, read at call time."""
+    v = os.environ.get('RADAR_MULTIKID_MERGE')
+    if v is None:
+        return True
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _store_critic_rejected(db, user_id, thing, doc, reason, summary):
     """A critic-rejected thing is stored DISMISSED (recoverable + inspectable),
     consistent with _resolve_calendar_boilerplate / _resolve_legal_boilerplate
@@ -2149,6 +2337,7 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
                'honoree_folds': 0, 'honoree_absorbed': 0,
                'deadline_folds': 0, 'errors': 0,
                'dateless_nested': 0, 'dateless_dropped': 0,
+               'multikid_merges': 0, 'multikid_absorbed': 0,
                'docs': 0, 'things': 0,
                'critic_dropped': 0, 'critic_demoted': 0,
                'critic_kept': 0, 'critic_errors': 0,
@@ -2222,11 +2411,17 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
                     summary['errors'] += 1
                     print(f"[radar-resolver] thing failed: {e}")
         _post_resolution_passes(db, user_id, today, summary)
+        # Multi-kid merge (Invariant #7, 2026-06-21): collapse same-day,
+        # same-org events that differ only by kid (+ the program-general row)
+        # into one event with the union of kids. Runs BEFORE the dateless settle
+        # so shared context nests onto the ONE merged event, not split across
+        # per-kid rows. Default-on; kill switch RADAR_MULTIKID_MERGE.
+        _merge_multikid_events(db, user_id, today, summary)
         # Calendar-only settle (Stage 1a, 2026-06-21): once the full covering
-        # set of events exists (post-consolidation), nest every remaining
-        # standalone dateless item under its event (org + compatible kid,
-        # unique) or drop it recoverably. Extract-path only; default-on with a
-        # Render kill switch (RADAR_DATELESS_CALENDAR_ONLY) for instant rollback.
+        # set of events exists (post-consolidation + merge), nest every
+        # remaining standalone dateless item under its event (org + compatible
+        # kid, unique) or drop it recoverably. Extract-path only; default-on with
+        # a Render kill switch (RADAR_DATELESS_CALENDAR_ONLY) for instant rollback.
         if _dateless_calendar_only_enabled():
             _resolve_dateless_pile(db, user_id, today, summary)
     except Exception as e:                  # noqa: BLE001
