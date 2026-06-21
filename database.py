@@ -2440,6 +2440,17 @@ class Database:
             except sqlite3.OperationalError:
                 cursor.execute("ALTER TABLE radar_items ADD COLUMN change_log TEXT")
 
+            # Migration: radar_items.org (the school/camp/studio behind the item,
+            # 2026-06-21). The match key that lets a dateless context note nest
+            # under its real event (org + compatible kid) instead of becoming a
+            # standalone "on your plate" row. A strong key is required precisely
+            # because the no-match path DROPS (recoverably) — a fuzzy match on a
+            # content-dropping path is exactly the failure mode this avoids.
+            try:
+                cursor.execute("SELECT org FROM radar_items LIMIT 1")
+            except sqlite3.OperationalError:
+                cursor.execute("ALTER TABLE radar_items ADD COLUMN org TEXT")
+
             # observations — immutable provenance record for a single parsed
             # document (email body, attachment, fetched URL). No UPDATE method
             # — immutability is the contract.
@@ -10374,13 +10385,15 @@ class Database:
                     row[col] = None
         row.setdefault('description', None)
         row.setdefault('change_log', None)
+        row.setdefault('org', None)
         return row
 
     def add_radar_item(self, item_id: str, user_id: str, kind: str, title: str,
                        household_id: str = None, date: str = None, time: str = None,
                        end_date: str = None, kids: list = None, facets: list = None,
                        status: str = 'active', status_reason: str = None,
-                       category: str = None, description: str = None) -> str:
+                       category: str = None, description: str = None,
+                       org: str = None) -> str:
         """Insert a new radar item. Returns item_id."""
         kids_json = json.dumps(kids) if kids is not None else None
         facets_json = json.dumps(facets) if facets is not None else None
@@ -10389,11 +10402,11 @@ class Database:
                 INSERT INTO radar_items
                     (item_id, household_id, user_id, kind, title, date, time,
                      end_date, kids, facets, status, status_reason, category,
-                     description)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     description, org)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (item_id, household_id, user_id, kind, title, date, time,
                   end_date, kids_json, facets_json, status, status_reason,
-                  category, description))
+                  category, description, org))
         return item_id
 
     def get_radar_item(self, item_id: str) -> Optional[Dict]:
@@ -10442,7 +10455,7 @@ class Database:
                                  date: str = None, time: str = None,
                                  end_date: str = None, kids: list = None,
                                  facets: list = None, kind: str = None,
-                                 description: str = None,
+                                 description: str = None, org: str = None,
                                  change_log_entries: list = None) -> None:
         """Update mutable fields on a radar item (resolver updates). Bumps updated_at.
         Only non-None arguments are applied.
@@ -10465,6 +10478,8 @@ class Database:
             updates['kind'] = kind
         if description is not None:
             updates['description'] = description
+        if org is not None:
+            updates['org'] = org
         if kids is not None:
             updates['kids'] = json.dumps(kids)
         if facets is not None:

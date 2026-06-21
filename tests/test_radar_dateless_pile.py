@@ -1,0 +1,175 @@
+"""Tests for the calendar-only dateless settle (Stage 1a, 2026-06-21).
+
+The founder model: the digest is a CALENDAR. A dateless thing is never a
+standalone row — it nests under its real event (org + compatible kid, UNIQUE,
+not elapsed) or drops RECOVERABLY. The load-bearing invariant: anything with a
+DATE is structurally immune from the drop; only dateless-and-no-match can drop.
+"""
+
+import uuid
+
+import pytest
+
+import radar_resolver as R
+
+
+TODAY = '2026-06-20'
+
+
+@pytest.fixture
+def user(temp_db):
+    return temp_db.create_user("parent@example.com", "g-dateless-1", "Parent")
+
+
+def _add(db, user_id, *, kind, title, org=None, kid=None, date=None,
+         end_date=None, facets=None):
+    item_id = str(uuid.uuid4())
+    db.add_radar_item(item_id=item_id, user_id=user_id, kind=kind, title=title,
+                      date=date, end_date=end_date,
+                      kids=([kid] if kid else None), org=org,
+                      facets=facets, status='active')
+    return item_id
+
+
+def _settle(db, user_id):
+    # mirror the production summary seed (resolve_things) so absent-counter
+    # assertions read 0, not KeyError.
+    summary = {'errors': 0, 'dateless_nested': 0, 'dateless_dropped': 0}
+    R._resolve_dateless_pile(db, user_id, TODAY, summary)
+    return summary
+
+
+def _status(db, item_id):
+    it = db.get_radar_item(item_id)
+    return it['status'], it.get('status_reason')
+
+
+# --------------------------------------------------------------- pure helpers
+
+class TestHelpers:
+    def test_norm_org_collapses_and_lowercases(self):
+        assert R._norm_org('  Ramapo   Day  Camp ') == 'ramapo day camp'
+        assert R._norm_org('') is None
+        assert R._norm_org(None) is None
+
+    def test_event_elapsed_uses_end_date_then_date(self):
+        assert R._event_elapsed({'date': '2026-06-01'}, TODAY) is True
+        assert R._event_elapsed({'date': '2026-06-25'}, TODAY) is False
+        # multi-day: still running because end_date is in the future
+        assert R._event_elapsed(
+            {'date': '2026-06-01', 'end_date': '2026-07-01'}, TODAY) is False
+        # undatable -> not elapsed (fail-safe: don't block nesting)
+        assert R._event_elapsed({}, TODAY) is False
+
+
+# --------------------------------------------------------------- nesting
+
+class TestNesting:
+    def test_camp_note_nests_under_its_event(self, temp_db, user):
+        ev = _add(temp_db, user, kind='dated', title='Camp Ramapo starts',
+                  org='Ramapo Day Camp', kid='Jack', date='2026-06-29')
+        note = _add(temp_db, user, kind='dateless', title='Packing list',
+                    org='Ramapo Day Camp', kid='Jack',
+                    facets=[{'text': 'Label belongings', 'obs_id': None}])
+        summ = _settle(temp_db, user)
+
+        assert summ['dateless_nested'] == 1
+        assert _status(temp_db, note) == ('dismissed', 'nested_dateless')
+        # the note's title + its own facet carried onto the event
+        facet_texts = {f['text'] for f in temp_db.get_radar_item(ev)['facets']}
+        assert 'Packing list' in facet_texts
+        assert 'Label belongings' in facet_texts
+
+    def test_only_active_event_with_date_is_a_target(self, temp_db, user):
+        # a covering event in the PAST does not adopt a late note -> drop
+        _add(temp_db, user, kind='dated', title='Camp Ramapo (done)',
+             org='Ramapo Day Camp', kid='Jack', date='2026-06-01')
+        note = _add(temp_db, user, kind='dateless', title='Packing list',
+                    org='Ramapo Day Camp', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_dropped'] == 1
+        assert _status(temp_db, note) == ('dismissed', 'dateless_uncovered')
+
+
+# --------------------------------------------------------------- negative 1
+
+class TestRecoverableDrop:
+    def test_uncovered_dateless_drops_recoverably_not_deleted(self, temp_db,
+                                                              user):
+        note = _add(temp_db, user, kind='dateless',
+                    title='Volunteer sign-up sheet', org='PTA', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_dropped'] == 1
+        # recoverable: still in the store, dismissed with an inspectable reason
+        it = temp_db.get_radar_item(note)
+        assert it is not None
+        assert it['status'] == 'dismissed'
+        assert it['status_reason'] == 'dateless_uncovered'
+
+    def test_no_org_dateless_drops(self, temp_db, user):
+        # without an org there is no strong match key -> never guess -> drop
+        _add(temp_db, user, kind='dated', title='Camp starts',
+             org='Ramapo Day Camp', kid='Jack', date='2026-06-29')
+        note = _add(temp_db, user, kind='dateless', title='Bring a water bottle',
+                    org=None, kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_dropped'] == 1
+        assert _status(temp_db, note)[1] == 'dateless_uncovered'
+
+
+# --------------------------------------------------------------- negative 2
+
+class TestTwoCampCollision:
+    def test_kid_check_routes_note_to_the_right_camp(self, temp_db, user):
+        # SAME org, two kids' sessions. A Jack note must nest under Jack's,
+        # never Lucie's. The compatible-kid check is the guard.
+        jack_camp = _add(temp_db, user, kind='dated', title="Jack's session",
+                         org='Sleepaway Camp', kid='Jack', date='2026-06-29')
+        lucie_camp = _add(temp_db, user, kind='dated', title="Lucie's session",
+                          org='Sleepaway Camp', kid='Lucie', date='2026-07-06')
+        note = _add(temp_db, user, kind='dateless', title='Jack medication note',
+                    org='Sleepaway Camp', kid='Jack')
+        summ = _settle(temp_db, user)
+
+        assert summ['dateless_nested'] == 1
+        jf = {f['text'] for f in (temp_db.get_radar_item(jack_camp)['facets'] or [])}
+        lf = {f['text'] for f in (temp_db.get_radar_item(lucie_camp)['facets'] or [])}
+        assert 'Jack medication note' in jf
+        assert 'Jack medication note' not in lf
+
+    def test_ambiguous_same_org_same_kid_drops_not_guesses(self, temp_db, user):
+        # two same-org Family events both kid-compatible with the note ->
+        # ambiguous -> DROP rather than guess a wrong nest.
+        _add(temp_db, user, kind='dated', title='Camp week 1',
+             org='Camp X', kid=None, date='2026-06-29')
+        _add(temp_db, user, kind='dated', title='Camp week 8',
+             org='Camp X', kid=None, date='2026-08-10')
+        note = _add(temp_db, user, kind='dateless', title='General camp info',
+                    org='Camp X', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_dropped'] == 1
+        assert summ['dateless_nested'] == 0
+
+
+# --------------------------------------------------------------- DATE IMMUNITY
+
+class TestDateImmunity:
+    def test_dated_items_are_never_touched_by_the_pass(self, temp_db, user):
+        ev = _add(temp_db, user, kind='dated', title='Field day',
+                  org='School', kid='Jack', date='2026-06-25')
+        dl = _add(temp_db, user, kind='deadline', title='Medical form due',
+                  org='Camp', kid='Jack', date='2026-06-30')
+        _settle(temp_db, user)
+        # both keep a date -> structurally immune -> still active
+        assert temp_db.get_radar_item(ev)['status'] == 'active'
+        assert temp_db.get_radar_item(dl)['status'] == 'active'
+
+    def test_a_dateless_deadline_is_still_dateless_and_settles(self, temp_db,
+                                                               user):
+        # guard against confusion: 'deadline' kind WITHOUT a date is not what
+        # we store (the view coerces dateless), but a dateless item that is a
+        # genuine to-do with no date + no cover still drops recoverably.
+        note = _add(temp_db, user, kind='dateless', title='Sign permission slip',
+                    org='School', kid='Jack')
+        _settle(temp_db, user)
+        assert _status(temp_db, note) == ('dismissed', 'dateless_uncovered')

@@ -499,7 +499,8 @@ def _new_item(db, user_id, obs_id, view, active, summary,
                       title=init_title, date=view['day'], time=view['time'],
                       end_date=end_date,
                       kids=kids, category=view['category'],
-                      description=view.get('description'))
+                      description=view.get('description'),
+                      org=view.get('org'))
     # Bootstrap the date-source provenance so the newer-source supersession
     # heuristic is reconstructable ACROSS runs (the observation's `extracted`
     # carries no email date for the extract path — the date rides on the doc).
@@ -521,6 +522,7 @@ def _new_item(db, user_id, obs_id, view, active, summary,
             'kids': kids or [], 'facets': [], 'status': 'active',
             'category': view['category'],
             'description': view.get('description'),
+            'org': view.get('org'),
             # The email that established the date — the newer-source heuristic's
             # comparison anchor for a later attach in the SAME run.
             '_date_source_at': (view.get('source_date') if view['day']
@@ -1029,10 +1031,127 @@ def _is_legal_boilerplate(title) -> bool:
         return False
 
 
+# --- dateless calendar-only routing (Stage 1a, 2026-06-21) -------------------
+# Founder model: the digest is a CALENDAR. A dateless thing is never a
+# standalone row. It nests under its real event (matched on org + compatible
+# kid, UNIQUELY) or drops RECOVERABLY. Anything with a DATE is structurally
+# immune from the drop — that immunity is the line that keeps "never silently
+# drop a real date" intact.
+
+def _norm_org(org):
+    """Exact-ish normalization for the org match key: lowercased, trimmed,
+    inner whitespace collapsed. Deliberately NOT fuzzy — a fuzzy match on a
+    content-dropping path is the patch treadmill this fix exists to kill."""
+    s = re.sub(r'\s+', ' ', str(org or '').strip().lower())
+    return s or None
+
+
+def _event_elapsed(item, today):
+    """True when a dated event is already over (its last day before today), so
+    a late-arriving note should not nest under a finished event."""
+    last = _day(item.get('end_date')) or _day(item.get('date'))
+    t = _day(today) if today else None
+    if not last or not t:
+        return False
+    return last < t
+
+
+def _resolve_dateless_pile(db, user_id, today, summary):
+    """Calendar-only POST-PASS (Stage 1a): after every event in the run exists,
+    settle every remaining standalone DATELESS item. Each nests under its
+    covering event (org + compatible kid, UNIQUE, not elapsed) as facets, or
+    drops RECOVERABLY (status_reason='dateless_uncovered').
+
+    Runs as a post-pass — not inline — so the covering set is COMPLETE; an
+    inline decision would wrong-drop a note that arrived before its event in
+    the same run. DATE-IMMUNITY INVARIANT: this pass selects ONLY kind=='dateless'
+    items, so anything carrying a date is structurally untouchable here."""
+    try:
+        active = db.get_radar_items_for_user(user_id, status='active')
+    except Exception as e:                      # noqa: BLE001 — fail-open
+        print(f"[radar-resolver] dateless-pile read failed: {e}")
+        return
+    events = [i for i in active if i.get('kind') == 'dated' and _day(i.get('date'))]
+    dateless = [i for i in active if i.get('kind') == 'dateless']
+    for item in dateless:
+        try:
+            target = _covering_item_for_dateless(item, events, today)
+            if target is not None:
+                _nest_item_as_facets(db, target, item, summary)
+                db.update_radar_item_status(
+                    item['item_id'], 'dismissed', 'nested_dateless')
+                summary['dateless_nested'] = \
+                    summary.get('dateless_nested', 0) + 1
+            else:
+                db.update_radar_item_status(
+                    item['item_id'], 'dismissed', 'dateless_uncovered')
+                summary['dateless_dropped'] = \
+                    summary.get('dateless_dropped', 0) + 1
+        except Exception as e:                  # noqa: BLE001 — never kill run
+            summary['errors'] = summary.get('errors', 0) + 1
+            print(f"[radar-resolver] dateless settle failed for "
+                  f"{item.get('item_id')}: {e}")
+
+
+def _covering_item_for_dateless(item, events, today):
+    """The single dated event a standalone dateless ITEM nests under: same org
+    (normalized exact) AND kid-compatible AND not elapsed. Unique match or
+    None — ambiguity (2+) DROPS rather than guesses, and the compatible-kid
+    check is what stops a note nesting under the wrong same-org camp."""
+    org = _norm_org(item.get('org'))
+    if not org:
+        return None
+    note_kid = _item_kid(item) or 'Family'
+    matches = []
+    for ev in events:
+        if _norm_org(ev.get('org')) != org:
+            continue
+        if not _kid_compatible(note_kid, _item_kid(ev) or 'Family'):
+            continue
+        if _event_elapsed(ev, today):
+            continue
+        matches.append(ev)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _nest_item_as_facets(db, target, item, summary):
+    """Fold a standalone dateless item INTO its covering event: the item's
+    title + its own facets carry over as facet lines (deduped on normalized
+    text). NO title election, NO date fill, NO kid union — the event's identity
+    is authoritative, the dateless item is context. Facets are merged directly
+    (no obs-link: a fold has no single source observation)."""
+    facets = list(target.get('facets') or [])
+    seen = {_norm(f.get('text')) for f in facets if isinstance(f, dict)}
+    lines = []
+    title = (item.get('title') or '').strip()
+    if title:
+        lines.append(title)
+    for f in (item.get('facets') or []):
+        text = (f.get('text') if isinstance(f, dict)
+                else (f if isinstance(f, str) else ''))
+        if text and str(text).strip():
+            lines.append(str(text).strip())
+    added = 0
+    for text in lines:
+        if _norm(text) in seen:
+            continue
+        seen.add(_norm(text))
+        facets.append({'text': text, 'obs_id': None})
+        added += 1
+    if added:
+        db.update_radar_item_fields(target['item_id'], facets=facets)
+        target['facets'] = facets
+        summary['facets_added'] = summary.get('facets_added', 0) + added
+
+
 def _resolve_observation(db, user_id, obs_id, view, active, summary, llm_call,
                          today):
     """Find a home for one observation: deterministic attach -> guard -> LLM
-    fallback -> new item. Returns the radar item the observation landed on."""
+    fallback -> new item. Returns the radar item the observation landed on.
+
+    Dateless items that land standalone here are settled later by the
+    calendar-only post-pass (_resolve_dateless_pile), which runs once the full
+    covering set of events exists."""
     if is_calendar_boilerplate_title(view.get('title')):
         return _resolve_calendar_boilerplate(db, user_id, obs_id, view,
                                              active, summary)
@@ -1877,6 +1996,7 @@ def _thing_view(thing, doc):
                         if doc.get('date') else None),
         'spans': thing.get('span'),
         'end_date': _day(thing.get('end_date')),
+        'org': (str(thing.get('org')).strip() if thing.get('org') else None),
     }
     if len(kids) >= 2:
         view['kids_multi'] = kids
@@ -1913,6 +2033,17 @@ def _critic_enabled():
     only today); env flag RADAR_CRITIC_ENABLED is a cheap kill switch read at
     call time (a Render flip takes effect on the next run, no redeploy)."""
     v = os.environ.get('RADAR_CRITIC_ENABLED')
+    if v is None:
+        return True
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _dateless_calendar_only_enabled():
+    """The calendar-only dateless-settle gate (Stage 1a). ON by default for the
+    extract path; env RADAR_DATELESS_CALENDAR_ONLY is the kill switch, read at
+    call time so a Render flip rolls back to the old 'On your plate' behavior on
+    the next run with no redeploy."""
+    v = os.environ.get('RADAR_DATELESS_CALENDAR_ONLY')
     if v is None:
         return True
     return v.strip().lower() in ('1', 'true', 'yes', 'on')
@@ -1977,6 +2108,7 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
                'guard_blocks': 0, 'status_synced': 0,
                'honoree_folds': 0, 'honoree_absorbed': 0,
                'deadline_folds': 0, 'errors': 0,
+               'dateless_nested': 0, 'dateless_dropped': 0,
                'docs': 0, 'things': 0,
                'critic_dropped': 0, 'critic_demoted': 0,
                'critic_kept': 0, 'critic_errors': 0,
@@ -2050,6 +2182,13 @@ def resolve_things(db, user_id, user_email, extracted_docs, today,
                     summary['errors'] += 1
                     print(f"[radar-resolver] thing failed: {e}")
         _post_resolution_passes(db, user_id, today, summary)
+        # Calendar-only settle (Stage 1a, 2026-06-21): once the full covering
+        # set of events exists (post-consolidation), nest every remaining
+        # standalone dateless item under its event (org + compatible kid,
+        # unique) or drop it recoverably. Extract-path only; default-on with a
+        # Render kill switch (RADAR_DATELESS_CALENDAR_ONLY) for instant rollback.
+        if _dateless_calendar_only_enabled():
+            _resolve_dateless_pile(db, user_id, today, summary)
     except Exception as e:                  # noqa: BLE001
         summary['status'] = 'error'
         summary['error'] = str(e)
