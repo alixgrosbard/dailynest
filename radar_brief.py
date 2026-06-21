@@ -84,6 +84,13 @@ DESC_LIMIT = 140
 # See-email link, so no second affordance).
 FACET_CHAR_LIMIT = 110
 FACET_LINES_MAX = 3
+# A HUB row (an event that has absorbed lots of nested context — e.g. the camp
+# anchor after the calendar-only dateless settle) shows MORE of its context
+# before the '+N more' collapse, so the win (the camp's packing list / parent
+# guide / bus / forms nested under the camp) is VISIBLE, not buried behind a
+# tiny '+91 more details' link. Simple rows still show FACET_LINES_MAX.
+FACET_HUB_MIN = 2 * FACET_LINES_MAX     # >this many facets => treat as a hub
+FACET_HUB_LINES_MAX = 9
 # Budget rebalance (R4 fix 3, 2026-06-11). The June-11 preview trimmed EVERY
 # Coming-up row ('+59 more further out') while ~30 WHENEVER camp-boilerplate
 # rows ran unbounded in On your plate. Floors and caps:
@@ -428,14 +435,17 @@ def _facet_texts(item) -> list:
 
 def _facet_display(facet_texts):
     """Render-time facet brevity (founder feedback 2026-06-12: "Contexts are
-    too long"): each line word-boundary-truncated to FACET_CHAR_LIMIT, at
-    most FACET_LINES_MAX lines shown. Returns (shown_texts, more_count).
-    Dedup (_dedup_facets_against_rows) runs on the FULL texts upstream;
-    this is presentation only."""
+    too long"): each line word-boundary-truncated to FACET_CHAR_LIMIT, at most
+    FACET_LINES_MAX lines on a simple row — but a HUB row (one that has absorbed
+    lots of nested context, e.g. the camp anchor) shows up to
+    FACET_HUB_LINES_MAX so its key logistics are VISIBLE, not buried behind a
+    tiny '+N more details'. Returns (shown_texts, more_count). Dedup runs on the
+    FULL texts upstream; this is presentation only."""
     texts = [truncate_at_word(t, FACET_CHAR_LIMIT) for t in facet_texts]
-    if len(texts) <= FACET_LINES_MAX:
+    cap = FACET_HUB_LINES_MAX if len(texts) > FACET_HUB_MIN else FACET_LINES_MAX
+    if len(texts) <= cap:
         return texts, 0
-    return texts[:FACET_LINES_MAX], len(texts) - FACET_LINES_MAX
+    return texts[:cap], len(texts) - cap
 
 
 def _more_details_copy(n: int) -> str:
