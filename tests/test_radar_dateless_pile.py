@@ -195,15 +195,36 @@ class TestTwoCampCollision:
         assert 'Jack medication note' in jf
         assert 'Jack medication note' not in lf
 
-    def test_ambiguous_same_org_same_kid_drops_not_guesses(self, temp_db, user):
-        # two same-org Family events both kid-compatible with the note ->
-        # ambiguous -> DROP rather than guess a wrong nest.
-        _add(temp_db, user, kind='dated', title='Camp week 1',
-             org='Camp X', kid=None, date='2026-06-29')
-        _add(temp_db, user, kind='dated', title='Camp week 8',
-             org='Camp X', kid=None, date='2026-08-10')
-        note = _add(temp_db, user, kind='dateless', title='General camp info',
-                    org='Camp X', kid='Jack')
+    def test_same_camp_many_events_nests_under_earliest_anchor(self, temp_db, user):
+        # a real camp has many dated rows; general camp context matches all of
+        # them but that is NOT ambiguity — it nests under the camp's ANCHOR
+        # (earliest dated event), not dropped.
+        anchor = _add(temp_db, user, kind='dated', title='Camp season starts',
+                      org='Camp Vega', kid=None, date='2026-06-29')
+        _add(temp_db, user, kind='dated', title='Theme Day Week 1',
+             org='Camp Vega', kid=None, date='2026-07-06')
+        _add(temp_db, user, kind='dated', title='Carnival Week 6',
+             org='Camp Vega', kid=None, date='2026-08-10')
+        note = _add(temp_db, user, kind='dateless', title='Camp Vega packing list',
+                    org='Camp Vega', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_nested'] == 1
+        assert summ['dateless_dropped'] == 0
+        facets = {f['text'] for f in (temp_db.get_radar_item(anchor)['facets'] or [])}
+        assert 'Camp Vega packing list' in facets   # nested under the earliest
+
+    def test_two_different_camps_ambiguous_drops(self, temp_db, user):
+        # a note whose org names TWO genuinely different camps (Ramapo AND
+        # Ramaquois) matches both, but the two camps do NOT share a distinctive
+        # token with EACH OTHER -> survivors span 2 camps -> genuine ambiguity
+        # -> drop, never guess.
+        _add(temp_db, user, kind='dated', title='Ramapo season starts',
+             org='Camp Ramapo', kid=None, date='2026-06-29')
+        _add(temp_db, user, kind='dated', title='Ramaquois season starts',
+             org='Camp Ramaquois', kid=None, date='2026-07-06')
+        note = _add(temp_db, user, kind='dateless',
+                    title='Ramapo and Ramaquois shared carpool',
+                    org='Ramapo Ramaquois carpool', kid=None)
         summ = _settle(temp_db, user)
         assert summ['dateless_dropped'] == 1
         assert summ['dateless_nested'] == 0

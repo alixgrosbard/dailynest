@@ -1121,27 +1121,37 @@ def _resolve_dateless_pile(db, user_id, today, summary):
 
 
 def _covering_item_for_dateless(item, events, today):
-    """The single dated event a standalone dateless ITEM nests under. THREE
-    gates, all stacked (1b guardrail 2):
+    """The dated event a standalone dateless ITEM nests under. Gates (1b
+    guardrail 2), all stacked:
       1. SAME org by distinctive-token match (_org_same) — 'Camp Ramapo' and
-         'Ramapo Country Day Camp' nest together; 'Camp Ramaquois' stays apart.
+         'Ramapo Country Day Camp' cluster together; 'Camp Ramaquois' stays apart.
       2. KID-COMPATIBLE — a Jack note never nests under Lucie's same-org camp.
-      3. UNIQUE — exactly one survivor; ambiguity (2+) DROPS rather than guesses.
-    Plus a not-elapsed filter so a late note never adopts a finished event."""
-    org = _norm_org(item.get('org'))
-    if not org:                              # no org -> no strong key -> drop
+      3. not elapsed — a late note never adopts a finished event.
+
+    UNIQUENESS IS BY ORG, NOT BY EVENT. A real camp has MANY dated rows (theme
+    days, sessions, carnival) — general camp context ('packing list', 'parent
+    guide') legitimately matches all of them; that is NOT ambiguity. So when all
+    survivors are the SAME camp (mutually _org_same), nest under the camp's
+    ANCHOR (earliest dated event = the start). Only when survivors span 2+
+    DIFFERENT camps is it genuine ambiguity -> drop (None), never guess. The
+    Ramaquois guard still holds: a different camp shares no distinctive token, so
+    it never enters the survivor set in the first place."""
+    if not _norm_org(item.get('org')):       # no org -> no strong key -> drop
         return None
     note_kid = _item_kid(item) or 'Family'
-    matches = []
-    for ev in events:
-        if not _org_same(item.get('org'), ev.get('org')):
-            continue
-        if not _kid_compatible(note_kid, _item_kid(ev) or 'Family'):
-            continue
-        if _event_elapsed(ev, today):
-            continue
-        matches.append(ev)
-    return matches[0] if len(matches) == 1 else None
+    matches = [ev for ev in events
+               if _org_same(item.get('org'), ev.get('org'))
+               and _kid_compatible(note_kid, _item_kid(ev) or 'Family')
+               and not _event_elapsed(ev, today)]
+    if not matches:
+        return None
+    first = matches[0]
+    if not all(_org_same(first.get('org'), ev.get('org')) for ev in matches[1:]):
+        return None        # survivors span 2+ distinct camps -> ambiguous -> drop
+    # one camp cluster: nest under the anchor — earliest dated event, with a
+    # deterministic title tie-break.
+    return min(matches, key=lambda e: ((e.get('date') or '9999-99-99'),
+                                       (e.get('title') or '').lower()))
 
 
 def _nest_item_as_facets(db, target, item, summary):
