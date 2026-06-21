@@ -1039,11 +1039,29 @@ def _is_legal_boilerplate(title) -> bool:
 # drop a real date" intact.
 
 def _norm_org(org):
-    """Exact-ish normalization for the org match key: lowercased, trimmed,
-    inner whitespace collapsed. Deliberately NOT fuzzy — a fuzzy match on a
-    content-dropping path is the patch treadmill this fix exists to kill."""
+    """Lowercased, trimmed, whitespace-collapsed org — used only to test
+    presence (does this thing carry an org at all)."""
     s = re.sub(r'\s+', ' ', str(org or '').strip().lower())
     return s or None
+
+
+def _org_same(a, b):
+    """True when two org strings name the SAME real org/camp/school. Built on
+    the ONE distinctive-token notion (attribution_rules.distinctive_tokens, which
+    drops generic words incl. 'camp'/'school') plus reconcile_guard's
+    distinctive_conflict — no fresh parallel stoplist (1b guardrail 1). Same iff
+    they share a DISTINCTIVE name token (len>=4) AND carry no distinctive
+    conflict (different week/session number, begins-vs-ends, program activity).
+
+      'Camp Ramapo' <-> 'Ramapo Country Day Camp' -> share {ramapo}          -> SAME
+      'Camp Ramapo' <-> 'Camp Ramaquois'          -> {ramapo} vs {ramaquois} -> DIFFERENT
+      'Camp Vega Week 1' <-> 'Camp Vega Week 8'   -> share {vega} BUT week#  -> DIFFERENT
+    """
+    from attribution_rules import distinctive_tokens
+    shared = set(distinctive_tokens(a)) & set(distinctive_tokens(b))
+    if not any(len(t) >= 4 for t in shared):   # need a real shared name token
+        return False
+    return not distinctive_conflict(a or '', b or '')
 
 
 def _event_elapsed(item, today):
@@ -1103,17 +1121,20 @@ def _resolve_dateless_pile(db, user_id, today, summary):
 
 
 def _covering_item_for_dateless(item, events, today):
-    """The single dated event a standalone dateless ITEM nests under: same org
-    (normalized exact) AND kid-compatible AND not elapsed. Unique match or
-    None — ambiguity (2+) DROPS rather than guesses, and the compatible-kid
-    check is what stops a note nesting under the wrong same-org camp."""
+    """The single dated event a standalone dateless ITEM nests under. THREE
+    gates, all stacked (1b guardrail 2):
+      1. SAME org by distinctive-token match (_org_same) — 'Camp Ramapo' and
+         'Ramapo Country Day Camp' nest together; 'Camp Ramaquois' stays apart.
+      2. KID-COMPATIBLE — a Jack note never nests under Lucie's same-org camp.
+      3. UNIQUE — exactly one survivor; ambiguity (2+) DROPS rather than guesses.
+    Plus a not-elapsed filter so a late note never adopts a finished event."""
     org = _norm_org(item.get('org'))
-    if not org:
+    if not org:                              # no org -> no strong key -> drop
         return None
     note_kid = _item_kid(item) or 'Family'
     matches = []
     for ev in events:
-        if _norm_org(ev.get('org')) != org:
+        if not _org_same(item.get('org'), ev.get('org')):
             continue
         if not _kid_compatible(note_kid, _item_kid(ev) or 'Family'):
             continue

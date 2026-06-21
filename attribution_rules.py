@@ -1044,23 +1044,37 @@ _CAMP_DAY_MILESTONES = [
 # can't be resolved, leave it Family. Generic words ("School", "Academy") are
 # dropped so they can't carry a false match; division words are kept.
 
-_SCHOOL_GENERIC_TOKENS = frozenset({
+# The ONE generic-token stoplist (no parallel lists). Shared by school AND
+# camp/org name matching: dropping these leaves the DISTINCTIVE name token, so
+# "Camp Ramapo" and "Ramapo Country Day Camp" both reduce to {ramapo} (match)
+# while "Camp Ramapo" vs "Camp Ramaquois" reduce to {ramapo} vs {ramaquois}
+# (separate). 'camp'/'camps'/'summer' added 2026-06-21 so the camp generic word
+# can't be the thing two different camps falsely share.
+_ORG_GENERIC_TOKENS = frozenset({
     'school', 'schools', 'the', 'of', 'and', 'for', 'a', 'an', 'day',
     'academy', 'prep', 'preparatory', 'country', 'college', 'institute',
-    'center', 'centre', 'campus',
+    'center', 'centre', 'campus', 'camp', 'camps', 'summer',
 })
+# Back-compat alias (was school-only before camp/org matching reused it).
+_SCHOOL_GENERIC_TOKENS = _ORG_GENERIC_TOKENS
 
 
-def _school_tokens(name):
-    """Distinctive tokens of a school name: drop generic words, keep the proper
-    name + division words (lower/middle/upper). Digits kept (e.g. PS 6 -> '6')."""
+def distinctive_tokens(name):
+    """Distinctive tokens of an org/school/camp name: drop generic words, keep
+    the proper name + division words (lower/middle/upper). Digits kept (e.g.
+    PS 6 -> '6'). The single notion of 'distinctive token', reused by school
+    matching and the radar org-match (anti-treadmill: one stoplist)."""
     out = []
     for t in re.findall(r'[a-z0-9]+', (name or '').lower()):
-        if t in _SCHOOL_GENERIC_TOKENS:
+        if t in _ORG_GENERIC_TOKENS:
             continue
         if len(t) >= 3 or t.isdigit():
             out.append(t)
     return out
+
+
+# Back-compat: school matching called this private name.
+_school_tokens = distinctive_tokens
 
 
 def _match_school(children, sender='', subject='', body=''):

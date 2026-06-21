@@ -64,9 +64,64 @@ class TestHelpers:
         assert R._event_elapsed({}, TODAY) is False
 
 
+# ------------------------------------------------- 1b: distinctive-token org match
+
+class TestOrgSame:
+    def test_camp_name_variants_match(self):
+        # the marquee real-data case: same camp, two extractor names.
+        assert R._org_same('Camp Ramapo', 'Ramapo Country Day Camp') is True
+        assert R._org_same('Ramapo Country Day Camp', 'Camp Ramapo') is True
+
+    def test_different_camps_stay_separate_PERMANENT_GUARD(self):
+        # Ramaquois is a genuinely different camp; it must NEVER match Ramapo,
+        # even though both are "Camp ...". This is the regression guard that
+        # proves the looser match didn't get sloppy. Do not delete.
+        assert R._org_same('Camp Ramapo', 'Camp Ramaquois') is False
+        assert R._org_same('Camp Ramaquois', 'Ramapo Country Day Camp') is False
+
+    def test_school_variants_match(self):
+        assert R._org_same('Ethical Culture Fieldston School',
+                           'Ethical Culture Fieldston School Library') is True
+
+    def test_week_session_conflict_blocks_match(self):
+        # shared distinctive token (vega) but different sessions -> NOT same.
+        assert R._org_same('Camp Vega Week 1', 'Camp Vega Week 8') is False
+
+    def test_only_generic_overlap_does_not_match(self):
+        # sharing only generic words ('camp', 'school', 'day') is not a match.
+        assert R._org_same('Camp Ramapo', 'Camp Wildwood') is False
+        assert R._org_same('Riverdale School', 'Dalton School') is False
+
+    def test_empty_orgs_do_not_match(self):
+        assert R._org_same('', 'Camp Ramapo') is False
+        assert R._org_same(None, None) is False
+
+
 # --------------------------------------------------------------- nesting
 
 class TestNesting:
+    def test_camp_note_nests_across_org_name_variant(self, temp_db, user):
+        # 1b: event tagged 'Camp Ramapo', note tagged 'Ramapo Country Day Camp'
+        # (same camp). The note must nest, not drop to the footer.
+        ev = _add(temp_db, user, kind='dated', title='Camp Ramapo starts',
+                  org='Camp Ramapo', kid='Jack', date='2026-06-29')
+        note = _add(temp_db, user, kind='dateless', title='2026 Ramapo Parent Guide',
+                    org='Ramapo Country Day Camp', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_nested'] == 1
+        assert _status(temp_db, note) == ('dismissed', 'nested_dateless')
+        facets = {f['text'] for f in (temp_db.get_radar_item(ev)['facets'] or [])}
+        assert '2026 Ramapo Parent Guide' in facets
+
+    def test_different_camp_note_does_not_nest(self, temp_db, user):
+        # Ramaquois note must NOT nest under the Ramapo event -> drops to footer.
+        _add(temp_db, user, kind='dated', title='Camp Ramapo starts',
+             org='Camp Ramapo', kid='Jack', date='2026-06-29')
+        note = _add(temp_db, user, kind='dateless', title='Ramaquois camper forms',
+                    org='Camp Ramaquois', kid='Jack')
+        summ = _settle(temp_db, user)
+        assert summ['dateless_nested'] == 0
+        assert _status(temp_db, note) == ('hidden', 'dateless_uncovered')
     def test_camp_note_nests_under_its_event(self, temp_db, user):
         ev = _add(temp_db, user, kind='dated', title='Camp Ramapo starts',
                   org='Ramapo Day Camp', kid='Jack', date='2026-06-29')
