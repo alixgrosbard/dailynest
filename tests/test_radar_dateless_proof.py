@@ -74,3 +74,22 @@ def test_no_observations_is_a_clean_error(temp_db, user):
     res = P.run_dateless_proof(temp_db, {'id': user, 'email': 'parent@example.com'},
                                today='2026-06-20')
     assert 'error' in res and res['source_docs'] == 0
+
+
+def test_source_coverage_passes_when_merge_collapses_duplicates(temp_db, user):
+    # two per-kid session emails (same day, same camp) -> merge collapses to one
+    # dated event, but BOTH source emails must remain covered (source coverage).
+    temp_db.add_child(user, 'Jack')
+    temp_db.add_child(user, 'Lucie')
+    _obs(temp_db, user, {'title': "Jack's Camp Vega session", 'kind': 'dated',
+                         'date': '2026-06-29', 'org': 'Camp Vega',
+                         'kids': ['Jack']}, 'em-jack')
+    _obs(temp_db, user, {'title': "Lucie's Camp Vega session", 'kind': 'dated',
+                         'date': '2026-06-29', 'org': 'Camp Vega',
+                         'kids': ['Lucie']}, 'em-lucie')
+    res = P.run_dateless_proof(
+        temp_db, {'id': user, 'email': 'parent@example.com'}, today='2026-06-20')
+    sc = res['source_coverage']
+    assert sc['ok'] is True                          # nothing real disappeared
+    assert sc['missing_source_ids'] == []
+    assert sc['merged_dated_events'] < sc['raw_dated_events']   # count dropped

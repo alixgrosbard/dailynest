@@ -91,6 +91,28 @@ FACET_LINES_MAX = 3
 # tiny '+91 more details' link. Simple rows still show FACET_LINES_MAX.
 FACET_HUB_MIN = 2 * FACET_LINES_MAX     # >this many facets => treat as a hub
 FACET_HUB_LINES_MAX = 9
+
+# A facet that recurs identically across >= this many rows AND carries no
+# action AND no concrete datum is reference boilerplate ("see the weekly
+# newsletter"), not a per-row fact — suppress it everywhere. (Universal
+# series/volume rule, founder 2026-06-21: keep per-day actions, compress
+# action-less reference. Keyed on the structural test, not on "camp"/"theme".)
+BOILERPLATE_MIN_ROWS = 3
+
+# "Does this carry a distinct action?" — a universal imperative/task/form/
+# deadline signal (linguistic structure, org-agnostic). Used to (a) protect
+# facts/actions from boilerplate suppression and (b) rank actionable context
+# above reference context so the per-row cap surfaces the action items.
+_ACTION_RE = re.compile(
+    r'\b(pack|bring|wear|submit|complete|sign|send|return|order|register|'
+    r'fill|drop\s*off|pick\s*up|rsvp|reply|confirm|review|download|set\s*up|'
+    r'due|deadline|permission|medication|meds|forms?|label|purchase|buy|'
+    r'pay|enroll|book|schedule|upload|provide|prepare)\b', re.I)
+_DIGIT_RE = re.compile(r'\d')
+
+
+def _carries_action(text) -> bool:
+    return bool(_ACTION_RE.search(text or ''))
 # Budget rebalance (R4 fix 3, 2026-06-11). The June-11 preview trimmed EVERY
 # Coming-up row ('+59 more further out') while ~30 WHENEVER camp-boilerplate
 # rows ran unbounded in On your plate. Floors and caps:
@@ -495,6 +517,34 @@ def _dedup_facets_against_rows(all_rows):
                 continue
             kept.append(text)
         row['facet_texts'] = kept
+
+    # (A) De-boilerplate: drop facets that recur across >= BOILERPLATE_MIN_ROWS
+    # rows AND carry no action AND no concrete datum (digit: a time/date/address/
+    # amount) — reference boilerplate like "see the weekly newsletter", not a
+    # per-row fact. Per-day actions and facts (which differ or carry digits) are
+    # protected. Universal: keyed on repetition + the action/datum test, never on
+    # specific text.
+    from collections import Counter
+    freq = Counter()
+    for row in all_rows:
+        for fn in {_norm_text(t) for t in row['facet_texts']}:
+            if fn:
+                freq[fn] += 1
+    for row in all_rows:
+        row['facet_texts'] = [
+            t for t in row['facet_texts']
+            if not (freq[_norm_text(t)] >= BOILERPLATE_MIN_ROWS
+                    and not _carries_action(t)
+                    and not _DIGIT_RE.search(t))
+        ]
+
+    # (B) Actionable-first ordering (stable) so the per-row cap surfaces the
+    # action items (packing list, bus form, meds) and lets the action-less
+    # reference (handbooks, guides) fall under the '+N more' / see-email tail.
+    for row in all_rows:
+        ft = row['facet_texts']
+        row['facet_texts'] = ([t for t in ft if _carries_action(t)]
+                              + [t for t in ft if not _carries_action(t)])
 
 
 def _kid_list(item, canon: dict) -> list:

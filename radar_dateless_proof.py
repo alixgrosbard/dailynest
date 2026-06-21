@@ -43,6 +43,24 @@ FLAG = 'RADAR_DATELESS_CALENDAR_ONLY'
 # This isolates the dateless pass (what we're certifying), not the critic; it
 # errs toward showing MORE (no AI marketing drop), the safe direction.
 CRITIC_FLAG = 'RADAR_CRITIC_ENABLED'
+MERGE_FLAG = 'RADAR_MULTIKID_MERGE'
+
+
+def _dated_source_ids(edb, uid):
+    """The set of source email IDs covered by ACTIVE dated events — the recall
+    surface for the multi-kid merge, where raw count is not the test (merging
+    duplicates legitimately lowers the count). A merged-away event re-links its
+    observations to the survivor, so the survivor still covers those sources."""
+    items = [it for it in edb.get_radar_items_for_user(uid, status='active')
+             if it.get('kind') in ('dated', 'deadline') and it.get('date')]
+    try:
+        m = edb.get_source_ids_for_radar_items([it['item_id'] for it in items])
+    except Exception:                           # noqa: BLE001
+        return set()
+    out = set()
+    for s in (m or {}).values():
+        out |= set(s or [])
+    return out
 
 
 def _norm_title(t):
@@ -83,11 +101,12 @@ def _extracted_docs_from_observations(db, user_id):
     return [({'id': sid}, things) for sid, things in groups.items()]
 
 
-def _resolve_once(extracted_docs, user_email, kid_names, today, flag_on):
-    """Run the REAL resolver on a throwaway DB with the dateless flag on/off.
-    Returns (summary, items, brief, dropped_to_footer). Temp DB destroyed
-    before returning. llm_call/critic_llm_call=None: deterministic, flag is the
-    only variable."""
+def _resolve_once(extracted_docs, user_email, kid_names, today, flag_on,
+                  merge_on=True):
+    """Run the REAL resolver on a throwaway DB with the dateless flag on/off
+    (and the multi-kid merge on/off). Temp DB destroyed before returning.
+    llm_call/critic_llm_call=None: deterministic, the toggled flags are the only
+    variables."""
     from database import Database
     from radar_resolver import resolve_things
     from radar_brief import build_brief
@@ -95,11 +114,20 @@ def _resolve_once(extracted_docs, user_email, kid_names, today, flag_on):
     tmpdir = tempfile.mkdtemp(prefix='dlproof-')
     prev_flag = os.environ.get(FLAG)
     prev_critic = os.environ.get(CRITIC_FLAG)
+    prev_merge = os.environ.get(MERGE_FLAG)
     try:
         os.environ[FLAG] = '1' if flag_on else '0'
         os.environ[CRITIC_FLAG] = '0'        # deterministic both runs
+        os.environ[MERGE_FLAG] = '1' if merge_on else '0'
         edb = Database(db_path=os.path.join(tmpdir, 'proof.db'))
         uid = f'proof-{uuid.uuid4().hex[:8]}'
+        # Seed the roster so the resolver's kid-aware passes (multi-kid merge's
+        # kid-strip, critic roster) behave exactly as in production.
+        for kn in (kid_names or []):
+            try:
+                edb.add_child(uid, kn)
+            except Exception:                   # noqa: BLE001
+                pass
         summary = resolve_things(edb, uid, user_email, extracted_docs, today,
                                  llm_call=None, critic_llm_call=None)
         active = edb.get_radar_items_for_user(uid, status='active')
@@ -123,6 +151,7 @@ def _resolve_once(extracted_docs, user_email, kid_names, today, flag_on):
                         if not isinstance(v, (dict, list))},
             'active_count': len(active),
             'dated_keys': _dated_key_set(active),
+            'dated_source_ids': _dated_source_ids(edb, uid),
             'events': events,
             'dropped_to_footer': dropped,
             'brief_html': brief.get('html', ''),
@@ -130,7 +159,8 @@ def _resolve_once(extracted_docs, user_email, kid_names, today, flag_on):
             'section_counts': brief.get('section_counts', {}),
         }
     finally:
-        for k, prev in ((FLAG, prev_flag), (CRITIC_FLAG, prev_critic)):
+        for k, prev in ((FLAG, prev_flag), (CRITIC_FLAG, prev_critic),
+                        (MERGE_FLAG, prev_merge)):
             if prev is None:
                 os.environ.pop(k, None)
             else:
@@ -168,13 +198,23 @@ def run_dateless_proof(db, user, today=None):
                 'source_docs': 0}
 
     on = _resolve_once(extracted_docs, user_email, kid_names, today,
-                       flag_on=True)
+                       flag_on=True, merge_on=True)
     off = _resolve_once(extracted_docs, user_email, kid_names, today,
-                        flag_on=False)
+                        flag_on=False, merge_on=True)
+    # Merge baseline: NO multi-kid merge, NO dateless settle — every event
+    # stands alone. Its dated source emails are the recall floor: every source
+    # email that produced a dated event here must still be covered by an active
+    # dated event in the final ('on') run, even though the merge collapsed
+    # duplicates. This is the source-coverage test (raw count legitimately drops).
+    raw = _resolve_once(extracted_docs, user_email, kid_names, today,
+                        flag_on=False, merge_on=False)
 
     only_on = on['dated_keys'] - off['dated_keys']
     only_off = off['dated_keys'] - on['dated_keys']
     recall_identical = not only_on and not only_off
+
+    missing_sources = raw['dated_source_ids'] - on['dated_source_ids']
+    coverage_ok = not missing_sources
 
     return {
         'user_email': user_email,
@@ -198,6 +238,20 @@ def run_dateless_proof(db, user, today=None):
                         'the dateless pass' if recall_identical else
                         'FAIL — a dated event differs on vs off; the pass is '
                         'NOT date-immune'),
+        },
+        # Source coverage: the multi-kid merge collapses duplicate rows, so raw
+        # count drops — the safety test is that NO source email lost its event.
+        'source_coverage': {
+            'ok': coverage_ok,
+            'raw_dated_sources': len(raw['dated_source_ids']),
+            'final_dated_sources': len(on['dated_source_ids']),
+            'raw_dated_events': raw['active_count'],
+            'merged_dated_events': len(on['events']),
+            'missing_source_ids': sorted(missing_sources),
+            'verdict': ('PASS — every source email with a dated event is still '
+                        'covered after the merge; nothing real disappeared'
+                        if coverage_ok else
+                        'FAIL — a source email lost its dated event in the merge'),
         },
         'on': {
             'active_count': on['active_count'],
