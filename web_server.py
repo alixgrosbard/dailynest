@@ -19151,6 +19151,25 @@ def admin_radar_dateless_proof():
     if view in ('on', 'off'):
         return Response(result.get(f'_brief_html_{view}', ''),
                         mimetype='text/html')
+    # send=1: email the rendered briefs to the user's own inbox (most reliable
+    # way to view an HTML email — renders on any device, no file/URL needed).
+    if request.args.get('send') == '1':
+        sent = []
+        try:
+            import email_service
+            for which, label in (('on', 'calendar-only (camp nesting)'),
+                                 ('off', 'current behavior (the plate)')):
+                html = result.get(f'_brief_html_{which}')
+                if html:
+                    email_service.send_email(
+                        to=email,
+                        subject=f'Radar 1b proof — {which.upper()}: {label}',
+                        html_body=html)
+                    sent.append(which)
+            return {'status': 'sent', 'to': email, 'briefs': sent,
+                    'recall': result.get('recall', {}).get('verdict')}
+        except Exception as e:                  # noqa: BLE001
+            return {'status': 'send_error', 'sent': sent, 'error': str(e)}, 500
     # JSON view drops the raw HTML blobs (fetch them with view=on|off).
     slim = {k: v for k, v in result.items() if not k.startswith('_brief_html_')}
     return slim
