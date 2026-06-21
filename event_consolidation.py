@@ -19,6 +19,8 @@ Precision over recall: a bare "Re:" or "Reminder" is NOT a reschedule.
 """
 import re
 
+from reconcile_guard import distinctive_conflict
+
 # High-precision date-change signal. Word-boundaried, case-insensitive. Matches a
 # genuine reschedule ("Rescheduled to...", "New date:", "Date changed", "moved to
 # Saturday", "Postponed", "Updated date", "new time") but NOT "Reminder" / "Re:".
@@ -142,6 +144,21 @@ def _get_child(row):
     return row.get('child') or row.get('child_name') or ''
 
 
+def _strip_kids_for_conflict(title, names):
+    """Remove the given kid first-names (and possessives) from a title before the
+    over-merge distinctive-conflict check, so two per-kid rows of the SAME event
+    ("Jack's first day" / "Lucie's first day") are not read as a honoree
+    conflict. Generic 'Family'/'Both'/'Unknown' labels are ignored."""
+    s = title or ''
+    for n in names:
+        n = (n or '').strip()
+        if not n or n.lower() in ('family', 'both', 'unknown'):
+            continue
+        first = n.split()[0]
+        s = re.sub(r"\b" + re.escape(first) + r"(?:'s|’s)?\b", ' ', s, flags=re.I)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
 def _get_date(row):
     """Event date, tolerant of the field name. Freshly-parsed `events` rows store
     it in `date`; DB `coming_up` rows use `start_time`. Reading only one of them
@@ -205,7 +222,19 @@ def _same_event(a, b):
         # camp rows are theme days / sessions / closures and must stay separate.
         if _camp_identity(a) != _camp_identity(b):
             return False
-        return _get_date(a)[:10] == _get_date(b)[:10]
+        if _get_date(a)[:10] != _get_date(b)[:10]:
+            return False
+        # OVER-MERGE GUARD (ported from Radar, 2026-06-21): same-camp same-day
+        # rows are normally one first-day/event split across per-kid emails ->
+        # merge. But if, after removing the kid names, the titles carry a
+        # distinctive conflict (different week/session number, begins-vs-ends,
+        # different activity/honoree), they are DIFFERENT events and must NOT
+        # merge. Kid-stripped so "Jack's first day" vs "Lucie's first day" still
+        # merges, while "first day" vs "parent orientation, week 1" does not.
+        names = [_get_child(a), _get_child(b)]
+        sa = _strip_kids_for_conflict(a.get('title'), names)
+        sb = _strip_kids_for_conflict(b.get('title'), names)
+        return not distinctive_conflict(sa, sb)
 
     # Same Gmail thread + same calendar day + one side is a vague placeholder = the
     # SAME event. A scheduling back-and-forth ("here are times" -> "confirmed 1pm")

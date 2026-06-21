@@ -120,3 +120,45 @@ def test_returns_count_of_rows_removed():
     removed = consolidate_event_lists(pd)
     assert removed == 1
     assert len(pd['coming_up']) == 1
+
+
+# --- over-merge guard (ported from Radar, 2026-06-21) ------------------------
+
+from event_consolidation import _same_event
+
+
+def _camp(title, child='Family', date='2026-06-29', sender=RAMAPO):
+    return {'title': title, 'child_name': child, 'start_time': date,
+            'source_sender': sender, 'activity_type': 'camp'}
+
+
+def test_guard_per_kid_first_day_still_merges():
+    # the kid-variant case must STILL merge (kid names stripped before the check).
+    a = _camp("Jack's first day of camp", child='Jack')
+    b = _camp("Lucie's first day of camp", child='Lucie')
+    assert _same_event(a, b) is True
+
+
+def test_guard_general_welcome_merges_with_session():
+    a = _camp("Camp season dates", child='Family')
+    b = _camp("Jack's camp session", child='Jack')
+    assert _same_event(a, b) is True
+
+
+def test_guard_blocks_different_week_numbers():
+    a = _camp("Theme Day Week 1", child='Jack')
+    b = _camp("Theme Day Week 8", child='Jack')
+    assert _same_event(a, b) is False
+
+
+def test_guard_blocks_begins_vs_ends():
+    a = _camp("Camp begins", child='Family')
+    b = _camp("Camp ends", child='Family')
+    assert _same_event(a, b) is False
+
+
+def test_guard_does_not_affect_different_camp():
+    # different camp domain still never merges (unchanged).
+    a = _camp("First day", child='Jack', sender='office@ramapocamp.com')
+    b = _camp("First day", child='Jack', sender='hello@campramaquois.com')
+    assert _same_event(a, b) is False
