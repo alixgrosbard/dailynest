@@ -191,6 +191,9 @@ class TestBriefSurfacesDrop:
              'facets': [], 'status': 'hidden',
              'status_reason': 'dateless_uncovered'},
         ]
-        _buckets, hidden, _later = radar_brief._bucket(items, date(2026, 6, 20))
+        # _bucket returns (buckets, hidden[, later]) depending on brief version;
+        # the hidden count is element [1] in either shape.
+        res = radar_brief._bucket(items, date(2026, 6, 20))
+        hidden = res[1]
         assert hidden == 1
         assert 'recoverable' in radar_brief._hidden_line_copy(hidden)
