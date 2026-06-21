@@ -245,8 +245,8 @@ def run_dateless_proof(db, user, today=None):
             'ok': coverage_ok,
             'raw_dated_sources': len(raw['dated_source_ids']),
             'final_dated_sources': len(on['dated_source_ids']),
-            'raw_dated_events': raw['active_count'],
-            'merged_dated_events': len(on['events']),
+            'raw_dated_events': len(raw['dated_keys']),
+            'merged_dated_events': len(on['dated_keys']),
             'missing_source_ids': sorted(missing_sources),
             'verdict': ('PASS — every source email with a dated event is still '
                         'covered after the merge; nothing real disappeared'
