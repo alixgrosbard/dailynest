@@ -1595,6 +1595,20 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     }
 
 
+def _date_auth_of(ev):
+    """The DATE-provenance tier of a parsed event dict (3=parent-guide-grounded,
+    2=confirmation/reschedule, 1=original), stamped onto pending_events at persist
+    time so the entity date-reconciliation can pick the authoritative date when an
+    entity's sources disagree. Computed from the parse breadcrumbs (which exist
+    only in-memory). Fail-safe to None (-> read as original): never block a persist.
+    """
+    try:
+        import entity_store as _es
+        return _es._date_authority(ev if isinstance(ev, dict) else {})
+    except Exception:
+        return None
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
@@ -2080,6 +2094,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     priority=bool(event.get('priority')),
                     thread_id=event.get('thread_id') or '',
                     event_group_id=event.get('event_group_id'),
+                    date_authority=_date_auth_of(event),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -2139,6 +2154,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     priority=bool(h_event.get('priority')),
                     thread_id=h_event.get('thread_id') or '',
                     event_group_id=h_event.get('event_group_id'),
+                    date_authority=_date_auth_of(h_event),
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -2289,6 +2305,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     priority=bool(sc.get('priority')),
                     thread_id=sc.get('thread_id') or '',
                     event_group_id=sc.get('event_group_id'),
+                    date_authority=_date_auth_of(sc),
                 )
                 if persisted_id:
                     sc['event_id'] = persisted_id

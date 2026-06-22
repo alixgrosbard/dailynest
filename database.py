@@ -2042,6 +2042,22 @@ class Database:
                 print("[DB Migration] Added activity_type column to pending_events")
             except sqlite3.OperationalError:
                 pass
+            # date_authority (2026-06-22): the provenance tier of the row's DATE
+            # (3=parent-guide-grounded, 2=confirmation/reschedule, 1=original).
+            # Stamped at persist time from the parse breadcrumbs so the entity
+            # date-reconciliation can pick the authoritative date when sources
+            # disagree. Additive + customer-invisible. Existing rows stay NULL ->
+            # read as original(1), NEVER mis-tagged as guide.
+            try:
+                cursor.execute("ALTER TABLE pending_events ADD COLUMN date_authority INTEGER")
+                print("[DB Migration] Added date_authority column to pending_events")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE action_items ADD COLUMN date_authority INTEGER")
+                print("[DB Migration] Added date_authority column to action_items")
+            except sqlite3.OperationalError:
+                pass
             try:
                 cursor.execute("ALTER TABLE action_items ADD COLUMN learned_score REAL DEFAULT 0.5")
                 print("[DB Migration] Added learned_score column to action_items")
@@ -4729,7 +4745,8 @@ class Database:
                           activity_type: str = None,
                           priority: bool = False,
                           thread_id: str = '',
-                          event_group_id: int = None) -> str:
+                          event_group_id: int = None,
+                          date_authority: int = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -5022,14 +5039,14 @@ class Database:
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
-                    thread_id, event_group_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    thread_id, event_group_id, date_authority)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
-                 thread_id, event_group_id)
+                 thread_id, event_group_id, date_authority)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python

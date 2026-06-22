@@ -1010,3 +1010,35 @@ def test_in_memory_two_ungrounded_water_days_stay_split():
              event_id='e2', activity_type='camp')
     ents = _es._resolve_in_memory([a, b], 'event', None, None)
     assert len(ents) == 2
+
+
+def test_date_authority_column_round_trip_and_reconcile(temp_db):
+    """Full DB path: persist a guide-authority event (date_authority=3) and a
+    drifted original (1) on different dates; the dry-run reads the persisted
+    column and reconciles the drift to the guide date. Existing-style rows with a
+    NULL column read as original (never mis-tagged as guide)."""
+    import json, sqlite3
+    temp_db.add_pending_event(
+        event_id='g1', title='Ramapo Water Day', start_time='2026-07-15',
+        child_name='Lucie', source_email_id='m1',
+        source_sender='office@ramapocamp.com', user_id='u1',
+        activity_type='camp', date_authority=3)          # guide-grounded
+    temp_db.add_pending_event(
+        event_id='d1', title='Ramapo Water Day (Week 3)', start_time='2026-07-16',
+        child_name='Jack', source_email_id='m2',
+        source_sender='office@ramapocamp.com', user_id='u1',
+        activity_type='camp', date_authority=None)        # original (NULL)
+
+    # The column persisted and reads back.
+    with sqlite3.connect(temp_db.db_path) as conn:
+        rows = {r[0]: r[1] for r in conn.execute(
+            "SELECT event_id, date_authority FROM pending_events WHERE user_id='u1'")}
+    assert rows['g1'] == 3
+    assert rows['d1'] is None                              # NULL, not mis-tagged
+
+    report = es.dry_run_compare(temp_db, 'u1')['event']
+    assert report['would_be_entities'] == 1               # the split collapsed
+    assert len(report['date_reconciliations']) == 1
+    rec = report['date_reconciliations'][0]
+    assert rec['to_date'] == '2026-07-15'                 # guide date won
+    assert rec['from_date'] == '2026-07-16'

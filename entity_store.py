@@ -635,7 +635,22 @@ def _date_authority(row: dict) -> int:
     guide-corroborated (`_recovered_from == 'camp_guide'` or a theme-day date
     correction); confirmation (2) on an explicit reschedule/confirmation signal;
     original (1) otherwise. Drives which date wins when one entity's sources
-    disagree."""
+    disagree.
+
+    Reads a PERSISTED ``date_authority`` column first when present (a DB row from
+    the dry-run carries the column, but not the transient `_recovered_from`
+    breadcrumb that only exists at parse time) — so the dry-run sees the same tier
+    the write path stamped. A NULL/absent column falls through to the breadcrumb
+    derivation, which yields original(1) for a row with no signal — never
+    mis-tagging an un-grounded date as guide."""
+    persisted = row.get('date_authority')
+    if persisted not in (None, ''):
+        try:
+            v = int(persisted)
+            if v in (_DATE_AUTH_ORIGINAL, _DATE_AUTH_CONFIRM, _DATE_AUTH_GUIDE):
+                return v
+        except (TypeError, ValueError):
+            pass
     if (row.get('_recovered_from') == 'camp_guide'
             or row.get('_theme_day_date_recovered')):
         return _DATE_AUTH_GUIDE
