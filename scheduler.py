@@ -102,12 +102,15 @@ class MultiUserScheduler:
         for household in households:
             hh_id = household.get('id')
             try:
-                # Only schedule a household whose primary user has actually
-                # completed onboarding. Mirrors the v1 per-user gate so we
-                # don't fire digests for users still mid-signup.
-                primary_uid = household.get('primary_user_id')
-                primary = self.db.get_user(primary_uid) if primary_uid else None
-                if not primary or not primary.get('onboarding_complete'):
+                # Only schedule a household that is provably set up. Was
+                # gated on the PRIMARY's onboarding_complete alone, which
+                # silently skipped (a) provably-served users whose flag
+                # never got set by the /onboard/schedule POST (digest
+                # delivered via a 'direct'/admin path) and (b) paired
+                # partners who onboarded behind a stale-flag primary. Now
+                # passes if ANY member onboarded OR a digest was ever sent.
+                # See database.household_is_onboarded (2026-06 audit).
+                if not self.db.household_is_onboarded(hh_id):
                     continue
                 self._schedule_household_digest(household)
                 scheduled_count += 1
@@ -211,7 +214,11 @@ class MultiUserScheduler:
 
             try:
                 primary = self.db.get_user(primary_uid)
-                if not primary or not primary.get('onboarding_complete'):
+                if not primary:
+                    continue
+                # Provably-set-up gate (any onboarded member OR a prior send),
+                # not primary-flag-only. See database.household_is_onboarded.
+                if not self.db.household_is_onboarded(hh_id):
                     continue
                 email_for_log = primary.get('email', primary_uid)
 
@@ -538,12 +545,21 @@ class MultiUserScheduler:
         user = self.db.get_user(user_id)
         if not user:
             return
-        if not user.get('is_active') or not user.get('onboarding_complete'):
+        if not user.get('is_active'):
             return
 
         hh_id = user.get('household_id')
         if hh_id:
+            # The authoritative onboarding gate lives in
+            # update_household_schedule (household_is_onboarded). Don't
+            # block here on this single user's onboarding_complete flag —
+            # a provably-served household with a stale-flag member would be
+            # wrongly skipped (the carraway.heather case, 2026-06 audit).
             return self.update_household_schedule(hh_id)
+        # Legacy NULL-household fallback below still needs the per-user flag
+        # since there's no household to consult.
+        if not user.get('onboarding_complete'):
+            return
 
         # Fallback: pre-migration user without a household. Schedule legacy
         # per-user job to avoid silently dropping their cron.
@@ -566,10 +582,11 @@ class MultiUserScheduler:
         is_active = household.get('is_active')
         if is_active is not None and not is_active:
             return
-        # Only schedule if primary has onboarded.
-        primary_uid = household.get('primary_user_id')
-        primary = self.db.get_user(primary_uid) if primary_uid else None
-        if not primary or not primary.get('onboarding_complete'):
+        # Only schedule a provably-set-up household: any onboarded member OR
+        # a prior successful send. Was primary-flag-only, which skipped
+        # provably-served stale-flag households + onboarded partners behind a
+        # stale-flag primary. See database.household_is_onboarded (2026-06 audit).
+        if not self.db.household_is_onboarded(household_id):
             return
         self._schedule_household_digest(household)
 

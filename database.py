@@ -10340,6 +10340,57 @@ class Database:
             """, (household_id,)).fetchall()
         return [dict(r) for r in rows]
 
+    def household_is_onboarded(self, household_id) -> bool:
+        """True if a household is provably set up and should be scheduled.
+
+        Returns True when EITHER:
+          (a) any active member has onboarding_complete = 1, OR
+          (b) the household has at least one prior digest_history row
+              (a digest was actually sent + delivered at some point),
+              keyed by household_id OR by any active member's user_id.
+
+        Why (b): the only place that sets onboarding_complete is the
+        /onboard/schedule POST. A user can be delivered a real digest via a
+        non-form path ('direct'/admin/code-test send) that never touches the
+        flag, so a provably-served user can sit at onboarding_complete=0 and
+        the legacy primary-only gate silently skips them forever (the
+        carraway.heather case, 2026-06 audit). A prior successful send is
+        irrefutable proof the account is set up, so we honor it.
+
+        Why (a) spans all members, not just the primary: the legacy gate keyed
+        only on the primary, so a paired partner who onboarded got nothing if
+        the primary's flag was stale. ANY onboarded member means the household
+        is real.
+
+        Pure read; never mutates. Safe to call on every scheduler pass.
+        """
+        if not household_id:
+            return False
+        members = self.fetch_active_users_for_household(household_id)
+        if any(m.get('onboarding_complete') for m in members):
+            return True
+        member_ids = [m['id'] for m in members if m.get('id')]
+        with self._connection() as conn:
+            cur = conn.cursor()
+            # (1) household-keyed history (multi-account era rows)
+            row = cur.execute(
+                "SELECT 1 FROM digest_history WHERE household_id = ? LIMIT 1",
+                (household_id,),
+            ).fetchone()
+            if row:
+                return True
+            # (2) member-keyed history (pre-multi-account rows have a NULL
+            #     household_id but carry the user_id). Provable past send.
+            if member_ids:
+                placeholders = ",".join("?" for _ in member_ids)
+                row = cur.execute(
+                    f"SELECT 1 FROM digest_history WHERE user_id IN ({placeholders}) LIMIT 1",
+                    member_ids,
+                ).fetchone()
+                if row:
+                    return True
+        return False
+
     def fetch_household_recipients(self, household_id):
         """Return all delivery targets for a household digest.
 

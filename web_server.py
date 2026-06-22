@@ -16181,9 +16181,18 @@ def admin_delivery_audit():
 
             is_primary = bool(
                 u.get('hh_primary_id') and u.get('hh_primary_id') == uid)
-            # The scheduler gate keys onboarding on the PRIMARY user, not the
-            # member, so this is the field that decides whether a job exists.
+            # The scheduler gate is now household-level (fix/delivery-onboarding-
+            # gate, 2026-06): a household is scheduled if ANY member onboarded
+            # OR it has a prior digest_history send. The primary's flag alone
+            # used to decide it, which silently skipped provably-served users
+            # whose flag never got set (the carraway.heather case). Mirror the
+            # real gate here so the audit reflects what the scheduler does.
             primary_onboarded = bool(u.get('primary_onboarding_complete'))
+            try:
+                household_onboarded = bool(
+                    db.household_is_onboarded(u.get('hh_id')))
+            except Exception:
+                household_onboarded = primary_onboarded
             hh_active = u.get('hh_active')
             hh_is_active = (hh_active is None or hh_active == 1)
             exempt = _dsg.is_exempt(email)
@@ -16202,11 +16211,13 @@ def admin_delivery_audit():
                     reason = 'household has no primary_user_id — scheduler skips it'
                 else:
                     reason = 'household is_active=0 — update_household_schedule no-ops and the job is torn down'
-            elif not primary_onboarded:
+            elif not household_onboarded:
                 classification = 'not_onboarded'
-                reason = ("household primary (%s) has onboarding_complete=0 — "
-                          "scheduler.py:110 skips scheduling the whole household"
-                          % (u.get('primary_email') or u.get('hh_primary_id')))
+                reason = ("no household member has onboarding_complete=1 AND the "
+                          "household has no prior digest send — scheduler skips "
+                          "it (household_is_onboarded=False; primary %s flag=%s)"
+                          % (u.get('primary_email') or u.get('hh_primary_id'),
+                             int(primary_onboarded)))
             elif billing_status == 'canceled':
                 classification = 'unpaid_canceled'
                 reason = 'subscription canceled — the only billing state that skips the digest (trial_expired/past_due still send)'
