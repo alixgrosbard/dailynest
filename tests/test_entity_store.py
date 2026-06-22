@@ -695,6 +695,76 @@ def test_actions_chain_does_not_form_megaentity():
 
 
 # ============================================================================
+# PHASE 1 — WRITE-HOOK / PERSISTED == DRY-RUN invariant
+# The /admin/entity-store/compare cross-check rests on this: the persisted
+# partition (built by link_run_to_entities) matches the in-memory dry-run when
+# rows are resolved in the same batch.
+# ============================================================================
+def test_persisted_partition_matches_dry_run(temp_db):
+    """Persist a batch via the write path, then the read-only dry-run over the
+    same live rows must produce the SAME grouping: same entity count, and the
+    persisted canonical_id partition equals the dry-run partition."""
+    specs = [
+        ('e1', 'Pajama Day costume details', 'Jack', 'office@ramapocamp.com'),
+        ('e2', 'Pajama costume parade for campers', 'Lucie',
+         'noreply@ramapo.campminder.com'),
+        ('e3', 'Pizza lunch fundraiser', 'Jack', 'office@ramapocamp.com'),
+        ('e4', 'Parent orientation night', 'Jack', 'office@ramapocamp.com'),
+    ]
+    rows = []
+    for eid, title, kid, sender in specs:
+        temp_db.add_pending_event(
+            event_id=eid, title=title, start_time='2026-06-29', child_name=kid,
+            source_email_id='m' + eid, source_sender=sender, user_id='u1',
+            activity_type='camp')
+        rows.append(_row(title, kid=kid, src='m' + eid, event_id=eid,
+                         sender=sender, activity_type='camp'))
+
+    # WRITE PATH: persist the batch.
+    es.link_run_to_entities(temp_db, 'u1', rows, kind='event')
+
+    # Persisted partition: row event_id -> canonical_id.
+    import sqlite3
+    with sqlite3.connect(temp_db.db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        persisted = {r['event_id']: r['canonical_id'] for r in conn.execute(
+            "SELECT event_id, canonical_id FROM pending_events WHERE user_id='u1'")}
+
+    # DRY-RUN partition over the same live rows.
+    report = es.dry_run_compare(temp_db, 'u1')['event']
+
+    # Same number of entities both ways.
+    n_persisted = len(set(persisted.values()))
+    assert n_persisted == report['would_be_entities']
+
+    # Build the dry-run partition (event_id -> group) from member labels.
+    dr_group, gi = {}, 0
+    for m in report['merges']:
+        for lbl in m['members']:
+            dr_group[lbl.split(' | ')[0].strip()] = f'g{gi}'
+        gi += 1
+    for lbl in report['stayed_separate']:
+        dr_group[lbl.split(' | ')[0].strip()] = f'g{gi}'
+        gi += 1
+
+    # The two partitions must induce the same grouping: two rows share a
+    # canonical_id iff they share a dry-run group.
+    ids = list(persisted)
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            a, b = ids[i], ids[j]
+            same_persisted = persisted[a] == persisted[b]
+            same_dryrun = dr_group.get(a) == dr_group.get(b)
+            assert same_persisted == same_dryrun, (
+                f'partition mismatch for {a},{b}: '
+                f'persisted={same_persisted} dryrun={same_dryrun}')
+    # And the Pajama pair specifically collapsed; the two distinct events did not.
+    assert persisted['e1'] == persisted['e2']
+    assert persisted['e3'] != persisted['e1']
+    assert persisted['e4'] != persisted['e1']
+
+
+# ============================================================================
 # FIX 5 — CAMP CLUSTER PREDICTABILITY
 # A bare "first day" placeholder must never swallow a distinct-logistics row;
 # distinct same-day-same-camp facets each stay their own entity (predictable).

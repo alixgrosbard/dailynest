@@ -2594,6 +2594,53 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _sre:
             print(f"[Digest] semantic-reconcile skipped (non-fatal): {_sre}")
 
+        # ====== Persistent entity store — write-time linkage (Phase 1) ======
+        # The recurring digest defects trace to the pipeline resolving/attributing
+        # per-email at render time and discarding it nightly; this links each
+        # freshly-persisted row to a PERSISTENT entity (event_entities) that
+        # accumulates facts across emails and across nights. The resolver matching
+        # was validated clean on the founder's real inbox via the read-only
+        # dry-run (2026-06-22) before this write path was wired.
+        #
+        # FOUNDER-FIRST + FLAG-GATED: default-OFF env gate (ENTITY_STORE_SHADOW),
+        # scoped to ONE inbox first (ENTITY_STORE_SHADOW_ALLOWLIST), read at call
+        # time — so flipping it on for the founder's inbox populates only her
+        # store. It writes event_entities + entity_links + the dead canonical_id
+        # back-pointer; it reads NOTHING the live render reads and changes NO
+        # digest output (still invisible to customers until step 3, the judge).
+        # Fail-open: any error leaves the digest untouched. Runs LAST so it sees
+        # the post-consolidation rows, each already carrying its persisted DB id.
+        # The /admin/entity-store/compare endpoint confirms the PERSISTED store
+        # matches a fresh in-memory dry-run; /admin/entity-store/dry-run-compare
+        # stays the permanent read-only regression gate for resolver changes.
+        try:
+            import entity_store as _es
+            if _es.shadow_enabled(user_email):
+                _hh = user.get('household_id')
+                _ev_rows = []
+                for _k in ('events', 'coming_up', 'schedule_changes'):
+                    for _r in (parsed_data.get(_k) or []):
+                        if isinstance(_r, dict) and _r.get('event_id'):
+                            _ev_rows.append(_r)
+                _ev_sum = _es.link_run_to_entities(
+                    db, user_id, _ev_rows, kind='event', household_id=_hh)
+                _ac_rows = []
+                for _k in ('action_items', 'items_to_bring'):
+                    for _r in (parsed_data.get(_k) or []):
+                        if isinstance(_r, dict) and _r.get('_action_id'):
+                            _ac_rows.append(dict(_r, item_id=_r['_action_id']))
+                _ac_sum = _es.link_run_to_entities(
+                    db, user_id, _ac_rows, kind='action', household_id=_hh)
+                print(f"[entity-store] {user_email}: "
+                      f"events seen={_ev_sum['rows_seen']} "
+                      f"linked={_ev_sum['rows_linked']} "
+                      f"new_entities={_ev_sum['entities_created']}; "
+                      f"actions seen={_ac_sum['rows_seen']} "
+                      f"linked={_ac_sum['rows_linked']} "
+                      f"new_entities={_ac_sum['entities_created']}")
+        except Exception as _ese:
+            print(f"[entity-store] skipped (non-fatal): {_ese}")
+
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the
         # schedule-changes block as a "first time we've seen X — flag if

@@ -4334,6 +4334,85 @@ def admin_entity_store_compare():
     collapsed.sort(key=lambda c: -len(c['merged_rows']))
     rows_collapsed = sum(len(c['merged_rows']) for c in collapsed)
 
+    # ---- Cross-check: does the PERSISTED partition match the current resolver's
+    # in-memory dry-run? (founder's regression gate, 2026-06-22). The persisted
+    # store is built incrementally as rows arrive over nights; the dry-run
+    # resolves the whole current snapshot at once. They should AGREE on how rows
+    # group. We flag two directions:
+    #   * persisted_merges_not_in_dryrun — rows the persisted store fused that the
+    #     current resolver would keep apart. This is the one to scrutinize: a
+    #     persisted OVER-MERGE (possibly from an older resolver, or order effect).
+    #   * dryrun_merges_not_in_persisted — rows the resolver now groups but that
+    #     persisted as separate. Usually benign: incremental arrival order, or a
+    #     sibling that landed on a different night. Listed for completeness.
+    # Compares only the row-ids present in BOTH views (the persisted store can
+    # also hold since-dismissed rows the dry-run no longer reads).
+    cross_check = {'available': False}
+    try:
+        import entity_store as _esx
+        dr = _esx.dry_run_compare(db, user_id).get(kind, {}) or {}
+
+        def _ids(label_list):
+            out = []
+            for lbl in (label_list or []):
+                rid = str(lbl).split(' | ')[0].strip()
+                if rid and rid != '?':
+                    out.append(rid)
+            return out
+
+        # dry-run partition: row_id -> group token
+        dr_group, _gi = {}, 0
+        for _m in dr.get('merges', []):
+            for rid in _ids(_m.get('members')):
+                dr_group[rid] = f'dr{_gi}'
+            _gi += 1
+        for lbl in dr.get('stayed_separate', []):
+            rid = (str(lbl).split(' | ')[0].strip())
+            if rid and rid != '?':
+                dr_group[rid] = f'dr{_gi}'
+                _gi += 1
+        # persisted partition: row_id -> entity_id (or unique self if unlinked)
+        pe_group = {str(r['id']): (r.get('canonical_id') or f"self:{r['id']}")
+                    for r in src_rows}
+        shared = set(dr_group) & set(pe_group)
+
+        # persisted merges (>=2 shared members on one entity) not all co-grouped
+        # in the dry-run.
+        _by_ent = {}
+        for rid in shared:
+            _by_ent.setdefault(pe_group[rid], []).append(rid)
+        title_of = {str(r['id']): r.get('title') for r in src_rows}
+        persisted_only = []
+        for ent_id, mem in _by_ent.items():
+            if len(mem) >= 2 and len({dr_group[r] for r in mem}) > 1:
+                persisted_only.append({
+                    'entity_id': ent_id,
+                    'members': [{'id': r, 'title': title_of.get(r),
+                                 'dryrun_group': dr_group[r]} for r in mem]})
+        # dry-run merges (>=2 shared members in one dr group) not all on one entity
+        _by_dr = {}
+        for rid in shared:
+            _by_dr.setdefault(dr_group[rid], []).append(rid)
+        dryrun_only = []
+        for g, mem in _by_dr.items():
+            if len(mem) >= 2 and len({pe_group[r] for r in mem}) > 1:
+                dryrun_only.append({
+                    'dryrun_group': g,
+                    'members': [{'id': r, 'title': title_of.get(r),
+                                 'entity_id': pe_group[r]} for r in mem]})
+        cross_check = {
+            'available': True,
+            'consistent': not persisted_only and not dryrun_only,
+            'rows_compared': len(shared),
+            'rows_only_in_persisted': len(set(pe_group) - set(dr_group)),
+            'rows_only_in_dryrun': len(set(dr_group) - set(pe_group)),
+            'persisted_merges_not_in_dryrun': persisted_only,
+            'dryrun_merges_not_in_persisted': dryrun_only,
+        }
+    except Exception as _cxe:
+        cross_check = {'available': False,
+                       'error': f'{type(_cxe).__name__}: {_cxe}'}
+
     return jsonify({
         'user': email,
         'kind': kind,
@@ -4348,10 +4427,14 @@ def admin_entity_store_compare():
             'rows_collapsed_into_multi': rows_collapsed,
             'net_rows_saved': rows_collapsed - len(collapsed),
         },
+        'persisted_vs_dryrun': cross_check,
         'note': ('If shadow_populated is false, the entity store has not been '
                  'populated for this user yet — set ENTITY_STORE_SHADOW=1 (and '
                  'optionally ENTITY_STORE_SHADOW_ALLOWLIST to this email) and run '
-                 'a digest. This endpoint reads only; it never populates.'),
+                 'a digest. This endpoint reads only; it never populates. '
+                 'persisted_vs_dryrun.consistent=true means the persisted store '
+                 'matches what the current resolver would produce; scrutinize any '
+                 'persisted_merges_not_in_dryrun first (a persisted over-merge).'),
         'collapsed_entities': collapsed,
     }), 200
 
