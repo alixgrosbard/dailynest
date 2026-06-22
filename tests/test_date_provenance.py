@@ -139,6 +139,29 @@ def test_strip_still_strips_main_pass_fabrication():
     assert parsed['events'][0]['date'] == ''
 
 
+def test_subject_line_date_is_grounded():
+    """A date stated ONLY in the subject line is grounded — the guard folds the
+    subject into the haystack, so a real subject-anchored date is not stripped.
+    (Second out-of-body grounding class, 2026-06-22 audit.)"""
+    ev = {'title': 'Field Day', 'date': '2026-06-20', 'source_email_id': 'gS'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gS', 'subject': 'Field Day — June 20',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Wear sneakers and bring a water bottle.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-20'   # untouched
+
+
+def test_date_in_neither_subject_nor_body_is_stripped():
+    """A fabricated date absent from BOTH subject and body still strips."""
+    ev = {'title': 'Mystery event', 'date': '2026-06-20', 'source_email_id': 'gS'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gS', 'subject': 'Newsletter',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Lots of updates, no dates here.'}]
+    assert strip_guessed_dates(parsed, emails) == 1
+
+
 def test_strip_skips_camp_guide_recovered_event():
     """A camp-guide-recovered date is grounded in FETCHED guide content, not the
     email body — the body-only guard must not strip it (the prerequisite for

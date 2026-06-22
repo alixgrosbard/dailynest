@@ -20,9 +20,20 @@ from datetime import datetime
 
 PROXIMITY_DAYS = 10
 
-# Rollout gate: founder account first, behind an env flag (default OFF). Mirrors the
-# disciplined rollout used elsewhere; flips to all-users by widening the allowlist.
-DATE_PROVENANCE_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Rollout gate: behind an env flag (DATE_PROVENANCE_ENABLED, default = allowlist
+# on). COHORT step (2026-06-22): widened from founder-only to the established
+# friendly cohort after the audit confirmed the skip-list + body-folding + the new
+# subject-grounding fix cover every out-of-body date class. Watch the
+# "[Digest] date-provenance stripped N guessed date(s) for <email>" log for any
+# REAL date going undated; ramp to the fleet only if clean. A wrong strip is
+# bounded — the event becomes undated (recoverable), never wrong-dated.
+DATE_PROVENANCE_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'rachel.senio@gmail.com',
+    'allisonrothbart@gmail.com',
+})
 
 _RELATIVE_TOKENS = (
     'today', 'tonight', 'tomorrow', 'yesterday',
@@ -145,7 +156,16 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
                 em = by_id.get(gid)
                 if not em:
                     continue   # no source text to check -> don't strip
-                body = em.get('body') or em.get('snippet') or ''
+                # Fold the SUBJECT into the grounding haystack. The general parser
+                # legitimately anchors a date stated only in the subject line
+                # ("Field Day — June 20") with no body mention; a body-only check
+                # can't see it and would falsely strip a real date. The recovery
+                # passes (recover_camp_dates / recover_party_invite_events) already
+                # treat subject+body as one haystack — match that here. This is the
+                # second out-of-body grounding class found in the 2026-06-22 audit
+                # (camp-guide was the first); closing it makes fleet-widening safe.
+                subject = em.get('subject') or ''
+                body = subject + '\n' + (em.get('body') or em.get('snippet') or '')
                 email_date = em.get('date') or ''
                 if not date_in_source(d, _email_iso(email_date), body):
                     ev['date'] = ''
