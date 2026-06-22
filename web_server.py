@@ -17844,11 +17844,17 @@ def admin_render_digest(email):
     # what customers get). Each maps a query param to a default-OFF flag the live
     # pipeline reads at call time; set for THIS render only, restored after.
     #   &overmerge_guard=1 -> CONSOLIDATION_OVERMERGE_GUARD (port #1, step 1)
+    #   &dollar_guard=1     -> DOLLAR_GUARD_ENABLED (figure-stripping vet)
+    _OVERRIDE_PARAMS = {
+        'overmerge_guard': 'CONSOLIDATION_OVERMERGE_GUARD',
+        'dollar_guard': 'DOLLAR_GUARD_ENABLED',
+    }
     flag_overrides = {}
-    if request.args.get('overmerge_guard') is not None:
-        flag_overrides['CONSOLIDATION_OVERMERGE_GUARD'] = (
-            '1' if request.args.get('overmerge_guard') in ('1', 'true', 'yes', 'on')
-            else '0')
+    for _param, _envk in _OVERRIDE_PARAMS.items():
+        if request.args.get(_param) is not None:
+            flag_overrides[_envk] = (
+                '1' if request.args.get(_param) in ('1', 'true', 'yes', 'on')
+                else '0')
 
     def _compute(app_ctx):
         with app_ctx:
