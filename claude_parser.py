@@ -739,6 +739,100 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
     return added
 
 
+# Theme/special-day phrases whose AUTHORITATIVE date is the camp's parent guide.
+# A theme day is a fixed calendar event; the guide states its date. The general
+# parser sometimes stamps a per-kid copy on a DRIFTED date ("Ramapo Water Day
+# (Week 3)" -> Jack on Thu 7/16 when the guide says Wed 7/15), which splits one
+# event into two rows. recover_theme_day_dates snaps the drifted copy back to the
+# guide date so the same-camp-same-date merge collapses it into one row, both kids.
+_THEME_DAY_PHRASES = (
+    'water day', 'color war', 'pajama day', 'pjs day', 'crazy hair day',
+    'spirit day', 'theme day', 'talent show', 'carnival', 'twin day',
+    'backwards day', 'beach day', 'olympic',
+)
+
+
+def _theme_phrase_of(title):
+    """The theme-day phrase a title carries ('Ramapo Water Day (Week 3)' ->
+    'water day'), or None. Substring match so a camp prefix / week suffix don't
+    block it."""
+    t = (title or '').lower()
+    for p in _THEME_DAY_PHRASES:
+        if p in t:
+            return p
+    return None
+
+
+def recover_theme_day_dates(all_results):
+    """DETERMINISTIC theme-day date recovery (no LLM call). The camp guide is the
+    authority for a theme day's date. After the guide-recovery passes have run,
+    guide-sourced theme-day events carry ``_recovered_from == 'camp_guide'`` and a
+    pairing-corroborated date. This snaps any OTHER copy of the SAME camp's SAME
+    theme day (a drifted per-kid extraction) to that authoritative date, so the
+    downstream same-camp-same-date merge collapses the split back into one row.
+
+    Conservative by construction:
+      * authority comes ONLY from guide-corroborated events (``_recovered_from ==
+        'camp_guide'``);
+      * keyed by (camp sender domain, theme phrase) so it never crosses camps;
+      * applies ONLY when there is exactly ONE guide date for that (camp, phrase)
+        — a camp with two distinct Water Days (different weeks) is left untouched
+        rather than guessed;
+      * an event with no usable sender domain falls back to a GLOBALLY-unambiguous
+        phrase date (exactly one guide date for that phrase across all camps);
+      * never touches the authoritative guide event itself.
+
+    Returns the list of corrected events (each tagged ``_theme_day_date_recovered``)."""
+    events = all_results.get('events') or []
+    _iso = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+    def _dom(e):
+        return _camp_sender_domain(e.get('source_sender') or e.get('sender') or '')
+
+    def _day(e):
+        return (e.get('date') or e.get('start_time') or '')[:10]
+
+    # 1. Build the guide-authoritative dates.
+    by_key = {}     # (dom, phrase) -> set(dates)
+    by_phrase = {}  # phrase -> set(dates)  (cross-camp, for the no-domain fallback)
+    for e in events:
+        if e.get('_recovered_from') != 'camp_guide':
+            continue
+        ph = _theme_phrase_of(e.get('title'))
+        d = _day(e)
+        if not ph or not _iso.match(d):
+            continue
+        by_key.setdefault((_dom(e), ph), set()).add(d)
+        by_phrase.setdefault(ph, set()).add(d)
+    auth = {k: next(iter(v)) for k, v in by_key.items() if len(v) == 1}
+    auth_phrase = {p: next(iter(v)) for p, v in by_phrase.items() if len(v) == 1}
+    if not auth and not auth_phrase:
+        return []
+
+    # 2. Snap drifted copies.
+    corrected = []
+    for e in events:
+        if e.get('_recovered_from') == 'camp_guide':
+            continue
+        ph = _theme_phrase_of(e.get('title'))
+        if not ph:
+            continue
+        dom = _dom(e)
+        gd = auth.get((dom, ph))
+        if not gd and not dom:
+            gd = auth_phrase.get(ph)   # no domain to key on -> globally-unambiguous
+        if not gd:
+            continue
+        cur = _day(e)
+        if not _iso.match(gd) or cur == gd:
+            continue
+        e['date'] = gd
+        e['start_time'] = gd
+        e['_theme_day_date_recovered'] = {'from': cur, 'to': gd, 'phrase': ph}
+        corrected.append(e)
+    return corrected
+
+
 _TRANSPORT_SUBJECT_RE = re.compile(
     r'\b(transportation|bus|busing|carpool|pick[\s-]?up\s+and\s+drop|'
     r'drop[\s-]?off\s+and\s+pick)\b', re.I)
@@ -1846,6 +1940,21 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(cd)} camp date event(s)")
         except Exception as e:
             print(f"[parser] camp date recovery failed: {e}")
+
+        # 0e. THEME-DAY date recovery (deterministic). The guide is the authority
+        #     for a theme day's date. The general parser sometimes stamps a per-kid
+        #     copy of a theme day on a drifted date ("Ramapo Water Day (Week 3)" ->
+        #     Jack on Thu 7/16 when the guide says Wed 7/15), splitting one event
+        #     into two rows. Snap any drifted copy to the guide-corroborated date
+        #     for the SAME camp + theme day so the same-camp-same-date merge
+        #     collapses it back to one row with both kids. Runs after 0b/0d so it
+        #     sees both the guide authority and the general parser's drifted copies.
+        try:
+            td = recover_theme_day_dates(all_results)
+            if td:
+                print(f"[parser] snapped {len(td)} theme-day date(s) to the guide")
+        except Exception as e:
+            print(f"[parser] theme-day date recovery failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
