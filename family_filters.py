@@ -266,6 +266,194 @@ def apply_legal_boilerplate_guard(
     return kept, filtered
 
 
+# ---- CONTENT-LEVEL marketing/promo classifier (2026-06-21) -----------------
+# The gap the sender denylists missed: an Artkive photo-print PROMO became a
+# digest's subject + headline because a promo is a promo regardless of the
+# sending DOMAIN. Sender-keyed checks (is_marketing_sender / is_marketing_domain
+# _strict) only catch known bulk-mail infra; a retail upsell that arrives from a
+# fresh/unknown domain (or rides an otherwise-legit-looking sender) sails past
+# them. This judges the extracted ITEM's title+description directly.
+#
+# Two-tier, high-precision by construction (a single weak token never matches):
+#   STRONG  -> any one fires (these phrases only live in promo copy):
+#               "% off", "$X off", "free shipping", "use/promo code", "BOGO",
+#               "buy one get one", "subscribe & save", "shop now/the sale",
+#               "new arrivals", "treat yourself", "limited time", "ends
+#               today/tonight", "act now", "while supplies last", "clearance",
+#               "flash sale", order-photo/print-keepsake upsells (Artkive,
+#               Minted, Shutterfly, Chatbooks, photo book / canvas print).
+#   WEAK    -> >= 2 distinct (each individually too common to act on alone):
+#               "sale", "deal", "save", "discount", "offer", "shop", "order
+#               now", "% / $ figure", "exclusive", "coupon".
+#
+# SCHOOL-SENDER EXEMPTION (the false-positive guard the task demands): a "Book
+# Fair", "Spirit Wear order", "Scholastic order form", "yearbook order", "fund
+# -raiser", "bake sale" etc. from a .edu/.org SCHOOL sender is legit school
+# commerce, NOT marketing — never flagged. The exemption is applied by the
+# guard (which sees the sender), not the pure title test, so the title test
+# stays a clean, sender-free unit.
+
+_PROMO_KEEPSAKE_BRANDS = (
+    'artkive', 'minted', 'shutterfly', 'chatbooks', 'shutter fly',
+    'snapfish', 'mixbook', 'tinyprints', 'tiny prints',
+)
+
+_PROMO_CONTENT_STRONG_RE = re.compile(
+    r'\b\d{1,3}\s*%\s*off\b'                       # "25% off", "25 % off"
+    r'|\$\s?\d+(?:\.\d{1,2})?\s*off\b'             # "$10 off"
+    r'|\bfree\s+ship(?:ping)?\b'
+    r'|\b(?:use|with|enter|apply)\s+(?:promo\s+|coupon\s+|discount\s+)?code\b'
+    r'|\bpromo\s+code\b|\bcoupon\s+code\b|\bdiscount\s+code\b'
+    r'|\bbogo\b|\bbuy\s+one\s+get\s+one\b|\bbuy\s+one,?\s+get\b'
+    r'|\bsubscribe\s*(?:&|and)\s*save\b'
+    r'|\bshop\s+now\b|\bshop\s+the\s+\w+\b'        # "shop the sale", "shop the collection"
+    r'|\bnew\s+arrivals\b'
+    r'|\btreat\s+yourself\b'
+    r'|\blimited[\s-]time\b'
+    r'|\bends\s+(?:today|tonight|soon|midnight)\b'
+    r'|\b(?:sale|offer|deal)\s+ends\b'
+    r'|\bact\s+now\b'
+    r'|\bwhile\s+supplies\s+last\b'
+    r'|\bclearance\b'
+    r'|\bflash\s+sale\b'
+    r'|\bsitewide\b'
+    r'|\blast\s+chance\s+to\s+(?:save|shop|buy|order)\b'
+    r'|\b(?:save|get)\s+(?:up\s+to\s+)?\d{1,3}\s*%\b'   # "save 30%", "get up to 40%"
+    r'|\bphoto\s+book\b|\bcanvas\s+print\b|\bcanvas\s+wrap\b'
+    r'|\bturn\s+(?:your\s+)?kid\'?s?\s+\b.{0,30}?\bart(?:work)?\s+into\b'  # Artkive hook
+    r'|\b' + r'\b|\b'.join(re.escape(b) for b in _PROMO_KEEPSAKE_BRANDS) + r'\b',
+    re.IGNORECASE,
+)
+
+_PROMO_CONTENT_WEAK_RES = (
+    re.compile(r'\bsale\b', re.IGNORECASE),
+    re.compile(r'\bdeals?\b', re.IGNORECASE),
+    re.compile(r'\bsave\b', re.IGNORECASE),
+    re.compile(r'\bdiscounts?\b', re.IGNORECASE),
+    re.compile(r'\boffers?\b', re.IGNORECASE),
+    re.compile(r'\bshop\b', re.IGNORECASE),
+    re.compile(r'\border\s+now\b', re.IGNORECASE),
+    re.compile(r'\bexclusive\b', re.IGNORECASE),
+    re.compile(r'\bcoupons?\b', re.IGNORECASE),
+    re.compile(r'\bbest\s+(?:price|deal)\b', re.IGNORECASE),
+    re.compile(r'\d{1,3}\s*%', re.IGNORECASE),       # a bare percentage figure
+)
+
+# School-commerce phrases that are LEGIT even though they look transactional.
+# These survive the promo test (book fair, spirit wear, yearbook order, etc.).
+# Used by the guard's school-sender exemption AND as a hard veto so a school
+# sender's "Spirit Wear sale" never flags even if "sale" trips two weak hits.
+_SCHOOL_COMMERCE_RE = re.compile(
+    r'\bbook\s+fair\b'
+    r'|\bscholastic\b'
+    r'|\bspirit\s+wear\b|\bspiritwear\b'
+    r'|\byearbook\b'
+    r'|\bbake\s+sale\b'
+    r'|\bfund[\s-]?rais(?:er|ing)\b'
+    r'|\bpta\b|\bpto\b|\bptsa\b'
+    r'|\bauction\b'
+    r'|\bpicture\s+day\b|\bpicture\s+retake\b|\bphoto\s+day\b'
+    r'|\blunch\s+order\b|\bhot\s+lunch\b'
+    r'|\bschool\s+store\b'
+    r'|\bbox\s+tops\b',
+    re.IGNORECASE,
+)
+
+
+def _promo_text_of(item: Dict, item_kind: str) -> str:
+    """Title + a short slice of the description, the surface the promo test
+    reads. Description is included because the giveaway phrasing ("Use code
+    SUMMER for 20% off") often lands in the body, not the terse title."""
+    title = _title_of(item, item_kind)
+    desc = item.get('description')
+    desc = str(desc) if isinstance(desc, (str, int, float)) else ''
+    return (title + '  ' + desc[:300]).strip()
+
+
+def is_promotional_content(text) -> bool:
+    """True when `text` (an extracted item's title, or title+description) reads
+    as retail/marketing PROMO copy regardless of who sent it. High-precision:
+    one STRONG signal, or >= 2 distinct WEAK signals. Pure + deterministic.
+
+    NOTE: this is sender-blind on purpose. The school-sender exemption that
+    keeps a legit "Book Fair" / "Spirit Wear order" alive lives in the guard
+    (apply_marketing_content_guard), which has the sender. A bare title that
+    is ITSELF clearly school commerce (book fair, yearbook order) is vetoed
+    here too, so even a sender-less call stays conservative."""
+    t = str(text or '')
+    if not t.strip():
+        return False
+    # Hard veto: explicit school-commerce language is never "marketing".
+    if _SCHOOL_COMMERCE_RE.search(t):
+        return False
+    if _PROMO_CONTENT_STRONG_RE.search(t):
+        return True
+    weak = sum(1 for rx in _PROMO_CONTENT_WEAK_RES if rx.search(t))
+    return weak >= 2
+
+
+def _is_school_sender(sender) -> bool:
+    """True for a plausible SCHOOL/non-profit sender (.edu or .org domain) that
+    is NOT itself a known bulk-mail marketing domain. Used to exempt legit
+    school commerce (book fair, spirit wear) from the content promo guard."""
+    s = str(sender or '').lower()
+    m = re.search(r'@([a-z0-9.\-]+)', s)
+    if not m:
+        return False
+    domain = m.group(1).rstrip('.>')
+    if not (domain.endswith('.edu') or domain.endswith('.org')):
+        return False
+    # A .org that's a known marketing domain (pjlibrary.org, brooklynkids.org,
+    # mailgun.org, ...) is NOT a school — don't let it earn the exemption.
+    try:
+        from attribution_rules import is_marketing_sender, is_marketing_domain_strict
+        if is_marketing_domain_strict(s) or is_marketing_sender(s):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def apply_marketing_content_guard(
+    items: Optional[List[Dict]],
+    item_kind: str = 'event',
+) -> Tuple[List[Dict], List[Dict]]:
+    """Split items into (kept, filtered) on is_promotional_content over the
+    item's title+description — the CONTENT-level promo guard that catches a
+    promo regardless of its sending domain (the Artkive gap). Mirrors the
+    (kept, filtered) contract of apply_legal_boilerplate_guard so callers
+    persist drops RECOVERABLY (hidden_reason='marketing_content' -> the Hidden
+    footer). Deterministic only (no LLM), applies regardless of kid attribution
+    (Artkive rode in kid-attributed).
+
+    SCHOOL-SENDER EXEMPTION: a flagged item from a .edu/.org school sender is
+    KEPT — legit school commerce (book fair, spirit wear) must never be hidden.
+    Already-hidden rows and explicitly-recovered rows are kept (caller owns
+    them). Fail-open: any per-item error keeps the item."""
+    items = items or []
+    kept: List[Dict] = []
+    filtered: List[Dict] = []
+    for it in items:
+        if not isinstance(it, dict):
+            kept.append(it)
+            continue
+        try:
+            if (not it.get('hidden_at')
+                    and not it.get('user_unhidden_at')  # explicit recovery wins
+                    and is_promotional_content(_promo_text_of(it, item_kind))):
+                sender = (it.get('source_sender') or it.get('sender') or '')
+                if _is_school_sender(sender):
+                    kept.append(it)  # legit school commerce -> never flag
+                    continue
+                it['_filter_reason'] = 'marketing_content'
+                filtered.append(it)
+                continue
+        except Exception:
+            pass
+        kept.append(it)
+    return kept, filtered
+
+
 _FAMILY_KIDS = ('', 'family', 'both', 'unknown')
 
 # Pinned to the parser's model family (CLAUDE.md). Classification, not generation.

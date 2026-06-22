@@ -16802,39 +16802,24 @@ def admin_marketing_learn_run():
 
 
 def _notify_founder_marketing(newly_active, shadowed=None):
-    """Email the founder the senders the learner just started dropping (scan-drop
-    is invisible — this is the awareness backstop), plus the SHADOW suspects it
-    would drop but isn't yet (structure-only, awaiting review). Reuses Resend."""
-    try:
-        from email_service import send_email
-    except Exception:
-        return
+    """DISABLED (2026-06-21): the founder approval/awareness email for learned
+    marketing senders no longer sends. The system must AUTO-DECIDE, not wait on
+    a human — this email was the human-in-the-loop trigger for the SHADOW
+    suspects ("Review, then /activate"). With it gone there is nothing to wait
+    on: enforced drops are already auto-enforced (and recoverable everywhere via
+    the Hidden footer + the marketing content guard), and shadow suspects stay
+    visible in /admin/marketing-learn for opt-in review without nagging the
+    founder. We LOG a one-line summary so the decision is still auditable, but
+    we never send. To re-enable the email, restore the body from git history."""
     shadowed = shadowed or []
-    to = os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
-
-    def _rows(items):
-        return ''.join(
-            f"<li><b>{r['domain']}</b> — {r['reason']} "
-            f"({r['family_events']} events, {r['user_count']} users)<br>"
-            f"<span style='color:#666;font-size:12px'>{'; '.join(r['samples'])}</span></li>"
-            for r in items)
-
-    html = ''
-    if newly_active:
-        html += (f"<p><b>{len(newly_active)} sender(s) now auto-dropped</b> "
-                 f"(enforced). Use <code>/admin/marketing-learn/clear?domain=…</code> "
-                 f"to undo any.</p><ul>{_rows(newly_active)}</ul>")
-    if shadowed:
-        html += (f"<p><b>{len(shadowed)} SHADOW suspect(s)</b> — the learner thinks "
-                 f"these are marketing but is NOT dropping them yet. Review, then "
-                 f"<code>/admin/marketing-learn/activate?domain=…</code> to enforce "
-                 f"or <code>/clear</code> to dismiss.</p><ul>{_rows(shadowed)}</ul>")
-    if not html:
-        return
-    n = len(newly_active)
-    subj = (f"DailyNest: {n} marketing sender(s) auto-dropped"
-            + (f", {len(shadowed)} in shadow" if shadowed else ''))
-    send_email(to, subj, html)
+    try:
+        na = [r.get('domain') for r in (newly_active or [])]
+        sh = [r.get('domain') for r in shadowed]
+        print(f"[marketing-learn] auto-decided (no founder email): "
+              f"{len(na)} newly auto-dropped={na}, {len(sh)} in shadow={sh}")
+    except Exception as _e:
+        print(f"[marketing-learn] auto-decide log failed (non-fatal): {_e}")
+    return  # never send — auto-decide is the rule
 
 
 @app.route('/admin/marketing-learn')

@@ -2897,6 +2897,46 @@ class DigestSender:
     # must always survive in full). Keeps the visible lead+suffix scannable.
     _SUBJECT_LEAD_MAX = 60
 
+    # SUBJECT-LINE GUARD (2026-06-21). Self-contained leading-$amount regex —
+    # a subject/headline must never LEAD with a payment/dollar figure (the
+    # "Artkive promo became the subject" failure mode + a $ amount reads as a
+    # bill, not a kid event). Matches a leading "$12", "$1,250.00", "USD 40".
+    # Deliberately ANCHORED to the start so "Field Day ($5 fee)" mid-title is
+    # fine — only a $-LED subject is blocked. No import outside main (pure regex).
+    _LEADING_DOLLAR_RE = re.compile(
+        r'^\s*(?:usd\s*)?\$?\s*\d[\d,]*(?:\.\d{2})?\s*(?:usd|dollars?)?\b',
+        re.IGNORECASE)
+
+    def _subject_lead_blocked(self, raw_text, item) -> bool:
+        """True when this candidate must NOT lead the subject/headline:
+          (a) MARKETING content (reuses the content promo classifier),
+          (b) a leading $/payment amount (self-contained regex, no import),
+          (c) a LOW-CONFIDENCE item (parser/validator flagged it).
+        Pure safety: a blocked lead just falls through to the next eligible
+        item, worst case a more generic subject. Fail-open: any error returns
+        False (don't block) so the guard can never crash a send."""
+        try:
+            t = (raw_text or '').strip()
+            if not t:
+                return True  # nothing to lead with
+            if self._LEADING_DOLLAR_RE.match(t):
+                return True
+            if isinstance(item, dict) and item.get('low_confidence'):
+                return True
+            try:
+                from family_filters import is_promotional_content
+                # Judge title + (short) description, same surface the body guard
+                # uses, so a promo whose tell is in the body is also blocked here.
+                desc = item.get('description') if isinstance(item, dict) else ''
+                desc = str(desc) if isinstance(desc, (str, int, float)) else ''
+                if is_promotional_content((t + '  ' + desc[:300])):
+                    return True
+            except Exception:
+                pass
+        except Exception:
+            return False
+        return False
+
     def _review_subject_headline(self, base_subject, base_html, parsed_data):
         """Pre-send AI sanity check on the SUBJECT + HEADLINE (founder-first,
         2026-06-13). Returns the subject to send: the original, OR a
@@ -3103,7 +3143,7 @@ class DigestSender:
                 return None
             return (dt.date() - _now.date()).days
 
-        candidates = []  # (days_away, type_rank, order, raw, kid, iso)
+        candidates = []  # (days_away, type_rank, order, raw, kid, iso, src_item)
         _order = 0
         # Schedule changes — today + future (a closure/early dismissal is a
         # real day-of event, not a to-do, so it may lead).
@@ -3114,7 +3154,7 @@ class DigestSender:
                 continue
             candidates.append((da, 0, _order,
                                s.get('change') or s.get('title') or '',
-                               s.get('child'), iso))
+                               s.get('child'), iso, s))
             _order += 1
         # Events — today (time-aware live filter), tomorrow, future.
         for e in (this_week or []):
@@ -3126,7 +3166,7 @@ class DigestSender:
                     e, True, _now):
                 continue
             candidates.append((da, 1, _order, e.get('title') or '',
-                               e.get('child') or e.get('child_name'), iso))
+                               e.get('child') or e.get('child_name'), iso, e))
             _order += 1
         # Far-future events that bucketed into Coming Up.
         for e in (coming_up or []):
@@ -3135,14 +3175,20 @@ class DigestSender:
             if da is None or da < 0:
                 continue
             candidates.append((da, 1, _order, e.get('title') or '',
-                               e.get('child') or e.get('child_name'), iso))
+                               e.get('child') or e.get('child_name'), iso, e))
             _order += 1
 
         # Soonest first; same-day -> schedule change before event; then stable.
         candidates.sort(key=lambda c: (c[0], c[1], c[2]))
 
+        # SUBJECT-LINE GUARD: never LEAD with a marketing item, a leading
+        # $/payment amount, or a low-confidence item. Skip a blocked candidate
+        # and fall through to the next eligible event; if every candidate is
+        # blocked, lead_text stays None and we use the clean generic voice.
         chosen_iso = None
-        for da, _rank, _o, raw, kid, iso in candidates:
+        for da, _rank, _o, raw, kid, iso, src in candidates:
+            if self._subject_lead_blocked(raw, src):
+                continue
             cleaned = self._v2_strip_session_qualifier(_clean(raw, kid))
             if cleaned:
                 lead_text = cleaned
@@ -11861,8 +11907,18 @@ class DigestSender:
         today_str = _now_local.strftime('%Y-%m-%d')
         _time_aware = self._v2_marquee_time_aware()
 
+        # SUBJECT-LINE GUARD (2026-06-21): never LEAD the subject with a
+        # marketing item, a leading $/payment amount, or a low-confidence
+        # item. Filter each candidate pool through it before picking a lead;
+        # an empty pool falls through to the next clause, worst case the
+        # generic "Quiet day." voice. Pure safety.
+        def _eligible(items, text_key):
+            return [it for it in (items or [])
+                    if not self._subject_lead_blocked(it.get(text_key) or '', it)]
+
         # 1. Schedule change today wins — highest signal.
         sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
+        sc_today = _eligible(sc_today, 'change')
         if sc_today:
             text = (sc_today[0].get('change') or '').strip()
             return f"DailyNest: {truncate_at_word(text, 90)}"
@@ -11874,6 +11930,7 @@ class DigestSender:
         if actions_today and _time_aware:
             actions_today = [a for a in actions_today
                              if self._v2_marquee_still_live(a, False, _now_local)]
+        actions_today = _eligible(actions_today, 'task')
         if actions_today:
             high = [a for a in actions_today if (a.get('urgency') or '').lower() == 'high']
             pick = (high or actions_today)[0]
@@ -11893,6 +11950,7 @@ class DigestSender:
         if events_today and _time_aware:
             events_today = [e for e in events_today
                             if self._v2_marquee_still_live(e, True, _now_local)]
+        events_today = _eligible(events_today, 'title')
         if events_today:
             ev = events_today[0]
             raw_title = (ev.get('title') or '').strip()
@@ -11910,6 +11968,7 @@ class DigestSender:
                 if (e.get('date') or '')[:10] != today_str
                 or self._v2_marquee_still_live(e, True, _now_local)
             ]
+        upcoming = _eligible(upcoming, 'title')
         upcoming.sort(key=lambda e: (e.get('date') or ''))
         if upcoming:
             ev = upcoming[0]
@@ -11923,8 +11982,9 @@ class DigestSender:
                 return f"DailyNest: {truncate_at_word(title, 90)} is coming up."
 
         # 5. Pending action with no deadline.
-        if actions:
-            raw_task = (actions[0].get('task') or '').strip()
+        actions_nodl = _eligible(actions, 'task')
+        if actions_nodl:
+            raw_task = (actions_nodl[0].get('task') or '').strip()
             task = self._v2_strip_trailing_date(raw_task)
             return f"DailyNest: {truncate_at_word(task, 90)}"
 

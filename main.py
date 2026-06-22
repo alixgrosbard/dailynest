@@ -2980,6 +2980,66 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] legal-boilerplate guard skipped (non-fatal): {_e}")
 
+                # (B3.3) Content-level marketing/promo guard (2026-06-21). The
+                # gap the sender denylists missed: an Artkive photo-print PROMO
+                # became a digest's subject + headline because a promo is a
+                # promo regardless of its sending DOMAIN. is_promotional_content
+                # judges the extracted ITEM's title+description directly (high-
+                # precision: one strong promo signal or >= 2 distinct weak ones),
+                # with a .edu/.org school-sender exemption so a legit Book Fair /
+                # Spirit Wear order is never touched. Applies regardless of kid
+                # attribution (Artkive rode in kid-attributed). Dropped rows are
+                # MARKED HIDDEN with reason 'marketing_content' so they stay
+                # RECOVERABLE in the Hidden footer (one-tap recover); a row with
+                # no persisted id is KEPT (never silently dropped). Env kill
+                # switch MARKETING_CONTENT_GUARD (default ON), read at call time.
+                try:
+                    _mc_on = os.environ.get(
+                        'MARKETING_CONTENT_GUARD', '1').strip().lower() in (
+                        '1', 'true', 'yes', 'on')
+                    if _mc_on:
+                        from family_filters import apply_marketing_content_guard
+                        for _key, _kind, _is_event in (
+                            ('events', 'event', True), ('coming_up', 'event', True),
+                            ('action_items', 'action', False),
+                            ('items_to_bring', 'action', False),
+                        ):
+                            _lst = parsed_data.get(_key)
+                            if not (isinstance(_lst, list) and _lst):
+                                continue
+                            _kept, _promo = apply_marketing_content_guard(
+                                _lst, item_kind=_kind)
+                            if not _promo:
+                                continue
+                            _hid = 0
+                            for _it in _promo:
+                                _pid = (_it.get('event_id') or _it.get('_action_id')
+                                        or _it.get('item_id') or '')
+                                if not _pid:
+                                    _kept.append(_it)  # can't make recoverable → keep
+                                    continue
+                                try:
+                                    if _is_event:
+                                        _ok = db.mark_event_hidden(
+                                            user_id, _pid, 'marketing_content')
+                                    else:
+                                        _ok = db.mark_action_hidden(
+                                            user_id, _pid, 'marketing_content')
+                                    if _ok:
+                                        _hid += 1
+                                    else:
+                                        _kept.append(_it)  # user recovered it → honor that
+                                except Exception as _mh:
+                                    _kept.append(_it)  # mark failed → keep, never lose
+                                    print(f"[canonical] marketing-content mark_hidden "
+                                          f"failed for {_pid}: {_mh}")
+                            parsed_data[_key] = _kept
+                            if _hid:
+                                print(f"[canonical] marketing-content hid {_hid} {_key} "
+                                      f"row(s) for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] marketing-content guard skipped (non-fatal): {_e}")
+
                 # (B4) Membership-org content filter — SHADOW-FIRST. Affiliation
                 # orgs (JCC, synagogue, school education foundation, Girl Scouts
                 # council) mix GENERAL marketing (galas, council news, fundraisers,
