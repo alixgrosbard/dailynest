@@ -104,6 +104,27 @@ class TestHouseholdIsOnboarded:
         # No active onboarded members and no digest_history → not onboarded.
         assert temp_db.household_is_onboarded(hh_id) is False
 
+    def test_churned_member_with_prior_digest_is_not_rescheduled(self, temp_db):
+        """Founder guard (2026-06-22): a CHURNED household (no active members)
+        with a prior household-keyed digest must NOT be re-scheduled off old
+        history. The prior-digest clause must respect is_active."""
+        uid = temp_db.create_user("churned@example.com", "g-c", "Churned")
+        temp_db.backfill_households()
+        hh_id = temp_db.get_user(uid)['household_id']
+        with temp_db._connection() as conn:
+            conn.execute(
+                "INSERT INTO digest_history (user_id, household_id, email_count, "
+                "items_extracted, digest_content) VALUES (?, ?, ?, ?, ?)",
+                (uid, hh_id, 2, 1, "<html>x</html>"),
+            )
+            conn.commit()
+        # Active member + prior digest -> onboarded (sanity).
+        assert temp_db.household_is_onboarded(hh_id) is True
+        # Now the member churns (is_active=0). Despite the prior digest, the
+        # household has no active member and must NOT be re-scheduled.
+        temp_db.update_user(uid, is_active=0)
+        assert temp_db.household_is_onboarded(hh_id) is False
+
     def test_none_household_id_is_false(self, temp_db):
         assert temp_db.household_is_onboarded(None) is False
         assert temp_db.household_is_onboarded("") is False

@@ -10367,6 +10367,11 @@ class Database:
         if not household_id:
             return False
         members = self.fetch_active_users_for_household(household_id)
+        if not members:
+            # No ACTIVE member -> never schedule, even if a prior digest exists
+            # (a churned customer must not be re-scheduled off old household-keyed
+            # history). This makes the prior-digest clause below respect is_active.
+            return False
         if any(m.get('onboarding_complete') for m in members):
             return True
         member_ids = [m['id'] for m in members if m.get('id')]

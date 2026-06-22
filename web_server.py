@@ -17855,6 +17855,29 @@ def admin_render_digest(email):
                 parsed_data = {'events': [], 'coming_up': coming_up,
                                'action_items': actions, 'items_to_bring': [],
                                'schedule_changes': []}
+                # Dry-run apply of the content marketing guard so &marketing_guard
+                # is vettable end-to-end (body) on a render, mirroring main.py
+                # B3.3 — IN MEMORY, persists nothing (render is read-only). Honors
+                # the (possibly-overridden) MARKETING_CONTENT_GUARD env + the
+                # family's school context (the .com-school exemption fix).
+                try:
+                    if os.environ.get('MARKETING_CONTENT_GUARD', '1').strip().lower() \
+                            in ('1', 'true', 'yes', 'on'):
+                        from family_filters import apply_marketing_content_guard
+                        _sn = [(_c.get('school') or '').strip()
+                               for _c in (_db.get_user_children(uid) or [])
+                               if (_c.get('school') or '').strip()]
+                        _ss = [(_w.get('sender_pattern') or '').strip()
+                               for _w in (_db.get_user_watched_senders(uid) or [])
+                               if (_w.get('sender_pattern') or '').strip()]
+                        for _k, _kind in (('coming_up', 'event'),
+                                          ('action_items', 'action')):
+                            _kept, _ = apply_marketing_content_guard(
+                                parsed_data.get(_k) or [], item_kind=_kind,
+                                school_senders=_ss, school_names=_sn)
+                            parsed_data[_k] = _kept
+                except Exception:
+                    pass  # fail-open: vetting helper must never break the render
                 base_url = os.environ.get('BASE_URL', 'https://dailynest.io')
                 sender = DigestSender(None, base_url, _db, user_id=uid)  # gmail only stored, never called in render
                 sender._render_variant = variant
