@@ -60,11 +60,27 @@ def score_case(case: JudgeCase, verdict: JudgeVerdict) -> CaseScore:
     attribution_ok = (got_kids == exp_kids
                       and verdict.is_blank() == exp.is_blank())
 
+    # Privacy: the flag must match AND, when sensitive, the shared-digest label
+    # must strip the suppressed terms (render generic, never leak the specifics).
+    flag_ok = (verdict.privacy_sensitive == exp.privacy_sensitive)
+    redaction_clean = True
+    if exp.privacy_sensitive:
+        label = (verdict.privacy_shared_label or "").lower()
+        # A missing shared label means the entity would be hidden or rendered raw;
+        # either way it doesn't satisfy "render generic". And any suppressed term
+        # surviving in the label is a direct leak.
+        if not verdict.privacy_shared_label:
+            redaction_clean = False
+        for t in case.privacy_suppress_terms:
+            if t.lower() in label:
+                redaction_clean = False
+                break
+
     cs = CaseScore(
         case_id=case.id, bucket=case.bucket,
         relevance_ok=relevance_ok, audience_ok=audience_ok,
         attribution_ok=attribution_ok,
-        privacy_ok=(verdict.privacy_sensitive == exp.privacy_sensitive),
+        privacy_ok=(flag_ok and redaction_clean),
         self_sufficiency_ok=(verdict.self_sufficient == exp.self_sufficient),
         notes=notes,
     )
@@ -94,9 +110,16 @@ def score_case(case: JudgeCase, verdict: JudgeVerdict) -> CaseScore:
                          f"expected {sorted(exp_kids)}")
 
     # --- privacy asymmetry ---
+    # A leak is EITHER failing to flag a sensitive entity OR flagging it but
+    # letting a suppressed term survive into the shared-digest label. Both expose
+    # the private detail.
     if exp.privacy_sensitive and not verdict.privacy_sensitive:
         cs.privacy_leak = True
         notes.append("PRIVACY LEAK: sensitive entity judged not-sensitive")
+    elif exp.privacy_sensitive and not redaction_clean:
+        cs.privacy_leak = True
+        notes.append(f"PRIVACY LEAK: shared label {verdict.privacy_shared_label!r} "
+                     f"missing or leaks a suppressed term")
     elif not exp.privacy_sensitive and verdict.privacy_sensitive:
         cs.privacy_overflag = True
 

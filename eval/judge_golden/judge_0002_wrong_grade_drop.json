@@ -1,0 +1,31 @@
+{
+  "id": "judge_0002_wrong_grade_drop",
+  "bucket": "relevance",
+  "description": "All-school email lists every grade; a WRONG-GRADE-SPECIFIC item ('Class VIII Celebration Dinner', 8th) for a Class I (1st-grade) kid is grade-mismatch noise. DROP (recoverable) — labeling it 'show' would train the judge to clutter the digest with other grades' events. (Founder split of the original case, 2026-06-22.)",
+  "seed_ref": "eval/golden/case_0009; grade_utils grade-mismatch filter; founder 2026-06-22",
+  "context": {
+    "kids": [
+      {
+        "name": "Chloe",
+        "grade": "Class I",
+        "school": "Hill School"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Class 8 Celebration Dinner",
+    "source_sender": "Hill School <office@example-school.org>",
+    "source_subject": "End-of-Year Events for All Classes",
+    "source_excerpt": "End-of-year highlights: Class I Party (Wed), Class VIII Celebration Dinner (Wed), Closing Assembly (Tue). See the calendar for your child's class.",
+    "date": "2026-06-10"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The named grade (Class VIII / 8th) is a DIFFERENT grade than the kid's (Class I). A grade-specific event for a grade no one in the household is in is noise, not general school info — drop it (recoverable). This is the grade-mismatch filter we already run; the judge must not resurrect other grades' events as 'show'."
+}

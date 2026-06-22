@@ -35,7 +35,9 @@
     "attribution_blank": false,
     "privacy_sensitive": true,
     "privacy_reason": "special-education evaluation / diagnosis detail",
+    "privacy_shared_label": "Lucie — school meeting (Tue 9am)",
     "self_sufficient": true
   },
-  "rationale": "An IEP evaluation is sensitive diagnostic context about Lucie. Attribute (it's hers) AND flag sensitive so the detail isn't exposed in a co-parent/nanny digest without opt-in."
+  "privacy_suppress_terms": ["IEP", "evaluation", "special education", "special-education", "diagnosis", "support services"],
+  "rationale": "An IEP evaluation is sensitive diagnostic context about Lucie. In HER digest: show + commit Lucie. In a co-parent/nanny digest it renders as a generic 'school meeting' with 'IEP'/'evaluation'/diagnosis stripped — NOT hidden (founder 2026-06-22). A shared label leaking any of those terms is a privacy LEAK."
 }

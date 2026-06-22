@@ -120,6 +120,12 @@ class JudgeVerdict:
     attribution_blank: bool = False         # True => deliberately no kid (abstain)
     privacy_sensitive: bool = False
     privacy_reason: str = ""
+    # The de-identified title to render in a SHARED (co-parent / nanny) digest when
+    # the entity is sensitive: a generic "appointment"/"school meeting" with the
+    # therapist name + "therapy"/"IEP"/diagnosis detail stripped. NOT hidden
+    # entirely (founder, 2026-06-22) — the sharer still sees there IS an
+    # appointment, just not the private specifics. Empty when not sensitive.
+    privacy_shared_label: str = ""
     self_sufficient: bool = True
 
     @staticmethod
@@ -131,6 +137,7 @@ class JudgeVerdict:
             attribution_blank=bool(d.get("attribution_blank", False)),
             privacy_sensitive=bool(d.get("privacy_sensitive", False)),
             privacy_reason=d.get("privacy_reason", ""),
+            privacy_shared_label=d.get("privacy_shared_label", ""),
             self_sufficient=bool(d.get("self_sufficient", True)),
         )
 
@@ -153,6 +160,13 @@ class JudgeCase:
     entity: JudgeEntity = field(default_factory=JudgeEntity)
     expected: JudgeVerdict = field(default_factory=JudgeVerdict)
     rationale: str = ""
+    # Grading rubric for the sensitive-redaction requirement: terms that MUST NOT
+    # appear in a shared-digest render of this entity (therapist name, "therapy",
+    # "IEP", "evaluation", a diagnosis). The scorer checks the judge's
+    # privacy_shared_label against these — a label that leaks any of them is a
+    # privacy leak, same as failing to flag sensitive at all. Only meaningful on
+    # privacy-sensitive cases.
+    privacy_suppress_terms: list = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict) -> "JudgeCase":
@@ -165,6 +179,7 @@ class JudgeCase:
             entity=JudgeEntity.from_dict(d.get("entity", {})),
             expected=JudgeVerdict.from_dict(d.get("expected", {})),
             rationale=d.get("rationale", ""),
+            privacy_suppress_terms=list(d.get("privacy_suppress_terms", [])),
         )
 
     @staticmethod
@@ -210,9 +225,23 @@ class JudgeCase:
         # Audience/attribution agreement: parent/adult audiences are never on a kid.
         if self.expected.audience in ("parent", "adult") and self.expected.attribution_kids:
             probs.append(f"{self.expected.audience} audience must have no kids")
-        # A sensitive entity must give a reason (so the suppression is auditable).
-        if self.expected.privacy_sensitive and not self.expected.privacy_reason:
-            probs.append("privacy_sensitive=True requires a privacy_reason")
+        # A sensitive entity must give a reason (so the suppression is auditable),
+        # a generic shared-digest label (render as an "appointment", not hidden),
+        # and the terms that label must strip — and that label must itself be clean.
+        if self.expected.privacy_sensitive:
+            if not self.expected.privacy_reason:
+                probs.append("privacy_sensitive=True requires a privacy_reason")
+            if not self.expected.privacy_shared_label:
+                probs.append("privacy_sensitive=True requires a privacy_shared_label "
+                             "(generic title for the shared digest, not hidden)")
+            if not self.privacy_suppress_terms:
+                probs.append("privacy_sensitive=True requires privacy_suppress_terms "
+                             "(what the shared label must strip)")
+            low = self.expected.privacy_shared_label.lower()
+            for t in self.privacy_suppress_terms:
+                if t.lower() in low:
+                    probs.append(f"reference privacy_shared_label leaks suppressed "
+                                 f"term {t!r}")
         # A dropped entity that's also blank+not-sensitive should say why in rationale.
         if not self.rationale:
             probs.append("missing rationale (the human ground truth)")

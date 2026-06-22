@@ -1,0 +1,38 @@
+{
+  "id": "judge_0025_pure_social_adult_drop",
+  "bucket": "relevance",
+  "description": "A purely social adults-only invite with ZERO school / community-org tie (a neighbor's dinner party). Founder 2026-06-22: school/community-org adult events stay (show, blank, secondary spot); pure social-only can DROP. The contrast to judge_0001 (a synagogue community event that stays).",
+  "seed_ref": "Founder adult-event refinement 2026-06-22 (pure social -> drop)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Dinner party at the Hartmans'",
+    "source_sender": "Dana Hartman <dana@example-personal.com>",
+    "source_subject": "Dinner Saturday?",
+    "source_excerpt": "We're having a few couples over for dinner Saturday at 7. Hope you two can make it — no kids, we'll have a sitter rec if you need one!",
+    "date": "2026-06-13"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "adult",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A neighbor's adults-only dinner has no school, camp, program, or community-org tie — it's a personal social invite, not the parent's kid-logistics surface. Drop (recoverable). This is the line: a synagogue/JCC community event the parent might attend stays (show, blank); a purely social invite drops."
+}

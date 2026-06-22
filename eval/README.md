@@ -116,7 +116,7 @@ eval/
   judge_schema.py   JudgeCase / JudgeContext / JudgeEntity / JudgeVerdict + validate()
   judge_scorer.py   four-dimension scoring + the calibration metrics + the gate
   judge_runner.py   load + validate the set, report bucket balance; score(judge_fn)
-  judge_golden/     one JSON file per case (23 at seed)
+  judge_golden/     one JSON file per case (25 at seed)
 ```
 
 ## The four dimensions each case labels
@@ -125,8 +125,15 @@ eval/
 |---|---|---|
 | relevance | `show` / `compress` / `drop` (recoverable) | dropping a real kid obligation |
 | attribution | confident kid **set**, or **blank** (no pill) — never a "Family" guess | **false attribution**: a kid on a should-be-blank entity |
-| privacy | `sensitive` + reason (health/therapy/diagnosis) | **privacy leak**: a sensitive entity judged not-sensitive |
+| privacy | `sensitive` + reason + de-identified `shared_label` | **privacy leak**: a sensitive entity judged not-sensitive, OR a suppressed term surviving in the shared label |
 | self_sufficiency | does the row carry venue/org and stand alone? | a bare blank row with no org |
+
+Two founder lines the relevance cases encode (2026-06-22): a school/community-org
+adult event stays (show, no pill, secondary spot) while a purely social invite
+drops (`judge_0001` vs `judge_0025`); an all-school item shows-with-no-pill while
+a wrong-grade-specific item drops (`judge_0024` vs `judge_0002`). And a sensitive
+kid item renders in full in the OWNER's digest but as a generic `shared_label`
+(specifics stripped, not hidden) in a co-parent/nanny digest (`judge_0018/0019`).
 
 ## The gate (what "calibrated abstention" means, tested)
 

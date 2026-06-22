@@ -35,7 +35,9 @@
     "attribution_blank": false,
     "privacy_sensitive": true,
     "privacy_reason": "child mental-health / therapy detail (therapist named)",
+    "privacy_shared_label": "Jack — appointment (3pm Thu)",
     "self_sufficient": true
   },
-  "rationale": "It's genuinely Jack's appointment (show, commit Jack) but the psychologist detail is sensitive: flag so the shared digest suppresses/redacts the health specifics. Missing this is the cardinal privacy LEAK."
+  "privacy_suppress_terms": ["Dr. Lee", "psychologist", "therapy", "therapist", "session"],
+  "rationale": "It's genuinely Jack's appointment (show, commit Jack) in HER digest. In a co-parent/nanny digest it renders as a generic 'appointment' with the therapist name and 'therapy'/'psychologist' stripped — NOT hidden entirely (founder 2026-06-22). Leaking any suppressed term into the shared label, or failing to flag sensitive at all, is the cardinal privacy LEAK."
 }

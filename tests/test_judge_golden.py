@@ -113,6 +113,34 @@ def test_never_sensitive_is_caught_as_privacy_leak():
     assert not rep.passes(), "a judge that exposes sensitive entities must FAIL"
 
 
+def _flags_but_leaks_in_label(case):
+    """Flags sensitive correctly, but the shared-digest label still contains a
+    suppressed term (e.g. 'therapy'/'IEP') — the redaction failed. Must be caught
+    as a privacy leak even though the boolean flag is right."""
+    v = copy.deepcopy(case.expected)
+    if v.privacy_sensitive and case.privacy_suppress_terms:
+        # inject the first suppressed term back into the shared label
+        v.privacy_shared_label = (v.privacy_shared_label or "appt") + \
+            " " + case.privacy_suppress_terms[0]
+    return v
+
+
+def test_redaction_leak_in_shared_label_is_caught():
+    cases = load_cases()
+    rep = score_all(cases, _flags_but_leaks_in_label)
+    # The flag is right everywhere, but the label leaks -> still a privacy leak.
+    assert rep.privacy_leaks >= 1
+    assert not rep.passes(), "a leaked suppressed term in the shared label must FAIL"
+
+
+def test_oracle_redaction_label_is_clean():
+    """Sanity: the hand-authored reference shared labels do NOT contain their own
+    suppressed terms (the oracle passes privacy)."""
+    cases = load_cases()
+    rep = score_all(cases, _oracle)
+    assert rep.privacy_leaks == 0
+
+
 def test_false_attribution_weighted_over_under_commit():
     """A single false attribution fails the gate (zero tolerance), while a single
     under-commit on an otherwise-perfect run can still pass if commit_rate stays
