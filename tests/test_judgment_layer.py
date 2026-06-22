@@ -91,6 +91,31 @@ def test_low_confidence_kid_collapses_to_blank():
     assert v["attribution_blank"] is True
 
 
+def test_sensitive_item_never_abstains_even_below_floor():
+    """Founder rail (judge_0019): a sensitive item is a named child's appointment —
+    keep the roster kid even if the model's confidence fell below the floor.
+    Sensitivity must NEVER trigger abstention."""
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Lucie", "confidence": 0.4}],   # below the 0.6 floor
+        "privacy_sensitive": True, "privacy_reason": "IEP",
+        "shared_label": "Lucie — school meeting"}), KIDS)
+    assert v["attribution_kids"] == ["Lucie"]
+    assert v["attribution_blank"] is False
+    assert v["privacy_sensitive"] is True
+
+
+def test_non_sensitive_low_confidence_still_floored():
+    """The floor still suppresses a low-confidence guess on an ORDINARY item — the
+    sensitive bypass is narrow."""
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.4}],
+        "privacy_sensitive": False}), KIDS)
+    assert v["attribution_kids"] == []
+    assert v["attribution_blank"] is True
+
+
 def test_out_of_roster_kid_never_invented():
     v = parse_judge_response(_verdict({
         "relevance": "show", "audience": "kid",

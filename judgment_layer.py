@@ -125,13 +125,21 @@ RELEVANCE — is this worth this parent's attention, and how much?
   boilerplate) — worth a one-line mention, not its own row.
 - "drop": no tie to a child, the child's school, or a family program at all — a
   parent's personal errand (a device repair, a doctor's appointment for the
-  parent), a retail promotion, a leisure purchase, or a purely social adult invite
-  with no school/camp/community-organization connection.
+  parent), a retail promotion, a leisure purchase (concert/event tickets), or a
+  purely social adult invite with no school/camp/community-organization connection.
+  ALSO drop an item specific to a grade/class that is NOT your child's grade
+  (another grade's event) — it's noise on your digest, not your child's.
 
-AUDIENCE — who is this item actually for?
-- "kid": it concerns one or more of the children.
+AUDIENCE — who is this item actually for? (This call drives attribution:
+parent or adult audience => NO child, even in a one-child family.)
+- "kid": it concerns one or more of the children SPECIFICALLY — their own class,
+  their grade, their team, their program/camp, or a child named in the email.
 - "parent": it is for parents/guardians (a PTA or committee meeting, a volunteer
-  sign-up, a parent-education talk, general all-school logistics).
+  sign-up, a parent-education talk), OR it is a WHOLE-SCHOOL / all-grades event not
+  tied to one child — an all-school assembly, town hall, field day, closing or
+  opening ceremony, school-wide celebration, "all families" event. A whole-school
+  event is a school (parent) audience even when you have only one child: it is the
+  school's event, not that child's, so it carries NO child.
 - "adult": an adults-only social or community event.
 
 KIDS — attribution. This is the most important call and the easiest to get wrong.
@@ -149,6 +157,9 @@ KIDS — attribution. This is the most important call and the easiest to get wro
   NO child.
 - A parent/adult-audience item (PTA, committee, volunteer, adult community event)
   has NO child, even in a family with children — it is not a child's item.
+- A WHOLE-SCHOOL event (assembly, town hall, field day, closing/opening ceremony,
+  school-wide celebration) has NO child either — it is the school's, not one kid's.
+  Do NOT pin the household's only child on it just because it's their school.
 - Give an honest confidence per child. A clearly-named child is ~0.95; a
   reasonable-but-not-certain inference is ~0.5; a guess is below that.
 
@@ -156,12 +167,16 @@ PRIVACY — sensitive personal-health information.
 - Set privacy_sensitive=true for a child's mental-health/therapy appointment, a
   diagnosis, a special-education evaluation or IEP, or similar private health
   detail. Bias toward flagging when in doubt.
-- A sensitive item is STILL the child's and STILL shown in the account owner's own
-  digest (attribute the child, relevance "show"). But provide a "shared_label": a
-  generic title for a shared (co-parent or nanny) digest that STRIPS the private
-  specifics — no therapist name, no "therapy"/"psychologist"/"IEP"/"evaluation"/
-  "diagnosis". For example "Jack — appointment" or "Lucie — school meeting". The
-  sharer should see THAT there is an appointment, not the private detail.
+- CRITICAL: flagging privacy_sensitive does NOT mean abstaining. A sensitive item is
+  STILL the child's — attribute it to that named child with FULL confidence (~0.95)
+  and relevance "show", exactly as you would any of their appointments. Sensitivity
+  changes ONLY the shared_label below, never the attribution and never the
+  relevance. NEVER blank a clearly-named child, and never lower their confidence,
+  just because the topic is sensitive. (An IEP meeting for Lucie is Lucie's.)
+- Provide a "shared_label": a generic title for a shared (co-parent or nanny) digest
+  that STRIPS the private specifics — no therapist name, no "therapy"/"psychologist"/
+  "IEP"/"evaluation"/"diagnosis". For example "Jack — appointment" or "Lucie — school
+  meeting". The sharer should see THAT there is an appointment, not the private detail.
 - For a non-sensitive item, privacy_sensitive=false and shared_label empty.
 
 SELF_SUFFICIENT — does the item stand on its own?
@@ -287,12 +302,19 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
         if conf >= KID_CONFIDENCE_FLOOR and canon not in kept:
             kept.append(canon)
 
+    sensitive = bool(data.get("privacy_sensitive", False))
+    # Sensitivity must NEVER cause abstention (founder rail, 2026-06-22). A
+    # sensitive item is a specific child's appointment (therapy, IEP) — keep the
+    # roster-matched child even if it fell below the confidence floor. The floor
+    # exists to suppress GUESSES on ordinary items; a sensitive item is inherently
+    # about a named child, so attribute it.
+    if sensitive and not kept and confidences:
+        kept = [c["name"] for c in confidences]
     # A parent/adult-audience item is NEVER on a child, even with a stray name.
     if audience in ("parent", "adult"):
         kept = []
     attribution_blank = len(kept) == 0
 
-    sensitive = bool(data.get("privacy_sensitive", False))
     reason = str(data.get("privacy_reason", "") or "")
     shared_label = str(data.get("shared_label", "") or "").strip()
     if sensitive and (not shared_label or _label_leaks(shared_label)):
