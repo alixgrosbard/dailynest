@@ -5158,6 +5158,47 @@ class Database:
             )
             conn.commit()
 
+    def update_entity_date(self, entity_id: str, new_date: str,
+                           source_email_id: str = None) -> None:
+        """Move an entity to a NEW event_date (the reschedule moved-to re-link,
+        entity_store Fix 2). Unlike accumulate_entity's COALESCE-fill, this
+        explicitly OVERWRITES the date because the incoming row carried a
+        high-precision moved-to signal. Also re-derives the date component of the
+        stored block_key so future rows on the new date land on this entity, and
+        records the moving email in source_email_ids for provenance. No-op if the
+        entity is gone."""
+        new_day = (new_date or '')[:10]
+        if not new_day:
+            return
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM event_entities WHERE entity_id = ?",
+                        (entity_id,))
+            row = cur.fetchone()
+            if not row:
+                return
+            row = dict(row)
+            # Re-block on the new day, preserving the kind|...|org tail.
+            bk = row.get('block_key') or ''
+            new_bk = bk
+            parts = bk.split('|')
+            if len(parts) >= 3:
+                parts[1] = new_day
+                new_bk = '|'.join(parts)
+            srcs = set(json.loads(row.get('source_email_ids') or '[]'))
+            if source_email_id:
+                srcs.add(source_email_id)
+            cur.execute(
+                """UPDATE event_entities SET
+                       event_date = ?,
+                       block_key = ?,
+                       source_email_ids = ?,
+                       last_seen = CURRENT_TIMESTAMP
+                   WHERE entity_id = ?""",
+                (new_day, new_bk, json.dumps(sorted(srcs)), entity_id))
+            conn.commit()
+
     def link_item_to_entity(self, entity_id: str, user_id: str,
                             item_kind: str, item_id: str) -> bool:
         """Record the (per-email row -> entity) edge in entity_links AND write

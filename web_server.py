@@ -7947,6 +7947,45 @@ def debug_last_error():
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
 
+@app.route('/admin/entity-store/dry-run-compare')
+def admin_entity_store_dry_run_compare():
+    """READ-ONLY entity-store validation (entity_store matching fixes).
+
+    Resolves a user's current pending_events + action_items IN MEMORY through the
+    fixed resolver and returns the collapse report (source rows, would-be
+    entities, which rows merge, which stay separate, reschedule re-links).
+    PERSISTS NOTHING — no entity rows are written, no live row is mutated. This
+    is the founder's chosen validation: run it on prod to see the matching
+    behavior while prod stays read-only.
+
+    Usage: /admin/entity-store/dry-run-compare?key=...&user=<email>
+
+    Fail-closed on a missing/wrong ADMIN_KEY (404).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing user= (email)'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email!r}'}, 404
+
+    try:
+        import entity_store as es
+        report = es.dry_run_compare(db, user['id'])
+    except Exception as e:
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+    report['email'] = email
+    report['note'] = 'read-only — nothing was persisted'
+    return report
+
+
 # In-process results store for the critic-sweep preview (LLM work runs in a
 # daemon thread so the lone gunicorn worker isn't tied up; the founder polls
 # the same endpoint with &job=<token>). Best-effort, lost on restart — that's

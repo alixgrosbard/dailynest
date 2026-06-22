@@ -48,8 +48,9 @@ import re
 from reconcile_guard import distinctive_conflict
 from event_consolidation import (
     _same_event, _sender_domain, _get_date, _get_child,
-    _distinctive_tokens, _strip_kids_for_conflict,
+    _distinctive_tokens, _strip_kids_for_conflict, looks_like_reschedule,
 )
+from semantic_reconciliation import _kid_compatible
 
 
 # ----------------------------------------------------------------------------
@@ -77,6 +78,21 @@ _ORG_STOP = {'camp', 'school', 'studio', 'academy', 'center', 'centre', 'club',
              'co', 'inc', 'org', 'edu', 'com', 'net', 'office', 'info', 'mail',
              'noreply', 'no', 'reply', 'campminder', 'mg', 'email'}
 
+# Weak-identity ACTIVITY/appointment nouns. These name WHAT KIND of thing it is,
+# not WHICH real-world instance. When two candidates name DIFFERENT kids and the
+# ONLY shared distinctive title token is one of these, that is NOT enough to
+# confirm a shared event — far likelier two kids each have their own
+# dentist/haircut/checkup. Used ONLY by the entity-store kid-overlap gate (Fix 1)
+# so it stays strict for the persistent store without touching the live
+# consolidation's token sets. Two kids sharing a real event-instance token
+# ("ramapo", "first" day, a specific recital name) still merge.
+_WEAK_IDENTITY_NOUNS = frozenset({
+    'dentist', 'dental', 'orthodontist', 'orthodontic', 'doctor', 'pediatrician',
+    'appointment', 'appt', 'checkup', 'check', 'visit', 'haircut', 'lesson',
+    'lessons', 'practice', 'rehearsal', 'tutoring', 'tutor', 'therapy',
+    'physical', 'exam', 'screening', 'cleaning', 'pickup', 'dropoff',
+})
+
 
 def _org_name_tokens(org_domain: str, sender: str = None) -> set:
     """Identity-irrelevant tokens drawn from the org/camp name itself
@@ -103,17 +119,144 @@ def _org_name_tokens(org_domain: str, sender: str = None) -> set:
     return out
 
 
-def block_key(row: dict, kind: str) -> str:
-    """The deterministic linkage key: date | org-domain. Two rows can only be
+# Generic org-name tokens that carry NO org IDENTITY on their own. Two domains
+# that share ONLY one of these ("summercamp.com" vs "wintercamp.com" both
+# yielding "camp") are NOT the same org. Used by the cross-domain org-identity
+# derivation (Fix 3) so "Camp Ramapo" and "Camp Ramaquois" never collapse onto
+# one identity just because both say "camp". Superset of the per-label _ORG_STOP
+# (which strips suffixes) plus seasons/generic descriptors.
+_GENERIC_ORG_TOKENS = _ORG_STOP | {
+    'summer', 'winter', 'spring', 'fall', 'autumn', 'day', 'sleepaway',
+    'country', 'kids', 'children', 'youth', 'family', 'community', 'the',
+    'and', 'for', 'of', 'pta', 'pto', 'parents', 'team', 'group', 'program',
+    'programs', 'activities', 'sports', 'arts',
+}
+
+
+def _registered_org_tokens(children=None, watched_senders=None) -> set:
+    """Distinctive identity tokens drawn from the FAMILY's own registered
+    school/camp/program names (db.get_user_children().school/camp/programs +
+    db.get_user_watched_senders().label). These are the strongest org-identity
+    anchors — "Ramapo Day Camp" registered by the parent means "ramapo" is THE
+    distinctive token, so office@ramapocamp.com and noreply@ramapo.campminder.com
+    both resolve to it. Generic words ('camp', 'school', seasons) are dropped so
+    we never match two different orgs on a shared generic word. Returns lowercase
+    distinctive tokens of length > 2."""
+    out = set()
+
+    def _add(name):
+        for chunk in re.findall(r'[a-z]+', (name or '').lower()):
+            if len(chunk) > 2 and chunk not in _GENERIC_ORG_TOKENS:
+                out.add(chunk)
+
+    for c in (children or []):
+        if not isinstance(c, dict):
+            continue
+        _add(c.get('school'))
+        _add(c.get('camp'))
+        progs = c.get('programs')
+        if isinstance(progs, (list, tuple)):
+            for p in progs:
+                if isinstance(p, dict):
+                    _add(p.get('name'))
+                else:
+                    _add(p)
+    for ws in (watched_senders or []):
+        if isinstance(ws, dict):
+            _add(ws.get('label'))
+    return out
+
+
+def _domain_distinctive_token(domain: str, sender: str = None) -> str:
+    """The single most distinctive (non-generic) token of a sender domain/label,
+    or '' when the domain has none. 'ramapocamp.com' -> 'ramapo';
+    'ramapo.campminder.com' -> 'ramapo' (campminder is a generic platform word we
+    must NOT key on); 'summercamp.com' -> '' (only generic words). Used as the
+    fallback org identity when the family hasn't registered the org name. Prefers
+    the longest distinctive chunk so a meaningful name beats a stray short token."""
+    dom = (domain or _sender_domain(sender or '') or '').lower()
+    if not dom:
+        return ''
+    labels = [l for l in dom.split('.') if l]
+    # Drop the TLD (last label).
+    candidate_labels = labels[:-1] if len(labels) > 1 else labels
+    toks = set()
+    for label in candidate_labels:
+        # Strip a run-together org-stop SUFFIX so a name fused to a generic word
+        # reduces to its distinctive core ('ramapocamp' -> 'ramapo', so it
+        # matches the bare 'ramapo' label on ramapo.campminder.com). Prefer the
+        # LONGEST applicable strip. If a strip applies, use the stripped form
+        # ONLY (never also the un-stripped full label — that would keep
+        # 'ramapocamp' and defeat the cross-domain match).
+        stripped = None
+        for sw in sorted(_ORG_STOP, key=len, reverse=True):
+            if label.endswith(sw) and len(label) > len(sw) + 2:
+                stripped = label[:-len(sw)]
+                break
+        base = stripped if stripped is not None else label
+        for chunk in re.findall(r'[a-z]+', base):
+            if len(chunk) > 2 and chunk not in _GENERIC_ORG_TOKENS:
+                toks.add(chunk)
+    if not toks:
+        return ''
+    # Deterministic + meaningful: the longest token (ties -> alphabetical first).
+    return sorted(toks, key=lambda t: (-len(t), t))[0]
+
+
+def org_identity(row: dict, children=None, watched_senders=None) -> str:
+    """A normalized ORG IDENTITY for blocking + candidate matching that matches
+    across DOMAINS when they share a DISTINCTIVE org-name token (Fix 3 —
+    same-org-different-domain: office@ramapocamp.com and
+    noreply@ramapo.campminder.com both -> 'org:ramapo').
+
+    Resolution order (most trustworthy first):
+      1. A distinctive token from the FAMILY's registered school/camp/program
+         names that appears in the sender domain. The parent told us the name;
+         that's the authority.
+      2. Else the single distinctive token of the sender domain itself.
+      3. Else fall back to the raw full domain (no distinctive token to merge on,
+         so different domains stay separate — the SAFE default).
+
+    MUST NOT merge genuinely different orgs: the match requires a shared
+    DISTINCTIVE (non-generic) token. "Camp Ramapo" (ramapocamp.com) and "Camp
+    Ramaquois" (ramaquois.com) yield 'ramapo' vs 'ramaquois' and stay separate."""
+    domain = _sender_domain(row.get('source_sender') or row.get('sender') or '')
+    if not domain:
+        return 'noorg'
+    reg = _registered_org_tokens(children, watched_senders)
+    if reg:
+        # A registered token that occurs inside this domain wins.
+        dom_l = domain.lower()
+        hits = sorted((t for t in reg if t in dom_l),
+                      key=lambda t: (-len(t), t))
+        if hits:
+            return 'org:' + hits[0]
+    tok = _domain_distinctive_token(domain)
+    if tok:
+        return 'org:' + tok
+    # No distinctive token at all — key on the raw domain so two genuinely
+    # different generic-named orgs never collapse.
+    return 'dom:' + domain
+
+
+def block_key(row: dict, kind: str, children=None, watched_senders=None) -> str:
+    """The deterministic linkage key: date | org-identity. Two rows can only be
     CONSIDERED for the same entity if they share this key — the cheap, safe
     candidate narrower. Kids are deliberately NOT in the block key: per-kid
     mentions of one event (Jack's first day + Lucie's first day, same camp, same
     day) must be able to land on one entity, and kid compatibility is handled in
     resolve_link by the kid-stripping inside the proven _same_event primitive.
+
+    The org component is now the cross-domain ORG IDENTITY (Fix 3), not the raw
+    domain, so one camp sending from two domains shares a block. When no
+    registered names / watched senders are supplied the identity still collapses
+    on a distinctive domain token; a generic-only domain falls back to the raw
+    domain (the prior behavior), so the change is strictly safe.
+
     Stored on the entity for audit. Undated rows key on 'undated' so they still
     accumulate before a date is known."""
     day = (_get_date(row) or '')[:10] or 'undated'
-    org = _sender_domain(row.get('source_sender') or row.get('sender') or '') or 'noorg'
+    org = org_identity(row, children, watched_senders) or 'noorg'
     return f"{kind}|{day}|{org}"
 
 
@@ -121,24 +264,46 @@ def block_key(row: dict, kind: str) -> str:
 # Pure resolution — given an incoming row + the candidate entities sharing its
 # block, decide which entity to link to (or None = create new).
 # ----------------------------------------------------------------------------
-def resolve_link(row: dict, candidates: list, kind: str = 'event'):
+def resolve_link(row: dict, candidates: list, kind: str = 'event',
+                 children=None, watched_senders=None):
     """Return the entity_id to link ``row`` to, or None to create a new entity.
 
     ``candidates`` are entity dicts (from get_entities_for_user filtered to the
     row's block_key) — they already share the date+org block. We then apply the
-    distinctive-conflict veto, the disjoint-distinctive-token veto, and the
-    positive same-event signal, so two different events that happen to share a
-    day+org do NOT merge (and per-kid mentions of ONE event still do).
+    distinctive-conflict veto, the disjoint-distinctive-token veto, the
+    kid-overlap check, and the positive same-event signal, so two different
+    events that happen to share a day+org do NOT merge (and per-kid mentions of
+    ONE event still do).
+
+    ``children`` / ``watched_senders`` (optional) supply the family's registered
+    org names so the cross-domain org-identity (Fix 3) holds inside the positive
+    _same_event check too: when the entity's stored domain and the row's domain
+    resolve to the SAME org identity, we feed the row's own sender into the
+    reconstructed entity-row so the camp-identity gate (which keys on raw domain)
+    agrees, instead of splitting one camp's two domains.
     """
     row_kids = _get_child(row)
+    row_sender = row.get('source_sender') or row.get('sender') or ''
+    row_org = org_identity(row, children, watched_senders)
     for ent in candidates:
+        ent_domain = ent.get('org_domain') or ''
+        ent_org = org_identity(
+            {'source_sender': '@' + ent_domain if ent_domain else ''},
+            children, watched_senders)
+        # When the row and the entity resolve to the SAME cross-domain org
+        # identity but different raw domains, use the ROW's sender on the
+        # reconstructed entity-row so _same_event's raw-domain camp/sender gate
+        # doesn't split one org. Different identity -> keep the entity's own
+        # domain (so a genuinely different org still fails the gate).
+        ent_sender = (row_sender if (ent_org == row_org and row_sender)
+                      else ('@' + ent_domain if ent_domain else ''))
         # Reconstruct a row-shaped dict from the entity so we can reuse the
         # proven _same_event / distinctive_conflict primitives unchanged.
         ent_row = {
             'title': ent.get('title') or '',
             'date': ent.get('event_date') or '',
             'start_time': ent.get('event_date') or '',
-            'source_sender': '@' + (ent.get('org_domain') or '') if ent.get('org_domain') else '',
+            'source_sender': ent_sender,
             'child': _entity_kid_label(ent),
             'activity_type': ent.get('activity_type') or '',
         }
@@ -171,6 +336,25 @@ def resolve_link(row: dict, candidates: list, kind: str = 'event'):
         # fall through to _same_event's own same-slot / placeholder logic.
         if da and db_ and not (da & db_):
             continue
+        # KID-OVERLAP CHECK (Fix 1 — the check resolve_link's docstring claims).
+        # When the two candidates name DIFFERENT specific kids (each a real kid,
+        # NOT Family, non-overlapping) AND no shared distinctive title token
+        # CONFIRMS a shared event, do NOT merge — they are different per-kid
+        # events ("Jack's dentist 3pm" vs "Lucie's dentist 3pm", same day/org,
+        # generic titles -> TWO entities). The "confirming" set strips not only
+        # the org + kid names but also WEAK-IDENTITY activity/appointment nouns
+        # ("dentist", "appointment", "lesson"): those name the KIND of thing, not
+        # WHICH instance, so two kids sharing only such a noun are two events.
+        # BUT per-kid mentions of ONE shared event STILL merge: a real
+        # event-instance token ("ramapo", "first" day, a specific recital name)
+        # survives the strip, so da_strong & db_strong is non-empty and this gate
+        # does not fire. Reuses _kid_compatible (Family on either side =
+        # compatible) so a Family row never blocks a per-kid row of one event.
+        if not _kid_compatible(row_kids, ent_row['child']):
+            da_strong = da - _WEAK_IDENTITY_NOUNS
+            db_strong = db_ - _WEAK_IDENTITY_NOUNS
+            if not (da_strong & db_strong):
+                continue
         # Positive same-event signal from the consolidation core. Force the
         # over-merge guard ON for THIS check (independent of the fleet env flag)
         # so the camp branch also requires no distinctive conflict.
@@ -188,6 +372,80 @@ def resolve_link(row: dict, candidates: list, kind: str = 'event'):
             else:
                 os.environ['CONSOLIDATION_OVERMERGE_GUARD'] = prev
     return None
+
+
+def _row_reschedule_signal(row: dict) -> bool:
+    """True iff the incoming row carries a HIGH-PRECISION moved-to signal on its
+    subject or title (reuses event_consolidation.looks_like_reschedule — matches
+    'rescheduled', 'new date', 'moved to', 'postponed', ... but NOT a bare 'Re:'
+    or 'Reminder'). The whole moved-to re-link path only fires on this signal."""
+    return (looks_like_reschedule(row.get('source_subject'))
+            or looks_like_reschedule(row.get('subject'))
+            or looks_like_reschedule(row.get('title')))
+
+
+def resolve_moved_to(row: dict, all_entities: list,
+                     children=None, watched_senders=None):
+    """RESCHEDULE MOVED-TO RE-LINK (Fix 2). When a row carries a high-precision
+    reschedule signal, its NEW date lands it in a different date block, so the
+    normal date+org block spawns a DUPLICATE entity instead of updating the
+    original. This searches ALL of the user's entities of this kind for the SAME
+    org identity + same identity (distinctive-token title match), kid-compatible,
+    no distinctive_conflict, IGNORING the date block. Returns the unique matching
+    entity_id, or None.
+
+    Conservative by construction (a wrong re-link is permanent):
+      * fires ONLY when the row itself carries the explicit moved-to signal;
+      * requires a UNIQUE unambiguous identity match — 0 or >1 matches -> None
+        (the caller then creates a new entity, the safe outcome);
+      * requires a SHARED distinctive (non-org, non-kid) title token, so a moved
+        "Soccer practice" never re-links onto a moved "Piano lesson";
+      * skips any entity already on the row's new date (that's the normal-block
+        path's job, not a reschedule re-link);
+      * applies the same distinctive_conflict + kid-compat vetoes as resolve_link.
+    """
+    if not _row_reschedule_signal(row):
+        return None
+    row_org = org_identity(row, children, watched_senders)
+    if not row_org or row_org in ('noorg',):
+        return None
+    new_day = (_get_date(row) or '')[:10]
+    row_kids = _get_child(row)
+    matches = []
+    for ent in all_entities or []:
+        # Same org identity (cross-domain aware).
+        ent_org = org_identity(
+            {'source_sender': '@' + (ent.get('org_domain') or '')
+             if ent.get('org_domain') else ''},
+            children, watched_senders)
+        if ent_org != row_org:
+            continue
+        ent_title = ent.get('title') or ''
+        # Skip an entity already on the NEW date — that's the normal block path.
+        if new_day and (ent.get('event_date') or '')[:10] == new_day:
+            continue
+        # Honoree/week/session/begins-ends/activity veto.
+        if distinctive_conflict(row.get('title') or '', ent_title):
+            continue
+        ent_kid = _entity_kid_label(ent)
+        if not _kid_compatible(row_kids, ent_kid):
+            continue
+        # Require a SHARED distinctive (non-org, non-kid) title token: the same
+        # real activity, just moved. Disjoint identity -> not a reschedule of
+        # this entity.
+        names = [row_kids, ent_kid]
+        org_tokens = _org_name_tokens(ent.get('org_domain'),
+                                      row.get('source_sender') or row.get('sender'))
+        da = _distinctive_tokens(_strip_kids_for_conflict(
+            row.get('title') or '', names)) - org_tokens
+        db_ = _distinctive_tokens(_strip_kids_for_conflict(
+            ent_title, names)) - org_tokens
+        if not (da and db_ and (da & db_)):
+            continue
+        matches.append(ent.get('entity_id'))
+    # Unique unambiguous match only.
+    uniq = list(dict.fromkeys(m for m in matches if m))
+    return uniq[0] if len(uniq) == 1 else None
 
 
 def _entity_kid_label(ent: dict) -> str:
@@ -218,8 +476,20 @@ def link_run_to_entities(db, user_id: str, rows: list, kind: str = 'event',
     row never aborts the rest.
     """
     summary = {'rows_seen': 0, 'entities_created': 0,
-               'rows_linked': 0, 'rows_skipped': 0}
+               'rows_linked': 0, 'rows_skipped': 0, 'rows_moved': 0}
     id_field = 'event_id' if kind == 'event' else 'item_id'
+    # Pull the family's registered org names once for cross-domain org identity
+    # (Fix 3). Fail-soft: if these readers don't exist / error, the identity
+    # derivation falls back to the domain-token / raw-domain path.
+    children, watched = None, None
+    try:
+        children = db.get_user_children(user_id)
+    except Exception:
+        children = None
+    try:
+        watched = db.get_user_watched_senders(user_id)
+    except Exception:
+        watched = None
     for row in rows or []:
         try:
             item_id = row.get(id_field) or row.get('event_id') or row.get('item_id')
@@ -227,10 +497,20 @@ def link_run_to_entities(db, user_id: str, rows: list, kind: str = 'event',
                 summary['rows_skipped'] += 1
                 continue
             summary['rows_seen'] += 1
-            bk = block_key(row, kind)
+            bk = block_key(row, kind, children, watched)
             candidates = db.get_entities_for_user(
                 user_id, entity_kind=kind, block_key=bk)
-            entity_id = resolve_link(row, candidates, kind)
+            entity_id = resolve_link(row, candidates, kind, children, watched)
+            moved = False
+            # RESCHEDULE MOVED-TO RE-LINK (Fix 2): only when the normal block
+            # found no match AND the row carries an explicit moved-to signal,
+            # search across date blocks for the SAME org+identity entity and
+            # re-link to it (updating its date) instead of spawning a duplicate.
+            if not entity_id and _row_reschedule_signal(row):
+                all_ents = db.get_entities_for_user(user_id, entity_kind=kind)
+                entity_id = resolve_moved_to(row, all_ents, children, watched)
+                if entity_id:
+                    moved = True
             kids = [k for k in [_get_child(row)] if k]
             srcs = [s for s in [row.get('source_email_id') or row.get('gmail_id')] if s]
             org = _sender_domain(row.get('source_sender') or row.get('sender') or '')
@@ -244,6 +524,21 @@ def link_run_to_entities(db, user_id: str, rows: list, kind: str = 'event',
                     activity_type=row.get('activity_type'),
                     source_email_ids=srcs,
                 )
+                # On a moved-to re-link, accumulate_entity's COALESCE leaves the
+                # OLD date in place; explicitly move the entity to the new date
+                # and record the provenance (Fix 2).
+                if moved:
+                    new_day = (_get_date(row) or '')[:10] or None
+                    if new_day:
+                        try:
+                            db.update_entity_date(
+                                entity_id, new_day,
+                                source_email_id=(row.get('source_email_id')
+                                                 or row.get('gmail_id')))
+                            summary['rows_moved'] += 1
+                        except Exception as e:
+                            print(f"[entity-store SHADOW] move-date failed "
+                                  f"entity={entity_id!r}: {type(e).__name__} {e!r}")
             else:
                 entity_id = db.create_entity(
                     user_id=user_id,
@@ -265,3 +560,162 @@ def link_run_to_entities(db, user_id: str, rows: list, kind: str = 'event',
             print(f"[entity-store SHADOW] link failed kind={kind} "
                   f"item={row.get(id_field)!r}: {type(e).__name__} {e!r}")
     return summary
+
+
+# ----------------------------------------------------------------------------
+# READ-ONLY DRY-RUN VALIDATOR — resolve real rows IN MEMORY, persist NOTHING.
+# ----------------------------------------------------------------------------
+def _row_label(row: dict, kind: str) -> str:
+    """A short human label for the report: id | title | date | kid."""
+    iid = (row.get('event_id') if kind == 'event' else row.get('item_id')) or '?'
+    title = (row.get('title') or row.get('task') or '').strip()
+    day = (_get_date(row) or row.get('deadline') or '')[:10] or 'undated'
+    kid = (_get_child(row) or 'Family')
+    return f"{iid} | {title!r} | {day} | {kid}"
+
+
+def _resolve_in_memory(rows: list, kind: str, children, watched) -> list:
+    """Resolve a list of per-email rows through the (fixed) resolver into an
+    IN-MEMORY entity set. Returns a list of in-memory entity dicts, each with:
+    entity_id (synthetic 'mem-N'), title, event_date, org_domain, kids, block_key,
+    activity_type, and members (the rows that collapsed onto it). Mirrors
+    link_run_to_entities' decision order (block -> resolve_link -> moved-to
+    reschedule re-link) but writes to a Python list, never the DB."""
+    import json
+    entities = []   # in-memory entity dicts
+    by_block = {}   # block_key -> [entity dicts]
+    next_id = [0]
+
+    def _mk_entity(row, bk):
+        next_id[0] += 1
+        ent = {
+            'entity_id': f'mem-{next_id[0]}',
+            'title': row.get('title') or row.get('task') or '',
+            'event_date': (_get_date(row) or row.get('deadline') or '')[:10] or None,
+            'org_domain': _sender_domain(
+                row.get('source_sender') or row.get('sender') or '') or None,
+            'kids': json.dumps(sorted({_get_child(row)} - {'', 'Family',
+                                                           'family', 'Unknown'})),
+            'activity_type': row.get('activity_type') or '',
+            'block_key': bk,
+            'members': [row],
+        }
+        entities.append(ent)
+        by_block.setdefault(bk, []).append(ent)
+        return ent
+
+    def _accumulate(ent, row):
+        # Richest title wins; union kids; keep date (resolver already blocked).
+        t = row.get('title') or row.get('task') or ''
+        if len(t) > len(ent.get('title') or ''):
+            ent['title'] = t
+        cur = set(json.loads(ent.get('kids') or '[]'))
+        k = (_get_child(row) or '').strip()
+        if k and k.lower() not in ('family', 'unknown', ''):
+            cur.add(k)
+        ent['kids'] = json.dumps(sorted(cur))
+        ent['members'].append(row)
+
+    for row in rows or []:
+        try:
+            bk = block_key(row, kind, children, watched)
+            cands = by_block.get(bk, [])
+            eid = resolve_link(row, cands, kind, children, watched)
+            target = None
+            if eid:
+                target = next((e for e in cands if e['entity_id'] == eid), None)
+            if target is None and _row_reschedule_signal(row):
+                meid = resolve_moved_to(row, entities, children, watched)
+                if meid:
+                    target = next((e for e in entities
+                                   if e['entity_id'] == meid), None)
+                    if target is not None:
+                        # Reschedule: move it to the new date + re-block it so
+                        # the in-memory shape matches the persisted behavior.
+                        new_day = (_get_date(row) or '')[:10] or None
+                        if new_day:
+                            old_bk = target['block_key']
+                            if old_bk in by_block and target in by_block[old_bk]:
+                                by_block[old_bk].remove(target)
+                            target['event_date'] = new_day
+                            target['block_key'] = block_key(
+                                row, kind, children, watched)
+                            by_block.setdefault(
+                                target['block_key'], []).append(target)
+                            target['_moved'] = True
+            if target is not None:
+                _accumulate(target, row)
+            else:
+                _mk_entity(row, bk)
+        except Exception as e:
+            print(f"[entity-store dry-run] resolve failed: "
+                  f"{type(e).__name__} {e!r}")
+    return entities
+
+
+def dry_run_compare(db, user_id: str) -> dict:
+    """READ-ONLY validation: read this user's current pending_events +
+    action_items, resolve them in memory through the (fixed) resolver building
+    in-memory entities, and return the collapse report. PERSISTS NOTHING — no
+    create_entity / accumulate_entity / link_item_to_entity is called, the live
+    rows are never mutated. This is what runs on prod to validate the matching
+    fixes while prod stays read-only.
+
+    The report (per kind): source row count, would-be entity count, the multi-row
+    merges (which rows collapsed onto one entity) and the rows that stayed
+    separate, plus a count of reschedule moved-to re-links observed."""
+    report = {'user_id': user_id, 'event': {}, 'action': {}}
+    # Family org-name context for cross-domain identity (read-only).
+    children, watched = None, None
+    try:
+        children = db.get_user_children(user_id)
+    except Exception:
+        children = None
+    try:
+        watched = db.get_user_watched_senders(user_id)
+    except Exception:
+        watched = None
+
+    def _fetch(kind):
+        table = 'pending_events' if kind == 'event' else 'action_items'
+        import sqlite3
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT * FROM {table} WHERE user_id = ? "
+                f"AND dismissed_at IS NULL", (user_id,))
+            return [dict(r) for r in cur.fetchall()]
+
+    for kind in ('event', 'action'):
+        try:
+            rows = _fetch(kind)
+        except Exception as e:
+            report[kind] = {'error': f'{type(e).__name__}: {e}'}
+            continue
+        entities = _resolve_in_memory(rows, kind, children, watched)
+        merges, singletons, moved = [], [], 0
+        for ent in entities:
+            if ent.get('_moved'):
+                moved += 1
+            members = ent.get('members') or []
+            if len(members) > 1:
+                merges.append({
+                    'entity_title': ent.get('title'),
+                    'event_date': ent.get('event_date'),
+                    'block_key': ent.get('block_key'),
+                    'moved_to_relink': bool(ent.get('_moved')),
+                    'members': [_row_label(m, kind) for m in members],
+                })
+            else:
+                singletons.append(_row_label(members[0], kind) if members
+                                  else '(empty)')
+        report[kind] = {
+            'source_rows': len(rows),
+            'would_be_entities': len(entities),
+            'rows_collapsed': len(rows) - len(entities),
+            'reschedule_relinks': moved,
+            'merges': merges,
+            'stayed_separate': singletons,
+        }
+    return report
