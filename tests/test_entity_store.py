@@ -902,3 +902,111 @@ def test_camp_cluster_predictable_in_resolve_order_independence():
     # Reverse order yields the same partition count (no order-dependent swallow).
     ents_rev = es._resolve_in_memory(list(reversed(rows)), 'event', None, None)
     assert len(ents_rev) == 4
+
+
+# ============================================================================
+# DATE RECONCILIATION — a guide-grounded date wins over a drifted original; two
+# un-grounded copies on different dates are NEVER reconciled (founder 2026-06-22).
+# ============================================================================
+import entity_store as _es
+
+
+def _gent(entity_id, title, date, kids=None, authority=3, org='ramapocamp.com'):
+    import json
+    return {'entity_id': entity_id, 'title': title, 'event_date': date,
+            'org_domain': org, 'kids': json.dumps(kids or []),
+            'activity_type': 'camp', 'date_authority': authority}
+
+
+def test_date_authority_tiers():
+    assert _es._date_authority({'_recovered_from': 'camp_guide'}) == 3
+    assert _es._date_authority({'_theme_day_date_recovered': {'to': '2026-07-15'}}) == 3
+    assert _es._date_authority({'source_subject': 'Rescheduled: moved to July 2'}) == 2
+    assert _es._date_authority({'title': 'Water Day'}) == 1
+
+
+def test_reconcile_drifted_date_to_guide_authority():
+    """A guide entity on 7/15 + an incoming drifted (original-authority) copy on
+    7/16 -> reconcile to 7/15 (the guide date wins)."""
+    guide = _gent('e1', 'Ramapo Water Day', '2026-07-15', kids=['Lucie'], authority=3)
+    drift = _row('Ramapo Water Day (Week 3)', date='2026-07-16', kid='Jack')
+    res = _es.resolve_date_conflict(drift, [guide])
+    assert res == ('e1', '2026-07-15')
+
+
+def test_reconcile_works_when_guide_is_the_incoming_row():
+    """Symmetric: an incoming GUIDE row vs an existing drifted original entity ->
+    reconcile to the guide (incoming) date."""
+    drift_ent = _gent('e1', 'Ramapo Water Day (Week 3)', '2026-07-16',
+                      kids=['Jack'], authority=1)
+    guide_row = _row('Ramapo Water Day', date='2026-07-15', kid='Lucie')
+    guide_row['_recovered_from'] = 'camp_guide'
+    res = _es.resolve_date_conflict(guide_row, [drift_ent])
+    assert res == ('e1', '2026-07-15')
+
+
+def test_two_ungrounded_dates_are_not_reconciled():
+    """No authority asymmetry (both original) -> NOT reconciled; they may be two
+    genuinely different-date events."""
+    a = _gent('e1', 'Ramapo Water Day', '2026-07-15', kids=['Lucie'], authority=1)
+    b = _row('Ramapo Water Day', date='2026-07-16', kid='Jack')
+    assert _es.resolve_date_conflict(b, [a]) is None
+
+
+def test_distinctive_conflict_blocks_reconcile():
+    """Different week numbers are different events -> never reconciled even with a
+    guide authority on one side."""
+    guide = _gent('e1', 'Ramapo Water Day Week 3', '2026-07-15', authority=3)
+    other = _row('Ramapo Water Day Week 6', date='2026-08-05', kid='Jack')
+    assert _es.resolve_date_conflict(other, [guide]) is None
+
+
+def test_different_org_not_reconciled():
+    guide = _gent('e1', 'Water Day', '2026-07-15', authority=3, org='ramapocamp.com')
+    other = _row('Water Day', date='2026-07-16', kid='Jack', sender='info@pinecove.com')
+    assert _es.resolve_date_conflict(other, [guide]) is None
+
+
+def test_ambiguous_two_matches_returns_none():
+    g1 = _gent('e1', 'Ramapo Water Day', '2026-07-15', authority=3)
+    g2 = _gent('e2', 'Ramapo Water Day', '2026-07-14', authority=3)
+    drift = _row('Ramapo Water Day', date='2026-07-16', kid='Jack')
+    # both are guide-authority (3) vs drift (1): asymmetry holds for BOTH -> 2
+    # candidate entities -> ambiguous -> None (never guess which one).
+    assert _es.resolve_date_conflict(drift, [g1, g2]) is None
+
+
+def test_same_date_is_not_a_conflict():
+    """Same date is the normal-block path, not reconciliation."""
+    guide = _gent('e1', 'Ramapo Water Day', '2026-07-15', authority=3)
+    same = _row('Ramapo Water Day', date='2026-07-15', kid='Jack')
+    assert _es.resolve_date_conflict(same, [guide]) is None
+
+
+def test_in_memory_reconciliation_collapses_split_water_day():
+    """End to end through the dry-run resolver: Lucie's guide 7/15 + Jack's drifted
+    7/16 Water Day collapse to ONE entity on 7/15 with both kids, flagged as a date
+    reconciliation."""
+    import json
+    lucie = _row('Ramapo Water Day', date='2026-07-15', kid='Lucie',
+                 src='m1', event_id='e1', activity_type='camp')
+    lucie['_recovered_from'] = 'camp_guide'                       # guide authority
+    jack = _row('Ramapo Water Day (Week 3)', date='2026-07-16', kid='Jack',
+                src='m2', event_id='e2', activity_type='camp')    # drifted original
+    ents = _es._resolve_in_memory([lucie, jack], 'event', None, None)
+    assert len(ents) == 1
+    e = ents[0]
+    assert e['event_date'] == '2026-07-15'
+    assert sorted(json.loads(e['kids'])) == ['Jack', 'Lucie']
+    assert e.get('_date_reconciled', {}).get('to') == '2026-07-15'
+
+
+def test_in_memory_two_ungrounded_water_days_stay_split():
+    """Without a guide authority, two different-date Water Days stay two entities
+    (the safe under-reconcile)."""
+    a = _row('Ramapo Water Day', date='2026-07-15', kid='Lucie', src='m1',
+             event_id='e1', activity_type='camp')
+    b = _row('Ramapo Water Day', date='2026-07-16', kid='Jack', src='m2',
+             event_id='e2', activity_type='camp')
+    ents = _es._resolve_in_memory([a, b], 'event', None, None)
+    assert len(ents) == 2
