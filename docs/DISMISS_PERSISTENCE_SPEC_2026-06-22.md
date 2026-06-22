@@ -6,6 +6,9 @@
 ## Rule
 A dismiss writes a `dismissed_at` (+ `dismissed_by`, `dismiss_scope`) onto the **entity**, not the per-email row. Every render reads the entity's dismiss state, so a dismissed entity stays gone no matter how many future emails mention it.
 
+## Stakes: entity-dismiss raises the bar on MERGE PRECISION (founder add 2026-06-22)
+Because dismiss is **sticky through a merge** (below), a WRONG merge can now **hide a real event** — the survivor inherits the dismissed state and a genuine event the user never dismissed silently disappears. So **matching must be airtight before entity-dismiss ships.** Order is mandatory: the foundation matching fixes (kid-overlap, reschedule re-link, same-org-different-domain) land and are validated FIRST; entity-scoped dismiss only ships on top of proven matching. Until then, dismiss stays per-row (status quo). This is why the conservative merge bias (under-merge over wrong-merge) matters most here.
+
 ## The hard cases (must be specified, or resurrection sneaks back)
 
 ### Merge

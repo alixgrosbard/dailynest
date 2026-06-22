@@ -9,6 +9,11 @@
 ## Shape
 One batched LLM-as-judge pass over a user's **entities** (not emails), writing structured judgment fields onto each entity, updated as new emails link in. Calibrated **abstention**: when unsure, say so — never guess. Deterministic floors (legal/marketing/distinctive-conflict) still run first as cheap pre-filters; the judge is the semantic layer on top, and its output is stored so it doesn't re-run from scratch nightly.
 
+**Runs OFF the send path (founder add 2026-06-22).** The judge is a **pre-flight** pass that fills a buffer (the entity's stored judgment fields) ahead of send. It is **never inline on the gunicorn worker** — a slow/failed LLM call must never delay or block a digest. The renderer reads the already-judged entity; if judgment is stale/absent, it falls back to the deterministic floors (fail-open), never waits on the judge.
+
+## Calibration — a golden validation set (founder add 2026-06-22)
+"Calibrated abstention" must be **tested, not aspirational.** Maintain a golden set of labeled cases — **should-be-blank** (ambiguous / parent-level / adult-audience → no kid pill) and **should-show** (clear single/multi-kid) — plus relevance show/compress/drop, privacy sensitive/not, and self-sufficient/not exemplars. The judge passes only when it abstains on the should-be-blank cases and commits on the should-show cases at the target rate. This is the regression net for the north-star metric (a never-seen org handled right with zero code change).
+
 ## The FOUR dimensions it scores (all four, per founder 2026-06-22 — not attribution alone)
 
 ### 1. Relevance — show / compress / drop
