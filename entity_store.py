@@ -49,6 +49,7 @@ from reconcile_guard import distinctive_conflict
 from event_consolidation import (
     _same_event, _sender_domain, _get_date, _get_child,
     _distinctive_tokens, _strip_kids_for_conflict, looks_like_reschedule,
+    _is_camp,
 )
 from semantic_reconciliation import _kid_compatible
 
@@ -260,6 +261,116 @@ def block_key(row: dict, kind: str, children=None, watched_senders=None) -> str:
     return f"{kind}|{day}|{org}"
 
 
+# Words that carry NO same-instance identity beyond marking "the event itself":
+# day-sequence/placeholder markers ("first day", "last day", "opening day") and
+# stray prepositions that slip past the title stopwords. Critical for camp
+# predictability: the parser sometimes prefixes a logistics row with "First day
+# of camp - ..." and sometimes doesn't. If 'first' counted as identity, a
+# prefixed "First day - Ziploc bag" would share 'first' with the bare "First day"
+# event and fold, while an un-prefixed "Bus pickup" would not — the exact
+# non-deterministic fold the founder rejected. Stripping these markers reduces a
+# bare "first day of camp" to {} (a placeholder that never swallows a logistics
+# row) while leaving the real logistics identity ('ziploc', 'bus', 'pickup')
+# intact, so the outcome is the same regardless of how the parser titled it.
+_NON_IDENTITY_WORDS = frozenset({
+    'at', 'on', 'in', 'by', 'up', 'no', 'a', 'an',
+    'first', 'last', 'opening', 'closing', 'welcome',
+})
+
+
+# ----------------------------------------------------------------------------
+# Identity tokens — the SAME-INSTANCE fingerprint of a row's title.
+# ----------------------------------------------------------------------------
+def _identity_tokens(title: str, names, org_tokens: set) -> set:
+    """The distinctive (identity-bearing) tokens of a title, with everything that
+    is NOT a same-instance signal stripped:
+
+      * kid first-names (so per-kid mentions of one event still match),
+      * the org/camp NAME tokens (so "Ramapo bus" and "Ramapo lunch" don't look
+        related just because both say "Ramapo"),
+      * GENERIC org/event words ('camp', 'school', 'summer', 'day', 'program',
+        'kids', ...) — the critical addition. Without this, every camp title
+        falsely shares the literal token 'camp', the disjoint-token veto never
+        fires, and the blanket same-camp-same-day merge swallows distinct
+        logistics rows ("first day" eats "bus pickup"). Stripping the generic
+        words leaves only the REAL instance identity ('bus', 'pickup', 'pajama',
+        'orientation'), so two different camp facets are correctly disjoint and a
+        bare "first day" placeholder (which reduces to {} or {'first'}) never
+        absorbs a row that carries its own logistics identity.
+
+    Returns the lowercased distinctive token set (possibly empty — an empty set
+    means a placeholder title with no instance identity of its own)."""
+    return (_distinctive_tokens(_strip_kids_for_conflict(title or '', names))
+            - (org_tokens or set()) - _GENERIC_ORG_TOKENS - _NON_IDENTITY_WORDS)
+
+
+def _both_camp(row: dict, ent_row: dict) -> bool:
+    """True iff BOTH the incoming row and the reconstructed entity-row read as
+    camp (sender domain / camp-shaped title / activity_type='camp'). Fail-safe to
+    False so a primitive error never forces the looser non-camp path."""
+    try:
+        return bool(_is_camp(row) and _is_camp(ent_row))
+    except Exception:
+        return False
+
+
+def _camp_same_event(row: dict, ent_row: dict, id_a: set, id_b: set) -> bool:
+    """Positive same-event decision for two CAMP rows that already share the
+    date+org block. STRICTER than the legacy same-camp-same-day blanket merge
+    (the source of the over-merge): the rows are the SAME event only when
+
+      * they share at least one distinctive instance token (id_a & id_b), OR
+      * BOTH titles are placeholders with no instance identity (id_a and id_b
+        both empty — e.g. two per-kid "First day of camp" rows).
+
+    A placeholder (empty identity) NEVER absorbs a row that carries its own
+    distinct logistics identity — that asymmetry is exactly the non-deterministic
+    "first day eats Ziploc but not the packing list" fold the founder rejected.
+    The result is PREDICTABLE: each distinct camp facet (bus, packing list, first
+    day) is its own entity; only true per-kid duplicates of one facet collapse.
+    Nesting logistics under the event is the judge/renderer's job (step 3), not
+    the store's."""
+    # Same calendar day defensively (the block already guarantees it; undated
+    # both reduce to '' and compare equal).
+    if (_get_date(row) or '')[:10] != (ent_row.get('date') or '')[:10]:
+        return False
+    if not id_a and not id_b:
+        return True
+    return bool(id_a & id_b)
+
+
+def _actions_same_task(id_a: set, id_b: set) -> bool:
+    """Positive same-task decision for two ACTION rows. A task is its own thing
+    unless it is essentially the SAME SENTENCE (founder, 2026-06-22). This is the
+    fix for the catastrophic ``action|undated|noorg`` over-merge, where a dozen
+    unrelated to-dos with no resolvable org collapsed onto one entity via a loose
+    0.6 title overlap.
+
+    The bar:
+      * both titles must carry distinctive instance tokens (a generic/empty title
+        is its own thing — never merged on emptiness);
+      * they must share at least one distinctive token; and
+      * either the distinctive identities are IDENTICAL (the same sentence,
+        re-sent), or the Jaccard overlap is >= 0.8 with >= 2 shared distinctive
+        tokens (near-identical wording).
+
+    Org identity does not, on its own, license an action merge: two different
+    to-dos from the same camp ("submit the medical form" vs "pay the deposit")
+    must stay two tasks. The block already scopes candidates to a shared org;
+    this gate ensures only genuine duplicates collapse. The failure mode is
+    UNDER-merge (a duplicate row), which is safe and recoverable; a wrong action
+    merge would permanently hide a real task."""
+    if not id_a or not id_b:
+        return False
+    shared = id_a & id_b
+    if not shared:
+        return False
+    if id_a == id_b:
+        return True
+    jacc = len(shared) / len(id_a | id_b)
+    return jacc >= 0.8 and len(shared) >= 2
+
+
 # ----------------------------------------------------------------------------
 # Pure resolution — given an incoming row + the candidate entities sharing its
 # block, decide which entity to link to (or None = create new).
@@ -310,54 +421,59 @@ def resolve_link(row: dict, candidates: list, kind: str = 'event',
         # Veto first (cheap, decisive): different honoree/week/session/activity.
         if distinctive_conflict(row.get('title') or '', ent_row['title']):
             continue
-        # Identity veto (stricter than the live consolidation's camp branch on
-        # purpose): if BOTH titles carry identity-bearing tokens — after stripping
-        # the kid names so per-kid first-days still match — and those token sets
-        # are DISJOINT, they are different events ("Parent orientation" vs "Pizza
-        # lunch fundraiser" from one camp on one day). A persistent store must not
-        # inherit the legacy same-camp-same-day over-merge; a wrong merge here is
-        # permanent. Mirrors event_consolidation's own distinctive-token guard.
-        # The entity store is STRICTER than the live consolidation on purpose:
-        # a wrong merge here is permanent. We compute identity-bearing tokens
-        # after stripping (a) the kid names — so per-kid first days still match —
-        # and (b) the org/camp name tokens — so "Ramapo bus schedule" and
-        # "Ramapo lunch menu" do NOT look related just because both say "Ramapo".
+        # Identity tokens (the SAME-INSTANCE fingerprint): distinctive title
+        # tokens with the kid names, the org/camp NAME tokens, AND the generic
+        # org/event words ('camp', 'school', 'day', 'summer', ...) all stripped.
+        # Stripping the generic words is what stops every camp title from falsely
+        # sharing the literal token 'camp' (the bug that let the blanket
+        # same-camp-same-day merge swallow distinct logistics rows).
         names = [row_kids, ent_row['child']]
         org_tokens = _org_name_tokens(ent.get('org_domain'),
                                       row.get('source_sender') or row.get('sender'))
-        da = _distinctive_tokens(_strip_kids_for_conflict(
-            row.get('title') or '', names)) - org_tokens
-        db_ = _distinctive_tokens(_strip_kids_for_conflict(
-            ent_row['title'], names)) - org_tokens
-        # If BOTH titles carry distinctive (non-org, non-kid) tokens, they must
-        # SHARE at least one to be the same event. Disjoint -> different events
-        # ("bus schedule" vs "lunch menu"). When one side has no distinctive
-        # token (a placeholder/"first day"/"opening"), we don't force overlap and
-        # fall through to _same_event's own same-slot / placeholder logic.
-        if da and db_ and not (da & db_):
+        id_a = _identity_tokens(row.get('title') or '', names, org_tokens)
+        id_b = _identity_tokens(ent_row['title'], names, org_tokens)
+        # Disjoint-identity veto: if BOTH titles carry distinctive instance tokens
+        # and those sets are DISJOINT, they are different things ("bus schedule"
+        # vs "lunch menu"). When one side is a placeholder with no instance
+        # identity, we don't force overlap here — the positive gate below decides.
+        if id_a and id_b and not (id_a & id_b):
             continue
-        # KID-OVERLAP CHECK (Fix 1 — the check resolve_link's docstring claims).
-        # When the two candidates name DIFFERENT specific kids (each a real kid,
-        # NOT Family, non-overlapping) AND no shared distinctive title token
-        # CONFIRMS a shared event, do NOT merge — they are different per-kid
-        # events ("Jack's dentist 3pm" vs "Lucie's dentist 3pm", same day/org,
-        # generic titles -> TWO entities). The "confirming" set strips not only
-        # the org + kid names but also WEAK-IDENTITY activity/appointment nouns
-        # ("dentist", "appointment", "lesson"): those name the KIND of thing, not
-        # WHICH instance, so two kids sharing only such a noun are two events.
-        # BUT per-kid mentions of ONE shared event STILL merge: a real
-        # event-instance token ("ramapo", "first" day, a specific recital name)
-        # survives the strip, so da_strong & db_strong is non-empty and this gate
-        # does not fire. Reuses _kid_compatible (Family on either side =
-        # compatible) so a Family row never blocks a per-kid row of one event.
+        # KID-OVERLAP CHECK (Fix 1). When the two candidates name DIFFERENT
+        # specific kids AND no shared distinctive token CONFIRMS a shared event,
+        # do NOT merge — two kids each with their own dentist/lesson. The
+        # confirming set additionally strips WEAK-IDENTITY activity nouns
+        # ('dentist', 'appointment', 'lesson') — those name the KIND of thing,
+        # not WHICH instance. A real instance token ('first' day, a recital name)
+        # survives, so per-kid mentions of ONE event still merge. _kid_compatible
+        # treats Family as compatible, so a Family row never blocks a per-kid row.
         if not _kid_compatible(row_kids, ent_row['child']):
-            da_strong = da - _WEAK_IDENTITY_NOUNS
-            db_strong = db_ - _WEAK_IDENTITY_NOUNS
-            if not (da_strong & db_strong):
+            strong_a = id_a - _WEAK_IDENTITY_NOUNS
+            strong_b = id_b - _WEAK_IDENTITY_NOUNS
+            # Block only when there IS distinguishing identity that fails to
+            # confirm a shared event ("Jack's dentist" vs "Lucie's dentist" —
+            # only a weak noun in common). When BOTH sides are pure placeholders
+            # (empty identity — a bare "first day of camp"), there is nothing
+            # per-kid to distinguish; that is a shared COHORT event across kids,
+            # so don't block — the positive camp gate (both-empty) merges it.
+            if (id_a or id_b) and not (strong_a & strong_b):
                 continue
-        # Positive same-event signal from the consolidation core. Force the
-        # over-merge guard ON for THIS check (independent of the fleet env flag)
-        # so the camp branch also requires no distinctive conflict.
+        # POSITIVE same-instance decision — branch by kind.
+        if kind == 'action':
+            # A task is its own thing unless essentially the SAME SENTENCE. Org
+            # identity narrows the block but does NOT license a merge on its own
+            # (two different to-dos from one camp stay two tasks). This is the
+            # fix for the action|undated|noorg over-merge.
+            if _actions_same_task(id_a, id_b):
+                return ent.get('entity_id')
+            continue
+        if _both_camp(row, ent_row):
+            # STRICTER than the legacy same-camp-same-day blanket merge: require a
+            # shared instance token or both-placeholder. Predictable, no swallow.
+            if _camp_same_event(row, ent_row, id_a, id_b):
+                return ent.get('entity_id')
+            continue
+        # Non-camp event: keep the proven _same_event signal. Force the over-merge
+        # guard ON for THIS check (independent of the fleet env flag).
         prev = os.environ.get('CONSOLIDATION_OVERMERGE_GUARD')
         os.environ['CONSOLIDATION_OVERMERGE_GUARD'] = '1'
         try:
@@ -430,16 +546,16 @@ def resolve_moved_to(row: dict, all_entities: list,
         ent_kid = _entity_kid_label(ent)
         if not _kid_compatible(row_kids, ent_kid):
             continue
-        # Require a SHARED distinctive (non-org, non-kid) title token: the same
-        # real activity, just moved. Disjoint identity -> not a reschedule of
-        # this entity.
+        # Require a SHARED distinctive instance token: the same real activity,
+        # just moved. Uses the same identity fingerprint as resolve_link (kid +
+        # org + generic-org words stripped), so a moved "Soccer practice" never
+        # re-links onto a moved "Piano lesson", and two camp facets never re-link
+        # just because both say "camp". Disjoint identity -> not a reschedule.
         names = [row_kids, ent_kid]
         org_tokens = _org_name_tokens(ent.get('org_domain'),
                                       row.get('source_sender') or row.get('sender'))
-        da = _distinctive_tokens(_strip_kids_for_conflict(
-            row.get('title') or '', names)) - org_tokens
-        db_ = _distinctive_tokens(_strip_kids_for_conflict(
-            ent_title, names)) - org_tokens
+        da = _identity_tokens(row.get('title') or '', names, org_tokens)
+        db_ = _identity_tokens(ent_title, names, org_tokens)
         if not (da and db_ and (da & db_)):
             continue
         matches.append(ent.get('entity_id'))

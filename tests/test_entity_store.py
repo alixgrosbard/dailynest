@@ -610,3 +610,159 @@ def test_dry_run_compare_reports_separate_rows(temp_db):
     assert report['event']['would_be_entities'] == 2
     assert report['event']['merges'] == []
     assert len(report['event']['stayed_separate']) == 2
+
+
+# ============================================================================
+# FIX 4 — ACTIONS over-merge on action|undated|noorg
+# A task is its own thing unless essentially the same sentence (founder
+# 2026-06-22). The dry-run caught a dozen unrelated to-dos with no resolvable
+# org collapsing onto ONE entity via a loose title overlap.
+# ============================================================================
+def _act(title, kid='Family', sender='', date='', item_id=None, src='msg-a'):
+    r = {'title': title, 'task': title, 'date': date, 'start_time': date,
+         'child': kid, 'child_name': kid, 'source_sender': sender,
+         'source_email_id': src, 'activity_type': ''}
+    if item_id:
+        r['item_id'] = item_id
+    return r
+
+
+def _act_ent(entity_id, title, kids=None, org='', date=None):
+    import json
+    return {'entity_id': entity_id, 'title': title, 'event_date': date,
+            'org_domain': org, 'kids': json.dumps(kids or []),
+            'activity_type': ''}
+
+
+def test_actions_undated_noorg_distinct_tasks_do_not_merge():
+    """The cardinal action over-merge: two unrelated to-dos with no date and no
+    resolvable org must NOT collapse just because they share a generic block."""
+    existing = _act_ent('a-1', 'Submit the medical form')
+    incoming = _act('Pay the camp deposit')
+    assert resolve_link(incoming, [existing], 'action') is None
+
+
+def test_actions_same_org_different_tasks_do_not_merge():
+    """Even WITHIN one camp (a real shared org), two DIFFERENT tasks stay two
+    tasks — org identity narrows the block but never licenses a merge alone."""
+    existing = _act_ent('a-1', 'Submit medical form', org='ramapocamp.com')
+    incoming = _act('Pay tuition balance', sender='office@ramapocamp.com')
+    assert resolve_link(incoming, [existing], 'action') is None
+
+
+def test_actions_identical_task_resent_merges():
+    """A literal duplicate to-do (the same sentence, re-sent) collapses to one."""
+    existing = _act_ent('a-1', 'Sign the permission slip', org='ramapocamp.com')
+    incoming = _act('Sign the permission slip', sender='office@ramapocamp.com')
+    assert resolve_link(incoming, [existing], 'action') == 'a-1'
+
+
+def test_actions_near_identical_wording_merges():
+    """Near-identical wording (>=2 shared distinctive tokens, high overlap) is the
+    same task — a reworded follow-up about the SAME to-do."""
+    existing = _act_ent('a-1', 'Return the field trip permission slip',
+                        org='ramapocamp.com')
+    incoming = _act('Return field trip permission slip',
+                    sender='office@ramapocamp.com')
+    assert resolve_link(incoming, [existing], 'action') == 'a-1'
+
+
+def test_actions_single_shared_generic_word_does_not_merge():
+    """One shared distinctive token is not enough unless the identities are
+    identical — 'Carpool signup' and 'Carpool schedule' are two tasks."""
+    existing = _act_ent('a-1', 'Carpool signup', org='ramapocamp.com')
+    incoming = _act('Carpool schedule', sender='office@ramapocamp.com')
+    assert resolve_link(incoming, [existing], 'action') is None
+
+
+def test_actions_chain_does_not_form_megaentity():
+    """Regression for the dry-run catastrophe: a pile of distinct undated/no-org
+    tasks resolved in sequence yields one entity EACH, never a single fused
+    entity. Mirrors the NYC Elite / Ramaquois / Vega / Ramapo collapse."""
+    titles = [
+        'Submit the Magnus medical forms',
+        'Send medication to camp',
+        'Pay the Ramaquois deposit',
+        'Order new cleats',
+        'RSVP to the end of season party',
+        'Complete the NYC Elite tryout registration',
+    ]
+    rows = [_act(t, item_id=f'i{n}') for n, t in enumerate(titles)]
+    entities = es._resolve_in_memory(rows, 'action', None, None)
+    assert len(entities) == len(titles), \
+        'every distinct task must be its own entity (no mega-merge)'
+
+
+# ============================================================================
+# FIX 5 — CAMP CLUSTER PREDICTABILITY
+# A bare "first day" placeholder must never swallow a distinct-logistics row;
+# distinct same-day-same-camp facets each stay their own entity (predictable).
+# ============================================================================
+def test_camp_placeholder_never_swallows_logistics_row():
+    """The 6/29 non-determinism (founder 2026-06-22): a 'First day of camp'
+    placeholder (no instance identity) must NOT absorb a distinct-logistics row
+    ('bus pickup', 'packing list'). They are different entities, predictably."""
+    first_day = _ent('ent-1', 'First day of camp')
+    bus = _row('Bus pickup 8am at the JCC')
+    packing = _row('Packing list: 2 towels, sunscreen, water bottle')
+    assert resolve_link(bus, [first_day], 'event') is None
+    assert resolve_link(packing, [first_day], 'event') is None
+
+
+def test_camp_distinct_logistics_stay_separate():
+    """Two distinct same-day same-camp logistics rows (bus vs packing) never
+    fold — the generic word 'camp' is stripped, so they share no instance token."""
+    bus = _ent('ent-1', 'Camp bus pickup schedule')
+    packing = _row('Camp packing list and what to bring')
+    assert resolve_link(packing, [bus], 'event') is None
+
+
+def test_camp_first_day_prefixed_logistics_do_not_fold():
+    """The exact founder case (2026-06-22): the parser prefixes SOME logistics
+    rows with 'First day of camp - ...' and not others. A prefixed
+    'First day of camp - Ziploc bag, change of clothes' must NOT fold into the
+    bare 'First day of camp' event just because both say 'first day' — the
+    sequence markers carry no instance identity. The Ziploc row keeps its own
+    logistics identity and stays a separate entity, the SAME outcome as the
+    un-prefixed '2 towels packing list' and 'bus pickup' rows. Consistency."""
+    first_day = _ent('ent-1', 'First day of camp', kids=['Jack'])
+    ziploc = _row('First day of camp - Ziploc bag, change of clothes', kid='Jack')
+    bus = _row('First day of camp - bus pickup at 8am', kid='Jack')
+    assert resolve_link(ziploc, [first_day], 'event') is None
+    assert resolve_link(bus, [first_day], 'event') is None
+    # And the two prefixed-but-distinct logistics rows don't fold into each other.
+    assert resolve_link(bus, [_ent('ent-2',
+                                   'First day of camp - Ziploc bag')], 'event') is None
+
+
+def test_camp_per_kid_first_day_still_merges_after_tightening():
+    """The tightening must NOT break the legitimate per-kid first-day merge:
+    two 'First day of camp' rows for different kids are one event."""
+    existing = _ent('ent-1', 'First day of camp', kids=['Jack'])
+    incoming = _row('First day of camp', kid='Lucie')
+    assert resolve_link(incoming, [existing], 'event') == 'ent-1'
+
+
+def test_camp_same_logistics_facet_per_kid_merges():
+    """Two per-kid mentions of the SAME logistics facet (both 'bus pickup') DO
+    merge — a shared instance token confirms one real thing."""
+    existing = _ent('ent-1', 'Ramapo bus pickup info', kids=['Jack'])
+    incoming = _row('Ramapo bus pickup time', kid='Lucie')
+    assert resolve_link(incoming, [existing], 'event') == 'ent-1'
+
+
+def test_camp_cluster_predictable_in_resolve_order_independence():
+    """Predictability: a first-day placeholder plus three distinct logistics rows
+    resolve to FOUR entities regardless of which order they arrive — no row is
+    randomly absorbed depending on parser title prefixing."""
+    rows = [
+        _row('First day of camp', kid='Jack', event_id='e1'),
+        _row('Ziploc bag with a change of clothes', kid='Jack', event_id='e2'),
+        _row('Packing list: 2 towels and sunscreen', kid='Jack', event_id='e3'),
+        _row('Bus pickup at 8am', kid='Jack', event_id='e4'),
+    ]
+    ents = es._resolve_in_memory(rows, 'event', None, None)
+    assert len(ents) == 4, 'each distinct camp facet is its own entity'
+    # Reverse order yields the same partition count (no order-dependent swallow).
+    ents_rev = es._resolve_in_memory(list(reversed(rows)), 'event', None, None)
+    assert len(ents_rev) == 4
