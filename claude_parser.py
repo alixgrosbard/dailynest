@@ -5721,9 +5721,41 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             return parsed_data
         email_by_id = {e.get('id'): e for e in emails if e.get('id')}
 
+        def _guard_dollar_title(item, label_field):
+            """DETERMINISTIC dollar-amount sanity guard (Class I incident:
+            "$35,771.09" led a digest; real line item was "$326.09"). Strips an
+            implausibly-large OR digit-concatenated dollar figure from the
+            item's title/task RECOVERABLY, using the item's own source email
+            body to ground the figure. The true number stays in the source; we
+            only remove a figure we cannot trust. Fail-open: any error leaves
+            the title untouched."""
+            try:
+                from dollar_guard import (extract_dollar_amounts,
+                                          strip_suspicious_amount)
+                key = label_field if item.get(label_field) is not None else (
+                    'title' if item.get('title') is not None else label_field)
+                raw_title = (item.get(key) or '').strip()
+                if not raw_title or not extract_dollar_amounts(raw_title):
+                    return
+                src = email_by_id.get(item.get('gmail_id', ''))
+                body = ''
+                if src:
+                    body = (src.get('body') or src.get('snippet') or '')
+                    subj = src.get('subject') or ''
+                    body = subj + ' ' + body
+                cleaned, stripped = strip_suspicious_amount(raw_title, body)
+                if stripped and cleaned.strip():
+                    print(f"[dollar-guard] stripped suspicious amount from "
+                          f"{key}: {raw_title!r} -> {cleaned!r}")
+                    item[key] = cleaned
+            except Exception as _dg_err:
+                print(f"[dollar-guard] title guard skipped "
+                      f"(non-fatal): {_dg_err}")
+
         def filter_list(items: list, date_field: str, label_field: str) -> list:
             kept = []
             for item in items or []:
+                _guard_dollar_title(item, label_field)
                 # Deterministically-recovered events (party-invite backstop)
                 # were already grounded by date_reader against the same body.
                 # Skip the LLM date check — it sees only a bare/relative date

@@ -3190,10 +3190,33 @@ class DigestSender:
             if self._subject_lead_blocked(raw, src):
                 continue
             cleaned = self._v2_strip_session_qualifier(_clean(raw, kid))
-            if cleaned:
-                lead_text = cleaned
-                chosen_iso = iso
-                break
+            if not cleaned:
+                continue
+            # DOLLAR SANITY GUARD (Class I incident: a garbled "$35,771.09"
+            # led a digest subject; real amount was $326.09). The subject is
+            # the one place a wrong number is catastrophic, so we never LEAD
+            # with a figure that is implausibly large or shows a
+            # digit-concatenation signature. Safe-degrade: strip the bad
+            # figure from the lead rather than skip the event entirely, so the
+            # parent still sees the event -- just without the wrong number.
+            try:
+                from dollar_guard import (headline_amount_verdict,
+                                          strip_suspicious_amount)
+                verdict = headline_amount_verdict(cleaned)
+                if not verdict.get('ok'):
+                    print(f"[dollar-guard] subject lead flagged "
+                          f"({verdict.get('reason')}, amount="
+                          f"{verdict.get('amount')}): {cleaned!r}")
+                    cleaned, _stripped = strip_suspicious_amount(cleaned)
+                    cleaned = (cleaned or '').strip()
+                    if not cleaned:
+                        continue
+            except Exception as _dg_err:
+                print(f"[dollar-guard] subject check skipped "
+                      f"(non-fatal): {_dg_err}")
+            lead_text = cleaned
+            chosen_iso = iso
+            break
 
         # No leadable EVENT. Founder rule: the subject leads with events only,
         # so we do NOT fall back to a to-do here. Clean empty-day voice instead.
@@ -6466,6 +6489,22 @@ class DigestSender:
                 for i, w in enumerate(tokens)
             ]
             t = ' '.join(tokens)
+
+        # DOLLAR SANITY GUARD at the universal title/task chokepoint. Strips a
+        # dollar figure that is implausibly large for a school/camp/activity
+        # context (the garbled-concatenation archetype: "$35,771.09" where the
+        # real line item was "$326.09"). Recoverable: only the bad number is
+        # removed; the rest of the title survives, and the true figure stays in
+        # the item body / source email. Source text isn't available at this
+        # render site, so this catches the magnitude-implausible case; the
+        # source-grounded concatenation check runs in the parser-side hook.
+        try:
+            from dollar_guard import strip_suspicious_amount
+            t2, _stripped = strip_suspicious_amount(t)
+            if _stripped and t2.strip():
+                t = t2
+        except Exception:
+            pass  # fail-open: a sanitize failure must never drop a title
 
         t = re.sub(r'\s{2,}', ' ', t).strip()
         t = re.sub(r'^[\s,;:.\-–]+', '', t)
