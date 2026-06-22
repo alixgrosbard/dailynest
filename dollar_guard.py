@@ -125,6 +125,20 @@ def amount_grounded_in_source(raw_span, source_text):
     return False
 
 
+import os as _os
+
+
+def enabled():
+    """Default-OFF. The dollar guard strips a flagged figure from a title/task,
+    which changes customer output non-recoverably, so it deploys INERT and is
+    vetted before/after via /admin/render-digest before flipping fleet-wide.
+    Env DOLLAR_GUARD_ENABLED, read at call time. (The live 'never lead the
+    subject with a $ amount' protection is separate and always-on in the
+    subject-line guard; this flag gates the figure-STRIPPING.)"""
+    return _os.environ.get('DOLLAR_GUARD_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def headline_amount_verdict(text, source_text=None):
     """Verdict on whether `text` is safe to LEAD with in a subject / headline.
 

@@ -3201,8 +3201,9 @@ class DigestSender:
             # parent still sees the event -- just without the wrong number.
             try:
                 from dollar_guard import (headline_amount_verdict,
-                                          strip_suspicious_amount)
-                verdict = headline_amount_verdict(cleaned)
+                                          strip_suspicious_amount, enabled)
+                verdict = headline_amount_verdict(cleaned) if enabled() \
+                    else {'ok': True}
                 if not verdict.get('ok'):
                     print(f"[dollar-guard] subject lead flagged "
                           f"({verdict.get('reason')}, amount="
@@ -6499,10 +6500,11 @@ class DigestSender:
         # render site, so this catches the magnitude-implausible case; the
         # source-grounded concatenation check runs in the parser-side hook.
         try:
-            from dollar_guard import strip_suspicious_amount
-            t2, _stripped = strip_suspicious_amount(t)
-            if _stripped and t2.strip():
-                t = t2
+            from dollar_guard import strip_suspicious_amount, enabled
+            if enabled():
+                t2, _stripped = strip_suspicious_amount(t)
+                if _stripped and t2.strip():
+                    t = t2
         except Exception:
             pass  # fail-open: a sanitize failure must never drop a title
 

@@ -5755,7 +5755,12 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         def filter_list(items: list, date_field: str, label_field: str) -> list:
             kept = []
             for item in items or []:
-                _guard_dollar_title(item, label_field)
+                try:
+                    import dollar_guard as _dg
+                    if _dg.enabled():
+                        _guard_dollar_title(item, label_field)
+                except Exception:
+                    pass
                 # Deterministically-recovered events (party-invite backstop)
                 # were already grounded by date_reader against the same body.
                 # Skip the LLM date check — it sees only a bare/relative date
