@@ -123,8 +123,16 @@ def test_returns_count_of_rows_removed():
 
 
 # --- over-merge guard (ported from Radar, 2026-06-21) ------------------------
+# Flag-gated (default OFF) so it deploys inert and is vetted via
+# /admin/render-digest before flipping fleet-wide. These tests enable the flag.
 
+import pytest
 from event_consolidation import _same_event
+
+
+@pytest.fixture
+def guard_on(monkeypatch):
+    monkeypatch.setenv('CONSOLIDATION_OVERMERGE_GUARD', '1')
 
 
 def _camp(title, child='Family', date='2026-06-29', sender=RAMAPO):
@@ -132,33 +140,42 @@ def _camp(title, child='Family', date='2026-06-29', sender=RAMAPO):
             'source_sender': sender, 'activity_type': 'camp'}
 
 
-def test_guard_per_kid_first_day_still_merges():
+def test_guard_per_kid_first_day_still_merges(guard_on):
     # the kid-variant case must STILL merge (kid names stripped before the check).
     a = _camp("Jack's first day of camp", child='Jack')
     b = _camp("Lucie's first day of camp", child='Lucie')
     assert _same_event(a, b) is True
 
 
-def test_guard_general_welcome_merges_with_session():
+def test_guard_general_welcome_merges_with_session(guard_on):
     a = _camp("Camp season dates", child='Family')
     b = _camp("Jack's camp session", child='Jack')
     assert _same_event(a, b) is True
 
 
-def test_guard_blocks_different_week_numbers():
+def test_guard_blocks_different_week_numbers(guard_on):
     a = _camp("Theme Day Week 1", child='Jack')
     b = _camp("Theme Day Week 8", child='Jack')
     assert _same_event(a, b) is False
 
 
-def test_guard_blocks_begins_vs_ends():
+def test_guard_blocks_begins_vs_ends(guard_on):
     a = _camp("Camp begins", child='Family')
     b = _camp("Camp ends", child='Family')
     assert _same_event(a, b) is False
 
 
-def test_guard_does_not_affect_different_camp():
+def test_guard_does_not_affect_different_camp(guard_on):
     # different camp domain still never merges (unchanged).
     a = _camp("First day", child='Jack', sender='office@ramapocamp.com')
     b = _camp("First day", child='Jack', sender='hello@campramaquois.com')
     assert _same_event(a, b) is False
+
+
+def test_guard_off_is_legacy_merge(monkeypatch):
+    # flag OFF (default): same camp + same date merges even on a week conflict
+    # (legacy behavior preserved until the guard is flipped fleet-wide).
+    monkeypatch.delenv('CONSOLIDATION_OVERMERGE_GUARD', raising=False)
+    a = _camp("Theme Day Week 1", child='Jack')
+    b = _camp("Theme Day Week 8", child='Jack')
+    assert _same_event(a, b) is True

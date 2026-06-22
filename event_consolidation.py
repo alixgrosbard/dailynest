@@ -17,9 +17,20 @@ subject/body carries a high-precision date-change signal ("rescheduled", "new
 date", "moved to", "postponed", ...), we trust that newer email's date instead.
 Precision over recall: a bare "Re:" or "Reminder" is NOT a reschedule.
 """
+import os
 import re
 
 from reconcile_guard import distinctive_conflict
+
+
+def _overmerge_guard_enabled():
+    """Default-OFF flag for the camp over-merge guard (port #1). Off = legacy
+    behavior (same camp + same date -> merge). On = also require no
+    distinctive_conflict. Read at call time so a Render flip / a per-render
+    override takes effect immediately; lets us vet before/after via
+    /admin/render-digest before flipping fleet-wide."""
+    return os.environ.get('CONSOLIDATION_OVERMERGE_GUARD', '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
 
 # High-precision date-change signal. Word-boundaried, case-insensitive. Matches a
 # genuine reschedule ("Rescheduled to...", "New date:", "Date changed", "moved to
@@ -224,6 +235,8 @@ def _same_event(a, b):
             return False
         if _get_date(a)[:10] != _get_date(b)[:10]:
             return False
+        if not _overmerge_guard_enabled():
+            return True   # flag OFF: legacy behavior (same camp + same date)
         # OVER-MERGE GUARD (ported from Radar, 2026-06-21): same-camp same-day
         # rows are normally one first-day/event split across per-kid emails ->
         # merge. But if, after removing the kid names, the titles carry a

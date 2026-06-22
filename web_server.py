@@ -15983,6 +15983,312 @@ def admin_digest_audit():
     return jsonify(out)
 
 
+@app.route('/admin/delivery-audit')
+def admin_delivery_audit():
+    """P0 silent-churn audit — for EVERY active user, why aren't they getting
+    a digest?
+
+    This is the blast-radius view: the founder runs it against prod to see who
+    has gone stale (a digest_history gap) and a classification of the most
+    likely reason. It is strictly READ-ONLY — no schedule, billing, or job
+    writes happen here.
+
+    For each active user it reports:
+      - last digest_history.sent_at + days_since_last (None => NEVER got one)
+      - last digest_jobs row: status + error + trigger_source + created_at
+      - the SCHEDULE that actually governs them: their household's
+        time/timezone/frequency/days (post-multi-account, the schedule lives
+        on households, NOT users — a user whose household row is missing or
+        inactive is never scheduled)
+      - household role + whether they are the primary (only households whose
+        PRIMARY has onboarded get a job; a partner whose primary never
+        onboarded silently gets nothing)
+      - billing status + onboarding_complete + is_active
+      - a single best-guess `classification` of WHY no digest, one of:
+          ok                  - sent within the freshness window, healthy
+          never_scheduled     - no active household / no primary / household
+                                inactive => the scheduler never registers a job
+          not_onboarded       - primary user hasn't completed onboarding (the
+                                scheduler gate at scheduler.py:110 skips them)
+          unpaid_canceled     - billing status == 'canceled' (the ONLY billing
+                                state that skips the digest; trial_expired /
+                                past_due still send)
+          paused              - DIGESTS_PAUSED is on and the user isn't exempt
+                                (founder/preview test bed)
+          errored             - last digest_job failed (carries the error)
+          wedged              - last digest_job stuck 'running' (a hung
+                                Gmail/Anthropic call never completed)
+          signup_stalled      - onboarded but NEVER had a digest_job AND never
+                                a digest_history row (the c8ea5a7-revert cohort:
+                                signup-stalled users get no scheduled digest)
+          stale_unknown       - scheduled + paid + onboarded + last job looked
+                                ok, but no recent digest_history => investigate
+                                (job wedged on a different worker, send failed
+                                silently, held by the safety gate, etc.)
+
+    Sorted by days_since_last DESC (NEVER-sent users float to the very top via
+    a sentinel), so the worst silent-churn cases are first.
+
+    Mirrors the admin gating idiom: key == os.environ['ADMIN_KEY'], fail-closed
+    on a missing/wrong key (404). Optional &stale_days=N (default 3) tunes the
+    'ok' freshness window; &limit=N caps rows (default all).
+
+    Usage:
+      /admin/delivery-audit?key=$ADMIN_KEY
+      /admin/delivery-audit?key=$ADMIN_KEY&stale_days=2&limit=50
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        stale_days = int(request.args.get('stale_days', '3'))
+    except (TypeError, ValueError):
+        stale_days = 3
+    stale_days = max(1, min(stale_days, 90))
+
+    limit = None
+    try:
+        if request.args.get('limit'):
+            limit = max(1, int(request.args.get('limit')))
+    except (TypeError, ValueError):
+        limit = None
+
+    import sqlite3 as _sqlite3
+    from billing import get_subscription_status
+    import digest_safety_gate as _dsg
+
+    db = Database()
+    paused_global = _dsg.digests_paused()
+    now = datetime.now()
+
+    # A 'running' digest_job older than this is treated as wedged rather than
+    # legitimately in-flight (mirrors the watchdog's stale threshold ballpark;
+    # a real run completes in well under an hour).
+    WEDGED_AFTER_MIN = 30
+
+    def _parse_dt(val):
+        """Best-effort parse of a stored TIMESTAMP into a naive datetime."""
+        if not val:
+            return None
+        if isinstance(val, datetime):
+            return val
+        s = str(val).strip()
+        for fmt in ('%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%d %H:%M:%S',
+                    '%Y-%m-%dT%H:%M:%S.%f', '%Y-%m-%dT%H:%M:%S',
+                    '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+            try:
+                return datetime.strptime(s, fmt)
+            except (ValueError, TypeError):
+                continue
+        try:
+            return datetime.fromisoformat(s.replace('Z', ''))
+        except (ValueError, TypeError):
+            return None
+
+    rows_out = []
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+
+        # Every active user. We join to households to pull the schedule that
+        # actually governs the user (post-multi-account, schedule lives there)
+        # and to the household's primary's onboarding state.
+        cur.execute(
+            """
+            SELECT u.id              AS user_id,
+                   u.email           AS email,
+                   u.is_active       AS is_active,
+                   u.onboarding_complete AS onboarding_complete,
+                   u.role            AS role,
+                   u.household_id    AS household_id,
+                   u.grandfathered   AS grandfathered,
+                   h.id              AS hh_id,
+                   h.is_active       AS hh_active,
+                   h.primary_user_id AS hh_primary_id,
+                   h.timezone        AS hh_timezone,
+                   h.digest_time     AS hh_digest_time,
+                   h.digest_frequency AS hh_digest_frequency,
+                   h.digest_days     AS hh_digest_days,
+                   p.onboarding_complete AS primary_onboarding_complete,
+                   p.email           AS primary_email
+              FROM users u
+              LEFT JOIN households h ON u.household_id = h.id
+              LEFT JOIN users p ON h.primary_user_id = p.id
+             WHERE u.is_active = 1
+            """
+        )
+        users = [dict(r) for r in cur.fetchall()]
+
+        for u in users:
+            uid = u['user_id']
+            email = u['email']
+
+            # --- last digest_history send ---
+            cur.execute(
+                "SELECT sent_at FROM digest_history WHERE user_id = ? "
+                "ORDER BY sent_at DESC LIMIT 1",
+                (uid,),
+            )
+            hist = cur.fetchone()
+            last_sent_raw = hist['sent_at'] if hist else None
+            last_sent_dt = _parse_dt(last_sent_raw)
+            if last_sent_dt is not None:
+                days_since = (now - last_sent_dt).total_seconds() / 86400.0
+                days_since = round(days_since, 1)
+            else:
+                days_since = None
+
+            # --- last digest_job ---
+            cur.execute(
+                "SELECT id, status, error, trigger_source, created_at, completed_at "
+                "FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                (uid,),
+            )
+            jrow = cur.fetchone()
+            last_job = None
+            job_created_dt = None
+            if jrow:
+                job_created_dt = _parse_dt(jrow['created_at'])
+                last_job = {
+                    'id': jrow['id'],
+                    'status': jrow['status'],
+                    'error': jrow['error'],
+                    'trigger_source': jrow['trigger_source'],
+                    'created_at': jrow['created_at'],
+                    'completed_at': jrow['completed_at'],
+                }
+
+            # --- billing (per-user; the household primary owns the sub, but
+            #     get_subscription_status is per-user and the cancel gate in
+            #     the scheduler reads the PRIMARY's status, so resolve that) ---
+            billing_subject = u.get('hh_primary_id') or uid
+            try:
+                billing = get_subscription_status(billing_subject)
+            except Exception as e:
+                billing = {'status': 'error', 'error': str(e)}
+            billing_status = billing.get('status')
+
+            # --- schedule that governs this user (household-level) ---
+            schedule = {
+                'source': 'household' if u.get('hh_id') else 'none',
+                'timezone': u.get('hh_timezone'),
+                'digest_time': u.get('hh_digest_time'),
+                'digest_frequency': u.get('hh_digest_frequency'),
+                'digest_days': u.get('hh_digest_days'),
+            }
+
+            is_primary = bool(
+                u.get('hh_primary_id') and u.get('hh_primary_id') == uid)
+            # The scheduler gate keys onboarding on the PRIMARY user, not the
+            # member, so this is the field that decides whether a job exists.
+            primary_onboarded = bool(u.get('primary_onboarding_complete'))
+            hh_active = u.get('hh_active')
+            hh_is_active = (hh_active is None or hh_active == 1)
+            exempt = _dsg.is_exempt(email)
+
+            # ------------------------- classification -------------------------
+            # Ordered by precedence: the first matching reason wins. The order
+            # mirrors the gates a real scheduled run passes through.
+            classification = None
+            reason = None
+
+            if not u.get('hh_id') or not u.get('hh_primary_id') or not hh_is_active:
+                classification = 'never_scheduled'
+                if not u.get('hh_id'):
+                    reason = 'user has no household_id — scheduler iterates households, so no job is ever registered'
+                elif not u.get('hh_primary_id'):
+                    reason = 'household has no primary_user_id — scheduler skips it'
+                else:
+                    reason = 'household is_active=0 — update_household_schedule no-ops and the job is torn down'
+            elif not primary_onboarded:
+                classification = 'not_onboarded'
+                reason = ("household primary (%s) has onboarding_complete=0 — "
+                          "scheduler.py:110 skips scheduling the whole household"
+                          % (u.get('primary_email') or u.get('hh_primary_id')))
+            elif billing_status == 'canceled':
+                classification = 'unpaid_canceled'
+                reason = 'subscription canceled — the only billing state that skips the digest (trial_expired/past_due still send)'
+            elif paused_global and not exempt:
+                classification = 'paused'
+                reason = 'DIGESTS_PAUSED is on and this account is not in the founder/preview test bed — run_digest_for_user returns early (job marked paused)'
+            elif last_job and last_job['status'] == 'failed':
+                classification = 'errored'
+                reason = 'last digest_job failed: %s' % (last_job.get('error') or '(no error recorded)')
+            elif (last_job and last_job['status'] == 'running'
+                  and job_created_dt is not None
+                  and (now - job_created_dt).total_seconds() / 60.0 > WEDGED_AFTER_MIN):
+                classification = 'wedged'
+                reason = ('last digest_job stuck in running for %d+ min — a hung '
+                          'Gmail/Anthropic call never completed' % WEDGED_AFTER_MIN)
+            elif last_job is None and last_sent_dt is None:
+                classification = 'signup_stalled'
+                reason = 'onboarded + scheduled but NEVER had a digest_job or a digest_history row — signup-stalled cohort (c8ea5a7 reverted, so these get no scheduled digest)'
+            elif days_since is None:
+                classification = 'stale_unknown'
+                reason = 'a digest_job exists but no digest_history row was ever written — send may have failed silently or been held by the safety gate'
+            elif days_since <= stale_days:
+                classification = 'ok'
+                reason = 'last digest sent %s days ago (within the %s-day freshness window)' % (days_since, stale_days)
+            else:
+                classification = 'stale_unknown'
+                reason = ('scheduled + paid + onboarded and last job looked ok, '
+                          'but no digest in %s days — investigate (wedged on '
+                          'another worker, silent send failure, or safety-gate '
+                          'hold)' % days_since)
+
+            rows_out.append({
+                'user_id': uid,
+                'email': email,
+                'classification': classification,
+                'reason': reason,
+                'days_since_last': days_since,
+                'last_sent_at': last_sent_raw,
+                'last_job': last_job,
+                'billing_status': billing_status,
+                'grandfathered': bool(u.get('grandfathered')),
+                'onboarding_complete': bool(u.get('onboarding_complete')),
+                'is_active': bool(u.get('is_active')),
+                'role': u.get('role'),
+                'is_household_primary': is_primary,
+                'household_id': u.get('hh_id'),
+                'household_active': hh_is_active,
+                'primary_onboarded': primary_onboarded,
+                'paused_exempt': exempt,
+                'schedule': schedule,
+            })
+
+    # Sort by days_since_last DESC; NEVER-sent (None) floats to the top via a
+    # large sentinel so the worst silent-churn cases lead.
+    rows_out.sort(
+        key=lambda r: (r['days_since_last'] if r['days_since_last'] is not None
+                       else float('inf')),
+        reverse=True,
+    )
+
+    if limit is not None:
+        rows_out = rows_out[:limit]
+
+    # Blast-radius rollup by classification.
+    by_class = {}
+    for r in rows_out:
+        by_class[r['classification']] = by_class.get(r['classification'], 0) + 1
+
+    out = {
+        'generated_at': now.strftime('%Y-%m-%d %H:%M:%S'),
+        'stale_days_window': stale_days,
+        'digests_paused_global': paused_global,
+        'total_active_users': len(rows_out),
+        'by_classification': dict(sorted(by_class.items(),
+                                         key=lambda x: -x[1])),
+        'users': rows_out,
+    }
+
+    from flask import jsonify
+    return jsonify(out)
+
+
 @app.route('/admin/inspect-emails')
 def admin_inspect_emails():
     """B-14 diagnostic — return per-email state for a sender+user window.
@@ -17523,9 +17829,21 @@ def admin_render_digest(email):
     variant = (request.args.get('variant') or 'prod').strip().lower()
     if variant not in ('prod', 'new', 'old'):
         variant = 'prod'
+    # Per-render candidate-flag overrides (vetting before/after without changing
+    # what customers get). Each maps a query param to a default-OFF flag the live
+    # pipeline reads at call time; set for THIS render only, restored after.
+    #   &overmerge_guard=1 -> CONSOLIDATION_OVERMERGE_GUARD (port #1, step 1)
+    flag_overrides = {}
+    if request.args.get('overmerge_guard') is not None:
+        flag_overrides['CONSOLIDATION_OVERMERGE_GUARD'] = (
+            '1' if request.args.get('overmerge_guard') in ('1', 'true', 'yes', 'on')
+            else '0')
 
     def _compute(app_ctx):
         with app_ctx:
+            _saved = {k: os.environ.get(k) for k in flag_overrides}
+            for k, v in flag_overrides.items():
+                os.environ[k] = v
             try:
                 from digest_sender import DigestSender
                 _db = Database()
@@ -17545,6 +17863,12 @@ def admin_render_digest(email):
             except Exception as e:
                 import traceback
                 store[email] = {'error': str(e), 'traceback': traceback.format_exc()}
+            finally:
+                for k, v in _saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     store.pop(email, None)
     threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
