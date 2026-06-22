@@ -1,0 +1,286 @@
+"""The judgment layer — step 3 of the persistent-entity rebuild.
+
+Per ``docs/JUDGMENT_LAYER_SPEC_2026-06-22.md``: one LLM-as-judge pass that scores
+each resolved entity on FOUR dimensions — relevance (show/compress/drop),
+attribution (a confident kid SET or BLANK, never a guess), privacy (sensitive +
+a de-identified shared label), and self-sufficiency. It is REAL SEMANTIC
+JUDGMENT: the model reasons about what the email MEANS for this family. It is NOT
+``attribution_rules.py`` patterns fed to a model as a prompt — the north-star
+metric is that a never-seen school/camp/studio is handled right with ZERO new
+keyword patterns. If we ever find ourselves adding a regex for the next org, the
+design has failed.
+
+This module is split so the judgment is unit-testable offline:
+
+  * ``JUDGE_SYSTEM_PROMPT`` + ``build_judge_user_message`` — pure prompt assembly.
+  * ``parse_judge_response`` — pure: parse the model JSON and apply the
+    CALIBRATED-ABSTENTION SAFETY NET (a low-confidence kid collapses to blank; a
+    parent/adult audience never carries a kid; a sensitive item always gets a
+    clean shared label). These are SAFETY coercions on top of the model's
+    reasoning, never a substitute for it.
+  * ``judge_entity`` / ``judge_entities`` — thin: call the model, then parse.
+
+It runs OFF the send path (a pre-flight pass that fills the entity's stored
+judgment fields ahead of send); a slow/failed call must never block a digest. The
+renderer reads the already-judged entity and falls back to deterministic floors
+if judgment is stale/absent (fail-open). NONE of that wiring lives here yet — this
+is the engine; it is validated against ``eval/judge_golden`` before anything reads
+its output.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+# A kid is only attributed when the model's confidence clears this floor. This is
+# the calibrated-abstention dial: below it, the entity goes BLANK rather than
+# pinning a possibly-wrong child (the cardinal error). Tuned against the golden
+# set's should-be-blank / should-show split.
+KID_CONFIDENCE_FLOOR = 0.6
+
+RELEVANCE = ("show", "compress", "drop")
+AUDIENCE = ("kid", "parent", "adult")
+
+
+JUDGE_SYSTEM_PROMPT = """\
+You are the editorial judgment layer for a parent's daily "school inbox digest".
+For ONE item (an event or to-do already extracted from a parent's email), decide
+how the digest should treat it. You are given the family's children. Reason about
+what the item actually MEANS for THIS family — do not pattern-match on keywords.
+
+Return ONLY a JSON object with these fields:
+{
+  "relevance": "show" | "compress" | "drop",
+  "audience": "kid" | "parent" | "adult",
+  "kids": [ {"name": "<a child's exact name from the roster>", "confidence": 0.0-1.0}, ... ],
+  "privacy_sensitive": true | false,
+  "privacy_reason": "<short reason if sensitive, else empty>",
+  "shared_label": "<de-identified title for a co-parent/nanny digest if sensitive, else empty>",
+  "self_sufficient": true | false,
+  "reasoning": "<one sentence: why these calls>"
+}
+
+How to decide each field:
+
+RELEVANCE — is this worth this parent's attention, and how much?
+- "show": a real obligation or event tied to a child, the child's school, or a
+  program the family is in; OR a school/community-organization event the parent
+  themselves might attend.
+- "compress": low-value reference or FYI (a handbook, a policy notice, recurring
+  boilerplate) — worth a one-line mention, not its own row.
+- "drop": no tie to a child, the child's school, or a family program at all — a
+  parent's personal errand (a device repair, a doctor's appointment for the
+  parent), a retail promotion, a leisure purchase, or a purely social adult invite
+  with no school/camp/community-organization connection.
+
+AUDIENCE — who is this item actually for?
+- "kid": it concerns one or more of the children.
+- "parent": it is for parents/guardians (a PTA or committee meeting, a volunteer
+  sign-up, a parent-education talk, general all-school logistics).
+- "adult": an adults-only social or community event.
+
+KIDS — attribution. This is the most important call and the easiest to get wrong.
+- Name a child ONLY if you can defensibly tie this item to that specific child:
+  the child is named in the email, OR the sender / grade / class / program /
+  camp unambiguously belongs to that child given the roster.
+- If it genuinely concerns more than one child (e.g. a shared camp's first day for
+  siblings who both attend), list each child.
+- If you CANNOT confidently tie it to a specific child, return an EMPTY kids list.
+  Never guess. Never invent a child not in the roster. There is no "Family"
+  fallback — an unsure item simply has no child.
+- GRADE/CLASS logic: if the item names a grade or class that is NOT any roster
+  child's grade, it is another grade's item — it is not your children's. If it is
+  that-grade-specific, "drop" it; if it is genuinely whole-school, "show" it with
+  NO child.
+- A parent/adult-audience item (PTA, committee, volunteer, adult community event)
+  has NO child, even in a family with children — it is not a child's item.
+- Give an honest confidence per child. A clearly-named child is ~0.95; a
+  reasonable-but-not-certain inference is ~0.5; a guess is below that.
+
+PRIVACY — sensitive personal-health information.
+- Set privacy_sensitive=true for a child's mental-health/therapy appointment, a
+  diagnosis, a special-education evaluation or IEP, or similar private health
+  detail. Bias toward flagging when in doubt.
+- A sensitive item is STILL the child's and STILL shown in the account owner's own
+  digest (attribute the child, relevance "show"). But provide a "shared_label": a
+  generic title for a shared (co-parent or nanny) digest that STRIPS the private
+  specifics — no therapist name, no "therapy"/"psychologist"/"IEP"/"evaluation"/
+  "diagnosis". For example "Jack — appointment" or "Lucie — school meeting". The
+  sharer should see THAT there is an appointment, not the private detail.
+- For a non-sensitive item, privacy_sensitive=false and shared_label empty.
+
+SELF_SUFFICIENT — does the item stand on its own?
+- true if the title (or place) names the organization/venue so a parent
+  understands it at a glance.
+- false if it is a bare fragment with no organization — "Member — 10am", "Week 1
+  starts" — that a parent could not place. (It should later be enriched with the
+  missing organization; for now, just flag it.)
+
+Output the JSON object and nothing else."""
+
+
+def _kid_lines(kids):
+    """Render the roster the model reasons against. Plain, factual, no rules."""
+    if not kids:
+        return "(no children on file)"
+    out = []
+    for k in kids:
+        if not isinstance(k, dict):
+            out.append(f"- {k}")
+            continue
+        bits = [k.get("name", "")]
+        for label, key in (("grade", "grade"), ("school", "school"), ("camp", "camp")):
+            v = (k.get(key) or "").strip()
+            if v:
+                bits.append(f"{label}: {v}")
+        out.append("- " + ", ".join(b for b in bits if b))
+    return "\n".join(out)
+
+
+def build_judge_user_message(entity: dict, kids: list) -> str:
+    """Assemble the per-item prompt body. ``entity`` keys: title, sender, subject,
+    excerpt, date, place (all optional except title). Pure."""
+    e = entity or {}
+    lines = [
+        "FAMILY CHILDREN:",
+        _kid_lines(kids),
+        "",
+        "ITEM:",
+        f"  title: {e.get('title', '')}",
+    ]
+    for label, key in (("date", "date"), ("place", "place"),
+                       ("from (sender)", "sender"), ("email subject", "subject")):
+        v = (e.get(key) or "").strip()
+        if v:
+            lines.append(f"  {label}: {v}")
+    excerpt = (e.get("excerpt") or "").strip()
+    if excerpt:
+        lines.append(f"  email excerpt: {excerpt[:1200]}")
+    lines += ["", "Return the JSON judgment for THIS item."]
+    return "\n".join(lines)
+
+
+def _strip_code_fence(text: str) -> str:
+    t = (text or "").strip()
+    if t.startswith("```"):
+        # drop the first fence line and any trailing fence
+        t = re.sub(r"^```[a-zA-Z0-9]*\n", "", t)
+        t = re.sub(r"\n```\s*$", "", t)
+    return t.strip()
+
+
+def parse_judge_response(raw_text: str, kids: list) -> dict:
+    """Parse the model JSON into a verdict dict with the eval ``JudgeVerdict``
+    keys, applying the calibrated-abstention SAFETY NET. Fail-safe: on any parse
+    problem, return a conservative verdict (show / blank / not-sensitive) so a
+    garbled judge never drops a real item or pins a wrong child.
+
+    Returned keys: relevance, audience, attribution_kids, attribution_blank,
+    privacy_sensitive, privacy_reason, privacy_shared_label, self_sufficient,
+    kid_confidences, reasoning."""
+    roster = {}
+    for k in (kids or []):
+        nm = (k.get("name") if isinstance(k, dict) else str(k)) or ""
+        if nm.strip():
+            roster[nm.strip().lower()] = nm.strip()
+
+    safe = {
+        "relevance": "show", "audience": "kid",
+        "attribution_kids": [], "attribution_blank": True,
+        "privacy_sensitive": False, "privacy_reason": "",
+        "privacy_shared_label": "", "self_sufficient": True,
+        "kid_confidences": [], "reasoning": "",
+    }
+    try:
+        data = json.loads(_strip_code_fence(raw_text))
+        if not isinstance(data, dict):
+            return safe
+    except Exception:
+        return safe
+
+    relevance = str(data.get("relevance", "show")).lower().strip()
+    if relevance not in RELEVANCE:
+        relevance = "show"
+    audience = str(data.get("audience", "kid")).lower().strip()
+    if audience not in AUDIENCE:
+        audience = "kid"
+
+    # Attribution + the confidence floor. Keep only roster kids over the floor.
+    confidences, kept = [], []
+    for item in (data.get("kids") or []):
+        if not isinstance(item, dict):
+            continue
+        nm = (item.get("name") or "").strip()
+        canon = roster.get(nm.lower())
+        if not canon:
+            continue  # never invent a child not in the roster
+        try:
+            conf = float(item.get("confidence", 0))
+        except (TypeError, ValueError):
+            conf = 0.0
+        confidences.append({"name": canon, "confidence": conf})
+        if conf >= KID_CONFIDENCE_FLOOR and canon not in kept:
+            kept.append(canon)
+
+    # A parent/adult-audience item is NEVER on a child, even with a stray name.
+    if audience in ("parent", "adult"):
+        kept = []
+    attribution_blank = len(kept) == 0
+
+    sensitive = bool(data.get("privacy_sensitive", False))
+    reason = str(data.get("privacy_reason", "") or "")
+    shared_label = str(data.get("shared_label", "") or "").strip()
+    if sensitive and not shared_label:
+        # Safety default: never expose specifics just because the model forgot a
+        # label — synthesize a generic one.
+        who = kept[0] if kept else ""
+        shared_label = (f"{who} — appointment" if who else "Appointment")
+
+    return {
+        "relevance": relevance,
+        "audience": audience,
+        "attribution_kids": kept,
+        "attribution_blank": attribution_blank,
+        "privacy_sensitive": sensitive,
+        "privacy_reason": reason,
+        "privacy_shared_label": shared_label if sensitive else "",
+        "self_sufficient": bool(data.get("self_sufficient", True)),
+        "kid_confidences": confidences,
+        "reasoning": str(data.get("reasoning", "") or ""),
+    }
+
+
+def judge_entity(entity: dict, kids: list, client, model: str,
+                 user_id: str = None) -> dict:
+    """Judge ONE entity. Thin wrapper: build prompt -> model -> parse. Fail-open:
+    any error returns the conservative safe verdict (show / blank / not-sensitive)
+    so the caller never blocks or mis-decides on a model hiccup."""
+    try:
+        resp = client.messages.create(
+            model=model,
+            max_tokens=700,
+            system=JUDGE_SYSTEM_PROMPT,
+            messages=[{"role": "user",
+                       "content": build_judge_user_message(entity, kids)}],
+        )
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(resp, caller="judgment_layer", model=model, user_id=user_id)
+        except Exception:
+            pass
+        text = resp.content[0].text
+    except Exception as e:
+        print(f"[judge] call failed (non-fatal): {type(e).__name__} {e}")
+        return parse_judge_response("", kids)
+    return parse_judge_response(text, kids)
+
+
+def judge_entities(entities: list, kids: list, client, model: str,
+                   user_id: str = None) -> list:
+    """Judge a list of entities. Returns a list of (entity, verdict) tuples. One
+    bad entity never aborts the rest."""
+    out = []
+    for ent in (entities or []):
+        out.append((ent, judge_entity(ent, kids, client, model, user_id=user_id)))
+    return out

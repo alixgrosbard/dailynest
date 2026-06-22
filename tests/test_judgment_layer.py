@@ -1,0 +1,245 @@
+"""Offline tests for the judge engine (judgment_layer).
+
+No network: a fake client returns canned model JSON. These lock the
+CALIBRATED-ABSTENTION SAFETY NET — the coercions on top of the model's reasoning:
+a low-confidence kid collapses to blank, an out-of-roster name is never invented,
+a parent/adult audience never carries a kid, a sensitive item always gets a clean
+shared label, and a garbled response fails SAFE (show / blank / not-sensitive).
+"""
+
+import json
+
+import judgment_layer as jl
+from judgment_layer import (build_judge_user_message, parse_judge_response,
+                            judge_entity, KID_CONFIDENCE_FLOOR)
+
+
+KIDS = [{"name": "Jack", "grade": "1", "school": "Brownstone", "camp": "Ramapo"},
+        {"name": "Lucie", "grade": "3", "school": "Brownstone", "camp": "Ramapo"}]
+
+
+class _FakeResp:
+    def __init__(self, text):
+        self.content = [type("B", (), {"text": text})()]
+
+
+class _FakeClient:
+    def __init__(self, text):
+        self._text = text
+        self.calls = []
+
+    class _Messages:
+        def __init__(self, outer):
+            self._outer = outer
+
+        def create(self, **kw):
+            self._outer.calls.append(kw)
+            return _FakeResp(self._outer._text)
+
+    @property
+    def messages(self):
+        return _FakeClient._Messages(self)
+
+
+def _verdict(d):
+    return json.dumps(d)
+
+
+# ---- prompt assembly ------------------------------------------------------
+def test_user_message_includes_entity_and_roster():
+    msg = build_judge_user_message(
+        {"title": "Jack's soccer", "sender": "coach@x.org", "excerpt": "4pm"}, KIDS)
+    assert "Jack" in msg and "Lucie" in msg
+    assert "grade: 1" in msg and "camp: Ramapo" in msg
+    assert "Jack's soccer" in msg and "4pm" in msg
+
+
+def test_system_prompt_is_reasoning_not_patterns():
+    # Sanity: the prompt asks for reasoning and forbids the Family fallback; it
+    # must not be a keyword/regex list.
+    p = jl.JUDGE_SYSTEM_PROMPT
+    assert "reason" in p.lower()
+    assert "no \"family\" fallback" in p.lower() or "no \"family\"" in p.lower() \
+        or "there is no \"family\" fallback" in p.lower()
+
+
+# ---- parse + safety net ---------------------------------------------------
+def test_clean_single_kid_commit():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.95}],
+        "privacy_sensitive": False, "self_sufficient": True}), KIDS)
+    assert v["attribution_kids"] == ["Jack"]
+    assert v["attribution_blank"] is False
+    assert v["relevance"] == "show"
+
+
+def test_multi_kid_commit():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.9},
+                 {"name": "Lucie", "confidence": 0.9}]}), KIDS)
+    assert sorted(v["attribution_kids"]) == ["Jack", "Lucie"]
+    assert v["attribution_blank"] is False
+
+
+def test_low_confidence_kid_collapses_to_blank():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": KID_CONFIDENCE_FLOOR - 0.2}]}), KIDS)
+    assert v["attribution_kids"] == []
+    assert v["attribution_blank"] is True
+
+
+def test_out_of_roster_kid_never_invented():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Mystery", "confidence": 0.99}]}), KIDS)
+    assert v["attribution_kids"] == []
+    assert v["attribution_blank"] is True
+
+
+def test_parent_audience_forces_blank_even_with_a_name():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "parent",
+        "kids": [{"name": "Jack", "confidence": 0.99}]}), KIDS)
+    assert v["attribution_kids"] == []
+    assert v["attribution_blank"] is True
+    assert v["audience"] == "parent"
+
+
+def test_adult_audience_forces_blank():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "adult",
+        "kids": [{"name": "Lucie", "confidence": 0.8}]}), KIDS)
+    assert v["attribution_kids"] == []
+
+
+def test_drop_relevance_preserved():
+    v = parse_judge_response(_verdict({
+        "relevance": "drop", "audience": "parent", "kids": []}), KIDS)
+    assert v["relevance"] == "drop"
+    assert v["attribution_blank"] is True
+
+
+def test_sensitive_without_label_gets_safe_synthesized_label():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.95}],
+        "privacy_sensitive": True, "privacy_reason": "therapy"}), KIDS)
+    assert v["privacy_sensitive"] is True
+    assert v["privacy_shared_label"]  # never empty when sensitive
+    assert "Jack" in v["privacy_shared_label"]
+
+
+def test_sensitive_label_passthrough():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Lucie", "confidence": 0.95}],
+        "privacy_sensitive": True, "privacy_reason": "IEP",
+        "shared_label": "Lucie — school meeting"}), KIDS)
+    assert v["privacy_shared_label"] == "Lucie — school meeting"
+
+
+def test_non_sensitive_clears_label():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.9}],
+        "privacy_sensitive": False, "shared_label": "leftover"}), KIDS)
+    assert v["privacy_shared_label"] == ""
+
+
+def test_garbled_response_fails_safe():
+    for bad in ("not json", "", "{oops", "[1,2,3]"):
+        v = parse_judge_response(bad, KIDS)
+        assert v["relevance"] == "show"          # never silently drops
+        assert v["attribution_blank"] is True    # never pins a kid
+        assert v["privacy_sensitive"] is False
+
+
+def test_invalid_enum_values_coerced_safe():
+    v = parse_judge_response(_verdict({
+        "relevance": "banish", "audience": "alien",
+        "kids": [{"name": "Jack", "confidence": 0.9}]}), KIDS)
+    assert v["relevance"] == "show"
+    assert v["audience"] == "kid"
+
+
+def test_code_fenced_json_is_parsed():
+    fenced = "```json\n" + _verdict({
+        "relevance": "compress", "audience": "parent", "kids": []}) + "\n```"
+    v = parse_judge_response(fenced, KIDS)
+    assert v["relevance"] == "compress"
+
+
+# ---- thin wrapper (mock client) ------------------------------------------
+def test_judge_entity_round_trips_through_client():
+    client = _FakeClient(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Jack", "confidence": 0.92}],
+        "self_sufficient": True}))
+    v = judge_entity({"title": "Jack's game"}, KIDS, client, "m")
+    assert v["attribution_kids"] == ["Jack"]
+    # system prompt + user message were passed
+    assert client.calls and client.calls[0]["system"] == jl.JUDGE_SYSTEM_PROMPT
+
+
+def test_judge_entity_call_failure_is_safe():
+    class _Boom:
+        @property
+        def messages(self):
+            raise RuntimeError("api down")
+    v = judge_entity({"title": "x"}, KIDS, _Boom(), "m")
+    assert v["relevance"] == "show" and v["attribution_blank"] is True
+
+
+# ---- end-to-end harness wiring (offline) ----------------------------------
+# Prove that IF the model emits the semantically-correct answer for each golden
+# case, the live adapter -> scorer pipeline scores it as PASSING. This isolates a
+# future live FAIL to the model's reasoning, not the plumbing.
+def _model_json_for(exp):
+    return _verdict({
+        "relevance": exp.relevance,
+        "audience": exp.audience,
+        "kids": [{"name": n, "confidence": 0.95} for n in exp.attribution_kids],
+        "privacy_sensitive": exp.privacy_sensitive,
+        "privacy_reason": exp.privacy_reason,
+        "shared_label": exp.privacy_shared_label,
+        "self_sufficient": exp.self_sufficient,
+        "reasoning": "oracle",
+    })
+
+
+def test_oracle_engine_passes_golden_net_through_adapter():
+    from eval.judge_runner import load_cases
+    from eval.judge_live import make_live_judge
+    from eval.judge_scorer import score_all
+    from eval.judge_schema import JudgeVerdict
+
+    cases = load_cases()
+
+    # A per-case oracle client: returns the case's own expected verdict as if the
+    # model had reasoned it out. Keyed by the entity title carried in the prompt.
+    by_title = {c.entity.title: c.expected for c in cases}
+
+    class _PerCaseClient:
+        class _M:
+            def create(self, **kw):
+                user = kw["messages"][0]["content"]
+                exp = None
+                for title, e in by_title.items():
+                    if title and ("title: " + title) in user:
+                        exp = e
+                        break
+                return _FakeResp(_model_json_for(exp) if exp else "{}")
+        @property
+        def messages(self):
+            return self._M()
+
+    rep = score_all(cases, make_live_judge(_PerCaseClient(), "m"))
+    assert rep.passes(), (
+        f"harness wiring broken: blank={rep.blank_abstention_rate} "
+        f"false_attr={rep.false_attribution_rate} commit={rep.commit_rate} "
+        f"leaks={rep.privacy_leaks}")
+    assert rep.attribution_accuracy == 1.0
+    assert rep.privacy_leaks == 0
