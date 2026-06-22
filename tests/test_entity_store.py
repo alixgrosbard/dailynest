@@ -249,13 +249,14 @@ def test_link_run_creates_then_merges(temp_db):
     store is STRICTER than the legacy camp same-day branch (which would have
     collapsed all three)."""
     # Two per-kid emails about Pajama Day at one camp on one day. Low overall
-    # title overlap (DB dedup misses), but both name "Pajama Day" -> same event.
+    # title overlap (DB dedup misses), but both name "Pajama Day costume" -> same
+    # facet (containment of the shorter identity is high).
     same_a = temp_db.add_pending_event(
         event_id='e1', title='Pajama Day costume details', start_time='2026-06-29',
         child_name='Jack', source_email_id='m1',
         source_sender='office@ramapocamp.com', user_id='u1', activity_type='camp')
     same_b = temp_db.add_pending_event(
-        event_id='e2', title='What to wear for Pajama Day', start_time='2026-06-29',
+        event_id='e2', title='Pajama costume parade for campers', start_time='2026-06-29',
         child_name='Lucie', source_email_id='m2',
         source_sender='office@ramapocamp.com', user_id='u1', activity_type='camp')
     # A genuinely different camp event same day -> must NOT merge (the legacy
@@ -270,7 +271,7 @@ def test_link_run_creates_then_merges(temp_db):
     rows = [
         _row('Pajama Day costume details', kid='Jack', src='m1', event_id=same_a,
              activity_type='camp'),
-        _row('What to wear for Pajama Day', kid='Lucie', src='m2',
+        _row('Pajama costume parade for campers', kid='Lucie', src='m2',
              event_id=same_b, activity_type='camp'),
         _row('Pizza lunch fundraiser', kid='Jack', src='m3', event_id=diff,
              activity_type='camp'),
@@ -563,14 +564,14 @@ def test_dry_run_compare_persists_nothing(temp_db):
     """dry_run_compare reads rows and resolves them in memory but writes no
     entity rows and no entity_links, and mutates no live row (canonical_id stays
     NULL). Uses two rows the LIVE add_pending_event dedup keeps separate (low
-    title overlap) but the entity resolver merges (shared 'Pajama' token, same
-    camp across two domains)."""
+    title overlap) but the entity resolver merges (shared 'Pajama Day costume'
+    facet, same camp across two domains)."""
     ev = temp_db.add_pending_event(
         event_id='e1', title='Pajama Day costume details', start_time='2026-06-29',
         child_name='Jack', source_email_id='m1',
         source_sender='office@ramapocamp.com', user_id='u1', activity_type='camp')
     temp_db.add_pending_event(
-        event_id='e2', title='What to wear for Pajama Day', start_time='2026-06-29',
+        event_id='e2', title='Pajama costume parade for campers', start_time='2026-06-29',
         child_name='Lucie', source_email_id='m2',
         source_sender='noreply@ramapo.campminder.com', user_id='u1',
         activity_type='camp')
@@ -733,6 +734,58 @@ def test_camp_first_day_prefixed_logistics_do_not_fold():
     # And the two prefixed-but-distinct logistics rows don't fold into each other.
     assert resolve_link(bus, [_ent('ent-2',
                                    'First day of camp - Ziploc bag')], 'event') is None
+
+
+_KIDS = [{'name': 'Jack'}, {'name': 'Lucie'}]
+
+
+def test_camp_multikid_title_not_welded_by_unstripped_kid_name():
+    """The real dry-run bug (2026-06-22): a bus-stop row tagged Jack and a
+    label-belongings row tagged Family both literally mention 'Jack and Lucie' in
+    the title. With only the two rows' kids stripped, 'lucie' survived as a FALSE
+    shared-identity token and welded the two unrelated rows. Passing the full kid
+    roster strips every kid name, so the identities are disjoint and they split."""
+    bus = _ent('ent-1',
+               "Be at 79th St. & Columbus 8:00 AM for Jack and Lucie's bus pickup (Bus #13)",
+               kids=['Jack'])
+    label = _row("Label all of Jack's and Lucie's camp belongings before first day",
+                 kid='Family')
+    assert resolve_link(label, [bus], 'event', _KIDS, None) is None
+
+
+def test_camp_long_instructions_sharing_filler_do_not_weld():
+    """Two distinct long first-day instructions that share only incidental common
+    words ('send', 'clothes') must NOT weld — containment of the shorter identity
+    is below the threshold. Predictable: bring-a-Ziploc and wear-a-bathing-suit
+    are two facets, not one."""
+    ziploc = _ent('ent-1',
+                  'Send child to camp on first day with 1 large labeled Ziploc bag filled with a full change of clothes',
+                  kids=['Lucie'])
+    swim = _row('Send child to camp wearing a bathing suit under their clothes ready for their first swim on the first day',
+                kid='Lucie')
+    assert resolve_link(swim, [ziploc], 'event', _KIDS, None) is None
+
+
+def test_camp_approved_realdata_merges_preserved():
+    """The merges the founder approved on real data stay merged under the
+    containment rule: per-kid 'Camp Closed', a Magic Show described twice, and the
+    prescription-med restatements (which chain through the richest phrasing)."""
+    closed_ent = _ent('ent-1', 'Camp Closed (July 4th observed)',
+                       date='2026-07-03', kids=['Lucie'])
+    closed_row = _row('Camp Closed (No Camp Day)', date='2026-07-03', kid='Jack')
+    assert resolve_link(closed_row, [closed_ent], 'event', _KIDS, None) == 'ent-1'
+
+    magic_ent = _ent('ent-2', 'Magic Show (Week 5)', date='2026-07-29',
+                      kids=['Lucie'])
+    magic_row = _row('Ramapo Camp Magic Show', date='2026-07-29', kid='Lucie')
+    assert resolve_link(magic_row, [magic_ent], 'event', _KIDS, None) == 'ent-2'
+
+    rx_ent = _ent('ent-3',
+                  'Send any prescription medication needed during camp day to Ramapo Camp Office before deadline',
+                  date='2026-06-23', kids=['Lucie'])
+    rx_row = _row('Send prescription medication to Ramapo Camp Office for Jack or Lucie if needed prior to camp start',
+                  date='2026-06-23', kid='Family')
+    assert resolve_link(rx_row, [rx_ent], 'event', _KIDS, None) == 'ent-3'
 
 
 def test_camp_per_kid_first_day_still_merges_after_tightening():

@@ -304,6 +304,27 @@ def _identity_tokens(title: str, names, org_tokens: set) -> set:
             - (org_tokens or set()) - _GENERIC_ORG_TOKENS - _NON_IDENTITY_WORDS)
 
 
+def _kid_roster(children) -> list:
+    """All registered kid FIRST names (lowercased), so EVERY kid mentioned in a
+    title is stripped from the identity fingerprint — not just the one or two
+    kids tagged on the specific rows being compared. Critical: a title like
+    "Jack and Lucie's bus pickup" mentions both kids, but the rows may be tagged
+    'Family' and 'Jack' respectively, leaving 'lucie' un-stripped and acting as a
+    FALSE shared-identity token that welds two unrelated rows. Stripping the whole
+    roster removes that. Tolerant of the children dict shape; returns [] when
+    no roster is available (offline unit tests), so behavior is unchanged there."""
+    out = []
+    for c in (children or []):
+        if isinstance(c, dict):
+            nm = c.get('name') or c.get('child_name') or c.get('first_name') or ''
+        else:
+            nm = str(c or '')
+        nm = nm.strip()
+        if nm:
+            out.append(nm.split()[0])
+    return out
+
+
 def _both_camp(row: dict, ent_row: dict) -> bool:
     """True iff BOTH the incoming row and the reconstructed entity-row read as
     camp (sender domain / camp-shaped title / activity_type='camp'). Fail-safe to
@@ -314,14 +335,33 @@ def _both_camp(row: dict, ent_row: dict) -> bool:
         return False
 
 
+# Fraction of the SHORTER title's identity the two rows must share to be judged
+# the same camp facet. Containment (not raw count, not symmetric Jaccard) so a
+# short "Camp Closed" (identity {closed}) still matches a longer "Camp Closed (No
+# Camp Day)" while two long instructional sentences that share only a couple of
+# incidental common words ("Send a Ziploc bag..." vs "wear a bathing suit..."
+# sharing only 'send'/'clothes') do NOT weld. Calibrated on the founder's real
+# inbox (2026-06-22): keeps the approved merges (Camp Closed = 1.0, Magic Show =
+# 1.0, the prescription-med triplicate chains at 0.5-0.67) and splits the
+# over-merges (Ziploc~swim = 0.30, bus-stop~label-belongings = 0.0). Conservative
+# by design — a too-low value re-welds distinct facets, which is the permanent
+# error; missing a low-overlap same-name pair is a safe extra row the judge
+# (step 3) can still consolidate semantically.
+_CAMP_CONTAINMENT_MIN = 0.4
+
+
 def _camp_same_event(row: dict, ent_row: dict, id_a: set, id_b: set) -> bool:
     """Positive same-event decision for two CAMP rows that already share the
     date+org block. STRICTER than the legacy same-camp-same-day blanket merge
     (the source of the over-merge): the rows are the SAME event only when
 
-      * they share at least one distinctive instance token (id_a & id_b), OR
       * BOTH titles are placeholders with no instance identity (id_a and id_b
-        both empty — e.g. two per-kid "First day of camp" rows).
+        both empty — e.g. two per-kid "First day of camp" rows), OR
+      * their shared instance tokens cover at least _CAMP_CONTAINMENT_MIN of the
+        SHORTER title's identity. Containment, not a single shared token: a long
+        instruction that merely shares one incidental common word ('send',
+        'clothes') with another long instruction is NOT the same facet, while a
+        terse "Camp Closed" still matches its longer twin.
 
     A placeholder (empty identity) NEVER absorbs a row that carries its own
     distinct logistics identity — that asymmetry is exactly the non-deterministic
@@ -336,7 +376,10 @@ def _camp_same_event(row: dict, ent_row: dict, id_a: set, id_b: set) -> bool:
         return False
     if not id_a and not id_b:
         return True
-    return bool(id_a & id_b)
+    shared = id_a & id_b
+    if not shared:
+        return False
+    return len(shared) / min(len(id_a), len(id_b)) >= _CAMP_CONTAINMENT_MIN
 
 
 def _actions_same_task(id_a: set, id_b: set) -> bool:
@@ -396,6 +439,7 @@ def resolve_link(row: dict, candidates: list, kind: str = 'event',
     row_kids = _get_child(row)
     row_sender = row.get('source_sender') or row.get('sender') or ''
     row_org = org_identity(row, children, watched_senders)
+    roster = _kid_roster(children)
     for ent in candidates:
         ent_domain = ent.get('org_domain') or ''
         ent_org = org_identity(
@@ -427,7 +471,10 @@ def resolve_link(row: dict, candidates: list, kind: str = 'event',
         # Stripping the generic words is what stops every camp title from falsely
         # sharing the literal token 'camp' (the bug that let the blanket
         # same-camp-same-day merge swallow distinct logistics rows).
-        names = [row_kids, ent_row['child']]
+        # Strip the row+entity kids AND the full registered roster, so a kid
+        # named in a multi-kid title (tagged Family/other on the row) is never a
+        # false shared-identity token.
+        names = [row_kids, ent_row['child']] + roster
         org_tokens = _org_name_tokens(ent.get('org_domain'),
                                       row.get('source_sender') or row.get('sender'))
         id_a = _identity_tokens(row.get('title') or '', names, org_tokens)
@@ -527,6 +574,7 @@ def resolve_moved_to(row: dict, all_entities: list,
         return None
     new_day = (_get_date(row) or '')[:10]
     row_kids = _get_child(row)
+    roster = _kid_roster(children)
     matches = []
     for ent in all_entities or []:
         # Same org identity (cross-domain aware).
@@ -551,7 +599,7 @@ def resolve_moved_to(row: dict, all_entities: list,
         # org + generic-org words stripped), so a moved "Soccer practice" never
         # re-links onto a moved "Piano lesson", and two camp facets never re-link
         # just because both say "camp". Disjoint identity -> not a reschedule.
-        names = [row_kids, ent_kid]
+        names = [row_kids, ent_kid] + roster
         org_tokens = _org_name_tokens(ent.get('org_domain'),
                                       row.get('source_sender') or row.get('sender'))
         da = _identity_tokens(row.get('title') or '', names, org_tokens)
