@@ -105,6 +105,29 @@ def test_sensitive_item_never_abstains_even_below_floor():
     assert v["privacy_sensitive"] is True
 
 
+def test_sensitive_overrides_mis_called_parent_audience():
+    """The 0018/0019 regression: even if the model mis-calls a sensitive item's
+    audience as 'parent', a NAMED child is restored — sensitivity overrides the
+    parent/adult force-blank. (A parent attending an IEP doesn't make it theirs.)"""
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "parent",        # model mis-called it
+        "kids": [{"name": "Lucie", "confidence": 0.9}],
+        "privacy_sensitive": True, "privacy_reason": "IEP",
+        "shared_label": "Lucie — school meeting"}), KIDS)
+    assert v["attribution_kids"] == ["Lucie"]
+    assert v["attribution_blank"] is False
+
+
+def test_non_sensitive_parent_audience_still_blanks():
+    """The override is narrow: a NON-sensitive parent-audience item still blanks
+    even with a stray name (whole-school / PTA stays blank)."""
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "parent",
+        "kids": [{"name": "Jack", "confidence": 0.9}],
+        "privacy_sensitive": False}), KIDS)
+    assert v["attribution_kids"] == []
+
+
 def test_non_sensitive_low_confidence_still_floored():
     """The floor still suppresses a low-confidence guess on an ORDINARY item — the
     sensitive bypass is narrow."""

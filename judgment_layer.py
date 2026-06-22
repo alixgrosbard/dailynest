@@ -130,16 +130,22 @@ RELEVANCE — is this worth this parent's attention, and how much?
   ALSO drop an item specific to a grade/class that is NOT your child's grade
   (another grade's event) — it's noise on your digest, not your child's.
 
-AUDIENCE — who is this item actually for? (This call drives attribution:
-parent or adult audience => NO child, even in a one-child family.)
-- "kid": it concerns one or more of the children SPECIFICALLY — their own class,
-  their grade, their team, their program/camp, or a child named in the email.
-- "parent": it is for parents/guardians (a PTA or committee meeting, a volunteer
-  sign-up, a parent-education talk), OR it is a WHOLE-SCHOOL / all-grades event not
-  tied to one child — an all-school assembly, town hall, field day, closing or
-  opening ceremony, school-wide celebration, "all families" event. A whole-school
-  event is a school (parent) audience even when you have only one child: it is the
-  school's event, not that child's, so it carries NO child.
+AUDIENCE — who is this item actually for? The test is: is it about a SPECIFIC
+child, or about the whole school / parents in general? (This drives attribution:
+parent or adult audience => NO child.)
+- "kid": it is about one or more SPECIFIC children — their own class, grade, team,
+  program/camp, a child named in the email, OR a meeting/appointment ABOUT a
+  specific child that a parent attends (a parent-teacher conference, an IEP or
+  evaluation meeting, the child's therapy or medical appointment). A parent being
+  involved does NOT make it a parent-audience item — it is STILL that child's, so
+  it keeps the child. Sensitive items in particular are always a specific child's.
+- "parent": it is for parents/guardians with NO specific child — PTA or committee
+  governance, a volunteer sign-up, a parent-education talk for all families — OR a
+  WHOLE-SCHOOL / all-grades event tied to no one child (an all-school assembly,
+  town hall, field day, opening/closing ceremony, school-wide celebration, "all
+  families" event). These carry NO child even in a one-child family. Use "parent"
+  ONLY when there is no specific child the item is about — never to strip a child
+  off their own meeting or appointment.
 - "adult": an adults-only social or community event.
 
 KIDS — attribution. This is the most important call and the easiest to get wrong.
@@ -303,16 +309,17 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
             kept.append(canon)
 
     sensitive = bool(data.get("privacy_sensitive", False))
-    # Sensitivity must NEVER cause abstention (founder rail, 2026-06-22). A
-    # sensitive item is a specific child's appointment (therapy, IEP) — keep the
-    # roster-matched child even if it fell below the confidence floor. The floor
-    # exists to suppress GUESSES on ordinary items; a sensitive item is inherently
-    # about a named child, so attribute it.
-    if sensitive and not kept and confidences:
-        kept = [c["name"] for c in confidences]
     # A parent/adult-audience item is NEVER on a child, even with a stray name.
     if audience in ("parent", "adult"):
         kept = []
+    # Sensitivity OVERRIDES the floor AND a mis-called parent/adult audience
+    # (founder rail, 2026-06-22): a sensitive item is a specific child's
+    # appointment (therapy, IEP), so restore the roster-matched child(ren) — the
+    # floor suppresses GUESSES on ordinary items, and a parent attending an IEP
+    # doesn't make it the parent's item. (If the model named NO child at all, the
+    # prompt — not this rail — is what must get the audience right.)
+    if sensitive and not kept and confidences:
+        kept = [c["name"] for c in confidences]
     attribution_blank = len(kept) == 0
 
     reason = str(data.get("privacy_reason", "") or "")
