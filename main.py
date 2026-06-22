@@ -2999,6 +2999,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         '1', 'true', 'yes', 'on')
                     if _mc_on:
                         from family_filters import apply_marketing_content_guard
+                        # The family's registered school context exempts legit
+                        # school commerce (book fair, spirit wear) even from a
+                        # .com school sender (founder fix 2026-06-22 — TLD check
+                        # missed most schools). School NAMES from the kids'
+                        # profiles + the user's watched senders.
+                        _school_names, _school_senders = [], []
+                        try:
+                            for _c in (db.get_user_children(user_id) or []):
+                                _sn = (_c.get('school') or '').strip()
+                                if _sn:
+                                    _school_names.append(_sn)
+                            for _ws in (db.get_user_watched_senders(user_id) or []):
+                                _sp = (_ws.get('sender_pattern') or '').strip()
+                                if _sp:
+                                    _school_senders.append(_sp)
+                        except Exception:
+                            pass
                         for _key, _kind, _is_event in (
                             ('events', 'event', True), ('coming_up', 'event', True),
                             ('action_items', 'action', False),
@@ -3008,7 +3025,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             if not (isinstance(_lst, list) and _lst):
                                 continue
                             _kept, _promo = apply_marketing_content_guard(
-                                _lst, item_kind=_kind)
+                                _lst, item_kind=_kind,
+                                school_senders=_school_senders,
+                                school_names=_school_names)
                             if not _promo:
                                 continue
                             _hid = 0

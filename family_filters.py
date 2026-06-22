@@ -414,9 +414,38 @@ def _is_school_sender(sender) -> bool:
     return True
 
 
+def _exempt_as_school(sender, item, item_kind, school_senders, school_names) -> bool:
+    """True when a flagged item is legit school/activity commerce that must be
+    KEPT. Keys on the FAMILY'S registered context (founder fix 2026-06-22 — most
+    schools are .com, so a TLD check misses them): a registered watched SENDER,
+    or a distinctive token of a registered SCHOOL NAME appearing in the sender /
+    title / org. The .edu/.org heuristic stays as an additional fallback. Every
+    branch biases to KEEP — over-hiding a real school email is the failure mode
+    this fixes."""
+    s = str(sender or '').lower()
+    for pat in (school_senders or ()):
+        p = str(pat or '').strip().lower()
+        if p and p in s:
+            return True
+    if school_names:
+        try:
+            from attribution_rules import distinctive_tokens
+        except Exception:
+            distinctive_tokens = None
+        if distinctive_tokens:
+            text = (s + ' ' + _promo_text_of(item, item_kind)).lower()
+            for name in school_names:
+                for tok in distinctive_tokens(name):
+                    if len(tok) >= 4 and tok in text:
+                        return True
+    return _is_school_sender(sender)
+
+
 def apply_marketing_content_guard(
     items: Optional[List[Dict]],
     item_kind: str = 'event',
+    school_senders: Optional[List[str]] = None,
+    school_names: Optional[List[str]] = None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """Split items into (kept, filtered) on is_promotional_content over the
     item's title+description — the CONTENT-level promo guard that catches a
@@ -442,7 +471,8 @@ def apply_marketing_content_guard(
                     and not it.get('user_unhidden_at')  # explicit recovery wins
                     and is_promotional_content(_promo_text_of(it, item_kind))):
                 sender = (it.get('source_sender') or it.get('sender') or '')
-                if _is_school_sender(sender):
+                if _exempt_as_school(sender, it, item_kind,
+                                     school_senders, school_names):
                     kept.append(it)  # legit school commerce -> never flag
                     continue
                 it['_filter_reason'] = 'marketing_content'

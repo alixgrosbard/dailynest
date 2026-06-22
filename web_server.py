@@ -17833,6 +17833,7 @@ def admin_render_digest(email):
     _OVERRIDE_PARAMS = {
         'overmerge_guard': 'CONSOLIDATION_OVERMERGE_GUARD',
         'dollar_guard': 'DOLLAR_GUARD_ENABLED',
+        'marketing_guard': 'MARKETING_CONTENT_GUARD',
     }
     flag_overrides = {}
     for _param, _envk in _OVERRIDE_PARAMS.items():

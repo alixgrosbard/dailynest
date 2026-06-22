@@ -233,10 +233,18 @@ def test_lead_blocked_helper_flags_marketing():
     assert s._subject_lead_blocked('30% off everything at Minted', {}) is True
 
 
-def test_lead_blocked_helper_flags_leading_dollar():
+def test_lead_blocked_helper_flags_leading_dollar(monkeypatch):
+    # $-lead block is now gated on DOLLAR_GUARD_ENABLED (founder 2026-06-22).
+    monkeypatch.setenv('DOLLAR_GUARD_ENABLED', '1')
     s = _sender()
     assert s._subject_lead_blocked('$250 tuition payment due', {}) is True
     assert s._subject_lead_blocked('USD 40 lunch balance', {}) is True
+
+
+def test_lead_blocked_dollar_off_by_default_not_blocked(monkeypatch):
+    monkeypatch.delenv('DOLLAR_GUARD_ENABLED', raising=False)
+    s = _sender()
+    assert s._subject_lead_blocked('$250 tuition payment due', {}) is False
 
 
 def test_lead_blocked_helper_flags_low_confidence():
@@ -273,7 +281,8 @@ def test_subject_lead_falls_through_marketing_to_real_event():
     assert 'Picture Day' in subj
 
 
-def test_subject_lead_falls_through_dollar_lead():
+def test_subject_lead_falls_through_dollar_lead(monkeypatch):
+    monkeypatch.setenv('DOLLAR_GUARD_ENABLED', '1')
     s = _sender()
     parsed = {
         'events': [
@@ -305,3 +314,36 @@ def test_subject_all_blocked_falls_to_generic():
     # No marketing leaked; a clean generic/empty voice instead.
     assert 'Minted' not in subj and '40%' not in subj
     assert subj  # non-empty
+
+
+# --- registered-school exemption (founder fix 2026-06-22): not a TLD check -----
+
+from family_filters import apply_marketing_content_guard as _amcg
+
+
+def test_com_school_commerce_exempted_via_registered_school_name():
+    # a promo-shaped item from a .COM school sender naming the family's school
+    # must be KEPT (the TLD check would have hidden it).
+    items = [{'title': 'Spring sale: shop spirit wear, save 20%',
+              'description': 'Order from Riverside Day School store',
+              'source_sender': 'store@riversideday.com', 'event_id': 'e1'}]
+    kept, filtered = _amcg(items, item_kind='event',
+                           school_names=['Riverside Day School'])
+    assert filtered == [] and len(kept) == 1
+
+
+def test_com_school_commerce_exempted_via_watched_sender():
+    items = [{'title': 'Use code SAVE15 for the holiday shop',
+              'source_sender': 'news@somecamp.com', 'event_id': 'e2'}]
+    kept, filtered = _amcg(items, item_kind='event',
+                           school_senders=['somecamp.com'])
+    assert filtered == [] and len(kept) == 1
+
+
+def test_real_promo_with_no_school_context_still_flagged():
+    # same promo, but NOT from/about a registered school -> still hidden.
+    items = [{'title': 'Spring sale: shop now, 20% off sitewide, use code SPRING',
+              'source_sender': 'deals@retailer.com', 'event_id': 'e3'}]
+    kept, filtered = _amcg(items, item_kind='event',
+                           school_names=['Riverside Day School'])
+    assert len(filtered) == 1 and filtered[0].get('_filter_reason') == 'marketing_content'

@@ -2919,18 +2919,30 @@ class DigestSender:
             t = (raw_text or '').strip()
             if not t:
                 return True  # nothing to lead with
+            # $-lead block is gated on DOLLAR_GUARD_ENABLED, the promo-lead block
+            # on MARKETING_CONTENT_GUARD — the SAME flags as the body filters, so
+            # a rollback of either rolls back the subject behavior too (founder
+            # 2026-06-22). low_confidence stays always-on (pure safety).
             if self._LEADING_DOLLAR_RE.match(t):
-                return True
+                try:
+                    from dollar_guard import enabled as _dollar_on
+                    if _dollar_on():
+                        return True
+                except Exception:
+                    pass
             if isinstance(item, dict) and item.get('low_confidence'):
                 return True
             try:
-                from family_filters import is_promotional_content
-                # Judge title + (short) description, same surface the body guard
-                # uses, so a promo whose tell is in the body is also blocked here.
-                desc = item.get('description') if isinstance(item, dict) else ''
-                desc = str(desc) if isinstance(desc, (str, int, float)) else ''
-                if is_promotional_content((t + '  ' + desc[:300])):
-                    return True
+                import os as _os
+                if _os.environ.get('MARKETING_CONTENT_GUARD', '1').strip().lower() \
+                        in ('1', 'true', 'yes', 'on'):
+                    from family_filters import is_promotional_content
+                    # Judge title + (short) description, same surface the body
+                    # guard uses, so a promo whose tell is in the body is blocked.
+                    desc = item.get('description') if isinstance(item, dict) else ''
+                    desc = str(desc) if isinstance(desc, (str, int, float)) else ''
+                    if is_promotional_content((t + '  ' + desc[:300])):
+                        return True
             except Exception:
                 pass
         except Exception:
