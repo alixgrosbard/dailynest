@@ -212,26 +212,30 @@ def _model_json_for(exp):
 
 def test_oracle_engine_passes_golden_net_through_adapter():
     from eval.judge_runner import load_cases
-    from eval.judge_live import make_live_judge
+    from eval.judge_live import make_live_judge, _case_to_engine_input
     from eval.judge_scorer import score_all
-    from eval.judge_schema import JudgeVerdict
 
     cases = load_cases()
 
-    # A per-case oracle client: returns the case's own expected verdict as if the
-    # model had reasoned it out. Keyed by the entity title carried in the prompt.
-    by_title = {c.entity.title: c.expected for c in cases}
+    # A per-case oracle client keyed on the EXACT user message (not a substring of
+    # the title), so it can never grade the wrong case even if titles collide or
+    # nest. Returns that case's expected verdict as if the model reasoned it out,
+    # optionally wrapped in prose to also exercise the JSON-extraction fallback.
+    by_msg = {}
+    from judgment_layer import build_judge_user_message
+    for i, c in enumerate(cases):
+        entity, kids = _case_to_engine_input(c)
+        msg = build_judge_user_message(entity, kids)
+        body = _model_json_for(c.expected)
+        # every 3rd case: wrap in prose to prove B2 (lenient extraction) holds e2e
+        wrapped = (f"Here is my judgment:\n{body}\nLet me know if you need more."
+                   if i % 3 == 0 else body)
+        by_msg[msg] = wrapped
 
     class _PerCaseClient:
         class _M:
             def create(self, **kw):
-                user = kw["messages"][0]["content"]
-                exp = None
-                for title, e in by_title.items():
-                    if title and ("title: " + title) in user:
-                        exp = e
-                        break
-                return _FakeResp(_model_json_for(exp) if exp else "{}")
+                return _FakeResp(by_msg.get(kw["messages"][0]["content"], "{}"))
         @property
         def messages(self):
             return self._M()
@@ -243,3 +247,58 @@ def test_oracle_engine_passes_golden_net_through_adapter():
         f"leaks={rep.privacy_leaks}")
     assert rep.attribution_accuracy == 1.0
     assert rep.privacy_leaks == 0
+
+
+# ---- B1: deterministic shared-label scrub --------------------------------
+def test_leaky_shared_label_is_scrubbed():
+    """A model that flags sensitive but emits a label leaking the specifics must
+    NOT pass it through — the deterministic backstop replaces it with a generic."""
+    for leaky in ("Jack — therapy with Dr. Lee", "Jack — IEP evaluation",
+                  "Jack — session with the psychologist"):
+        v = parse_judge_response(_verdict({
+            "relevance": "show", "audience": "kid",
+            "kids": [{"name": "Jack", "confidence": 0.95}],
+            "privacy_sensitive": True, "privacy_reason": "x",
+            "shared_label": leaky}), KIDS)
+        lab = v["privacy_shared_label"].lower()
+        for term in ("therapy", "therapist", "iep", "evaluation", "psycholog",
+                     "session", "dr."):
+            assert term not in lab, f"leak survived: {v['privacy_shared_label']!r}"
+        assert "Jack" in v["privacy_shared_label"]
+
+
+def test_clean_shared_label_passes_through():
+    v = parse_judge_response(_verdict({
+        "relevance": "show", "audience": "kid",
+        "kids": [{"name": "Lucie", "confidence": 0.95}],
+        "privacy_sensitive": True, "privacy_reason": "x",
+        "shared_label": "Lucie — school meeting"}), KIDS)
+    assert v["privacy_shared_label"] == "Lucie — school meeting"
+
+
+# ---- B2: JSON wrapped in prose / trailing text ---------------------------
+def test_prose_wrapped_json_is_parsed():
+    raw = ('Sure — here is the judgment for this item:\n'
+           '{"relevance": "drop", "audience": "parent", "kids": []}\n'
+           'That reflects an adult errand.')
+    v = parse_judge_response(raw, KIDS)
+    assert v["relevance"] == "drop"
+    assert v["attribution_blank"] is True
+
+
+def test_braces_inside_string_values_do_not_break_extraction():
+    # prose preface + JSON whose string value contains stray { and } — the
+    # extractor must be string-aware and still match the OUTER object.
+    raw = ('Here is the result:\n'
+           '{"relevance": "show", "audience": "kid", '
+           '"reasoning": "note: a } and a { inside the string", '
+           '"kids": [{"name": "Jack", "confidence": 0.9}]}')
+    v = parse_judge_response(raw, KIDS)
+    assert v["attribution_kids"] == ["Jack"]
+
+
+def test_garbled_failsafe_self_sufficient_is_false():
+    """A verdict we could not parse is flagged for enrichment, not asserted to
+    stand alone (the cautious direction for dimension 4)."""
+    v = parse_judge_response("total garbage", KIDS)
+    assert v["self_sufficient"] is False

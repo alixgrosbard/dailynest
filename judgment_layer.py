@@ -42,6 +42,59 @@ KID_CONFIDENCE_FLOOR = 0.6
 RELEVANCE = ("show", "compress", "drop")
 AUDIENCE = ("kid", "parent", "adult")
 
+# Generic personal-health terms that must never survive into a SHARED (co-parent /
+# nanny) digest label for a sensitive item. This is a deterministic redaction
+# backstop, NOT attribution judgment — the model still makes the semantic
+# sensitive/not call; this only guarantees that if it flags something sensitive,
+# the shared label can't leak the specifics (a therapist name, "therapy", "IEP",
+# a diagnosis). Generic English health vocabulary, never org-specific patterns.
+# When a label trips any of these, it is replaced by the generic synthesized
+# fallback ("<kid> — appointment"), which is the safe direction.
+_PRIVACY_SUPPRESS_TERMS = (
+    "therapy", "therapist", "therapeutic", "psycholog", "psychiatr",
+    "counseling", "counselling", "counselor", "counsellor",
+    "iep", "evaluation", "diagnos", "special education", "special-ed",
+    "special ed", "disorder", "adhd", "autis", "anxiety", "depress",
+    "medication", "behavioral", "behavioural", "mental health",
+    "occupational therapy", "speech therapy", "session", "dr.", "dr ",
+)
+
+
+def _label_leaks(label: str) -> bool:
+    low = (label or "").lower()
+    return any(t in low for t in _PRIVACY_SUPPRESS_TERMS)
+
+
+def _extract_json_object(text: str):
+    """Return the first BALANCED ``{...}`` object embedded in ``text`` (string-
+    aware so braces inside quoted values don't fool it), or None. The model
+    routinely wraps its JSON in a sentence or a code fence; a bare ``json.loads``
+    would fail those to the safe default and silently tank the commit rate. This
+    recovers the object from realistic envelopes."""
+    s = text or ""
+    start = s.find("{")
+    if start < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(s)):
+        c = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start:i + 1]
+    return None
+
 
 JUDGE_SYSTEM_PROMPT = """\
 You are the editorial judgment layer for a parent's daily "school inbox digest".
@@ -52,6 +105,7 @@ what the item actually MEANS for THIS family — do not pattern-match on keyword
 Return ONLY a JSON object with these fields:
 {
   "relevance": "show" | "compress" | "drop",
+  "relevance_confidence": 0.0-1.0,
   "audience": "kid" | "parent" | "adult",
   "kids": [ {"name": "<a child's exact name from the roster>", "confidence": 0.0-1.0}, ... ],
   "privacy_sensitive": true | false,
@@ -185,18 +239,28 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
         if nm.strip():
             roster[nm.strip().lower()] = nm.strip()
 
+    # Fail-safe default: show (never silently drop a real item) + blank (never pin
+    # a wrong kid) + not-sensitive. self_sufficient defaults FALSE here: a verdict
+    # we could not parse should be flagged for enrichment/scrutiny, not asserted to
+    # stand alone (a blank-attribution row especially must be self-sufficient).
     safe = {
         "relevance": "show", "audience": "kid",
         "attribution_kids": [], "attribution_blank": True,
         "privacy_sensitive": False, "privacy_reason": "",
-        "privacy_shared_label": "", "self_sufficient": True,
-        "kid_confidences": [], "reasoning": "",
+        "privacy_shared_label": "", "self_sufficient": False,
+        "relevance_confidence": None, "kid_confidences": [], "reasoning": "",
     }
+    data = None
     try:
         data = json.loads(_strip_code_fence(raw_text))
-        if not isinstance(data, dict):
-            return safe
     except Exception:
+        obj = _extract_json_object(raw_text)   # recover JSON wrapped in prose/fence
+        if obj:
+            try:
+                data = json.loads(obj)
+            except Exception:
+                data = None
+    if not isinstance(data, dict):
         return safe
 
     relevance = str(data.get("relevance", "show")).lower().strip()
@@ -231,14 +295,22 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
     sensitive = bool(data.get("privacy_sensitive", False))
     reason = str(data.get("privacy_reason", "") or "")
     shared_label = str(data.get("shared_label", "") or "").strip()
-    if sensitive and not shared_label:
-        # Safety default: never expose specifics just because the model forgot a
-        # label — synthesize a generic one.
+    if sensitive and (not shared_label or _label_leaks(shared_label)):
+        # The model either forgot a shared label OR emitted one that still leaks a
+        # specific (a therapist name, "therapy", "IEP"). Never trust it through —
+        # replace with a generic synthesized label. This is the deterministic
+        # backstop the whole safety net exists for: a privacy leak is a hard fail.
         who = kept[0] if kept else ""
         shared_label = (f"{who} — appointment" if who else "Appointment")
 
+    try:
+        rel_conf = float(data.get("relevance_confidence"))
+    except (TypeError, ValueError):
+        rel_conf = None
+
     return {
         "relevance": relevance,
+        "relevance_confidence": rel_conf,
         "audience": audience,
         "attribution_kids": kept,
         "attribution_blank": attribution_blank,
