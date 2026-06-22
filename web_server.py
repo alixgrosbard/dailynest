@@ -4283,6 +4283,9 @@ def admin_entity_store_compare():
     src_pk = 'event_id' if kind == 'event' else 'item_id'
     title_col = 'title' if kind == 'event' else 'task'
     date_col = 'start_time' if kind == 'event' else 'deadline'
+    # action_items has no source_sender column (only pending_events does); select
+    # it for events, alias NULL for actions so the query doesn't 500.
+    sender_col = 'source_sender' if kind == 'event' else 'NULL AS source_sender'
 
     import sqlite3 as _sq
     import json as _json
@@ -4291,7 +4294,7 @@ def admin_entity_store_compare():
         cur = conn.cursor()
         cur.execute(
             f"SELECT {src_pk} AS id, {title_col} AS title, {date_col} AS date, "
-            f"       child_name, source_email_id, source_sender, canonical_id "
+            f"       child_name, source_email_id, {sender_col}, canonical_id "
             f"FROM {src_table} WHERE user_id = ?", (user_id,))
         src_rows = [dict(r) for r in cur.fetchall()]
 
