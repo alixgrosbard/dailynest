@@ -274,6 +274,10 @@ def block_key(row: dict, kind: str, children=None, watched_senders=None) -> str:
 # intact, so the outcome is the same regardless of how the parser titled it.
 _NON_IDENTITY_WORDS = frozenset({
     'at', 'on', 'in', 'by', 'up', 'no', 'a', 'an',
+    # generic quantifiers — pure filler, never an instance identity. Without
+    # these a terse "Label ALL belongings" and "carry belongings ALL summer"
+    # weld on {all, belongings} at exactly the containment floor.
+    'all', 'any', 'each', 'every',
     'first', 'last', 'opening', 'closing', 'welcome',
 })
 

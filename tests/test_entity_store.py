@@ -766,6 +766,19 @@ def test_camp_long_instructions_sharing_filler_do_not_weld():
     assert resolve_link(swim, [ziploc], 'event', _KIDS, None) is None
 
 
+def test_camp_two_facets_sharing_quantifier_plus_one_word_do_not_weld():
+    """A terse 'Label ALL belongings before first day' and a long 'carry
+    belongings ALL summer in the backpack' must NOT weld: their only common
+    tokens are the quantifier 'all' (pure filler) and the content word
+    'belongings'. Stripping the quantifier drops containment below the floor —
+    two distinct first-day prep facets, predictably separate."""
+    label = _ent('ent-1', "Label all of Jack's and Lucie's camp belongings before first day",
+                 kids=['Lucie'])
+    backpack = _row("Ensure child's backpack (provided by Ramapo) is used all summer to carry belongings to and from camp",
+                    kid='Lucie')
+    assert resolve_link(backpack, [label], 'event', _KIDS, None) is None
+
+
 def test_camp_approved_realdata_merges_preserved():
     """The merges the founder approved on real data stay merged under the
     containment rule: per-kid 'Camp Closed', a Magic Show described twice, and the
