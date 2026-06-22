@@ -2678,6 +2678,82 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] Warning (rerun_attempted_commit): {e}")
 
+            # ============ Persistent entity store (foundation slice) ============
+            # SHADOW build for the 2026-06-21 design review. One row per
+            # real-world event/task that ACCUMULATES facts across the many
+            # emails that mention it, with a STABLE id that outlives a single
+            # parse run. The root cause of the recurring digest defects is that
+            # the live pipeline resolves/attributes/judges at RENDER time, in
+            # memory, per-email, and throws it away nightly (see
+            # docs/DIGEST_QUALITY_MACRO_2026-06-07.md Part 2/3). This table is
+            # the persistent layer that fixes that — but ONLY populated in
+            # shadow for now (gated by ENTITY_STORE_SHADOW, default OFF). The
+            # live render still reads pending_events/action_items unchanged;
+            # nothing reads event_entities yet.
+            #
+            # Linkage back to the per-email rows reuses the canonical_id /
+            # canonical_key columns that were provisioned on pending_events +
+            # action_items on 2026-05-30 ("written by a later phase ... nothing
+            # reads them yet") — this IS that later phase. canonical_id holds
+            # the FK to event_entities.entity_id; canonical_key holds the
+            # human-readable deterministic block key for audit.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS event_entities (
+                    entity_id        TEXT PRIMARY KEY,
+                    user_id          TEXT NOT NULL,
+                    household_id     TEXT,
+                    -- Accumulated facts. These are the union/consensus across
+                    -- every mention; a later phase layers attribution +
+                    -- judgment on top. For the foundation slice we store the
+                    -- best-known value (richest title, resolved date, unioned
+                    -- kids) and the provenance to recompute it.
+                    title            TEXT,
+                    entity_kind      TEXT NOT NULL DEFAULT 'event',  -- 'event' | 'task'
+                    event_date       TEXT,          -- resolved YYYY-MM-DD (or NULL/undated)
+                    org_domain       TEXT,          -- sender domain = org/venue proxy
+                    kids             TEXT,          -- JSON array of kid labels seen
+                    activity_type    TEXT,
+                    block_key        TEXT,          -- deterministic linkage key (date|org|kidset)
+                    source_email_ids TEXT,          -- JSON array — provenance
+                    mention_count    INTEGER NOT NULL DEFAULT 0,
+                    first_seen       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_event_entities_user "
+                "ON event_entities(user_id, entity_kind)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_event_entities_blockkey "
+                "ON event_entities(user_id, entity_kind, block_key)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_event_entities_date "
+                "ON event_entities(user_id, event_date)"
+            )
+            # Link table: one row per (per-email row -> entity) edge. We keep an
+            # explicit link table IN ADDITION to the canonical_id back-pointer so
+            # the comparison tool can show the full many-to-one mapping (which
+            # rows collapsed into which entity) without mutating any live row if
+            # we ever want to. canonical_id on the source row is the fast path;
+            # this table is the auditable ledger.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS entity_links (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entity_id     TEXT NOT NULL,
+                    user_id       TEXT NOT NULL,
+                    item_kind     TEXT NOT NULL,   -- 'event' | 'action'
+                    item_id       TEXT NOT NULL,   -- pending_events.event_id / action_items.item_id
+                    linked_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(item_kind, item_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entity_links_entity "
+                "ON entity_links(entity_id)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -4985,6 +5061,199 @@ class Database:
                 # it. Should be unreachable; the log above flags it.
             conn.commit()
             return event_id
+
+    # ============ Persistent entity store (foundation slice, SHADOW) ============
+    # CRUD only. The resolver (entity_store.py) decides WHICH entity a row links
+    # to; these methods just read/write event_entities + entity_links. Nothing
+    # here touches the live render path. All scoped per user_id.
+
+    def get_entities_for_user(self, user_id: str, entity_kind: str = None,
+                              block_key: str = None) -> List[Dict]:
+        """Return entity rows for a user, optionally filtered by kind and/or the
+        deterministic block_key (the resolver's candidate-narrowing query)."""
+        sql = "SELECT * FROM event_entities WHERE user_id = ?"
+        params: list = [user_id]
+        if entity_kind:
+            sql += " AND entity_kind = ?"
+            params.append(entity_kind)
+        if block_key is not None:
+            sql += " AND block_key = ?"
+            params.append(block_key)
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            return [dict(r) for r in cur.fetchall()]
+
+    def create_entity(self, user_id: str, title: str, entity_kind: str,
+                      event_date: str = None, org_domain: str = None,
+                      kids: List[str] = None, activity_type: str = None,
+                      block_key: str = None, source_email_ids: List[str] = None,
+                      household_id: str = None) -> str:
+        """Create one entity row and return its stable entity_id."""
+        entity_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """INSERT INTO event_entities
+                   (entity_id, user_id, household_id, title, entity_kind,
+                    event_date, org_domain, kids, activity_type, block_key,
+                    source_email_ids, mention_count, first_seen, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                (entity_id, user_id, household_id, title, entity_kind,
+                 (event_date or None), (org_domain or None),
+                 json.dumps(sorted(set(kids or []))),
+                 (activity_type or None), (block_key or None),
+                 json.dumps(sorted(set(source_email_ids or [])))),
+            )
+            conn.commit()
+        return entity_id
+
+    def accumulate_entity(self, entity_id: str, *, title: str = None,
+                          event_date: str = None, org_domain: str = None,
+                          kids: List[str] = None, activity_type: str = None,
+                          source_email_ids: List[str] = None) -> None:
+        """Fold a new mention's facts INTO an existing entity. This is the
+        accumulation that the per-email rows can't do: union the kid set + the
+        provenance ids, keep the richest title, fill a missing date/org/type,
+        bump mention_count, advance last_seen. Conservative — never overwrites a
+        known date with a different one (the resolver already blocked on date),
+        only fills NULLs and unions sets."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM event_entities WHERE entity_id = ?",
+                        (entity_id,))
+            row = cur.fetchone()
+            if not row:
+                return
+            row = dict(row)
+            new_title = row.get('title') or ''
+            if title and len(title) > len(new_title):
+                new_title = title
+            cur_kids = set(json.loads(row.get('kids') or '[]'))
+            for k in (kids or []):
+                if k and k.strip().lower() not in ('family', 'unknown', ''):
+                    cur_kids.add(k.strip())
+            cur_srcs = set(json.loads(row.get('source_email_ids') or '[]'))
+            for s in (source_email_ids or []):
+                if s:
+                    cur_srcs.add(s)
+            cur.execute(
+                """UPDATE event_entities SET
+                       title = ?,
+                       event_date = COALESCE(event_date, ?),
+                       org_domain = COALESCE(org_domain, ?),
+                       activity_type = COALESCE(activity_type, ?),
+                       kids = ?,
+                       source_email_ids = ?,
+                       mention_count = mention_count + 1,
+                       last_seen = CURRENT_TIMESTAMP
+                   WHERE entity_id = ?""",
+                (new_title, (event_date or None), (org_domain or None),
+                 (activity_type or None),
+                 json.dumps(sorted(cur_kids)),
+                 json.dumps(sorted(cur_srcs)), entity_id),
+            )
+            conn.commit()
+
+    def update_entity_date(self, entity_id: str, new_date: str,
+                           source_email_id: str = None) -> None:
+        """Move an entity to a NEW event_date (the reschedule moved-to re-link,
+        entity_store Fix 2). Unlike accumulate_entity's COALESCE-fill, this
+        explicitly OVERWRITES the date because the incoming row carried a
+        high-precision moved-to signal. Also re-derives the date component of the
+        stored block_key so future rows on the new date land on this entity, and
+        records the moving email in source_email_ids for provenance. No-op if the
+        entity is gone."""
+        new_day = (new_date or '')[:10]
+        if not new_day:
+            return
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM event_entities WHERE entity_id = ?",
+                        (entity_id,))
+            row = cur.fetchone()
+            if not row:
+                return
+            row = dict(row)
+            # Re-block on the new day, preserving the kind|...|org tail.
+            bk = row.get('block_key') or ''
+            new_bk = bk
+            parts = bk.split('|')
+            if len(parts) >= 3:
+                parts[1] = new_day
+                new_bk = '|'.join(parts)
+            srcs = set(json.loads(row.get('source_email_ids') or '[]'))
+            if source_email_id:
+                srcs.add(source_email_id)
+            cur.execute(
+                """UPDATE event_entities SET
+                       event_date = ?,
+                       block_key = ?,
+                       source_email_ids = ?,
+                       last_seen = CURRENT_TIMESTAMP
+                   WHERE entity_id = ?""",
+                (new_day, new_bk, json.dumps(sorted(srcs)), entity_id))
+            conn.commit()
+
+    def link_item_to_entity(self, entity_id: str, user_id: str,
+                            item_kind: str, item_id: str) -> bool:
+        """Record the (per-email row -> entity) edge in entity_links AND write
+        the canonical_id back-pointer onto the source row (the dead column
+        provisioned 2026-05-30). Idempotent on (item_kind, item_id). Returns
+        True if a NEW link was created, False if the row was already linked.
+
+        SHADOW SAFETY: canonical_id is read by NOTHING on the live render path
+        (verified: grep finds no reader). Writing it changes no digest output.
+        The entity_links row is the auditable ledger the comparison tool reads."""
+        src_table = 'pending_events' if item_kind == 'event' else 'action_items'
+        src_pk = 'event_id' if item_kind == 'event' else 'item_id'
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT 1 FROM entity_links WHERE item_kind = ? AND item_id = ?",
+                (item_kind, item_id))
+            already = cur.fetchone() is not None
+            cur.execute(
+                """INSERT OR IGNORE INTO entity_links
+                   (entity_id, user_id, item_kind, item_id)
+                   VALUES (?, ?, ?, ?)""",
+                (entity_id, user_id, item_kind, item_id))
+            # If the row was previously linked to a different entity (re-resolve),
+            # re-point it. Keeps the ledger consistent with canonical_id.
+            cur.execute(
+                "UPDATE entity_links SET entity_id = ?, linked_at = CURRENT_TIMESTAMP "
+                "WHERE item_kind = ? AND item_id = ?",
+                (entity_id, item_kind, item_id))
+            try:
+                cur.execute(
+                    f"UPDATE {src_table} SET canonical_id = ? WHERE {src_pk} = ?",
+                    (entity_id, item_id))
+            except sqlite3.OperationalError:
+                pass  # column absent on a very old schema — ledger still written
+            conn.commit()
+        return not already
+
+    def set_entity_block_key(self, entity_id: str, block_key: str) -> None:
+        """Persist the deterministic block_key on an entity (audit/debug only)."""
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE event_entities SET block_key = ? WHERE entity_id = ?",
+                (block_key, entity_id))
+            conn.commit()
+
+    def get_links_for_entity(self, entity_id: str) -> List[Dict]:
+        """Every per-email row currently linked to an entity (comparison tool)."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM entity_links WHERE entity_id = ?",
+                        (entity_id,))
+            return [dict(r) for r in cur.fetchall()]
 
     def get_distinct_pending_child_names(self, user_id: str) -> List[str]:
         """
