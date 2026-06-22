@@ -4246,6 +4246,116 @@ def admin_stripe_status():
     return result, 200
 
 
+@app.route('/admin/entity-store/compare')
+def admin_entity_store_compare():
+    """READ-ONLY. The artifact for the 2026-06-21 design review: the current
+    per-email rows vs the resolved entity model, side by side.
+
+    For one user it shows how many pending_events / action_items rows the entity
+    store has collapsed into how many entities, and for every multi-row entity it
+    lists the rows that merged (with their titles/dates/kids/source emails) so the
+    founder can eyeball which duplicates the persistent store catches that the
+    nightly per-email pipeline does not.
+
+    Reads only event_entities + entity_links + the source rows. Writes nothing.
+    Usage: /admin/entity-store/compare?key=...&user=alixgrosbard@gmail.com
+           &kind=event|action   (default event)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip().lower()
+    kind = (request.args.get('kind') or 'event').strip().lower()
+    if kind not in ('event', 'action'):
+        kind = 'event'
+    if not email:
+        return {'error': 'pass ?user=<email>'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    user_id = user.get('id') or user.get('user_id')
+
+    src_table = 'pending_events' if kind == 'event' else 'action_items'
+    src_pk = 'event_id' if kind == 'event' else 'item_id'
+    title_col = 'title' if kind == 'event' else 'task'
+    date_col = 'start_time' if kind == 'event' else 'deadline'
+
+    import sqlite3 as _sq
+    import json as _json
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT {src_pk} AS id, {title_col} AS title, {date_col} AS date, "
+            f"       child_name, source_email_id, source_sender, canonical_id "
+            f"FROM {src_table} WHERE user_id = ?", (user_id,))
+        src_rows = [dict(r) for r in cur.fetchall()]
+
+    entities = db.get_entities_for_user(user_id, entity_kind=kind)
+    by_entity = {}
+    for e in entities:
+        by_entity[e['entity_id']] = e
+
+    # Build the entity -> linked source rows view from the ledger.
+    rows_by_entity = {}
+    linked_ids = set()
+    for r in src_rows:
+        cid = r.get('canonical_id')
+        if cid:
+            rows_by_entity.setdefault(cid, []).append(r)
+            linked_ids.add(r['id'])
+
+    collapsed = []   # entities that merged 2+ rows (the interesting ones)
+    singletons = 0
+    for eid, ent in by_entity.items():
+        members = rows_by_entity.get(eid, [])
+        if len(members) >= 2:
+            collapsed.append({
+                'entity_id': eid,
+                'resolved_title': ent.get('title'),
+                'resolved_date': ent.get('event_date'),
+                'block_key': ent.get('block_key'),
+                'kids': _json.loads(ent.get('kids') or '[]'),
+                'mention_count': ent.get('mention_count'),
+                'source_email_ids': _json.loads(ent.get('source_email_ids') or '[]'),
+                'merged_rows': [
+                    {'id': m['id'], 'title': m['title'], 'date': m['date'],
+                     'kid': m['child_name'], 'sender': m['source_sender']}
+                    for m in members
+                ],
+            })
+        else:
+            singletons += 1
+
+    collapsed.sort(key=lambda c: -len(c['merged_rows']))
+    rows_collapsed = sum(len(c['merged_rows']) for c in collapsed)
+
+    return jsonify({
+        'user': email,
+        'kind': kind,
+        'shadow_populated': bool(entities),
+        'summary': {
+            'source_rows_total': len(src_rows),
+            'source_rows_linked': len(linked_ids),
+            'source_rows_unlinked': len(src_rows) - len(linked_ids),
+            'entities_total': len(entities),
+            'entities_singleton': singletons,
+            'entities_multi_row': len(collapsed),
+            'rows_collapsed_into_multi': rows_collapsed,
+            'net_rows_saved': rows_collapsed - len(collapsed),
+        },
+        'note': ('If shadow_populated is false, the entity store has not been '
+                 'populated for this user yet — set ENTITY_STORE_SHADOW=1 (and '
+                 'optionally ENTITY_STORE_SHADOW_ALLOWLIST to this email) and run '
+                 'a digest. This endpoint reads only; it never populates.'),
+        'collapsed_entities': collapsed,
+    }), 200
+
+
 @app.route('/admin/winback/segment')
 def admin_winback_segment():
     """READ-ONLY. The disengaged win-back segment so the founder can see who
