@@ -4970,7 +4970,8 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT event_id, title, description FROM pending_events
+                    """SELECT event_id, title, description, date_authority
+                       FROM pending_events
                        WHERE user_id = ? AND substr(start_time, 1, 10) = ?""",
                     (user_id, date_part)
                 )
@@ -5002,6 +5003,19 @@ class Database:
                             # Old schema (pre-migration) — those columns
                             # don't exist yet. Skip the backfill.
                             pass
+                        # Upgrade date_authority when a HIGHER-authority re-mention
+                        # arrives (a guide-grounded re-parse should raise an
+                        # existing NULL/original row's date trust). Monotonic — never
+                        # lowers it — so the entity date-reconciliation sees the
+                        # authoritative tier even on a row first stored before the
+                        # column existed.
+                        try:
+                            _ex_auth = row['date_authority']
+                        except (KeyError, IndexError):
+                            _ex_auth = None
+                        if date_authority is not None and (
+                                _ex_auth is None or date_authority > _ex_auth):
+                            updates['date_authority'] = date_authority
                         updates = _refuse_honoree_mismatch_updates(
                             updates, row['title'], row['description'],
                             event_id=row['event_id'])

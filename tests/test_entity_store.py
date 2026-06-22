@@ -1042,3 +1042,38 @@ def test_date_authority_column_round_trip_and_reconcile(temp_db):
     rec = report['date_reconciliations'][0]
     assert rec['to_date'] == '2026-07-15'                 # guide date won
     assert rec['from_date'] == '2026-07-16'
+
+
+def test_dedup_upgrades_date_authority_on_guide_rementions(temp_db):
+    """A guide-grounded re-mention of an already-stored event upgrades that row's
+    date_authority (monotonic) — so a row first stored before the column existed,
+    or as an original, becomes guide-authority when the guide is re-parsed. This is
+    what lets the dry-run see the authoritative tier after a forced re-parse."""
+    import sqlite3
+    eid = temp_db.add_pending_event(
+        event_id='w1', title='Water Day (Week 3)', start_time='2026-07-15',
+        child_name='Lucie', source_email_id='m1',
+        source_sender='office@ramapocamp.com', user_id='u1',
+        activity_type='camp', date_authority=None)            # original / NULL
+    # Guide re-mention: same date, similar title, authority 3.
+    temp_db.add_pending_event(
+        event_id='w1b', title='Water Day', start_time='2026-07-15',
+        child_name='Lucie', source_email_id='m2',
+        source_sender='office@ramapocamp.com', user_id='u1',
+        activity_type='camp', date_authority=3)               # guide-grounded
+    with sqlite3.connect(temp_db.db_path) as conn:
+        auth = conn.execute(
+            "SELECT date_authority FROM pending_events WHERE event_id=?",
+            (eid,)).fetchone()[0]
+    assert auth == 3                                          # upgraded in place
+    # And never lowered: a later original re-mention does not drop it.
+    temp_db.add_pending_event(
+        event_id='w1c', title='Water Day reminder', start_time='2026-07-15',
+        child_name='Lucie', source_email_id='m3',
+        source_sender='office@ramapocamp.com', user_id='u1',
+        activity_type='camp', date_authority=1)
+    with sqlite3.connect(temp_db.db_path) as conn:
+        auth = conn.execute(
+            "SELECT date_authority FROM pending_events WHERE event_id=?",
+            (eid,)).fetchone()[0]
+    assert auth == 3                                          # monotonic
