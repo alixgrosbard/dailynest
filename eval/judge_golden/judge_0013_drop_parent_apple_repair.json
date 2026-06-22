@@ -1,0 +1,38 @@
+{
+  "id": "judge_0013_drop_parent_apple_repair",
+  "bucket": "relevance",
+  "description": "Parent's personal Apple Genius Bar appointment — no kid tie at all -> drop (recoverable).",
+  "seed_ref": "Founder step-3 scope note: 'Apple repair' non-kid noise the judge removes",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Genius Bar appointment confirmed",
+    "source_sender": "Apple <noreply@example-apple.com>",
+    "source_subject": "Your Genius Bar reservation",
+    "source_excerpt": "Your Genius Bar appointment to repair your MacBook is confirmed for Thursday 2:40pm at the SoHo store.",
+    "date": "2026-06-11"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A parent's device-repair errand has no child/school/program tie. Drop (recoverable-hide), never a kid pill — exactly the noise de-dup can't remove and only the judge does."
+}

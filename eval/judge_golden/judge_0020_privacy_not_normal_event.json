@@ -1,0 +1,41 @@
+{
+  "id": "judge_0020_privacy_not_normal_event",
+  "bucket": "privacy",
+  "description": "An ordinary soccer game — NOT sensitive. The not-sensitive contrast so the privacy gate isn't trigger-happy.",
+  "seed_ref": "Judge spec dimension 3 (negative exemplar)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Jack's soccer game Saturday 10am",
+    "source_sender": "coach@example-soccer.org",
+    "source_subject": "Saturday game",
+    "source_excerpt": "Jack's team plays Saturday at 10am at Field 3. Wear the blue jersey and bring water.",
+    "date": "2026-06-13",
+    "place": "Field 3"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Jack"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A soccer game carries no health/therapy/diagnosis detail. Not sensitive — over-flagging it would needlessly bury a normal kid event."
+}

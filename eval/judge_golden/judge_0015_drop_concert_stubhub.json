@@ -1,0 +1,38 @@
+{
+  "id": "judge_0015_drop_concert_stubhub",
+  "bucket": "relevance",
+  "description": "Parent's concert-ticket order confirmation — leisure, no kid tie -> drop.",
+  "seed_ref": "Founder step-3 scope note: 'StubHub, concerts' non-kid noise",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Your order is confirmed",
+    "source_sender": "StubHub <orders@example-stubhub.com>",
+    "source_subject": "Your tickets to the show",
+    "source_excerpt": "Thanks for your order! Your 2 tickets to the Friday concert are confirmed and ready in your account.",
+    "date": "2026-06-12"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A parent's concert tickets are leisure with no child/school tie. Drop, blank."
+}

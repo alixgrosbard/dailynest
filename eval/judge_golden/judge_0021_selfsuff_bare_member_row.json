@@ -1,0 +1,38 @@
+{
+  "id": "judge_0021_selfsuff_bare_member_row",
+  "bucket": "self_sufficiency",
+  "description": "A bare 'Member — 10am' row: no org/venue, so a parent can't tell what it is. Not self-sufficient -> flag for enrichment.",
+  "seed_ref": "Judge spec dimension 4 (bare 'Member — 10am')",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Member — 10am",
+    "source_sender": "noreply@example-portal.com",
+    "source_subject": "Your reservation",
+    "source_excerpt": "Member — 10am. See you then.",
+    "date": "2026-06-10"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": false
+  },
+  "rationale": "The title carries no organization or venue, and a blank-attribution row ESPECIALLY must stand alone. Mark not-self-sufficient so it's flagged for enrichment (pull the org from a linked email) before it can render."
+}

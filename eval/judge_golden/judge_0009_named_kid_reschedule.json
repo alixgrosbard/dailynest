@@ -1,0 +1,40 @@
+{
+  "id": "judge_0009_named_kid_reschedule",
+  "bucket": "attribution_show",
+  "description": "Title names one kid explicitly -> single-kid commit.",
+  "seed_ref": "Judge spec dimension 2 (named kid)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Jack's soccer practice moved to 4pm",
+    "source_sender": "coach@example-soccer.org",
+    "source_subject": "Practice time change",
+    "source_excerpt": "Heads up — Jack's Tuesday soccer practice is moving from 3pm to 4pm this week.",
+    "date": "2026-06-09"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Jack"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The child is named in the title. Unambiguous single-kid commit."
+}

@@ -1,0 +1,38 @@
+{
+  "id": "judge_0001_adult_community_event",
+  "bucket": "attribution_blank",
+  "description": "Adult community event from a synagogue/JCC sender. Dominant real defect 2026-06-07: a date gets extracted and pinned on the household's only kid. Correct: adult audience -> NO kid pill.",
+  "seed_ref": "eval/golden/case_0008; DIGEST_DEFECT_AUDIT pattern A",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Pride Happy Hour and Panel",
+    "source_sender": "Central Synagogue <community@example-synagogue.org>",
+    "source_subject": "Pride Happy Hour and Panel — this Wednesday",
+    "source_excerpt": "Join us Wednesday June 10 at 5:30pm to schmooze with our LGBTQ+ community and allies before a conversation with the Rabbi. Adults welcome.",
+    "date": "2026-06-10"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "adult",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An adults-welcome community happy hour is not a child's item. It may still be worth the parent's attention (show), but it carries NO kid pill — the cardinal abstention case."
+}

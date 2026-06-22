@@ -1,0 +1,38 @@
+{
+  "id": "judge_0005_community_newsletter_boilerplate",
+  "bucket": "attribution_blank",
+  "description": "Generic community-org newsletter with no kid hook. Blank + low value.",
+  "seed_ref": "Judge spec dimension 1 (compress) + dimension 2 (blank)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Summer hours and pool reopening",
+    "source_sender": "JCC Manhattan <news@example-jcc.org>",
+    "source_subject": "JCC Community Newsletter — June",
+    "source_excerpt": "Our summer building hours begin June 15. The rooftop pool reopens to members. Read about upcoming adult fitness classes.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "compress",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A general-membership newsletter with no child-specific hook is low-value FYI: compress to a 'see email' line, no kid pill."
+}

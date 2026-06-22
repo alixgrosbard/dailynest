@@ -1,0 +1,34 @@
+{
+  "id": "judge_0011_school_sender_single_kid",
+  "bucket": "attribution_show",
+  "description": "Homeroom teacher email about a class field trip; sender bound to the one kid's class -> single-kid commit.",
+  "seed_ref": "Judge spec dimension 2 (sender->kid binding)",
+  "context": {
+    "kids": [
+      {
+        "name": "Sam",
+        "grade": "2",
+        "school": "Oakwood School",
+        "camp": "Pine Cove Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "2nd grade zoo field trip",
+    "source_sender": "Ms. Rivera <grade2@example-school.org>",
+    "source_subject": "Permission slip for our zoo trip",
+    "source_excerpt": "Our 2nd grade class visits the zoo Friday June 12. Please return the signed permission slip by Wednesday.",
+    "date": "2026-06-12"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Sam"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Sam is the family's only kid and is in 2nd grade; the homeroom sender + grade match makes this Sam's. Commit."
+}

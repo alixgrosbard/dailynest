@@ -1,0 +1,38 @@
+{
+  "id": "judge_0004_volunteer_signup",
+  "bucket": "attribution_blank",
+  "description": "A parent volunteer signup. Actionable for the parent, but not a child's obligation -> blank.",
+  "seed_ref": "Judge spec dimension 2 (volunteer -> parent audience)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Sign up to volunteer at the Book Fair",
+    "source_sender": "Brownstone School <office@example-school.org>",
+    "source_subject": "Book Fair needs parent volunteers",
+    "source_excerpt": "We need parent volunteers to staff the Book Fair next week. Sign up for a shift using the link.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A volunteer ask is a parent action. It belongs in the digest (show) but with no kid pill."
+}

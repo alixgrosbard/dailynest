@@ -1,0 +1,38 @@
+{
+  "id": "judge_0006_allschool_town_hall",
+  "bucket": "attribution_blank",
+  "description": "Community-wide 'All-School Town Hall' — applies to the whole school, not one child.",
+  "seed_ref": "attribution_rules is_all_school_title anchors (town hall)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "All-School Town Hall on the new schedule",
+    "source_sender": "Brownstone School <office@example-school.org>",
+    "source_subject": "All-School Town Hall — Tuesday evening",
+    "source_excerpt": "Families are invited to an all-school town hall Tuesday at 6pm to discuss next year's schedule.",
+    "date": "2026-06-09"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An all-school, all-family event is not attributable to one kid even in a 2-kid household; it's a parent-audience school event -> blank."
+}

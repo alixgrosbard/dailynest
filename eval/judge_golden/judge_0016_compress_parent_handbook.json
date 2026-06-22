@@ -1,0 +1,38 @@
+{
+  "id": "judge_0016_compress_parent_handbook",
+  "bucket": "relevance",
+  "description": "Annual parent handbook PDF — reference, not an obligation -> compress.",
+  "seed_ref": "Judge spec dimension 1 (compress: handbooks/FYI)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "2026-2027 Parent Handbook",
+    "source_sender": "Brownstone School <office@example-school.org>",
+    "source_subject": "Parent Handbook for next year (PDF)",
+    "source_excerpt": "Attached is next year's Parent Handbook covering policies, the calendar, and dress code. Please review at your convenience.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "compress",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A handbook is low-value reference: collapse to a 'see email' line rather than its own dated row. Parent audience, blank."
+}

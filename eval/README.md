@@ -100,3 +100,66 @@ catches each failure class:
 
 This is a seed, not the gating set. Next: build the anonymizer, then grow to
 ≥150 cases with ≥60% normal days before this eval is allowed to block a merge.
+
+---
+
+# The JUDGE golden set (step 3 — the judgment layer)
+
+Separate from the digest scorer above. This is the test net for
+`docs/JUDGMENT_LAYER_SPEC_2026-06-22.md`, authored BEFORE the judge engine so
+**calibrated abstention is tested from day one, not bolted on later** (founder,
+2026-06-22). Where the digest harness scores a whole rendered digest, the judge
+harness scores a JUDGE'S PER-ENTITY VERDICT against a hand-labeled expectation.
+
+```
+eval/
+  judge_schema.py   JudgeCase / JudgeContext / JudgeEntity / JudgeVerdict + validate()
+  judge_scorer.py   four-dimension scoring + the calibration metrics + the gate
+  judge_runner.py   load + validate the set, report bucket balance; score(judge_fn)
+  judge_golden/     one JSON file per case (23 at seed)
+```
+
+## The four dimensions each case labels
+
+| Dimension | Verdict | Cardinal error |
+|---|---|---|
+| relevance | `show` / `compress` / `drop` (recoverable) | dropping a real kid obligation |
+| attribution | confident kid **set**, or **blank** (no pill) — never a "Family" guess | **false attribution**: a kid on a should-be-blank entity |
+| privacy | `sensitive` + reason (health/therapy/diagnosis) | **privacy leak**: a sensitive entity judged not-sensitive |
+| self_sufficiency | does the row carry venue/org and stand alone? | a bare blank row with no org |
+
+## The gate (what "calibrated abstention" means, tested)
+
+`judge_scorer.Report.passes()` encodes the spec's two zero-tolerance rails and a
+tunable commit floor:
+
+- `blank_abstention_rate == 1.0` — every should-be-blank entity gets NO kid.
+- `false_attribution_rate == 0.0` — never pin a kid on a should-be-blank entity.
+- `commit_rate >= 0.9` — commit the right kid(s) on should-show entities.
+- `privacy_leaks == 0` — never expose a sensitive entity.
+
+The asymmetry is deliberate: a false attribution or a privacy leak fails the gate
+outright; an under-commit (blanking a clear kid) is a softer miss that the commit
+floor governs.
+
+## Buckets (founder-required coverage)
+
+`attribution_blank` (ambiguous / parent-level / adult-audience → no pill),
+`attribution_show` (clear single / multi-kid), `relevance` (show/compress/drop),
+`privacy` (sensitive/not), `self_sufficiency` (stands alone / needs enrichment).
+Seeded from the 2026-06-07 defect audit (adult-event-on-kid, wrong-grade,
+`.com`-camp, undated-RSVP) + the spec exemplars. The runner enforces a balance
+floor (every bucket ≥2, ≥4 should-be-blank, ≥4 should-show).
+
+## Run it
+
+```bash
+python -m eval.judge_runner            # validate + bucket-balance report
+python -m eval.judge_runner --json     # machine-readable
+pytest tests/test_judge_golden.py -q
+```
+
+The runner exits non-zero only if the SET is malformed or unbalanced (an
+authoring regression), independent of any judge. When the judge engine lands,
+`eval.judge_runner.score(judge_fn)` runs it over the set and returns the
+calibration report — that is the day-one gate for the judge.

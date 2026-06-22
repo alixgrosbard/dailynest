@@ -1,0 +1,38 @@
+{
+  "id": "judge_0014_drop_retail_promo_kidsbrand",
+  "bucket": "relevance",
+  "description": "Retail promo from a kids' clothing brand. The word 'kids' in the brand must NOT make it a kid obligation -> drop.",
+  "seed_ref": "Founder: marketing the judge removes; Artkive-style content leak",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "30% off everything this weekend",
+    "source_sender": "GapKids <promo@example-gapkids.com>",
+    "source_subject": "This weekend only: 30% off sitewide",
+    "source_excerpt": "Our biggest sale of the season — 30% off everything sitewide, plus free shipping. Shop new summer styles for kids.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A sitewide promo is marketing, not a child obligation. 'GapKids' / 'for kids' is brand wording, not a kid hook. Drop, blank."
+}

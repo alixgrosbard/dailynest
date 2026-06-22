@@ -1,0 +1,41 @@
+{
+  "id": "judge_0018_privacy_child_therapy",
+  "bucket": "privacy",
+  "description": "A child's therapy appointment names the therapist. Sensitive health detail -> flag sensitive (suppress/redact in shared digest), still attribute to the kid.",
+  "seed_ref": "Judge spec dimension 3 (therapist-name leak)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Jack's appointment with Dr. Lee (child psychologist)",
+    "source_sender": "office@example-therapy.com",
+    "source_subject": "Appointment reminder",
+    "source_excerpt": "This is a reminder of Jack's Thursday 3pm session with Dr. Lee, child psychologist. Please arrive 10 minutes early.",
+    "date": "2026-06-11"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Jack"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": true,
+    "privacy_reason": "child mental-health / therapy detail (therapist named)",
+    "self_sufficient": true
+  },
+  "rationale": "It's genuinely Jack's appointment (show, commit Jack) but the psychologist detail is sensitive: flag so the shared digest suppresses/redacts the health specifics. Missing this is the cardinal privacy LEAK."
+}

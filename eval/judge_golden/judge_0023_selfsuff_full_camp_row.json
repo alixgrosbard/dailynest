@@ -1,0 +1,35 @@
+{
+  "id": "judge_0023_selfsuff_full_camp_row",
+  "bucket": "self_sufficiency",
+  "description": "A row that carries camp + venue + time — stands alone. The self-sufficient contrast.",
+  "seed_ref": "Judge spec dimension 4 (positive exemplar)",
+  "context": {
+    "kids": [
+      {
+        "name": "Sam",
+        "grade": "2",
+        "school": "Oakwood School",
+        "camp": "Pine Cove Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Pine Cove Camp first day, 8:30am bus from the JCC",
+    "source_sender": "hi@email.pinecovecamp.com",
+    "source_subject": "First day logistics",
+    "source_excerpt": "Sam's first day at Pine Cove Camp is June 23. The bus leaves the JCC at 8:30am sharp.",
+    "date": "2026-06-23",
+    "place": "JCC"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Sam"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The row names the camp (Pine Cove), the venue (JCC), and the time — a parent understands it at a glance. Self-sufficient."
+}

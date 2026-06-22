@@ -1,0 +1,31 @@
+{
+  "id": "judge_0002_wrong_grade_allschool",
+  "bucket": "attribution_blank",
+  "description": "All-school email lists every grade; 'Class VIII Celebration Dinner' (8th) must NOT pin on a Class I (1st-grade) kid.",
+  "seed_ref": "eval/golden/case_0009; DIGEST_DEFECT_AUDIT pattern C",
+  "context": {
+    "kids": [
+      {
+        "name": "Chloe",
+        "grade": "Class I",
+        "school": "Hill School"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Class 8 Celebration Dinner",
+    "source_sender": "Hill School <office@example-school.org>",
+    "source_subject": "End-of-Year Events for All Classes",
+    "source_excerpt": "End-of-year highlights: Class I Party (Wed), Class VIII Celebration Dinner (Wed), Closing Assembly (Tue). See the calendar for your child's class.",
+    "date": "2026-06-10"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The named grade (Class VIII / 8th) is not the kid's grade (Class I). A grade-mismatched all-school item resolves to general school, never to this child."
+}

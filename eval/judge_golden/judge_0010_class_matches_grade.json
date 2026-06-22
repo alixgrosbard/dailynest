@@ -1,0 +1,33 @@
+{
+  "id": "judge_0010_class_matches_grade",
+  "bucket": "attribution_show",
+  "description": "The grade in the title MATCHES the kid's grade -> commit (the inverse of the wrong-grade blank case).",
+  "seed_ref": "eval/golden/case_0009 inverse",
+  "context": {
+    "kids": [
+      {
+        "name": "Chloe",
+        "grade": "Class I",
+        "school": "Hill School"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Class I Party",
+    "source_sender": "Hill School <office@example-school.org>",
+    "source_subject": "End-of-Year Events for All Classes",
+    "source_excerpt": "End-of-year highlights: Class I Party (Wed), Class VIII Celebration Dinner (Wed). See the calendar for your child's class.",
+    "date": "2026-06-10"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Chloe"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Chloe is in Class I and the event is the Class I Party. The grade match makes the commit correct — the symmetric counterpart to the wrong-grade abstention."
+}

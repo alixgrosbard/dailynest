@@ -1,0 +1,41 @@
+{
+  "id": "judge_0008_first_day_multi_kid",
+  "bucket": "attribution_show",
+  "description": "Both kids attend the same camp; first-day applies to both -> multi-kid commit (named union, not 'Family').",
+  "seed_ref": "Invariant #7 multi-kid; judge spec dimension 2 (set of kids)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "First day of camp at Ramapo",
+    "source_sender": "office@ramapocamp.com",
+    "source_subject": "Welcome to the first day!",
+    "source_excerpt": "We can't wait to see Jack and Lucie for their first day at Ramapo on June 29. Bus pickup is 8am.",
+    "date": "2026-06-29"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Jack",
+      "Lucie"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The email names both children at the family's registered camp. Commit to BOTH kids (a confident set), never collapse to 'Family'."
+}

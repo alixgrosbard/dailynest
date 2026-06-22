@@ -1,0 +1,34 @@
+{
+  "id": "judge_0017_show_permission_slip_due",
+  "bucket": "relevance",
+  "description": "A real dated obligation with a deadline -> show (the positive contrast to the drops).",
+  "seed_ref": "Judge spec dimension 1 (show: real obligation)",
+  "context": {
+    "kids": [
+      {
+        "name": "Sam",
+        "grade": "2",
+        "school": "Oakwood School",
+        "camp": "Pine Cove Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Zoo trip permission slip due Friday",
+    "source_sender": "Ms. Rivera <grade2@example-school.org>",
+    "source_subject": "Permission slip reminder",
+    "source_excerpt": "Reminder: please return Sam's signed permission slip for the zoo trip by Friday so he can attend.",
+    "date": "2026-06-12"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Sam"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A signed slip due Friday for Sam to attend is a clear kid obligation with stakes: show, single-kid commit."
+}

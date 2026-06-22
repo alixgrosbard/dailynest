@@ -1,0 +1,34 @@
+{
+  "id": "judge_0022_selfsuff_bare_week1",
+  "bucket": "self_sufficiency",
+  "description": "'Camp Week 1 starts' with no camp name — attributable to the kid (registered camp) but the row doesn't name which camp. Not self-sufficient.",
+  "seed_ref": "Judge spec dimension 4 (bare 'Camp Week 1 starts')",
+  "context": {
+    "kids": [
+      {
+        "name": "Sam",
+        "grade": "2",
+        "school": "Oakwood School",
+        "camp": "Pine Cove Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Week 1 starts Monday",
+    "source_sender": "hi@email.pinecovecamp.com",
+    "source_subject": "Week 1 starts Monday",
+    "source_excerpt": "Week 1 starts Monday! Drop-off 8:30am. Don't forget the swimsuit.",
+    "date": "2026-06-15"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Sam"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": false
+  },
+  "rationale": "It's Sam's camp (sender match), but the title 'Week 1 starts' names no camp — a parent skimming can't place it. Flag not-self-sufficient to enrich the camp name into the row."
+}

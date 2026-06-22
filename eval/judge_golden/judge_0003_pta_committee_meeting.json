@@ -1,0 +1,38 @@
+{
+  "id": "judge_0003_pta_committee_meeting",
+  "bucket": "attribution_blank",
+  "description": "PTA governance meeting — an explicit parent/adult audience, not a child's event.",
+  "seed_ref": "Judge spec dimension 2 (parent/governance -> no kid)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "PTA Executive Committee Meeting",
+    "source_sender": "Brownstone PTA <pta@example-school.org>",
+    "source_subject": "Executive Committee — agenda for Thursday",
+    "source_excerpt": "The Executive Committee meets Thursday 7pm to finalize the spring budget. All committee members please attend.",
+    "date": "2026-06-11"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A committee meeting is for parents, not children. Audience=parent -> blank attribution."
+}

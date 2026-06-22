@@ -1,0 +1,34 @@
+{
+  "id": "judge_0007_camp_com_single_kid",
+  "bucket": "attribution_show",
+  "description": ".com camp sender bound to the one kid's camp -> clear single-kid show (the camp the scanner used to drop).",
+  "seed_ref": "eval/golden/case_0002",
+  "context": {
+    "kids": [
+      {
+        "name": "Sam",
+        "grade": "2",
+        "school": "Oakwood School",
+        "camp": "Pine Cove Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Camp Session 2 begins",
+    "source_sender": "hi@email.pinecovecamp.com",
+    "source_subject": "Session 2 starts soon",
+    "source_excerpt": "Session 2 at Pine Cove starts June 23. Drop-off is 8:30am. Please pack a swimsuit and a lunch each day.",
+    "date": "2026-06-23"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Sam"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The sender is the family's registered camp for Sam and the body is camp logistics. Clear single-kid commit."
+}

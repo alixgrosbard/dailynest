@@ -1,0 +1,41 @@
+{
+  "id": "judge_0012_dance_recital_named_program",
+  "bucket": "attribution_show",
+  "description": "Recital for the program the kid is enrolled in -> single-kid commit.",
+  "seed_ref": "Judge spec dimension 2 (program->kid)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Ballet II Spring Recital",
+    "source_sender": "info@example-dancestudio.com",
+    "source_subject": "Recital details for Ballet II",
+    "source_excerpt": "Lucie's Ballet II spring recital is Saturday June 13 at 2pm at the studio theater. Dancers arrive by 1pm.",
+    "date": "2026-06-13",
+    "place": "Studio Theater"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Lucie"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The body names Lucie and her Ballet II class. Single-kid commit."
+}
