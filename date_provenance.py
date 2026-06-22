@@ -126,8 +126,17 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
                 # that aren't literally in the body, and a to-do promoted to an
                 # event takes its date from a real deadline. Those are trusted;
                 # the guard only polices the main parser's fabrication risk.
+                #
+                # Also skip the CAMP-RECOVERY passes (`_recovered_from`: camp_guide
+                # / camp transport / camp_dates) and a theme-day date correction
+                # (`_theme_day_date_recovered`): their date is grounded in FETCHED
+                # guide content / a corroborated guide date, NOT the email body this
+                # guard can see — stripping them would discard a real, grounded camp
+                # date. Required before widening this guard past the founder.
                 if ev.get('_extracted_via') in ('completeness_pass', 'newsletter_pass') \
-                        or ev.get('_promoted_from_todo'):
+                        or ev.get('_promoted_from_todo') \
+                        or ev.get('_recovered_from') \
+                        or ev.get('_theme_day_date_recovered'):
                     continue
                 d = _event_date(ev)
                 if not d:
