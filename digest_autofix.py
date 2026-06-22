@@ -129,17 +129,122 @@ def _soften_dashes_text(s):
 
 
 # --------------------------------------------------------------- 2. entities
+#
+# Two defects reach inboxes, both showing the reader a literal 6-char code
+# instead of the glyph:
+#
+#   (a) DOUBLE-ESCAPE — source text already held an entity ('Jack&rarr;') and the
+#       template escaped the '&' again on the way in, producing '&amp;rarr;'. The
+#       reader sees the literal text '&rarr;'. Worse, it can stack
+#       ('&amp;amp;rarr;'), so one decode is not enough — we must collapse to the
+#       actual character.
+#   (b) BARE VISIBLE ENTITY — a literal '&rarr;' / '&#x27;' / '&hellip;' sits in a
+#       text node. It is valid HTML, but many email clients (and the spot-check
+#       Class E reports) render the named-entity family inconsistently, so the
+#       reader can see the raw code. Decoding to the glyph is the safe fix.
+#
+# Both repairs only ever SHRINK the text (a 6-char code -> a 1-char glyph), so the
+# module's "never meaningfully grows" guard is automatically satisfied.
+#
+# EXCLUDED on purpose: the markup-essential entities '&amp;' (a single, legitimate
+# ampersand), '&lt;', '&gt;', '&quot;'. Decoding those could turn display text into
+# something the client reads as structure (a stray '<' / '>') or collapse a real
+# '&' the author intended. They are left exactly as-is.
 
-# The double-escape defect: an '&amp;' that directly precedes ANOTHER entity
-# ('&amp;amp;', '&amp;#x27;', '&amp;rarr;') renders the inner entity LITERALLY
-# to the reader. Decode the leading '&amp;' once. A legitimate single '&amp;'
-# (renders as '&') is NOT followed by an entity, so it is never touched.
+# The decodable "visible glyph" family: arrows, the quote/apostrophe set, the
+# ellipsis — punctuation that should always be a glyph, never a code. NOTE: the
+# dash entities ('&ndash;' / '&mdash;') are deliberately NOT here. Decoding them
+# to a raw glyph would re-introduce an em-dash AFTER the dash-softener already ran
+# (the orchestrator runs softening first), tripping the house no-em-dash rule and
+# the gate. They are handled separately below, mapped to the HOUSE form.
+_DECODE_NAMED = (
+    'rarr', 'larr', 'harr',
+    'lsquo', 'rsquo', 'ldquo', 'rdquo', 'sbquo', 'bdquo',
+    'hellip',
+    'apos', 'nbsp', 'middot', 'bull', 'times',
+)
+
+# Dash entities (named OR numeric) mapped to the HOUSE replacement instead of the
+# raw glyph: em-dash family -> ', ' (the house separator), en-dash -> hyphen.
+# Covers the bare form ('&mdash;'), the double-escape ('&amp;mdash;', where the
+# leading '&' is itself escaped to '&amp;'), and any surrounding spaces (so we get
+# 'Camp, theme', never 'Camp ,  theme'). A digit en-dash range ('3&ndash;5')
+# collapses to a tight hyphen, matching _soften_dashes_text.
+_EMDASH_ENTITY_RE = re.compile(
+    r'\s*(?:&amp;mdash;|&mdash;|&#8212;|&#x2014;)\s*')
+_ENDASH_DIGIT_RE = re.compile(
+    r'(?<=\d)\s*(?:&amp;ndash;|&ndash;|&#8211;|&#x2013;)\s*(?=\d)')
+_ENDASH_ENTITY_RE = re.compile(
+    r'\s*(?:&amp;ndash;|&ndash;|&#8211;|&#x2013;)\s*')
+# Named entities only from the allow-list above (so &amp;/&lt;/&gt;/&quot; are
+# never matched), OR any NUMERIC reference (&#x27; / &#8217;) — numeric refs are
+# always safe-to-glyph and never one of the four structural entities by spelling.
+_BARE_ENTITY_RE = re.compile(
+    r'&(?:#x[0-9a-fA-F]+|#[0-9]+|(?:' + '|'.join(_DECODE_NAMED) + r'));')
+
+# A leading '&amp;' that escapes ANOTHER entity (the double-escape, possibly
+# stacked: '&amp;amp;rarr;'). Stripping it one level at a time and looping lets
+# html.unescape finish the job down to the real glyph. A legitimate lone '&amp;'
+# (renders '&') is NOT followed by an entity, so it is never matched.
 _DOUBLE_ESCAPE_RE = re.compile(
     r'&amp;(?=(?:#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);)')
 
+# The four structural/legit entities we must NEVER decode. We protect them by
+# masking before unescape and restoring after, so html.unescape (which would
+# happily turn '&amp;'->'&', '&lt;'->'<') leaves them intact.
+_PROTECTED = ('&amp;', '&lt;', '&gt;', '&quot;')
+
 
 def _fix_entities_text(s):
-    return _DOUBLE_ESCAPE_RE.sub('&', s)
+    """Collapse double-escaped entities to their glyph and decode the bare
+    visible-glyph family (arrows, smart quotes, dashes, ellipsis, numeric refs),
+    while leaving the markup-essential entities ('&amp;', '&lt;', '&gt;',
+    '&quot;') untouched. Pure + idempotent: a glyph has nothing left to decode,
+    and the protected four are restored verbatim. Only ever shrinks the text."""
+    if '&' not in s:
+        return s
+
+    # (a) Collapse the double-escape: peel leading '&amp;' layers that wrap
+    # another entity until stable ('&amp;amp;rarr;' -> '&amp;rarr;' -> '&rarr;'),
+    # so the bare-entity passes below see a single-level entity regardless of how
+    # deep the escape was stacked.
+    prev = None
+    while prev != s:
+        prev = s
+        s = _DOUBLE_ESCAPE_RE.sub('&', s)
+
+    # Dash entities -> HOUSE form (not the raw glyph), so we never hand a literal
+    # em-dash to the gate after the softener has already run. Comes AFTER the
+    # collapse (so any stack depth is already reduced to a bare '&mdash;') and
+    # BEFORE the generic decode (so it can't re-glyph them). A digit en-dash range
+    # collapses to a tight hyphen; any other en-dash -> hyphen; em-dash -> ', '.
+    s = _ENDASH_DIGIT_RE.sub('-', s)
+    s = _EMDASH_ENTITY_RE.sub(HOUSE_SEPARATOR, s)
+    s = _ENDASH_ENTITY_RE.sub('-', s)
+
+    # (b) Decode the bare visible-entity family to the real character. We mask the
+    # protected four first so html.unescape can't touch them, decode, then
+    # restore. Run repeatedly until stable so any residual layer resolves.
+    prev = None
+    while prev != s:
+        prev = s
+
+        def _decode(m):
+            tok = m.group(0)
+            dec = _html.unescape(tok)
+            # Defensive: only accept a real collapse to a shorter glyph; if
+            # unescape returned the token unchanged (unknown ref), leave it.
+            return dec if dec != tok else tok
+
+        masked = s
+        for i, ent in enumerate(_PROTECTED):
+            masked = masked.replace(ent, f'\x00{i}\x00')
+        masked = _BARE_ENTITY_RE.sub(_decode, masked)
+        for i, ent in enumerate(_PROTECTED):
+            masked = masked.replace(f'\x00{i}\x00', ent)
+        s = masked
+
+    return s
 
 
 # --------------------------------------------------------------- 3. truncation
