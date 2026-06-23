@@ -3293,6 +3293,61 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         print(f"Digest sent to {recipient_emails}")
 
+        # MEMBER-DARK DETECTOR (karina.rousou 2026-06-23 P0). The household
+        # digest fans out to every member + co-parent, but the job reports
+        # success as long as ANY recipient (usually the primary) got it. A
+        # paying partner whose per-recipient send fails would otherwise go dark
+        # for days with no signal anywhere. generate_and_send now records which
+        # recipients failed; if a failed one is an ACTIVE household MEMBER (a
+        # paying account, not just a co-parent), alert the founder immediately.
+        # Fully fail-open: the digest already shipped, so any error here is
+        # logged and never propagates.
+        try:
+            failed = getattr(sender, '_recipient_send_failures', None) or []
+            if failed:
+                failed_set = {(e or '').strip().lower() for e in failed}
+                u = db.get_user(user_id) or {}
+                hh_id = u.get('household_id')
+                member_emails = {}
+                if hh_id:
+                    for m in (db.fetch_active_users_for_household(hh_id) or []):
+                        member_emails[(m.get('email') or '').strip().lower()] = m
+                dark_members = [e for e in failed_set if e in member_emails]
+                dark_others = [e for e in failed_set if e not in member_emails]
+                if dark_members:
+                    try:
+                        from notifications import send_alert_email
+                        body = (
+                            "A household digest sent successfully to some "
+                            "recipients but FAILED for a paying member:\n\n"
+                            + "\n".join(f"  - {e} (household member)"
+                                        for e in sorted(dark_members))
+                        )
+                        if dark_others:
+                            body += "\n" + "\n".join(
+                                f"  - {e} (co-parent / extra recipient)"
+                                for e in sorted(dark_others))
+                        body += (
+                            f"\n\nHousehold: {hh_id}\n"
+                            f"Primary (job owner): {user_id}\n"
+                            f"Sent OK to: {getattr(sender, '_recipient_send_ok', [])}\n\n"
+                            "Check Resend for a bounce/suppression on the failed "
+                            "address, or re-send via "
+                            "/admin/send-digest/<email>?key=...&self=1"
+                        )
+                        send_alert_email(
+                            "DailyNest: a paying member did not get today's digest",
+                            body)
+                        print(f"[member-dark] ALERT sent — dark members: "
+                              f"{sorted(dark_members)}")
+                    except Exception as _ae:
+                        print(f"[member-dark] alert failed (non-fatal): {_ae}")
+                else:
+                    print(f"[member-dark] non-member recipients failed: "
+                          f"{sorted(dark_others)}")
+        except Exception as _mde:
+            print(f"[member-dark] detector skipped (non-fatal): {_mde}")
+
         # HISTORICAL CLEANUP SWEEP (radar_critic_sweep, 2026-06-13). Founder
         # directive: "the per-item review needs to run on EXISTING items for a
         # few days to ensure a historical cleanup." AFTER the send (never

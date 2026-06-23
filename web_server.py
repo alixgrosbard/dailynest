@@ -16590,11 +16590,31 @@ def admin_delivery_audit():
             uid = u['user_id']
             email = u['email']
 
-            # --- last digest_history send ---
+            # --- household-aware freshness subjects (karina.rousou 2026-06-23
+            #     P0). A household digest logs its digest_history + digest_job
+            #     under the PRIMARY's user_id only; partners get no row from a
+            #     scheduled send. Keying freshness on the partner's own user_id
+            #     therefore froze every paired partner at their last pre-pairing
+            #     individual send and flagged them all 'stale_unknown' forever
+            #     — a false P0 that also MASKS a genuinely-dark partner. Fix:
+            #     for a NON-primary member, count the household's scheduled
+            #     sends (under the primary) AND any direct sends to the partner.
+            #     Caveat: if the primary is fresh but the partner's per-recipient
+            #     send is failing, this reads 'ok' falsely — the member-dark
+            #     alert in run_digest_for_household covers that case at send time.
+            hh_primary_id = u.get('hh_primary_id')
+            is_partner = bool(hh_primary_id and hh_primary_id != uid)
+            freshness_uids = [uid]
+            if is_partner:
+                freshness_uids.append(hh_primary_id)
+            freshness_source = 'household_primary' if is_partner else 'self'
+            _ph = ",".join("?" for _ in freshness_uids)
+
+            # --- last digest_history send (across freshness subjects) ---
             cur.execute(
-                "SELECT sent_at FROM digest_history WHERE user_id = ? "
+                f"SELECT sent_at FROM digest_history WHERE user_id IN ({_ph}) "
                 "ORDER BY sent_at DESC LIMIT 1",
-                (uid,),
+                tuple(freshness_uids),
             )
             hist = cur.fetchone()
             last_sent_raw = hist['sent_at'] if hist else None
@@ -16605,11 +16625,12 @@ def admin_delivery_audit():
             else:
                 days_since = None
 
-            # --- last digest_job ---
+            # --- last digest_job (across freshness subjects) ---
             cur.execute(
                 "SELECT id, status, error, trigger_source, created_at, completed_at "
-                "FROM digest_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
-                (uid,),
+                f"FROM digest_jobs WHERE user_id IN ({_ph}) "
+                "ORDER BY created_at DESC LIMIT 1",
+                tuple(freshness_uids),
             )
             jrow = cur.fetchone()
             last_job = None
@@ -16721,6 +16742,7 @@ def admin_delivery_audit():
                 'reason': reason,
                 'days_since_last': days_since,
                 'last_sent_at': last_sent_raw,
+                'freshness_source': freshness_source,
                 'last_job': last_job,
                 'billing_status': billing_status,
                 'grandfathered': bool(u.get('grandfathered')),
@@ -16763,6 +16785,70 @@ def admin_delivery_audit():
 
     from flask import jsonify
     return jsonify(out)
+
+
+@app.route('/admin/recipient-delivery')
+def admin_recipient_delivery():
+    """Read-only: did this exact address actually RECEIVE digests? Answers the
+    "is a co-parent / paired partner getting mail" question that the
+    user_id-keyed delivery-audit can't (household sends log under the primary).
+
+    Returns recent Resend webhook events (delivered / opened / bounced /
+    complained) for the address, newest first, plus a small rollup. Born from
+    the karina.rousou 2026-06-23 P0 — positive proof a recipient is being
+    served, independent of which user_id the job ran under.
+
+    Usage:
+      /admin/recipient-delivery?key=$ADMIN_KEY&email=karina.rousou@gmail.com
+      /admin/recipient-delivery?key=$ADMIN_KEY&email=...&limit=50
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'email required'}, 400
+    try:
+        limit = max(1, min(int(request.args.get('limit', '50')), 500))
+    except (TypeError, ValueError):
+        limit = 50
+
+    import sqlite3 as _sqlite3
+    db = Database()
+    events = []
+    rollup = {}
+    last_delivered = None
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT event_type, recipient_email, resend_message_id, user_id, "
+            "datetime(occurred_at) AS occurred, datetime(received_at) AS received "
+            "FROM email_events WHERE lower(recipient_email) = ? "
+            "ORDER BY received_at DESC LIMIT ?",
+            (email, limit),
+        )
+        for r in cur.fetchall():
+            row = dict(r)
+            events.append(row)
+            et = row.get('event_type') or 'unknown'
+            rollup[et] = rollup.get(et, 0) + 1
+            if et in ('email.delivered', 'delivered') and last_delivered is None:
+                last_delivered = row.get('occurred') or row.get('received')
+
+    from flask import jsonify
+    return jsonify({
+        'email': email,
+        'event_count': len(events),
+        'rollup_by_type': dict(sorted(rollup.items(), key=lambda x: -x[1])),
+        'last_delivered': last_delivered,
+        'events': events,
+        'note': ('email_events is populated by the /webhooks/resend handler. '
+                 'No rows means either the webhook is not configured for this '
+                 'window or no mail was sent to this address.'),
+    })
 
 
 @app.route('/admin/inspect-emails')

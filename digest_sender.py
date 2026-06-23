@@ -1591,6 +1591,15 @@ class DigestSender:
 
         send_count = 0
         last_error = None
+        # Per-recipient outcome tracking. A household digest fans out to every
+        # member + co-parent; before this, a single recipient's send failure
+        # was swallowed by `continue` below and — as long as the PRIMARY got
+        # the email — the whole job still reported success, so a paid partner
+        # could go dark for days invisibly (the karina.rousou 2026-06-23 P0).
+        # The caller (run_digest_for_household) reads these to alert on a
+        # member whose send failed while others succeeded.
+        sent_recipients = []
+        failed_recipients = []
         for recipient_email in to_emails:
             override = recipient_name_by_email.get(
                 (recipient_email or '').strip().lower()
@@ -1706,12 +1715,25 @@ class DigestSender:
                         # Stash for log_digest below.
                         primary_resend_id_to_log = primary_resend_id
                 send_count += 1
+                sent_recipients.append(recipient_email)
             except Exception as e:
                 last_error = e
-                print(f"Failed to send digest to {recipient_email}: {e}")
+                failed_recipients.append(recipient_email)
+                # Greppable prod truth: a SPECIFIC recipient's send failed even
+                # though the job may still succeed overall (another recipient
+                # got it). run_digest_for_household reads failed_recipients and
+                # alerts the founder when the failed one is a paying member.
+                print(f"[digest-recipient-fail] user={self.user_id} "
+                      f"to={recipient_email} err={e}")
                 import traceback
                 traceback.print_exc()
                 continue
+
+        # Expose per-recipient outcomes for the household runner's member-dark
+        # detector. Set even on the all-failed path below (caller may inspect
+        # before the raise propagates).
+        self._recipient_send_ok = sent_recipients
+        self._recipient_send_failures = failed_recipients
 
         if send_count == 0:
             error_detail = f": {last_error}" if last_error else ""
