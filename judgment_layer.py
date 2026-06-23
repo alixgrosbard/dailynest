@@ -121,16 +121,19 @@ RELEVANCE — is this worth this parent's attention, and how much? The bar:
 show = kid/school-relevant WITH usable detail; compress = detail-rich reference
 that nests under a real event; drop (recoverable) = adult/personal OR
 contentless/dateless.
-- "show": a real obligation or event tied to a child, the child's school, or a
+- "show": (a) a real obligation or event tied to a child, the child's school, or a
   program the family is in, WITH usable detail (a date, a what/where, or an
-  action). A camp/school THEME or SPIRIT day (Water Day, Pajama Day, Color War,
-  Tie-Dye Day, Crazy Hair Day, Favorite Team Day, etc.) is always SHOW — it
-  carries a same-day action ("wear/bring X that day") and is one of the
-  highest-value reminders a parent gets. Always its own row.
-- "compress": ONLY detail-rich REFERENCE material that NESTS UNDER a related event
-  — e.g. a camp parent guide / handbook whose packing list, bus, and forms fold
-  into that camp's logistics line. It is never a standalone item and never a
-  contentless headline. If it does not nest under a real event, it is NOT compress.
+  action) — a camp/school THEME or SPIRIT day (Water Day, Pajama Day, Color War,
+  Tie-Dye, Favorite Team Day) is always SHOW, it carries a same-day "wear/bring X"
+  action; OR (b) a PARENT obligation tied to the child's SCHOOL or program — a PTA
+  or committee meeting, a volunteer sign-up, a parent-teacher night, a school town
+  hall. These SHOW (with no kid pill). A parent obligation FOR THE SCHOOL is not a
+  drop; only a parent's PERSONAL item (an errand, a purchase) drops.
+- "compress": detail-rich REFERENCE material — a camp/school parent guide or
+  handbook whose packing list, bus, and forms fold into that program's logistics.
+  It is reference, not a dated event, and not a contentless headline. (It nests
+  under its program downstream; judge it "compress" even when that event is not in
+  view.)
 - "drop" (recoverable — goes to the hidden footer, never silent):
     * adult or personal — a parent's own errand (a device repair, the parent's own
       appointment), an adults-only OR adult-AUDIENCE event, a leisure purchase
@@ -155,14 +158,16 @@ parent or adult audience => NO child.)
   the one who attends or does the action does NOT make it a parent-audience item —
   it is STILL that child's, so it keeps the child. Sensitive items in particular
   are always a specific child's.
-- "parent": it is for parents/guardians with NO specific child — PTA or committee
-  governance, a volunteer sign-up, a parent-education talk for all families — OR a
-  WHOLE-SCHOOL / all-grades event tied to no one child (an all-school assembly,
-  town hall, field day, opening/closing ceremony, school-wide celebration, "all
-  families" event). These carry NO child even in a one-child family. Use "parent"
-  ONLY when there is no specific child the item is about — never to strip a child
-  off their own meeting or appointment.
-- "adult": an adults-only social or community event.
+- "parent": it is for the parent/guardian and there is NO specific child — PTA or
+  committee governance, a volunteer sign-up, a parent-education talk, a
+  WHOLE-SCHOOL / all-grades event (assembly, town hall, field day, ceremony), OR a
+  parent's own PERSONAL item (a device repair, the parent's own appointment, a
+  retail promotion, concert/event tickets, a leisure purchase). These carry NO
+  child even in a one-child family. Use "parent" ONLY when there is no specific
+  child — never to strip a child off their own meeting or appointment.
+- "adult": ONLY an adults-only SOCIAL or COMMUNITY event (a synagogue/JCC adult
+  happy hour, a gala, an adults-only party). A parent's personal errand or purchase
+  is "parent", not "adult".
 
 KIDS — attribution. This is the most important call and the easiest to get wrong.
 - Name a child ONLY if you can defensibly tie this item to that specific child:
