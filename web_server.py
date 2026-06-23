@@ -8158,6 +8158,149 @@ def admin_critic_sweep_preview():
     }), 202
 
 
+_JUDGE_DRYRUN_JOBS = {}
+
+
+@app.route('/admin/judge/dry-run')
+def admin_judge_dry_run():
+    """READ-ONLY: run the judgment layer (judgment_layer.judge_entity) over a
+    user's POPULATED entity store and return a BEFORE/AFTER per entity for the
+    founder to eyeball — the judge's analog of /admin/entity-store/dry-run-compare.
+    Persists NOTHING and changes NO render output. The judge makes one LLM call per
+    entity, so it runs in a background thread; the first call returns a job token,
+    subsequent &job= polls return the before/after when done. Fail-closed on a
+    missing/wrong ADMIN_KEY.
+
+    Usage:
+      /admin/judge/dry-run?key=...&user=<email>[&limit=N]   -> start (default 60)
+      /admin/judge/dry-run?key=...&job=<token>              -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_DRYRUN_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    email = (request.args.get('user') or request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    try:
+        limit = int(request.args.get('limit') or 60)
+    except (TypeError, ValueError):
+        limit = 60
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_DRYRUN_JOBS[token] = {'status': 'running', 'user': email}
+
+    def _run(app_context, uid, addr, lim):
+        with app_context:
+            try:
+                import judgment_layer as _jl
+                import sqlite3 as _sq
+                import json as _json
+                _db = Database()
+                kids = []
+                for c in (_db.get_user_children(uid) or []):
+                    kids.append({
+                        'name': c.get('name'),
+                        'grade': str(c.get('grade') or c.get('current_grade') or ''),
+                        'school': c.get('school') or '', 'camp': c.get('camp') or ''})
+                ents = (_db.get_entities_for_user(uid, entity_kind='event') or [])[:lim]
+
+                _model = 'claude-sonnet-4-6'
+                try:
+                    import anthropic as _an
+                    import yaml as _yaml
+                    _model = (_yaml.safe_load(open('config.yaml')).get(
+                        'claude', {}).get('model')) or _model
+                    _client = _an.Anthropic(
+                        api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                except Exception as _ce:
+                    raise RuntimeError(f'anthropic client unavailable: {_ce}')
+
+                results = []
+                with _db._connection() as conn:
+                    conn.row_factory = _sq.Row
+                    for e in ents:
+                        eid = e['entity_id']
+                        rows = [dict(r) for r in conn.execute(
+                            "SELECT title, source_subject, description, source_sender "
+                            "FROM pending_events WHERE canonical_id=? LIMIT 5",
+                            (eid,)).fetchall()]
+                        excerpt = ' | '.join(
+                            ((r.get('source_subject') or '') + ' '
+                             + (r.get('description') or '')).strip()
+                            for r in rows).strip()[:1000]
+                        sender = next(
+                            (r.get('source_sender') for r in rows if r.get('source_sender')),
+                            ('@' + (e.get('org_domain') or '') if e.get('org_domain') else ''))
+                        entity_in = {
+                            'title': e.get('title') or '',
+                            'sender': sender,
+                            'subject': (rows[0].get('source_subject') if rows else '') or '',
+                            'excerpt': excerpt,
+                            'date': e.get('event_date') or '',
+                        }
+                        verdict = _jl.judge_entity(entity_in, kids, _client, _model,
+                                                   user_id=uid)
+                        try:
+                            cur_kids = _json.loads(e.get('kids') or '[]')
+                        except Exception:
+                            cur_kids = []
+                        results.append({
+                            'entity_id': eid,
+                            'before': {'title': e.get('title'),
+                                       'date': e.get('event_date'), 'kids': cur_kids},
+                            'after': {
+                                'relevance': verdict['relevance'],
+                                'audience': verdict['audience'],
+                                'kids': verdict['attribution_kids'],
+                                'blank': verdict['attribution_blank'],
+                                'sensitive': verdict['privacy_sensitive'],
+                                'shared_label': verdict['privacy_shared_label'],
+                                'self_sufficient': verdict['self_sufficient'],
+                                'reasoning': verdict.get('reasoning', ''),
+                            },
+                        })
+                from collections import Counter
+                rel = Counter(r['after']['relevance'] for r in results)
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'done', 'user': addr,
+                    'note': 'read-only — nothing persisted, no render change',
+                    'entities_judged': len(results),
+                    'rollup': {
+                        'relevance': dict(rel),
+                        'blank_attribution': sum(1 for r in results if r['after']['blank']),
+                        'sensitive': sum(1 for r in results if r['after']['sensitive']),
+                        'not_self_sufficient': sum(
+                            1 for r in results if not r['after']['self_sufficient']),
+                    },
+                    'results': results,
+                }
+            except Exception as e:  # noqa: BLE001
+                import traceback as _tb
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'error', 'user': addr, 'error': str(e),
+                    'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run,
+                     args=(app.app_context(), uid, email, limit), daemon=True).start()
+    return jsonify({'status': 'running', 'job': token, 'user': email,
+                    'poll': f'/admin/judge/dry-run?key=...&job={token}'}), 202
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.
