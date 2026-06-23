@@ -1,0 +1,28 @@
+{
+  "id": "judge_0029_camp_closure_both_kids",
+  "bucket": "attribution_show",
+  "description": "A whole-CAMP operational notice — the camp is CLOSED for a holiday — for a camp BOTH siblings attend. Founder ruling 2026-06-23: a whole-camp closure/theme-day/schedule-change concerns every enrolled child (the parent has to arrange that day), so it attributes ALL enrolled kids, NOT parent-audience-blank. The contrast to judge_0024 (whole-school Closing Assembly -> blank): enrollment in a specific camp is a direct daily-logistics tie; a school-wide gathering is not.",
+  "seed_ref": "founder ruling 2026-06-23 (Camp Closed -> both kids)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Ramapo Day Camp closed Thursday for the holiday",
+    "source_sender": "office@ramapocamp.com",
+    "source_subject": "Camp closed Thursday, July 3",
+    "source_excerpt": "Reminder: Ramapo Day Camp will be closed this Thursday, July 3, in observance of the Independence Day holiday. There is no camp and no bus that day. Camp resumes as usual on Monday.",
+    "date": "2026-07-03"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Jack", "Lucie"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Both Jack and Lucie are enrolled at Ramapo Day Camp, so a camp closure is a concrete logistics fact for both of them (no camp, no bus that day). It SHOWS and KEEPS both enrolled kids — it is not a whole-school gathering (judge_0024) and it is not blank. No child is named in the email, but enrollment in the named camp is the defensible tie. Mirrors judge_0008 (shared-camp first day -> both kids), extended to a closure, which reads more institutional and so needs the explicit camp-operational rule to avoid a wrong blank."
+}

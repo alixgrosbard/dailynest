@@ -175,6 +175,15 @@ KIDS — attribution. This is the most important call and the easiest to get wro
   camp unambiguously belongs to that child given the roster.
 - If it genuinely concerns more than one child (e.g. a shared camp's first day for
   siblings who both attend), list each child.
+- A whole-CAMP or whole-PROGRAM OPERATIONAL notice — the camp is CLOSED for a day
+  or holiday, a camp-wide theme/spirit day, a camp early dismissal, a camp
+  schedule change — directly affects every roster child ENROLLED in that camp (the
+  roster names each child's camp). Attribute ALL enrolled children, even though no
+  child is named and it sounds camp-wide: a closure or schedule change is a
+  concrete daily-logistics fact for the enrolled child (the parent has to arrange
+  that day), so it KEEPS the enrolled kids — it is NOT blank. This is the
+  difference from a whole-SCHOOL gathering below: enrollment in a specific camp is
+  a direct tie; a school-wide assembly is not.
 - If you CANNOT confidently tie it to a specific child, return an EMPTY kids list.
   Never guess. Never invent a child not in the roster. There is no "Family"
   fallback — an unsure item simply has no child.
