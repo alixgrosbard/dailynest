@@ -44,12 +44,24 @@ def _case_to_engine_input(case):
 
 def make_live_judge(client, model):
     """Return ``judge_fn(case) -> JudgeVerdict`` backed by the real engine, for
-    ``eval.judge_scorer.score_all`` / ``eval.judge_runner.score``."""
-    from judgment_layer import judge_entity
+    ``eval.judge_scorer.score_all`` / ``eval.judge_runner.score``.
+
+    Runs the FULL pipeline including option-(b) enrichment: when pass 1 flags an
+    item not-self-sufficient, the judge re-reads the full source and re-judges.
+    The golden cases carry their whole email in ``source_excerpt``, so the
+    injected fetcher returns ``full_source`` (defaulting to that excerpt) — the
+    same seam production fills with the scan-cached/Gmail body."""
+    from judgment_layer import judge_entity_enriched
 
     def judge_fn(case):
         entity, kids = _case_to_engine_input(case)
-        verdict = judge_entity(entity, kids, client, model)
+        full = case.entity.full_source or case.entity.source_excerpt or ""
+
+        def _fetch(_e):
+            return full
+
+        verdict = judge_entity_enriched(
+            entity, kids, client, model, source_fetcher=_fetch)
         return JudgeVerdict.from_dict(verdict)
 
     return judge_fn

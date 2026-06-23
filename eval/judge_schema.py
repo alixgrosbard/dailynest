@@ -94,6 +94,12 @@ class JudgeEntity:
     source_excerpt: str = ""
     date: Optional[str] = None
     place: Optional[str] = None
+    # The FULL source body the enrichment pass re-reads when pass 1 flags the
+    # item not-self-sufficient. In production this is the scan-cached/fetched
+    # email body (longer than the thin excerpt pass 1 sees). In the golden set
+    # it defaults to source_excerpt (the cases already carry the whole email),
+    # so the enrichment seam exercises end-to-end without bespoke fixtures.
+    full_source: Optional[str] = None
 
     @staticmethod
     def from_dict(d: dict) -> "JudgeEntity":
@@ -104,6 +110,7 @@ class JudgeEntity:
             source_excerpt=d.get("source_excerpt", ""),
             date=d.get("date"),
             place=d.get("place"),
+            full_source=d.get("full_source"),
         )
 
 

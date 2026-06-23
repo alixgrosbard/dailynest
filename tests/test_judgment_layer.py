@@ -270,7 +270,8 @@ def test_oracle_engine_passes_golden_net_through_adapter():
     # nest. Returns that case's expected verdict as if the model reasoned it out,
     # optionally wrapped in prose to also exercise the JSON-extraction fallback.
     by_msg = {}
-    from judgment_layer import build_judge_user_message
+    from judgment_layer import (build_judge_user_message,
+                                build_enrichment_user_message)
     for i, c in enumerate(cases):
         entity, kids = _case_to_engine_input(c)
         msg = build_judge_user_message(entity, kids)
@@ -279,6 +280,12 @@ def test_oracle_engine_passes_golden_net_through_adapter():
         wrapped = (f"Here is my judgment:\n{body}\nLet me know if you need more."
                    if i % 3 == 0 else body)
         by_msg[msg] = wrapped
+        # make_live_judge now runs option-(b) enrichment: a case whose expected
+        # self_sufficient is False triggers a re-judge on the full source. An
+        # oracle knows the answer regardless of prompt framing, so register the
+        # enrichment prompt with the SAME expected verdict.
+        full = c.entity.full_source or c.entity.source_excerpt or ""
+        by_msg[build_enrichment_user_message(entity, kids, full)] = wrapped
 
     class _PerCaseClient:
         class _M:
@@ -350,3 +357,136 @@ def test_garbled_failsafe_self_sufficient_is_false():
     stand alone (the cautious direction for dimension 4)."""
     v = parse_judge_response("total garbage", KIDS)
     assert v["self_sufficient"] is False
+
+
+# ---- ENRICHMENT (option b) -------------------------------------------------
+# Founder 2026-06-23: a not-self-sufficient row is re-read against its FULL
+# source and re-judged before any drop; drop only if the full source is empty.
+class _SeqClient:
+    """Fake client that returns a SEQUENCE of canned texts, one per call, so we
+    can give pass 1 and the enrichment re-judge different verdicts."""
+
+    def __init__(self, texts):
+        self._texts = list(texts)
+        self.calls = []
+
+    class _Messages:
+        def __init__(self, outer):
+            self._outer = outer
+
+        def create(self, **kw):
+            self._outer.calls.append(kw)
+            idx = min(len(self._outer.calls) - 1, len(self._outer._texts) - 1)
+            return _FakeResp(self._outer._texts[idx])
+
+    @property
+    def messages(self):
+        return _SeqClient._Messages(self)
+
+
+def test_enrich_skipped_when_pass1_self_sufficient():
+    # Pass 1 says self_sufficient -> no second call, verdict unchanged.
+    text = _verdict({"relevance": "show", "audience": "kid",
+                     "kids": [{"name": "Jack", "confidence": 0.95}],
+                     "self_sufficient": True})
+    client = _SeqClient([text])
+    v = jl.judge_entity_enriched({"title": "Jack's soccer", "excerpt": "4pm"},
+                                 KIDS, client, "m", source_fetcher=lambda e: "full body")
+    assert len(client.calls) == 1           # enrichment did NOT fire
+    assert v["_enriched"] is False
+    assert v["self_sufficient"] is True
+
+
+def test_enrich_fires_on_not_self_sufficient_and_rejudges():
+    # Pass 1: not self-sufficient. Pass 2 (full body) corrects to show/Jack/true.
+    p1 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    p2 = _verdict({"relevance": "show", "audience": "kid",
+                   "kids": [{"name": "Jack", "confidence": 0.95}],
+                   "self_sufficient": True})
+    client = _SeqClient([p1, p2])
+    v = jl.judge_entity_enriched(
+        {"title": "Field 3", "excerpt": "Field 3"}, KIDS, client, "m",
+        source_fetcher=lambda e: "Jack's team plays Saturday 10am at Field 3.")
+    assert len(client.calls) == 2           # re-judge fired
+    assert v["_enriched"] is True
+    assert v["relevance"] == "show"
+    assert v["attribution_kids"] == ["Jack"]
+    assert v["self_sufficient"] is True
+    # The second call carried the enrichment preamble + the full body.
+    enrich_msg = client.calls[1]["messages"][0]["content"]
+    assert "FULL" in enrich_msg and "place" in enrich_msg
+    assert "plays Saturday" in enrich_msg
+
+
+def test_enrich_drops_when_source_genuinely_empty():
+    # Pass 1 not-self-sufficient; full source adds nothing -> pass 2 stays a drop.
+    p1 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    p2 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    client = _SeqClient([p1, p2])
+    v = jl.judge_entity_enriched(
+        {"title": "Member — 10am", "excerpt": "Member — 10am. See you then."},
+        KIDS, client, "m",
+        source_fetcher=lambda e: "Member — 10am. See you then.")
+    assert v["relevance"] == "drop"
+    assert v["self_sufficient"] is False
+
+
+def test_enrich_no_fetcher_leaves_pass1_standing():
+    p1 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    client = _SeqClient([p1])
+    v = jl.judge_entity_enriched({"title": "Member — 10am", "excerpt": "x"},
+                                 KIDS, client, "m", source_fetcher=None)
+    assert len(client.calls) == 1           # nothing to enrich with
+    assert v["_enriched"] is False
+    assert v["self_sufficient"] is False
+
+
+def test_enrich_reuses_cached_body_without_fetcher():
+    # entity carries the scan-cached body -> no fetcher needed (cost control i).
+    p1 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    p2 = _verdict({"relevance": "show", "audience": "kid",
+                   "kids": [{"name": "Lucie", "confidence": 0.9}],
+                   "self_sufficient": True})
+    client = _SeqClient([p1, p2])
+    called = {"n": 0}
+
+    def _fetch(e):
+        called["n"] += 1
+        return "should not be used"
+
+    v = jl.judge_entity_enriched(
+        {"title": "Week 1 starts", "excerpt": "Week 1 starts",
+         "full_body": "Ramapo Day Camp Week 1 starts Monday for Lucie."},
+        KIDS, client, "m", source_fetcher=_fetch)
+    assert called["n"] == 0                  # cached body reused, fetcher untouched
+    assert v["attribution_kids"] == ["Lucie"]
+
+
+def test_enrich_batch_dedupes_fetch_by_source():
+    # Two not-self-sufficient rows from the SAME email -> one fetch (cost ctrl ii).
+    p1 = _verdict({"relevance": "drop", "audience": "parent", "kids": [],
+                   "self_sufficient": False})
+    p2 = _verdict({"relevance": "show", "audience": "parent", "kids": [],
+                   "self_sufficient": True})
+    # 4 calls: pass1+pass2 for each of the 2 entities.
+    client = _SeqClient([p1, p2, p1, p2])
+    fetches = {"n": 0}
+
+    def _fetch(e):
+        fetches["n"] += 1
+        return "Full Ramapo parent guide body."
+
+    ents = [
+        {"title": "Week 1 starts", "excerpt": "x",
+         "source_sender": "office@ramapo.com", "source_subject": "Parent guide"},
+        {"title": "Packing list", "excerpt": "y",
+         "source_sender": "office@ramapo.com", "source_subject": "Parent guide"},
+    ]
+    res = jl.judge_entities_enriched(ents, KIDS, client, "m", source_fetcher=_fetch)
+    assert len(res) == 2
+    assert fetches["n"] == 1                 # deduped by sender|subject

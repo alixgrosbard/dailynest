@@ -414,3 +414,145 @@ def judge_entities(entities: list, kids: list, client, model: str,
     for ent in (entities or []):
         out.append((ent, judge_entity(ent, kids, client, model, user_id=user_id)))
     return out
+
+
+# ============================== ENRICHMENT ==============================
+# Founder ruling 2026-06-23, option (b): when the judge flags a row as NOT
+# self-sufficient (a bare "Member — 10am" / "Field 3" fragment a parent can't
+# place), do NOT just drop it. Re-read the FULL source (the body already in hand
+# from the scan, or fetched) to fill the missing what/where, then RE-JUDGE on the
+# complete email. Drop only if the full source is genuinely empty of placing
+# detail. This makes the self_sufficient flag a SOFT trigger for a second look,
+# not a hard drop — and it resolves the judge_0020 soccer mis-flag at the source
+# instead of band-aiding the prompt's self_sufficient rule.
+#
+# Cost controls (founder): (i) reuse the scan-cached body if the entity already
+# carries it (entity['full_body'] / entity['body']); (ii) fire the fetch+re-judge
+# STRICTLY on the not-self-sufficient flag (only bare rows), and dedupe the fetch
+# by source email so many bare rows from one email fetch once.
+
+_ENRICHMENT_PREAMBLE = """\
+NOTE: a first quick pass flagged THIS item as possibly not placeable from its
+title alone (a parent might not be able to tell what it is). Below is the FULL
+email it came from. Use the full email to PLACE the item — its organization,
+what it is, where, and which child if any. Then re-decide every field.
+
+Decide self_sufficient=true if the full email lets a parent place this item at a
+glance. Keep self_sufficient=false ONLY if the full email is genuinely empty of
+placing detail (no organization, venue, child, or findable context) — in which
+case the item is contentless and will be dropped. Do not invent detail that is
+not in the email.
+"""
+
+
+def build_enrichment_user_message(entity: dict, kids: list, full_source: str) -> str:
+    """Second-pass prompt: same item, but the thin excerpt is replaced by the FULL
+    source body and prefaced with the enrichment note. Pure."""
+    enriched = dict(entity or {})
+    enriched["excerpt"] = (full_source or "").strip()
+    base = build_judge_user_message(enriched, kids)
+    return _ENRICHMENT_PREAMBLE + "\n" + base
+
+
+def _resolve_full_source(entity: dict, source_fetcher=None) -> str:
+    """Get the FULL source text for an entity, cheapest path first.
+
+    1. Reuse a scan-cached body already on the entity (no I/O).
+    2. Else call the injected ``source_fetcher(entity) -> str`` (Gmail/doc fetch).
+    Returns "" when nothing fuller than the excerpt is available."""
+    e = entity or {}
+    for key in ("full_body", "body", "full_source"):
+        v = (e.get(key) or "").strip()
+        if v:
+            return v
+    if source_fetcher is not None:
+        try:
+            return (source_fetcher(e) or "").strip()
+        except Exception as ex:
+            print(f"[judge-enrich] source_fetcher failed (non-fatal): {ex}")
+    return ""
+
+
+def judge_entity_enriched(entity: dict, kids: list, client, model: str,
+                          source_fetcher=None, user_id: str = None) -> dict:
+    """Judge ONE entity WITH option-(b) enrichment.
+
+    Pass 1 is the normal judgment. If it comes back self_sufficient, return it
+    unchanged (no extra cost). If it comes back NOT self-sufficient, resolve the
+    full source (cached body or fetch) and RE-JUDGE on the complete email; the
+    re-judge's verdict wins. If no fuller source can be found, the pass-1 verdict
+    stands (a genuinely-bare row stays not-self-sufficient -> the caller drops it).
+
+    The returned verdict carries a non-schema ``_enriched`` marker (True when a
+    second pass ran) for telemetry; callers that only read the schema fields can
+    ignore it."""
+    v1 = judge_entity(entity, kids, client, model, user_id=user_id)
+    if v1.get("self_sufficient"):
+        v1["_enriched"] = False
+        return v1
+    full = _resolve_full_source(entity, source_fetcher)
+    if not full:
+        v1["_enriched"] = False
+        return v1
+    try:
+        resp = client.messages.create(
+            model=model,
+            max_tokens=700,
+            system=JUDGE_SYSTEM_PROMPT,
+            messages=[{"role": "user",
+                       "content": build_enrichment_user_message(entity, kids, full)}],
+        )
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(resp, caller="judgment_layer.enrich", model=model,
+                        user_id=user_id)
+        except Exception:
+            pass
+        text = resp.content[0].text
+    except Exception as e:
+        print(f"[judge-enrich] re-judge call failed (non-fatal): "
+              f"{type(e).__name__} {e}")
+        v1["_enriched"] = False
+        return v1
+    v2 = parse_judge_response(text, kids)
+    v2["_enriched"] = True
+    return v2
+
+
+def judge_entities_enriched(entities: list, kids: list, client, model: str,
+                            source_fetcher=None, user_id: str = None) -> list:
+    """Judge a list of entities with enrichment. Returns (entity, verdict) tuples.
+
+    Dedupes the source fetch BY SOURCE EMAIL: many bare rows that came from the
+    same email trigger at most one fetch. The cache wraps the injected fetcher so
+    the dedup is invisible to the caller."""
+    cache = {}
+
+    def _source_key(e):
+        # Prefer a real source id when present; fall back to sender+subject.
+        for k in ("source_email_id", "gmail_id", "source_id"):
+            v = (e.get(k) or "").strip() if isinstance(e, dict) else ""
+            if v:
+                return v
+        sender = (e.get("sender") or e.get("source_sender") or "") if isinstance(e, dict) else ""
+        subject = (e.get("subject") or e.get("source_subject") or "") if isinstance(e, dict) else ""
+        return f"{sender.strip().lower()}|{subject.strip().lower()}"
+
+    def _deduped_fetcher(e):
+        if source_fetcher is None:
+            return ""
+        key = _source_key(e)
+        if key not in cache:
+            try:
+                cache[key] = (source_fetcher(e) or "")
+            except Exception as ex:
+                print(f"[judge-enrich] fetch failed for {key} (non-fatal): {ex}")
+                cache[key] = ""
+        return cache[key]
+
+    out = []
+    for ent in (entities or []):
+        out.append((ent, judge_entity_enriched(
+            ent, kids, client, model,
+            source_fetcher=_deduped_fetcher, user_id=user_id)))
+    return out
