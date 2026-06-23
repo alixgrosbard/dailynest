@@ -8239,10 +8239,11 @@ def admin_judge_dry_run():
                             "SELECT title, source_subject, description, source_sender "
                             "FROM pending_events WHERE canonical_id=? LIMIT 5",
                             (eid,)).fetchall()]
-                        excerpt = ' | '.join(
+                        full_excerpt = ' | '.join(
                             ((r.get('source_subject') or '') + ' '
                              + (r.get('description') or '')).strip()
-                            for r in rows).strip()[:1000]
+                            for r in rows).strip()
+                        excerpt = full_excerpt[:1000]
                         sender = next(
                             (r.get('source_sender') for r in rows if r.get('source_sender')),
                             ('@' + (e.get('org_domain') or '') if e.get('org_domain') else ''))
@@ -8253,8 +8254,18 @@ def admin_judge_dry_run():
                             'excerpt': excerpt,
                             'date': e.get('event_date') or '',
                         }
-                        verdict = _jl.judge_entity(entity_in, kids, _client, _model,
-                                                   user_id=uid)
+                        # Enrichment (option b): a not-self-sufficient verdict
+                        # re-reads the FULL source and re-judges before any drop.
+                        # The fetcher reuses the uncapped source already in hand
+                        # (cost-free — no Gmail call), per cost control (i).
+                        _full = full_excerpt
+
+                        def _fetch(_e, _full=_full):
+                            return _full
+
+                        verdict = _jl.judge_entity_enriched(
+                            entity_in, kids, _client, _model,
+                            source_fetcher=_fetch, user_id=uid)
                         try:
                             cur_kids = _json.loads(e.get('kids') or '[]')
                         except Exception:
@@ -8271,6 +8282,7 @@ def admin_judge_dry_run():
                                 'sensitive': verdict['privacy_sensitive'],
                                 'shared_label': verdict['privacy_shared_label'],
                                 'self_sufficient': verdict['self_sufficient'],
+                                'enriched': bool(verdict.get('_enriched')),
                                 'reasoning': verdict.get('reasoning', ''),
                             },
                         })
@@ -8286,6 +8298,8 @@ def admin_judge_dry_run():
                         'sensitive': sum(1 for r in results if r['after']['sensitive']),
                         'not_self_sufficient': sum(
                             1 for r in results if not r['after']['self_sufficient']),
+                        'enriched': sum(
+                            1 for r in results if r['after'].get('enriched')),
                     },
                     'results': results,
                 }
