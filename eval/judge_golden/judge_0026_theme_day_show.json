@@ -1,0 +1,27 @@
+{
+  "id": "judge_0026_theme_day_show",
+  "bucket": "relevance",
+  "description": "A camp/school THEME or SPIRIT day ('wear X that day') is the highest-value reminder a parent gets -> SHOW as its own row, NOT compress. Founder 2026-06-23, confirmed on the real-inbox judge dry-run where the engine wrongly compressed Water Day / Tie-Dye Day / Favorite Team Day.",
+  "seed_ref": "founder real-inbox judge dry-run 2026-06-22/23",
+  "context": {
+    "kids": [
+      {"name": "Sam", "grade": "2", "school": "Oakwood School", "camp": "Pine Cove Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Tie-Dye Day (Theme Day, Week 7)",
+    "source_sender": "hi@email.pinecovecamp.com",
+    "source_subject": "Week 7 is Tie-Dye Day!",
+    "source_excerpt": "Next Thursday is Tie-Dye Day at Pine Cove! Please send your camper in a plain WHITE t-shirt they can tie-dye. We provide the dye.",
+    "date": "2026-08-13"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Sam"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Tie-Dye Day carries a same-day action (send Sam in a white t-shirt) and is exactly the kind of reminder the digest exists for. It is a dated kid activity, not background reference, so it shows as its own row attributed to Sam — never compressed to a 'see email' line."
+}

@@ -8301,6 +8301,93 @@ def admin_judge_dry_run():
                     'poll': f'/admin/judge/dry-run?key=...&job={token}'}), 202
 
 
+@app.route('/admin/judge/golden-net')
+def admin_judge_golden_net():
+    """READ-ONLY: run the live judge over eval/judge_golden and return the
+    calibration GATE report (blank-abstention 1.0, false-attribution 0.0, commit
+    >=0.9, privacy leaks 0). Server-side so the gate can be re-confirmed after a
+    prompt tune without a local API key. Background job; poll with &job=. Uses the
+    same job store as the judge dry-run. Fail-closed on a missing/wrong ADMIN_KEY.
+
+    Usage:
+      /admin/judge/golden-net?key=...           -> start
+      /admin/judge/golden-net?key=...&job=<tok> -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_DRYRUN_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_DRYRUN_JOBS[token] = {'status': 'running', 'kind': 'golden-net'}
+
+    def _run(app_context):
+        with app_context:
+            try:
+                import eval.judge_live as _jlive
+                import anthropic as _an
+                import yaml as _yaml
+                model = (_yaml.safe_load(open('config.yaml')).get(
+                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                rep = _jlive.score_engine(client, model)
+                misses = []
+                for c in rep.cases:
+                    if c.all_ok:
+                        continue
+                    flags = []
+                    if c.false_attribution:
+                        flags.append('FALSE-ATTR')
+                    if c.under_commit:
+                        flags.append('under-commit')
+                    if c.wrong_commit:
+                        flags.append('wrong-commit')
+                    if c.privacy_leak:
+                        flags.append('PRIVACY-LEAK')
+                    if not c.relevance_ok:
+                        flags.append('relevance')
+                    if not c.audience_ok:
+                        flags.append('audience')
+                    if not c.self_sufficiency_ok:
+                        flags.append('self-suff')
+                    misses.append({'case': c.case_id, 'flags': flags,
+                                   'notes': c.notes})
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'done', 'kind': 'golden-net',
+                    'gate': 'PASS' if rep.passes() else 'FAIL',
+                    'metrics': {
+                        'n': rep.n,
+                        'blank_abstention_rate': rep.blank_abstention_rate,
+                        'false_attribution_rate': rep.false_attribution_rate,
+                        'commit_rate': rep.commit_rate,
+                        'privacy_leaks': rep.privacy_leaks,
+                        'attribution_accuracy': rep.attribution_accuracy,
+                        'relevance_accuracy': rep.relevance_accuracy,
+                        'audience_accuracy': rep.audience_accuracy,
+                        'self_sufficiency_accuracy': rep.self_sufficiency_accuracy,
+                    },
+                    'misses': misses,
+                }
+            except Exception as e:  # noqa: BLE001
+                import traceback as _tb
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'error', 'kind': 'golden-net', 'error': str(e),
+                    'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(app.app_context(),), daemon=True).start()
+    return jsonify({'status': 'running', 'job': token,
+                    'poll': f'/admin/judge/golden-net?key=...&job={token}'}), 202
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.

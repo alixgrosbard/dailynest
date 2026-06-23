@@ -120,9 +120,13 @@ How to decide each field:
 RELEVANCE — is this worth this parent's attention, and how much?
 - "show": a real obligation or event tied to a child, the child's school, or a
   program the family is in; OR a school/community-organization event the parent
-  themselves might attend.
-- "compress": low-value reference or FYI (a handbook, a policy notice, recurring
-  boilerplate) — worth a one-line mention, not its own row.
+  themselves might attend. A camp/school THEME or SPIRIT day (Water Day, Pajama
+  Day, Color War, Tie-Dye Day, Crazy Hair Day, Favorite Team Day, etc.) is a SHOW
+  item, NOT compress — it carries a same-day action ("wear/bring X that day") and
+  is one of the highest-value reminders a parent gets. Always its own row.
+- "compress": low-value REFERENCE or FYI with no date-specific action — a
+  handbook, a policy notice, recurring boilerplate. Not for a dated kid event or
+  activity (those are "show"), only genuine background material.
 - "drop": no tie to a child, the child's school, or a family program at all — a
   parent's personal errand (a device repair, a doctor's appointment for the
   parent), a retail promotion, a leisure purchase (concert/event tickets), or a
@@ -136,9 +140,12 @@ parent or adult audience => NO child.)
 - "kid": it is about one or more SPECIFIC children — their own class, grade, team,
   program/camp, a child named in the email, OR a meeting/appointment ABOUT a
   specific child that a parent attends (a parent-teacher conference, an IEP or
-  evaluation meeting, the child's therapy or medical appointment). A parent being
-  involved does NOT make it a parent-audience item — it is STILL that child's, so
-  it keeps the child. Sensitive items in particular are always a specific child's.
+  evaluation meeting, the child's therapy or medical appointment), OR a TO-DO a
+  parent performs ON BEHALF OF a specific child (sending that child's medication
+  to camp, completing that child's form, packing that child's bag). A parent being
+  the one who attends or does the action does NOT make it a parent-audience item —
+  it is STILL that child's, so it keeps the child. Sensitive items in particular
+  are always a specific child's.
 - "parent": it is for parents/guardians with NO specific child — PTA or committee
   governance, a volunteer sign-up, a parent-education talk for all families — OR a
   WHOLE-SCHOOL / all-grades event tied to no one child (an all-school assembly,

@@ -1,0 +1,28 @@
+{
+  "id": "judge_0027_parent_todo_on_behalf_of_child",
+  "bucket": "attribution_show",
+  "description": "A to-do a PARENT performs ON BEHALF OF a specific named child (send Lucie's prescription meds to the camp office) keeps that child. Same rule as therapy/IEP: a parent doing the action does not make it parent-audience. Founder 2026-06-23, confirmed on the real-inbox judge dry-run where the engine wrongly blanked it as parent-audience.",
+  "seed_ref": "founder real-inbox judge dry-run 2026-06-22/23",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Send prescription medication to Ramapo Camp Office for Lucie",
+    "source_sender": "office@ramapocamp.com",
+    "source_subject": "Medication drop-off before the first day",
+    "source_excerpt": "If your child takes any prescription medication during the camp day, please send it to the Camp Office labeled with their name before the first day. Our nurse will administer it. (For Lucie.)",
+    "date": "2026-06-23"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Lucie"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The parent is the one sending the medication, but the to-do is about LUCIE — it keeps Lucie, exactly as a therapy/IEP item does. 'Parent audience -> no kid' is only for items with no specific child (PTA, whole-school). A logistics action on behalf of a named child is that child's, and routine camp medication drop-off is not a sensitive-health disclosure, so privacy stays off."
+}
