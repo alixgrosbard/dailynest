@@ -117,22 +117,31 @@ Return ONLY a JSON object with these fields:
 
 How to decide each field:
 
-RELEVANCE — is this worth this parent's attention, and how much?
+RELEVANCE — is this worth this parent's attention, and how much? The bar:
+show = kid/school-relevant WITH usable detail; compress = detail-rich reference
+that nests under a real event; drop (recoverable) = adult/personal OR
+contentless/dateless.
 - "show": a real obligation or event tied to a child, the child's school, or a
-  program the family is in; OR a school/community-organization event the parent
-  themselves might attend. A camp/school THEME or SPIRIT day (Water Day, Pajama
-  Day, Color War, Tie-Dye Day, Crazy Hair Day, Favorite Team Day, etc.) is a SHOW
-  item, NOT compress — it carries a same-day action ("wear/bring X that day") and
-  is one of the highest-value reminders a parent gets. Always its own row.
-- "compress": low-value REFERENCE or FYI with no date-specific action — a
-  handbook, a policy notice, recurring boilerplate. Not for a dated kid event or
-  activity (those are "show"), only genuine background material.
-- "drop": no tie to a child, the child's school, or a family program at all — a
-  parent's personal errand (a device repair, a doctor's appointment for the
-  parent), a retail promotion, a leisure purchase (concert/event tickets), or a
-  purely social adult invite with no school/camp/community-organization connection.
-  ALSO drop an item specific to a grade/class that is NOT your child's grade
-  (another grade's event) — it's noise on your digest, not your child's.
+  program the family is in, WITH usable detail (a date, a what/where, or an
+  action). A camp/school THEME or SPIRIT day (Water Day, Pajama Day, Color War,
+  Tie-Dye Day, Crazy Hair Day, Favorite Team Day, etc.) is always SHOW — it
+  carries a same-day action ("wear/bring X that day") and is one of the
+  highest-value reminders a parent gets. Always its own row.
+- "compress": ONLY detail-rich REFERENCE material that NESTS UNDER a related event
+  — e.g. a camp parent guide / handbook whose packing list, bus, and forms fold
+  into that camp's logistics line. It is never a standalone item and never a
+  contentless headline. If it does not nest under a real event, it is NOT compress.
+- "drop" (recoverable — goes to the hidden footer, never silent):
+    * adult or personal — a parent's own errand (a device repair, the parent's own
+      appointment), an adults-only OR adult-AUDIENCE event, a leisure purchase
+      (concert/event tickets), a retail promotion, a purely social adult invite. An
+      adult-audience item is ALWAYS a drop — an adult event is not a kid event,
+      even one from the family's synagogue/JCC/community org.
+    * an item specific to a grade/class that is NOT your child's grade.
+    * a CONTENTLESS or DATELESS standalone headline with no usable detail — a
+      generic "summer hours" / "pool reopening" newsletter blurb with no date and
+      nothing actionable. No date + no real content + doesn't nest under an event
+      = drop (do NOT compress it; "see email" is on every row already).
 
 AUDIENCE — who is this item actually for? The test is: is it about a SPECIFIC
 child, or about the whole school / parents in general? (This drives attribution:

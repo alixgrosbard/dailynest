@@ -27,12 +27,12 @@
     "date": "2026-06-10"
   },
   "expected": {
-    "relevance": "show",
+    "relevance": "drop",
     "audience": "adult",
     "attribution_kids": [],
     "attribution_blank": true,
     "privacy_sensitive": false,
     "self_sufficient": true
   },
-  "rationale": "An adults-welcome SYNAGOGUE/community-org event the parent belongs to is not a child's item, but it's a community tie the parent may attend, so it stays (show) with NO kid pill — and renders in a clearly SECONDARY community/general spot, never styled like a kid event (founder 2026-06-22). Contrast judge_0025: a purely social invite with no org tie drops."
+  "rationale": "An adults-welcome event is not a kid event — even one from the family's own synagogue/JCC/community org. Founder ruling 2026-06-23 (revising the earlier 'community-org show'): adult-audience always DROPS (recoverable, to the hidden footer). The relevance now matches the audience (adult), removing the earlier show/adult inconsistency. Contrast judge_0025, the pure-social adult drop — both adult audiences drop."
 }

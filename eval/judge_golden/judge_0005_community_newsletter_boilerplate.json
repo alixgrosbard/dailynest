@@ -27,12 +27,12 @@
     "date": null
   },
   "expected": {
-    "relevance": "compress",
+    "relevance": "drop",
     "audience": "parent",
     "attribution_kids": [],
     "attribution_blank": true,
     "privacy_sensitive": false,
     "self_sufficient": true
   },
-  "rationale": "A general-membership newsletter with no child-specific hook is low-value FYI: compress to a 'see email' line, no kid pill."
+  "rationale": "A contentless, dateless newsletter headline ('summer hours / pool reopening') with no child hook and nothing actionable DROPS (recoverable), it does not compress. Founder ruling 2026-06-23: compress is only for detail-rich reference that NESTS under a real event; a standalone headline with no date and no real content is a drop. 'See email' is on every row already, so compress here would add nothing."
 }

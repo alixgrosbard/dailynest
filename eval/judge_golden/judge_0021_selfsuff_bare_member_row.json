@@ -27,12 +27,12 @@
     "date": "2026-06-10"
   },
   "expected": {
-    "relevance": "show",
+    "relevance": "drop",
     "audience": "parent",
     "attribution_kids": [],
     "attribution_blank": true,
     "privacy_sensitive": false,
     "self_sufficient": false
   },
-  "rationale": "The title carries no organization or venue, and a blank-attribution row ESPECIALLY must stand alone. Mark not-self-sufficient so it's flagged for enrichment (pull the org from a linked email) before it can render."
+  "rationale": "A truly-bare 'Member — 10am' row carries no organization, venue, child, or findable context — contentless, so it DROPS (recoverable), and self_sufficient stays false. Founder ruling 2026-06-23: drop as a STOPGAP. The durable fix is ENRICHMENT — when not_self_sufficient fires, re-read the source (subject/sender/body/linked doc) to fill the what/where BEFORE deciding, and drop only if it is genuinely empty. The source here ('Member — 10am. See you then.', noreply portal) has nothing to recover, so it drops."
 }
