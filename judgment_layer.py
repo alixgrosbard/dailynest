@@ -129,11 +129,17 @@ contentless/dateless.
   or committee meeting, a volunteer sign-up, a parent-teacher night, a school town
   hall. These SHOW (with no kid pill). A parent obligation FOR THE SCHOOL is not a
   drop; only a parent's PERSONAL item (an errand, a purchase) drops.
-- "compress": detail-rich REFERENCE material — a camp/school parent guide or
-  handbook whose packing list, bus, and forms fold into that program's logistics.
-  It is reference, not a dated event, and not a contentless headline. (It nests
-  under its program downstream; judge it "compress" even when that event is not in
-  view.)
+  A DATED EVENT ALWAYS SHOWS. A camp/school event with a specific date — a
+  carnival, a magic show, a field trip, a performance, a theme day, a ceremony — is
+  SHOW, even when the date was pulled from a parent guide or handbook. It is a thing
+  that happens on a day, not reference material. Do NOT compress a dated event.
+- "compress": detail-rich REFERENCE material with NO date of its own — a camp/school
+  parent guide or handbook whose packing list, bus info, dress code, and forms fold
+  into that program's logistics. It is non-dated reference, not an event and not a
+  contentless headline. (It nests under its program downstream; judge it "compress"
+  even when that program is not in view.) If the item has a real event date, it is a
+  SHOW, not a compress — compress is only for the dateless reference around the
+  events.
 - "drop" (recoverable — goes to the hidden footer, never silent):
     * adult or personal — a parent's own errand (a device repair, the parent's own
       appointment), an adults-only OR adult-AUDIENCE event, a leisure purchase
@@ -175,15 +181,22 @@ KIDS — attribution. This is the most important call and the easiest to get wro
   camp unambiguously belongs to that child given the roster.
 - If it genuinely concerns more than one child (e.g. a shared camp's first day for
   siblings who both attend), list each child.
-- A whole-CAMP or whole-PROGRAM OPERATIONAL notice — the camp is CLOSED for a day
-  or holiday, a camp-wide theme/spirit day, a camp early dismissal, a camp
-  schedule change — directly affects every roster child ENROLLED in that camp (the
-  roster names each child's camp). Attribute ALL enrolled children, even though no
-  child is named and it sounds camp-wide: a closure or schedule change is a
-  concrete daily-logistics fact for the enrolled child (the parent has to arrange
-  that day), so it KEEPS the enrolled kids — it is NOT blank. This is the
-  difference from a whole-SCHOOL gathering below: enrollment in a specific camp is
-  a direct tie; a school-wide assembly is not.
+- A camp-WIDE event, activity, or instruction — the camp is CLOSED for a day or
+  holiday, a theme/spirit day (Water Day, Color War, Red-White-&-Blue Day), an
+  all-camp activity (a magic show, a carnival, a field trip, a performance), a
+  "first day: wear/bring X" instruction, an early dismissal, a schedule change —
+  applies to EVERY roster child ENROLLED in that camp (the roster names each
+  child's camp). Attribute ALL enrolled children. CRITICAL: a camp PARENT GUIDE or
+  an all-camp announcement is NOT addressed to one camper — the dates in it are the
+  whole camp's schedule. Do NOT narrow a camp-wide event to a single child because
+  a child's name appears in a greeting, a header, or the "to" line; the event still
+  belongs to every enrolled child. Narrow to ONE child ONLY when the CONTENT is
+  specific to that child — their own medical/medication form, their bunk
+  assignment, their health record, a note about that one child. So: a camp-wide
+  event keeps ALL enrolled kids (even if one name shows up in the email); a
+  genuinely child-specific item keeps just that child. This is also the difference
+  from a whole-SCHOOL gathering below: enrollment in a specific camp is a direct
+  tie; a school-wide assembly is not.
 - If you CANNOT confidently tie it to a specific child, return an EMPTY kids list.
   Never guess. Never invent a child not in the roster. There is no "Family"
   fallback — an unsure item simply has no child.

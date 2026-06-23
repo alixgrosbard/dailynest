@@ -1,0 +1,28 @@
+{
+  "id": "judge_0030_camp_wide_dated_event_parent_guide",
+  "bucket": "attribution_show",
+  "description": "A camp-WIDE dated EVENT (the camp carnival) whose date came from the camp Parent Guide. Two founder rulings 2026-06-23: (1) a camp parent guide / all-camp announcement is NOT addressed to one camper — a camp-wide event attributes ALL enrolled kids even if one child's name appears in the email; (2) a dated event always SHOWS, it does not compress just because the date was pulled from the parent guide. Anchored on the real-inbox dry-run where the Ramapo Carnival got compressed AND narrowed to one kid.",
+  "seed_ref": "founder rulings 2026-06-23 (camp-wide -> both kids; dated event -> show)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Ramapo Camp — World Famous Ramapo Carnival",
+    "source_sender": "info@ramapocamp.com",
+    "source_subject": "2026 Ramapo Day Camp Parent Guide",
+    "source_excerpt": "From the 2026 Parent Guide. Camp-wide events this summer: the World Famous Ramapo Carnival on Friday, August 1 — games, prizes, and food trucks for all campers. See the full schedule for theme days and special events.",
+    "date": "2026-08-01"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Jack", "Lucie"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The carnival is a camp-wide dated event for a camp both Jack and Lucie attend, so it SHOWS (a dated event is never compressed just because its date came from the parent guide) and attributes BOTH enrolled kids (the parent guide is the whole camp's schedule, not a single camper's mail). Contrast judge_0027/0028 (a specific child's medication/health form), which stay one child because the CONTENT is child-specific."
+}
