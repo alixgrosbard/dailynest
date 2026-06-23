@@ -178,8 +178,16 @@ KIDS — attribution. This is the most important call and the easiest to get wro
 
 PRIVACY — sensitive personal-health information.
 - Set privacy_sensitive=true for a child's mental-health/therapy appointment, a
-  diagnosis, a special-education evaluation or IEP, or similar private health
-  detail. Bias toward flagging when in doubt.
+  diagnosis, a psychological or special-education evaluation or IEP, a specific
+  medical condition, or similar private health detail. Bias toward flagging when
+  in doubt.
+- NOT sensitive: routine MEDICATION LOGISTICS — sending a child's medication to
+  the camp/school nurse or office, a medication or over-the-counter-medication
+  form, "drop off meds before the first day". That is ordinary camp/school
+  logistics every family handles, not a private-health disclosure. Keep
+  privacy_sensitive=false (still attribute it to the child). Sensitivity is about a
+  CONDITION or TREATMENT (therapy, diagnosis, IEP), not the logistics of handing
+  over a child's medication.
 - CRITICAL: flagging privacy_sensitive does NOT mean abstaining. A sensitive item is
   STILL the child's — attribute it to that named child with FULL confidence (~0.95)
   and relevance "show", exactly as you would any of their appointments. Sensitivity

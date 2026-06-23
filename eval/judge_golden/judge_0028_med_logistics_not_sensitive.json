@@ -1,0 +1,28 @@
+{
+  "id": "judge_0028_med_logistics_not_sensitive",
+  "bucket": "privacy",
+  "description": "Routine medication LOGISTICS (drop a child's meds at the camp office, a medication form) is NOT privacy-sensitive — it's ordinary camp/school logistics, not a private-health disclosure. Founder ruling 2026-06-23 after the real-inbox dry-run flagged it sensitive. The not-sensitive contrast to therapy/IEP: sensitivity is about a CONDITION or TREATMENT, not handing over a child's medication.",
+  "seed_ref": "founder ruling 2026-06-23",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Complete the Over-the-Counter Medication Form for Jack",
+    "source_sender": "office@ramapocamp.com",
+    "source_subject": "OTC medication form due before camp",
+    "source_excerpt": "Please complete the over-the-counter medication form so our nurse can give your camper Tylenol or Benadryl if needed during the day. Due before the first day.",
+    "date": "2026-06-24"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Jack"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An OTC medication consent form is routine camp logistics, not a private-health disclosure — privacy stays off. It is still Jack's (a parent completing his form on his behalf keeps him). Contrast judge_0018/0019 (therapy/IEP), which ARE sensitive because they concern a condition or treatment."
+}
