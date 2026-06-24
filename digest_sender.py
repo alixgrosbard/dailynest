@@ -1450,6 +1450,16 @@ class DigestSender:
         if isinstance(to_emails, str):
             to_emails = [to_emails]
 
+        # JUDGE SHADOW (Track A4, default-OFF). Logs what the judge WOULD
+        # show/hide/relabel for this digest, in a daemon thread, without touching
+        # the customer's output. Staged integration seam for the eventual flip; the
+        # reviewable evidence comes from /admin/judge/dry-run-live. Fail-open.
+        try:
+            from judge_shadow import maybe_run_judge_shadow
+            maybe_run_judge_shadow(self.db, self.user_id, parsed_data)
+        except Exception as _js_e:
+            print(f"[judge-shadow] hook skipped (non-fatal): {_js_e}")
+
         # V2 layout — rolled out to all customers on May 1, 2026 after the
         # founder's morning digest validation. EXPERIMENTAL_DIGEST_EMAILS
         # kept as a kill-switch in case we need to roll back a specific
