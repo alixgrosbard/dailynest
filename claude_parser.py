@@ -361,6 +361,51 @@ _GUIDE_EXTRACT_PROMPT = (
 )
 
 
+# --- CAMP_GUIDE_V2: table-robust extraction (gated, default OFF) ---------------
+# A flattened camp-schedule TABLE breaks date<->event alignment: the ±180-char
+# pairing window can straddle adjacent rows, so a model mis-pairing (Water Day
+# stamped on the wrong date) can still validate. V2 fixes this two ways, both
+# inert until CAMP_GUIDE_V2 is flipped on so current behavior stays byte-identical:
+#   (1) a TABLE-AWARE prompt that tells the model rows/columns may be mangled and
+#       to OMIT a date it can't confidently pair (never guess to be complete);
+#   (2) a SAME-LINE pairing gate — flattened tables keep each row on its own line
+#       even when columns lose alignment, so requiring a distinctive title token
+#       to SHARE A LINE with the date is far stronger than the windowed check.
+# Drafted 2026-06-23; flip ONLY after /admin/camp-format-dump confirms the real
+# Ramapo guide's flattened line structure matches the same-line assumption.
+_GUIDE_EXTRACT_PROMPT_V2 = (
+    "You are reading a camp's parent guide for a family whose child is ALREADY "
+    "enrolled. Extract EVERY entry that has a SPECIFIC CALENDAR DATE and is a "
+    "notable IN-SEASON event a parent should know — special/theme days, color "
+    "war, visiting day, carnival, performances or shows, session or week start "
+    "AND end dates, camp closures / no-camp days, and camp-PREP deadlines "
+    "(medical forms, packing, photos due). Be LABEL-AGNOSTIC: capture them "
+    "whatever the camp calls them, not only ones labeled 'theme day'.\n\n"
+    "CRITICAL — this guide may be a CALENDAR or TABLE flattened into plain text, "
+    "so columns and rows can be mangled. Each DATE belongs to the event sitting "
+    "in its OWN row/line. Pair each date ONLY with the event text that shares its "
+    "row or line. NEVER carry a date across to an event from a different row. If "
+    "you cannot tell with confidence which event a date belongs to, OMIT that "
+    "entry entirely — a missing event is recoverable, a WRONG date is not. Do not "
+    "guess to be complete.\n\n"
+    "STRICTLY EXCLUDE marketing and money dates — registration/enrollment "
+    "deadlines, early-bird or tuition/deposit/payment due dates, sales, "
+    "discounts, 'X spots left', and any promotional call-to-action. Also exclude "
+    "general policy text, packing lists, phone numbers, and anything without a "
+    "specific date. If a date has no year, assume 2026. Respond with ONLY a JSON "
+    'array, no prose: [{"date":"YYYY-MM-DD","title":"<short clear event name>"}]'
+)
+
+
+def _camp_guide_v2_enabled():
+    """True when the table-robust V2 path is armed. Default OFF -> the focused
+    extractor + pairing behave exactly as before. Read at call time so a Render
+    env flip takes effect on the next scan with no redeploy."""
+    import os as _os
+    return (_os.environ.get('CAMP_GUIDE_V2', '').strip().lower()
+            in ('1', 'true', 'yes', 'on'))
+
+
 def _camp_guide_content(body):
     """The fetched guide text (everything after the LINKED CAMP CONTENT marker
     gmail_client appends), capped. '' when the body wasn't augmented."""
@@ -562,15 +607,57 @@ def _date_paired_with_title(iso, title, content):
     return _pairing_verdict(iso, title, content) == 'paired'
 
 
+def _date_lines(iso, content):
+    """Normalised guide lines on which the ISO date appears in any common human
+    rendering. Powers the V2 same-line pairing check + the format-dump debug."""
+    try:
+        d = datetime.strptime((iso or '')[:10], '%Y-%m-%d')
+    except ValueError:
+        return []
+    pats = _date_render_patterns(d)
+    out = []
+    for line in (content or '').splitlines():
+        nl = _norm_guide_text(line)
+        if nl and any(re.search(p, nl) for p in pats):
+            out.append(nl)
+    return out
+
+
+def _date_title_same_line(iso, title, content):
+    """V2 table-robustness: does a DISTINCTIVE title token share a LINE with a
+    rendering of the date? A flattened camp-schedule table keeps each row on its
+    own line even when columns lose alignment, so a same-line co-occurrence is a
+    much stronger pairing signal than the ±180-char window (which can straddle
+    two adjacent rows and validate a mis-alignment). Returns:
+      True  — same line (trust the pairing);
+      False — date present but NO shared line with a distinctive token (a likely
+              flattened-table mis-alignment -> caller drops under V2);
+      None  — undecidable (generic title with no distinctive token, or the date
+              isn't in the fetched guide). Caller must NOT drop on None — that
+              would resurrect the over-drop risk on generic-but-real rows."""
+    toks = _title_distinctive_tokens(title)
+    if not toks:
+        return None
+    lines = _date_lines(iso, content)
+    if not lines:
+        return None
+    for nl in lines:
+        if any(tok in nl for tok in toks):
+            return True
+    return False
+
+
 def _focused_guide_extract(content, client, model):
     """ONE focused model call over JUST the guide text. Returns [{date,title}].
     Isolated + single-purpose, so it's reliable where the general batch parser
     is non-deterministic on a long embedded guide. Fail-soft -> []."""
     try:
+        prompt = (_GUIDE_EXTRACT_PROMPT_V2 if _camp_guide_v2_enabled()
+                  else _GUIDE_EXTRACT_PROMPT)
         resp = client.messages.create(
             model=model, max_tokens=3000,
             messages=[{'role': 'user',
-                       'content': _GUIDE_EXTRACT_PROMPT + '\n\nGUIDE:\n' + content}])
+                       'content': prompt + '\n\nGUIDE:\n' + content}])
         try:
             _log_claude(resp, caller='parser_camp_guide', model=model)
         except Exception:
@@ -623,6 +710,7 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             or _os.environ.get('CAMP_GUIDE_EXTRACT', '1').strip().lower()
             not in ('1', 'true', 'yes', 'on')):
         return []
+    v2 = _camp_guide_v2_enabled()  # table-robust same-line gate (default off)
     events = all_results.setdefault('events', [])
 
     def _norm(t):
@@ -670,6 +758,12 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             verdict = _pairing_verdict(ed, et, content) if _date_ok(ed) else 'unknown'
             if verdict == 'mispaired':
                 continue  # title stamped on the wrong date -> drop
+            # V2 table guard: a windowed 'paired' can still be a flattened-table
+            # mis-alignment. Require the distinctive token to share a LINE with
+            # the date; an explicit False (date present, never on a token's line)
+            # is a mispair -> drop. None (undecidable) keeps the prior behavior.
+            if verdict == 'paired' and v2 and _date_title_same_line(ed, et, content) is False:
+                continue
             if verdict == 'paired':
                 e['_recovered_from'] = 'camp_guide'  # validated -> bypass grounding
             kept.append(e)  # 'paired' or 'unknown' -> keep
@@ -721,6 +815,10 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             if _PROMO_TITLE_RE.search(title):
                 continue
             if _pairing_verdict(d, title, content) != 'paired':
+                continue
+            # V2 table guard (see loop 1): drop a windowed 'paired' that never
+            # shares a LINE with the date -> a flattened-table mis-alignment.
+            if v2 and _date_title_same_line(d, title, content) is False:
                 continue
             key = (d, _norm(title))
             if key in seen:

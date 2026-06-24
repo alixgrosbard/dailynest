@@ -19759,6 +19759,128 @@ def admin_camp_guide_debug(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/camp-format-dump/<email>')
+def admin_camp_format_dump(email):
+    """Read-only FORMAT MICROSCOPE for any camp/program guide email — the
+    instrument for the pre-camp format test-matrix. Unlike camp-guide-debug it:
+      - reads the guide from a LINK *or* a .docx/.pdf ATTACHMENT
+        (claude_parser._camp_guide_content_any), so attachment-format camps are
+        visible too;
+      - DUMPS the full flattened guide text the parser actually sees (so a
+        mangled table is eyeball-able);
+      - for each extracted special, shows the windowed pairing verdict AND the
+        V2 same-line verdict, plus the exact guide LINES the date and each
+        distinctive title token land on — so a date<->event mis-alignment
+        (Water Day stamped on the wrong row) is pinpointable;
+      - flags which specials V2's same-line gate WOULD drop, so we can confirm
+        the gate before flipping CAMP_GUIDE_V2.
+    One Gmail fetch + the linked-guide fetch + one model call; no DB writes, no
+    send. Works on ANY sender so the same instrument covers every camp/school.
+      ?key=...&sender=ramapo        -> auto-pick newest matching (prefers 'guide')
+      ?key=...&gmail_id=<id>
+      &full=1                       -> dump the ENTIRE flattened guide (else 8000c)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        from claude_parser import (
+            ClaudeParser, _camp_guide_content_any, _focused_guide_extract,
+            _pairing_verdict, _date_title_same_line, _date_lines,
+            _title_distinctive_tokens, _norm_guide_text,
+            _CAMP_GUIDE_MARKER, _DOCX_MARKER, _PDF_MARKER,
+            _camp_guide_v2_enabled)
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'no OAuth credentials for user'}, 404
+        gc = _build_gmail_client_from_creds(creds)
+        gmail_id = (request.args.get('gmail_id') or '').strip()
+        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
+        full = request.args.get('full', '') in ('1', 'true', 'yes', 'on')
+        if not gmail_id:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT email_id, subject FROM processed_emails
+                       WHERE user_id = ? AND lower(sender) LIKE ?
+                       ORDER BY processed_at DESC LIMIT 25""",
+                    (user['id'], f'%{sender_filter}%'))
+                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
+            pick = next((r for r in rows if 'guide' in r['subject'].lower()), None)
+            pick = pick or (rows[0] if rows else None)
+            if not pick:
+                return {'error': f'no processed email matching sender~{sender_filter!r}',
+                        'candidates': []}, 404
+            gmail_id = pick['email_id']
+        detail = gc._get_email_details(gmail_id) or {}
+        body = detail.get('body') or ''
+        sender = detail.get('sender') or ''
+        subject = detail.get('subject') or ''
+        content = _camp_guide_content_any(body, sender, subject)
+        # Where did the guide text come from?
+        if _CAMP_GUIDE_MARKER in body:
+            source = 'link'
+        elif _DOCX_MARKER in body or _PDF_MARKER in body:
+            source = 'attachment'
+        else:
+            source = 'none'
+        if not content:
+            return {'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
+                    'content_source': source, 'body_len': len(body),
+                    'error': 'no guide content (link not fetched / not a camp attachment)'}
+        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
+        parser = ClaudeParser(known_children=kids)
+        norm_lines = [l for l in (_norm_guide_text(ln) for ln in content.splitlines()) if l]
+        specials, would_drop = [], []
+        for sp in _focused_guide_extract(content, parser.client, parser.model):
+            d = (sp.get('date') or '')[:10]
+            t = (sp.get('title') or '').strip()
+            toks = _title_distinctive_tokens(t)
+            verdict = _pairing_verdict(d, t, content)
+            same_line = _date_title_same_line(d, t, content)
+            tok_lines = {tok: [l for l in norm_lines if tok in l][:4] for tok in toks}
+            row = {
+                'date': d, 'title': t,
+                'distinctive_tokens': toks,
+                'windowed_verdict': verdict,
+                'same_line': same_line,  # True/False/None
+                'date_lines': _date_lines(d, content)[:4],
+                'token_lines': tok_lines,
+            }
+            specials.append(row)
+            # What V2's same-line gate would drop: a windowed 'paired' whose
+            # token never shares a line with the date (likely table mis-align).
+            if verdict == 'paired' and same_line is False:
+                would_drop.append({'date': d, 'title': t})
+        dump = content if full else content[:8000]
+        return {
+            'gmail_id': gmail_id,
+            'subject': subject,
+            'sender': sender,
+            'content_source': source,
+            'content_len': len(content),
+            'line_count': len(norm_lines),
+            'v2_armed': _camp_guide_v2_enabled(),
+            'specials_total': len(specials),
+            'v2_would_drop_count': len(would_drop),
+            'v2_would_drop': would_drop,
+            'specials': specials,
+            'guide_text': dump,
+            'guide_text_truncated': (not full and len(content) > 8000),
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-transport-debug/<email>')
 def admin_camp_transport_debug(email):
     """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
