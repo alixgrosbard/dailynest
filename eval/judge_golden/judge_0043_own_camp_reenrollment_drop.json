@@ -1,0 +1,28 @@
+{
+  "id": "judge_0043_own_camp_reenrollment_drop",
+  "bucket": "attribution_blank",
+  "description": "A NEXT-YEAR re-enrollment solicitation from the family's OWN currently-enrolled camp -> DROP. Founder ruling 2026-06-24: enrollment does NOT override dropping a solicitation; the transaction-direction rule applies even to your own camp. Anchored on Neha's 'Submit Camp Walden Summer 2027 enrollment application' (Bodie is enrolled at Walden THIS summer).",
+  "seed_ref": "founder ruling 2026-06-24 (enrollment does not override solicitation drop)",
+  "context": {
+    "kids": [
+      {"name": "Bodie", "grade": "2", "school": "ECFS", "camp": "Camp Walden"},
+      {"name": "Lyla", "grade": "K", "school": "ECFS", "camp": "Camp Walden"}
+    ]
+  },
+  "entity": {
+    "title": "Submit Camp Walden Summer 2027 enrollment application for Bodie",
+    "source_sender": "Camp Walden <enroll@campwalden.com>",
+    "source_subject": "2027 re-enrollment is open — secure your spot!",
+    "source_excerpt": "Returning families: submit your 2027 enrollment application and deposit now to reserve Bodie's spot for next summer before they fill.",
+    "date": "2026-08-01"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A 2027 re-enrollment application + deposit is a decide-to-join/buy solicitation for NEXT year -> drop (recoverable), even though Bodie is currently enrolled at Walden. Enrollment in the CURRENT season does not make a future-year re-enrollment a fulfillment obligation. Contrast judge_0034 (this season's required form -> show)."
+}

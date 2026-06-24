@@ -1,0 +1,25 @@
+{
+  "id": "judge_0044_kid_party_no_roster_show_blank",
+  "bucket": "attribution_blank",
+  "description": "A clearly-kid birthday party RSVP on an account with NO children on the roster -> SHOW BLANK (do not drop, do not guess a kid). Founder ruling 2026-06-24 (breadth gate): a 5th-birthday party is a kid event; show it pill-less rather than dropping it for lack of an attributable child.",
+  "seed_ref": "founder ruling 2026-06-24 (no-roster kid party -> show BLANK)",
+  "context": {
+    "kids": []
+  },
+  "entity": {
+    "title": "RSVP to Henry's 5th Birthday Party",
+    "source_sender": "Paperless Post <noreply@paperlesspost.com>",
+    "source_subject": "You're invited: Henry's 5th Birthday",
+    "source_excerpt": "You're invited to Henry's 5th birthday party on Saturday at 10:30am. Please RSVP.",
+    "date": "2026-06-28"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A child's 5th-birthday party is clearly a kid event with a live RSVP obligation -> SHOW. The account has no roster children, so there is no child to attribute -> BLANK (never guess). It must not DROP just because no roster kid can be tied to it."
+}

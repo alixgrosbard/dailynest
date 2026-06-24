@@ -173,7 +173,11 @@ contentless/dateless.
   working parent must manage. Attribute it to the roster child who is hosting or
   invited (even when the PARTY'S honoree is some other child — "Benny's party" that
   Jack is invited to is JACK'S item); if no roster child is identifiable, show it
-  BLANK rather than dropping. ONLY these social items drop: a POST-EVENT courtesy
+  BLANK rather than dropping. A clearly-kid party (a child's Nth birthday, a small
+  child's party) SHOWS BLANK EVEN when the family roster is empty or no roster child
+  can be tied to it — a 5th-birthday party is a kid event; show it without a pill,
+  never DROP it for lack of an attributable child and never guess a child. ONLY
+  these social items drop: a POST-EVENT courtesy
   with no obligation (a thank-you card, a party recap, a photo link), a party for a
   child who is NOT on the roster and no roster child is invited (a venue's birthday
   marketing, "book your daughter's party" when you have no daughter), or an
@@ -216,9 +220,14 @@ contentless/dateless.
       "sells out", a public event needing child+adult tickets, a discount/promo
       code. The obligation here is to DECIDE WHETHER TO JOIN or to BUY, not to
       fulfill an enrollment you already have — it drops regardless of how
-      camp-shaped the sender looks and regardless of org. (Contrast show (d):
-      fulfilling an existing enrollment — a required form, a packing list — shows.
-      The split is transaction direction: fulfill = show, decide-to-join = drop.)
+      camp-shaped the sender looks and regardless of org. This applies EVEN to your
+      OWN child's current camp/school: a NEXT-YEAR / next-session re-enrollment
+      application, a "register for the fall", a "buy tickets" / "reserve your spot"
+      from a program you are CURRENTLY enrolled in still DROPS — enrollment does not
+      override the drop. Only fulfilling your CURRENT enrollment (this season's
+      forms, packing, logistics) shows. (Contrast show (d): fulfilling an existing
+      enrollment — a required form, a packing list — shows. The split is transaction
+      direction: fulfill = show, decide-to-join = drop.)
     * an item specific to a grade/class that is NOT your child's grade.
     * a CONTENTLESS or DATELESS standalone headline with no usable detail — a
       generic "summer hours" / "pool reopening" newsletter blurb with no date and
