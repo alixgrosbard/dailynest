@@ -19831,11 +19831,54 @@ def admin_camp_format_dump(email):
             source = 'attachment'
         else:
             source = 'none'
-        if not content:
-            return {'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
-                    'content_source': source, 'body_len': len(body),
-                    'error': 'no guide content (link not fetched / not a camp attachment)'}
         kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
+        if not content:
+            # INLINE-BODY format (no link/attachment guide) — e.g. Southampton
+            # Camp & Club. The guide lens is empty, but the email is NOT a miss:
+            # show what the deterministic BODY pipeline pulls — the absolute dates
+            # date_reader finds + the events recover_camp_dates would synthesize.
+            # A camp whose dates are RELATIVE ("THIS WEEKEND") with no absolute
+            # date in the body surfaces here as body_dates_found: [] -> a real
+            # extraction gap (the body reader never invents a date). The table
+            # bug (CAMP_GUIDE_V2) does NOT apply to this format.
+            from link_fetcher import _looks_like_camp
+            import date_reader
+            from claude_parser import recover_camp_dates
+            looks_camp = _looks_like_camp(sender, subject, body)
+            text = f"{subject}\n{body}"
+            try:
+                hits = date_reader.find_dates(text)
+            except Exception:
+                hits = []
+
+            def _snip(h):
+                st = h.get('start') or 0
+                return text[max(0, st - 40):st + 40].replace('\n', ' ').strip()
+            body_dates = [{'date': h.get('date'), 'time': h.get('time'),
+                           'raw': h.get('raw'), 'near': _snip(h)} for h in hits]
+            res = {'events': [], 'action_items': []}
+            fake = {'id': gmail_id, 'body': body, 'sender': sender, 'subject': subject}
+            try:
+                synth = recover_camp_dates(res, [fake], known_children=kids)
+            except Exception:
+                synth = []
+            return {
+                'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
+                'content_source': 'inline_body',
+                'guide_markers': source,  # 'none' = no link/attachment guide
+                'body_len': len(body),
+                'looks_like_camp': looks_camp,
+                'body_dates_found': body_dates,
+                'pipeline_dated_events': [{'date': e.get('date'), 'title': e.get('title')}
+                                          for e in synth],
+                'note': ('guide lens empty (info is in the email body, not a link/'
+                         'attachment). Above is what the deterministic body reader '
+                         'pulls. body_dates_found=[] means only relative dates like '
+                         '"this weekend" -> NOT extracted as a dated event; '
+                         'looks_like_camp=false means recover_camp_dates is skipped.'),
+                'body_text': (body if request.args.get('full', '') in
+                              ('1', 'true', 'yes', 'on') else body[:8000]),
+            }
         parser = ClaudeParser(known_children=kids)
         norm_lines = [l for l in (_norm_guide_text(ln) for ln in content.splitlines()) if l]
         specials, would_drop = [], []
