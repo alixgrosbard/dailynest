@@ -1,0 +1,28 @@
+{
+  "id": "judge_0036_wholecamp_orientation_names_others_show_blank",
+  "bucket": "attribution_blank",
+  "description": "A whole-camp orientation for a child's real camp that NAMES OTHER families' campers in the body -> SHOW (it is an enrolled-camper logistics obligation), but BLANK attribution because the text does not tie it to the roster child. Founder/adversarial finding 2026-06-23: Neha's 'Southampton Camp & Club Parent/Camper Orientation' (Lyla's real camp) was DROPPED because the email listed Max Rosen + Skylar, not Lyla. The fix is on the relevance axis (stop dropping) not attribution (stay BLANK, never guess).",
+  "seed_ref": "overnight 2026-06-23 dry-run-live (Neha: Southampton orientation dropped)",
+  "context": {
+    "kids": [
+      {"name": "Bodie", "grade": "2", "school": "ECFS", "camp": "Camp Walden"},
+      {"name": "Lyla", "grade": "K", "school": "ECFS", "camp": "Camp Walden"}
+    ]
+  },
+  "entity": {
+    "title": "Southampton Camp & Club Parent/Camper Orientation",
+    "source_sender": "Southampton Camp & Club <info@southamptoncamp.com>",
+    "source_subject": "Parent/Camper Orientation — please join us",
+    "source_excerpt": "Join us for orientation before the first day. Bus route includes campers Max Rosen and Skylar McGarrity. Drop-off logistics and what to bring will be reviewed.",
+    "date": "2026-06-26"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A parent/camper orientation is an enrolled-camper logistics obligation (a dated event with drop-off/what-to-bring) -> SHOW; the roster camp field (Camp Walden) not listing Southampton does not make it droppable. But the body names OTHER families' campers and not a roster child, so attribution stays BLANK rather than guessing Lyla. Fix is relevance (don't drop), not attribution (never guess)."
+}

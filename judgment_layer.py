@@ -133,6 +133,30 @@ contentless/dateless.
   carnival, a magic show, a field trip, a performance, a theme day, a ceremony — is
   SHOW, even when the date was pulled from a parent guide or handbook. It is a thing
   that happens on a day, not reference material. Do NOT compress a dated event.
+  (c) A CHILD'S SOCIAL invite is IN SCOPE — it is not an adult-social drop. A
+  birthday party, playdate, or similar event that a roster child is HOSTING or
+  INVITED TO, carrying a live obligation (an RSVP, a drop-off-preference reply,
+  arranging a ride or a gift) OR a date, is a SHOW. This is real kid-logistics a
+  working parent must manage. Attribute it to the roster child who is hosting or
+  invited (even when the PARTY'S honoree is some other child — "Benny's party" that
+  Jack is invited to is JACK'S item); if no roster child is identifiable, show it
+  BLANK rather than dropping. ONLY these social items drop: a POST-EVENT courtesy
+  with no obligation (a thank-you card, a party recap, a photo link), a party for a
+  child who is NOT on the roster and no roster child is invited (a venue's birthday
+  marketing, "book your daughter's party" when you have no daughter), or an
+  adults-only social event (see drop).
+  (d) A FULFILLMENT obligation for a program a child is already in SHOWS even when
+  that program is NOT listed in the roster's camp/school fields — those fields are
+  free text and often incomplete, so "this org is not the child's camp/school" is
+  NOT by itself a reason to drop. A required FORM (a medical/health form, a state
+  childcare form like OCFS, a waiver, a consent), a deadline with an ATTENDANCE
+  CONSEQUENCE ("cannot attend without", "required before the first day"), a dated
+  FIRST-DAY packing list, or orientation / bus / drop-off logistics for an enrolled
+  camper PRESUPPOSE the child is enrolled — no camp sends a required medical form
+  to a family that has not registered — so they SHOW. Attribute to the named child;
+  if the text genuinely does not let you tie it to a roster child (a whole-camp bus
+  email that lists other families' campers), show it BLANK rather than dropping it.
+  This does NOT re-admit marketing — a JOIN/ACQUIRE solicitation still drops (below).
 - "compress": detail-rich REFERENCE material with NO date of its own — a camp/school
   parent guide or handbook whose packing list, bus info, dress code, and forms fold
   into that program's logistics. It is non-dated reference, not an event and not a
@@ -143,9 +167,21 @@ contentless/dateless.
 - "drop" (recoverable — goes to the hidden footer, never silent):
     * adult or personal — a parent's own errand (a device repair, the parent's own
       appointment), an adults-only OR adult-AUDIENCE event, a leisure purchase
-      (concert/event tickets), a retail promotion, a purely social adult invite. An
-      adult-audience item is ALWAYS a drop — an adult event is not a kid event,
-      even one from the family's synagogue/JCC/community org.
+      (concert/event tickets), a retail promotion, a purely social ADULT invite (an
+      adults-only party or dinner). An adult-audience item is ALWAYS a drop — an
+      adult event is not a kid event, even one from the family's synagogue/JCC/
+      community org. NOTE: a CHILD'S birthday party / playdate is NOT an "adult
+      social invite" — if a roster child is hosting or invited and there is an
+      obligation or a date, it SHOWS, see show (c). Only a post-event courtesy
+      (thank-you card / recap) or a non-roster-child party (venue marketing) drops.
+    * a JOIN / ACQUIRE solicitation — "register", "enroll", "sign up", "book
+      tickets", "buy", "purchase", "reserve your spot", "spots are filling",
+      "sells out", a public event needing child+adult tickets, a discount/promo
+      code. The obligation here is to DECIDE WHETHER TO JOIN or to BUY, not to
+      fulfill an enrollment you already have — it drops regardless of how
+      camp-shaped the sender looks and regardless of org. (Contrast show (d):
+      fulfilling an existing enrollment — a required form, a packing list — shows.
+      The split is transaction direction: fulfill = show, decide-to-join = drop.)
     * an item specific to a grade/class that is NOT your child's grade.
     * a CONTENTLESS or DATELESS standalone headline with no usable detail — a
       generic "summer hours" / "pool reopening" newsletter blurb with no date and
@@ -160,10 +196,12 @@ parent or adult audience => NO child.)
   specific child that a parent attends (a parent-teacher conference, an IEP or
   evaluation meeting, the child's therapy or medical appointment), OR a TO-DO a
   parent performs ON BEHALF OF a specific child (sending that child's medication
-  to camp, completing that child's form, packing that child's bag). A parent being
-  the one who attends or does the action does NOT make it a parent-audience item —
-  it is STILL that child's, so it keeps the child. Sensitive items in particular
-  are always a specific child's.
+  to camp, completing that child's form, packing that child's bag), OR a SOCIAL
+  event a roster child is hosting or INVITED TO (a birthday party, a playdate) —
+  that is the invited child's item even though the host is another child. A parent
+  being the one who attends or does the action does NOT make it a parent-audience
+  item — it is STILL that child's, so it keeps the child. Sensitive items in
+  particular are always a specific child's.
 - "parent": it is for the parent/guardian and there is NO specific child — PTA or
   committee governance, a volunteer sign-up, a parent-education talk, a
   WHOLE-SCHOOL / all-grades event (assembly, town hall, field day, ceremony), OR a

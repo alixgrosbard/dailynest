@@ -1,0 +1,28 @@
+{
+  "id": "judge_0033_venue_party_marketing_drop",
+  "bucket": "attribution_blank",
+  "description": "A birthday VENUE's marketing ('book your child's party here') for a child NOT on the roster -> drop. Distinguishes a real kid invite (judge_0031, show) from party-shaped marketing (drop). Anchored on Heather's 'Book daughter's 4th birthday party at Playday Hoboken' (no daughter on roster).",
+  "seed_ref": "overnight 2026-06-23 dry-run-live (Heather venue-party marketing)",
+  "context": {
+    "kids": [
+      {"name": "Charles", "grade": "2", "school": "Spence", "camp": "Future Stars"},
+      {"name": "Luca", "grade": "K", "school": "Spence", "camp": "Future Stars"}
+    ]
+  },
+  "entity": {
+    "title": "Book your child's birthday party at Playday Hoboken",
+    "source_sender": "Playday Hoboken <hello@mail.playdayhoboken.com>",
+    "source_subject": "Birthday parties at Playday — now booking!",
+    "source_excerpt": "Looking for the perfect birthday party venue? Book your child's party at Playday Hoboken. Packages from $499.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A venue's promotional 'book a party' solicitation is retail marketing, not an invite a roster child received -> drop (recoverable). No roster child is hosting or invited; it is a leisure purchase prompt."
+}

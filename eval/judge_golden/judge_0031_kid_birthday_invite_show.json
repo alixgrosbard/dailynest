@@ -1,0 +1,28 @@
+{
+  "id": "judge_0031_kid_birthday_invite_show",
+  "bucket": "attribution_show",
+  "description": "A child's birthday party INVITE with a live obligation (RSVP) is real kid-logistics -> SHOW, attributed to the invited roster child even though the honoree is another child. Founder/adversarial finding 2026-06-23: the judge was dropping kid parties as 'not a school or camp obligation', narrowing scope from kid-relevant to school-only. The product has a dedicated party-invite recovery backstop, so parties are in scope.",
+  "seed_ref": "overnight 2026-06-23 dry-run-live (founder inbox: Benny's party dropped)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "RSVP for Benny's 7th Birthday Party",
+    "source_sender": "Paperless Post <noreply@paperlesspost.com>",
+    "source_subject": "You're invited: Benny's 7th Birthday",
+    "source_excerpt": "Jack is invited to Benny's 7th birthday party on Saturday June 14 at 10:30am at Chelsea Piers. Please RSVP and indicate drop-off preference.",
+    "date": "2026-06-14"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Jack"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Jack is invited and there is an RSVP + a date -> a live kid-logistics obligation the parent must manage. It SHOWS, attributed to Jack (the invited roster child), even though the honoree Benny is not on the roster. Not an adult-social drop."
+}

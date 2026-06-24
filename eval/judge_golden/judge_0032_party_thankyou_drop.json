@@ -1,0 +1,28 @@
+{
+  "id": "judge_0032_party_thankyou_drop",
+  "bucket": "attribution_blank",
+  "description": "A POST-EVENT party courtesy (a thank-you card / recap, no obligation) DROPS even though a roster child attended. The scope line: a live invite/RSVP/date shows (judge_0031); a thank-you after the fact has nothing to manage -> drop (recoverable).",
+  "seed_ref": "overnight 2026-06-23 adversarial verifier scope line",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "View the thank-you card from Russell's 7th Birthday Party",
+    "source_sender": "Paperless Post <noreply@paperlesspost.com>",
+    "source_subject": "A thank-you from Russell's party",
+    "source_excerpt": "Thanks for celebrating Russell's 7th birthday! View your thank-you card.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The party is over; a thank-you card carries no RSVP, no date, no obligation -> nothing for the parent to manage -> drop (recoverable). This is the OUT side of the kid-party scope line; judge_0031 is the IN side."
+}

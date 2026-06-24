@@ -1,0 +1,28 @@
+{
+  "id": "judge_0035_join_solicitation_nonroster_drop",
+  "bucket": "attribution_blank",
+  "description": "A JOIN/ACQUIRE solicitation (register/enroll/promo code) from a non-roster org -> DROP, regardless of how camp-shaped. The DROP side of the transaction-direction split; the SHOW side is judge_0034 (a required form). Preserves the correct Future Stars / Art Farm / public-event drops.",
+  "seed_ref": "overnight 2026-06-23 dry-run-live (Allison: Soccer Stars promo)",
+  "context": {
+    "kids": [
+      {"name": "Chloe", "grade": "1", "school": "PS 6", "camp": "Hampton Country Day"},
+      {"name": "Daniel", "grade": "K", "school": "PS 6", "camp": "Hampton Country Day"}
+    ]
+  },
+  "entity": {
+    "title": "Register your child for Soccer Stars summer season — use promo code SUPERDADS26",
+    "source_sender": "Soccer Stars <hello@mail.soccerstars.com>",
+    "source_subject": "Father's Day Flash Sale — register now, spots filling fast!",
+    "source_excerpt": "Sign up your child for our summer soccer season. Use promo code SUPERDADS26 for 15% off. Spots are filling fast!",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The obligation is to DECIDE WHETHER TO JOIN and BUY (register, promo code, 'spots filling') -> acquisition/marketing -> drop, regardless of how camp-shaped. Transaction direction is decide-to-join, not fulfill-an-enrollment. Contrast judge_0034."
+}

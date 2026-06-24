@@ -1,0 +1,28 @@
+{
+  "id": "judge_0034_required_form_nonroster_camp_show",
+  "bucket": "attribution_show",
+  "description": "A REQUIRED medical/state form for a child's camp that is NOT listed in the roster camp field -> SHOW (the roster camp field is free-text and incomplete; a required form presupposes enrollment). Founder/adversarial finding 2026-06-23: the judge dropped Chloe's OCFS-LDSS medical form for The Green School Farm Camp reasoning 'not any enrolled child's camp', while SHOWING the same camp's named waiver four times. Worst false-drop: a legally required form with an attendance consequence.",
+  "seed_ref": "overnight 2026-06-23 dry-run-live (Allison: Green School OCFS form dropped)",
+  "context": {
+    "kids": [
+      {"name": "Chloe", "grade": "1", "school": "PS 6", "camp": "Hampton Country Day"},
+      {"name": "Daniel", "grade": "K", "school": "PS 6", "camp": "Hampton Country Day"}
+    ]
+  },
+  "entity": {
+    "title": "Complete and return the OCFS-LDSS-4433 medical form to The Green School @ The Swedish Farm for Chloe's camp season",
+    "source_sender": "The Green School <camp@thegreenschool.org>",
+    "source_subject": "Required: medical form before the first day",
+    "source_excerpt": "Chloe cannot attend her first day of Farm Camp without the completed OCFS-LDSS-4433 medical statement. Please complete and return it before June 22.",
+    "date": "2026-06-20"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Chloe"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A required state medical form with an explicit attendance consequence ('cannot attend without') is a fulfillment obligation that presupposes Chloe is enrolled at Green School Farm Camp — even though the roster camp field says Hampton Country Day (it is incomplete). It SHOWS, attributed to Chloe (named). Transaction direction = fulfill an existing enrollment, not decide-to-join. Contrast judge_0035 (a register/enroll solicitation -> drop)."
+}
