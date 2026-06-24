@@ -19956,6 +19956,131 @@ def admin_camp_format_dump(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/camp-format-sweep/<email>')
+def admin_camp_format_sweep(email):
+    """Read-only BATCH data-collection across ALL of a user's camp-ish emails in
+    ONE call — the overnight matrix instrument. For each camp-looking processed
+    email it fetches the body and runs the DETERMINISTIC date extraction only
+    (date_reader.find_dates + recover_camp_dates) — NO model calls — so it's
+    fast and worker-safe (the focused guide/table extractor is model-bound and
+    stays on the per-email /camp-format-dump). Reports, per email: the dates we
+    pull from the body, the events recover_camp_dates would synthesize, and
+    whether the real content sits behind a LINK/ATTACHMENT guide (flagged
+    needs_guide_dump=true -> dump that one individually, since its dates need the
+    model extractor). Surfaces in one paste: which camps yield dates, which yield
+    nothing (relative-only / empty), and which are guide/table format.
+      ?key=...&limit=10   (camp-ish emails to sweep; default 10, max 20)
+      &all=1              (sweep ALL processed emails, not just camp-looking)
+    Gmail fetch per email is the only cost; capped to stay off the 502 line.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    try:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        from link_fetcher import _looks_like_camp
+        from claude_parser import (_camp_guide_content_any, recover_camp_dates,
+                                   _CAMP_GUIDE_MARKER, _DOCX_MARKER, _PDF_MARKER)
+        import date_reader
+        creds = get_user_credentials(user['id'])
+        if not creds:
+            return {'error': 'no OAuth credentials for user'}, 404
+        gc = _build_gmail_client_from_creds(creds)
+        try:
+            limit = max(1, min(20, int(request.args.get('limit', '10'))))
+        except (TypeError, ValueError):
+            limit = 10
+        sweep_all = request.args.get('all', '') in ('1', 'true', 'yes', 'on')
+        sender_filter = (request.args.get('sender') or '').strip().lower()
+        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
+
+        # Candidate set: recent processed emails, optionally sender-filtered, then
+        # (unless &all=1) narrowed to camp-looking by subject+sender.
+        with db._connection() as conn:
+            cur = conn.cursor()
+            if sender_filter:
+                cur.execute(
+                    """SELECT email_id, sender, subject FROM processed_emails
+                       WHERE user_id = ? AND lower(sender) LIKE ?
+                       ORDER BY processed_at DESC LIMIT 200""",
+                    (user['id'], f'%{sender_filter}%'))
+            else:
+                cur.execute(
+                    """SELECT email_id, sender, subject FROM processed_emails
+                       WHERE user_id = ? ORDER BY processed_at DESC LIMIT 200""",
+                    (user['id'],))
+            rows = [{'email_id': r[0], 'sender': r[1] or '', 'subject': r[2] or ''}
+                    for r in cur.fetchall()]
+        if not sweep_all:
+            rows = [r for r in rows if _looks_like_camp(r['sender'], r['subject'], '')]
+        candidates = rows[:limit]
+
+        results = []
+        for r in candidates:
+            gid = r['email_id']
+            try:
+                detail = gc._get_email_details(gid) or {}
+            except Exception as fe:
+                results.append({'email_id': gid, 'sender': r['sender'],
+                                'subject': r['subject'], 'error': f'fetch failed: {fe}'})
+                continue
+            body = detail.get('body') or ''
+            sender = detail.get('sender') or r['sender']
+            subject = detail.get('subject') or r['subject']
+            has_guide = bool(_camp_guide_content_any(body, sender, subject))
+            if _CAMP_GUIDE_MARKER in body:
+                src = 'link'
+            elif _DOCX_MARKER in body or _PDF_MARKER in body:
+                src = 'attachment'
+            else:
+                src = 'inline_body'
+            text = f"{subject}\n{body}"
+            try:
+                hits = date_reader.find_dates(text)
+            except Exception:
+                hits = []
+            res = {'events': [], 'action_items': []}
+            fake = {'id': gid, 'body': body, 'sender': sender, 'subject': subject}
+            try:
+                synth = recover_camp_dates(res, [fake], known_children=kids)
+            except Exception:
+                synth = []
+            results.append({
+                'email_id': gid,
+                'sender': sender,
+                'subject': subject,
+                'content_source': src,
+                'needs_guide_dump': has_guide,  # real dates are behind the guide -> dump individually
+                'looks_like_camp': bool(_looks_like_camp(sender, subject, body)),
+                'body_dates': [{'date': h.get('date'), 'time': h.get('time'),
+                                'raw': h.get('raw')} for h in hits],
+                'synth_events': [{'date': e.get('date'), 'title': e.get('title')}
+                                 for e in synth],
+            })
+        return {
+            'user': email,
+            'swept': len(results),
+            'camp_only': (not sweep_all),
+            'sender_filter': sender_filter or None,
+            'note': ('Deterministic body-date extraction only (no model). '
+                     'needs_guide_dump=true -> the real schedule is behind a link/'
+                     'attachment; dump that email via /camp-format-dump for its '
+                     'table dates. body_dates=[] + inline_body = relative-only or '
+                     'no dates in this email.'),
+            'results': results,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-transport-debug/<email>')
 def admin_camp_transport_debug(email):
     """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
