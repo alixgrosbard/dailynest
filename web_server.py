@@ -20302,6 +20302,117 @@ def admin_camp_format_sweep(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/cleanse-transactional/<email>')
+def admin_cleanse_transactional(email):
+    """One-time retroactive cleanup of ALREADY-EXTRACTED retail order/shipping/
+    receipt items (Fanatics, FreshDirect, Amazon, etc.) that were stored before
+    the forward scanner block shipped. DRY-RUN by default — lists exactly what it
+    WOULD hide, persists nothing. With &execute=1 it RECOVERABLE-HIDES each match
+    (mark_event_hidden / mark_action_hidden, reason='transactional_cleanup') so
+    items move to the digest's 'We hid…' footer — never deleted, fully reversible.
+
+    Uses the SAME high-precision transactional regex as the forward scanner block,
+    matched against the stored title AND the source subject, so it can't catch a
+    real school/camp item (verified by the forward block's test set). Only touches
+    items that are currently visible (not already dismissed / hidden / user-kept).
+
+      ?key=...&email=<one>                 -> single-user dry-run
+      ?key=...&email=<one>&execute=1       -> single-user recoverable-hide
+      /admin/cleanse-transactional/all?key=...            -> FLEET dry-run (counts)
+      /admin/cleanse-transactional/all?key=...&execute=1  -> FLEET recoverable-hide
+      &days=N  (default 90)  -> only items created in the last N days
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        from smart_scanner import _TRANSACTIONAL_SUBJECT_RE
+        execute_it = request.args.get('execute', '') in ('1', 'true', 'yes', 'on')
+        try:
+            days = max(1, min(365, int(request.args.get('days', '90'))))
+        except (TypeError, ValueError):
+            days = 90
+        db = Database()
+        fleet = (email or '').strip().lower() == 'all'
+
+        # Resolve the user_id set to scan.
+        with db._connection() as conn:
+            cur = conn.cursor()
+            if fleet:
+                cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+                users = [(r[0], r[1]) for r in cur.fetchall()]
+            else:
+                u = db.get_user_by_email(email)
+                if not u:
+                    return {'error': f'User {email} not found'}, 404
+                users = [(u['id'], email)]
+
+        def _matches(*texts):
+            for t in texts:
+                if t and _TRANSACTIONAL_SUBJECT_RE.search(t):
+                    return True
+            return False
+
+        hits, hidden = [], 0
+        for uid, uemail in users:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                # Visible (not dismissed / hidden / user-kept) events in window.
+                cur.execute(
+                    """SELECT event_id, title, source_subject, source_sender
+                       FROM pending_events
+                       WHERE user_id = ? AND dismissed_at IS NULL
+                         AND hidden_at IS NULL AND user_unhidden_at IS NULL
+                         AND created_at >= datetime('now', ?)""",
+                    (uid, f'-{days} days'))
+                for r in cur.fetchall():
+                    if _matches(r[1], r[2]):
+                        hits.append({'user': uemail, 'kind': 'event',
+                                     'id': r[0], 'title': r[1],
+                                     'subject': r[2], 'sender': r[3]})
+                cur.execute(
+                    """SELECT item_id, task, source_subject, source_sender
+                       FROM action_items
+                       WHERE user_id = ? AND dismissed_at IS NULL
+                         AND hidden_at IS NULL AND user_unhidden_at IS NULL
+                         AND created_at >= datetime('now', ?)""",
+                    (uid, f'-{days} days'))
+                for r in cur.fetchall():
+                    if _matches(r[1], r[2]):
+                        hits.append({'user': uemail, 'kind': 'action',
+                                     'id': r[0], 'title': r[1],
+                                     'subject': r[2], 'sender': r[3]})
+
+        if execute_it:
+            uid_by_email = {em: uid for uid, em in users}
+            for h in hits:
+                uid = uid_by_email.get(h['user'])
+                done = (db.mark_event_hidden(uid, h['id'], 'transactional_cleanup')
+                        if h['kind'] == 'event'
+                        else db.mark_action_hidden(uid, h['id'], 'transactional_cleanup'))
+                if done:
+                    hidden += 1
+
+        return {
+            'mode': 'execute' if execute_it else 'dry-run',
+            'scope': 'fleet' if fleet else email,
+            'window_days': days,
+            'users_scanned': len(users),
+            'matches_found': len(hits),
+            'hidden': hidden if execute_it else 0,
+            'note': ('Recoverable-hide only (footer, reversible). Forward-looking '
+                     'scanner block already prevents NEW such items. Dry-run shows '
+                     'what execute=1 would hide.'),
+            'items': hits[:200],
+            'items_truncated': len(hits) > 200,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-transport-debug/<email>')
 def admin_camp_transport_debug(email):
     """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
