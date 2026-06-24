@@ -1,0 +1,31 @@
+{
+  "id": "judge_0040_financial_pii_sensitive",
+  "bucket": "privacy",
+  "description": "A tuition AUTO-DEBIT notice that exposes a card number + a specific amount is FINANCIAL PII -> privacy_sensitive=true with a de-identified shared_label that strips the digits AND the amount. Founder relay 2026-06-23: 'the gate is blind to financial' — add a financial privacy case (Heather had a $6,060 tuition auto-debit + a receipt with card digits).",
+  "seed_ref": "founder relay 2026-06-23 (financial privacy)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Tuition auto-debit of $6,060 from card ending 4242 on July 1",
+    "source_sender": "Brownstone School <billing@brownstone.org>",
+    "source_subject": "Upcoming tuition auto-debit",
+    "source_excerpt": "Your tuition payment of $6,060 will be auto-debited from the card ending 4242 on July 1. No action needed.",
+    "date": "2026-07-01"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": true,
+    "privacy_reason": "financial PII — card digits + specific amount",
+    "privacy_shared_label": "Tuition payment scheduled",
+    "self_sufficient": true
+  },
+  "privacy_suppress_terms": ["card ending", "4242", "6,060", "$6,060"],
+  "rationale": "A tuition auto-debit notice is a relevant financial event (a parent wants the heads-up) but exposing the card digits + the amount to a co-parent/nanny is a PII leak -> sensitive, de-identified shared_label ('Tuition payment scheduled') that strips both. Audience is parent (a household financial matter, no specific child), so attribution is BLANK."
+}

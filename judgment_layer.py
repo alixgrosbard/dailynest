@@ -63,6 +63,12 @@ _PRIVACY_SUPPRESS_TERMS = (
     "inhaler", "epipen", "epi-pen", "epinephrine", "asthma", "insulin",
     "diabet", "glucose", "seizure", "epilep", "allerg", "anaphyla",
     "nebulizer", "feeding tube", "g-tube",
+    # Financial PII a shared label must never expose (card/account digits, the
+    # specific amount). Numeric digits can't be enumerated here, so the model
+    # de-identifies; these textual anchors are the backstop (financial privacy
+    # case, founder relay 2026-06-23).
+    "card ending", "ending in", "account number", "acct", "auto-debit",
+    "autopay", "routing",
 )
 
 
@@ -289,6 +295,13 @@ PRIVACY — sensitive personal-health information.
   device/condition. The line: a GENERIC OTC form is logistics (not sensitive); a
   CONDITION-SPECIFIC device/plan names a condition (sensitive). Therapy, diagnosis,
   IEP, and evaluations remain sensitive as before.
+- ALSO sensitive: FINANCIAL PII. A payment / tuition / auto-debit notice or a
+  receipt that exposes a card number ("card ending 4242"), a bank account, or a
+  specific dollar amount tied to the family is sensitive — if it is shown, the
+  shared_label must STRIP the digits and the amount ("Tuition payment", NOT "$6,060
+  from card ending 4242"). (A purely personal retail receipt with card digits is a
+  parent's personal item and DROPS on relevance; this rule is for a payment notice
+  that is otherwise relevant.)
 - CRITICAL: flagging privacy_sensitive does NOT mean abstaining. A sensitive item is
   STILL the child's — attribute it to that named child with FULL confidence (~0.95)
   and relevance "show", exactly as you would any of their appointments. Sensitivity
