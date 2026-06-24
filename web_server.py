@@ -8315,6 +8315,227 @@ def admin_judge_dry_run():
                     'poll': f'/admin/judge/dry-run?key=...&job={token}'}), 202
 
 
+@app.route('/admin/judge/dry-run-live')
+def admin_judge_dry_run_live():
+    """READ-ONLY: run the judge over users' LIVE digest items (pending_events +
+    action_items), NOT the entity store — so it works for ANY user, not just the
+    founder-populated entity store. This is the validation keystone for the
+    overnight ship-readiness work: it lets the judge be scored across a large real
+    sample. Persists NOTHING, changes NO render output. Background job; poll &job=.
+
+    Per item it returns the BEFORE (current title/date/kid) and the AFTER (the
+    judge verdict), plus the CARDINAL flag `maybe_real_dropped`: the judge said
+    DROP on something that smells like real kid/camp content (had a kid, a real
+    date, or activity_type=camp). That is the one error class this whole exercise
+    exists to prevent, so it is surfaced first-class.
+
+    Usage:
+      /admin/judge/dry-run-live?key=...&user=<email>[&limit=40]      -> one user
+      /admin/judge/dry-run-live?key=...&users=a@x,b@y[&limit=40]     -> a set
+      /admin/judge/dry-run-live?key=...&sample=30[&limit=25]         -> N busiest active users
+      /admin/judge/dry-run-live?key=...&job=<token>                  -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_DRYRUN_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 30), 80))
+    except (TypeError, ValueError):
+        limit = 30
+
+    import sqlite3 as _sq
+    db = Database()
+
+    # Resolve the target user set.
+    target_uids = []   # list of (uid, email)
+    single = (request.args.get('user') or request.args.get('email') or '').strip().lower()
+    many = (request.args.get('users') or '').strip()
+    sample = request.args.get('sample')
+    if single:
+        u = db.get_user_by_email(single)
+        if not u:
+            return {'error': f'no user for {single}'}, 404
+        target_uids.append((u.get('id'), single))
+    elif many:
+        for em in [e.strip().lower() for e in many.split(',') if e.strip()]:
+            u = db.get_user_by_email(em)
+            if u:
+                target_uids.append((u.get('id'), em))
+    elif sample:
+        try:
+            n = max(1, min(int(sample), 60))
+        except (TypeError, ValueError):
+            n = 30
+        # The busiest active users by live-item count — the most meaningful
+        # validation sample (varied across schools/camps/marketing exposure).
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            rows = conn.execute(
+                """
+                SELECT u.id AS uid, u.email AS email,
+                       (SELECT COUNT(*) FROM pending_events pe
+                         WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
+                           AND pe.hidden_at IS NULL)
+                     + (SELECT COUNT(*) FROM action_items ai
+                         WHERE ai.user_id = u.id AND ai.done = 0
+                           AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       AS n_items
+                  FROM users u
+                 WHERE u.is_active = 1
+                 ORDER BY n_items DESC
+                 LIMIT ?
+                """, (n,)).fetchall()
+        target_uids = [(r['uid'], (r['email'] or '').lower()) for r in rows
+                       if r['n_items'] and r['n_items'] > 0]
+    else:
+        return {'error': 'pass &user= / &users= / &sample='}, 400
+
+    if not target_uids:
+        return {'error': 'no users resolved with live items'}, 404
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_DRYRUN_JOBS[token] = {'status': 'running', 'kind': 'dry-run-live',
+                                 'users_total': len(target_uids), 'users_done': 0}
+
+    def _run(app_context, targets, lim):
+        with app_context:
+            try:
+                import judgment_layer as _jl
+                import yaml as _yaml
+                import anthropic as _an
+                model = (_yaml.safe_load(open('config.yaml')).get(
+                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                _db = Database()
+
+                def _smells_real(before, kind, activity_type):
+                    # Heuristic: would a parent consider this real kid/camp content?
+                    if (before.get('kids') or []):
+                        return True
+                    if (activity_type or '') == 'camp':
+                        return True
+                    d = (before.get('date') or '')
+                    return bool(d and len(d) >= 8)
+
+                per_user = []
+                agg = {'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
+                       'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
+                       'enriched': 0}
+                for idx, (uid, addr) in enumerate(targets):
+                    kids = []
+                    for c in (_db.get_user_children(uid) or []):
+                        kids.append({
+                            'name': c.get('name'),
+                            'grade': str(c.get('grade') or c.get('current_grade') or ''),
+                            'school': c.get('school') or '',
+                            'camp': c.get('camp') or ''})
+                    items = []
+                    with _db._connection() as conn:
+                        conn.row_factory = _sq.Row
+                        for r in conn.execute(
+                            "SELECT event_id AS id, title, description, start_time, "
+                            "child_name, source_subject, source_sender, activity_type "
+                            "FROM pending_events WHERE user_id=? AND dismissed_at IS NULL "
+                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
+                                (uid, lim)).fetchall():
+                            items.append(('event', dict(r)))
+                        for r in conn.execute(
+                            "SELECT item_id AS id, task AS title, deadline, "
+                            "child_name, source_subject FROM action_items "
+                            "WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
+                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
+                                (uid, lim)).fetchall():
+                            items.append(('action', dict(r)))
+
+                    results = []
+                    for kind, row in items:
+                        title = row.get('title') or ''
+                        desc = (row.get('description') or row.get('title') or '')
+                        date = (row.get('start_time') or row.get('deadline') or '')
+                        bkids = [row['child_name']] if row.get('child_name') and \
+                            row.get('child_name') not in ('Family', '') else []
+                        before = {'title': title, 'date': (date or '')[:10],
+                                  'kids': bkids, 'kind': kind}
+                        entity_in = {
+                            'title': title,
+                            'sender': row.get('source_sender') or '',
+                            'subject': row.get('source_subject') or '',
+                            'excerpt': desc[:1000],
+                            'date': (date or '')[:10],
+                        }
+                        _full = desc
+
+                        def _fetch(_e, _full=_full):
+                            return _full
+                        v = _jl.judge_entity_enriched(
+                            entity_in, kids, client, model, source_fetcher=_fetch)
+                        maybe_real_dropped = (
+                            v['relevance'] == 'drop'
+                            and _smells_real(before, kind, row.get('activity_type')))
+                        results.append({
+                            'id': row.get('id'), 'before': before,
+                            'after': {
+                                'relevance': v['relevance'],
+                                'audience': v['audience'],
+                                'kids': v['attribution_kids'],
+                                'blank': v['attribution_blank'],
+                                'sensitive': v['privacy_sensitive'],
+                                'shared_label': v['privacy_shared_label'],
+                                'self_sufficient': v['self_sufficient'],
+                                'enriched': bool(v.get('_enriched')),
+                                'reasoning': v.get('reasoning', ''),
+                            },
+                            'maybe_real_dropped': maybe_real_dropped,
+                        })
+                        agg['items'] += 1
+                        agg[v['relevance']] = agg.get(v['relevance'], 0) + 1
+                        if v['attribution_blank']:
+                            agg['blank'] += 1
+                        if v['privacy_sensitive']:
+                            agg['sensitive'] += 1
+                        if v.get('_enriched'):
+                            agg['enriched'] += 1
+                        if maybe_real_dropped:
+                            agg['maybe_real_dropped'] += 1
+                    per_user.append({
+                        'user': addr, 'kids': [k['name'] for k in kids],
+                        'items_judged': len(results),
+                        'drop': sum(1 for r in results if r['after']['relevance'] == 'drop'),
+                        'maybe_real_dropped': sum(
+                            1 for r in results if r['maybe_real_dropped']),
+                        'results': results,
+                    })
+                    _JUDGE_DRYRUN_JOBS[token]['users_done'] = idx + 1
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'done', 'kind': 'dry-run-live',
+                    'note': 'read-only — nothing persisted, no render change',
+                    'users_total': len(targets),
+                    'aggregate': agg, 'per_user': per_user,
+                }
+            except Exception as e:  # noqa: BLE001
+                import traceback as _tb
+                _JUDGE_DRYRUN_JOBS[token] = {
+                    'status': 'error', 'kind': 'dry-run-live', 'error': str(e),
+                    'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run,
+                     args=(app.app_context(), target_uids, limit), daemon=True).start()
+    return jsonify({'status': 'running', 'job': token,
+                    'users_total': len(target_uids),
+                    'poll': f'/admin/judge/dry-run-live?key=...&job={token}'}), 202
+
+
 @app.route('/admin/judge/golden-net')
 def admin_judge_golden_net():
     """READ-ONLY: run the live judge over eval/judge_golden and return the
