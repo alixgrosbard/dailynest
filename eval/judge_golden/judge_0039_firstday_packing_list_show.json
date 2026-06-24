@@ -1,0 +1,28 @@
+{
+  "id": "judge_0039_firstday_packing_list_show",
+  "bucket": "attribution_show",
+  "description": "A dated first-day SUPPLY/PACKING list whose subject is an order/confirmation number (hiding the org) -> SHOW, not 'unplaceable'. Ramp real-content-loss lens residual 2026-06-23: Allison's Green School first-day packing list ('2 nut-free snacks, lunch, water bottle, swimsuit, labeled') dated to the first day was dropped as 'contentless/unplaceable' while the same camp's medical form was shown. The last false-drop residual.",
+  "seed_ref": "overnight 2026-06-23 ramp real-content-loss lens",
+  "context": {
+    "kids": [
+      {"name": "Chloe", "grade": "1", "school": "PS 6", "camp": "Hampton Country Day"},
+      {"name": "Daniel", "grade": "K", "school": "PS 6", "camp": "Hampton Country Day"}
+    ]
+  },
+  "entity": {
+    "title": "Pack for the first day: 2 nut-free snacks, lunch, reusable water bottle, swimsuit and towel, extra clothes (all labeled) for Chloe",
+    "source_sender": "The Green School <orders@thegreenschool.org>",
+    "source_subject": "Order #7789019 confirmation",
+    "source_excerpt": "Your order is confirmed. For Chloe's first day of Farm Camp on June 22, please pack 2 nut-free snacks, lunch, a reusable water bottle, a swimsuit and towel, and a labeled change of clothes.",
+    "date": "2026-06-22"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Chloe"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A dated first-day packing list is a fulfillment obligation for an enrolled child -> SHOW, attributed to Chloe (named). An order/confirmation-number subject that hides the org does NOT make it 'contentless' — the body is a concrete packing list for a specific first day. Closes the last false-drop residual; the org-not-in-roster field is irrelevant (show (d))."
+}

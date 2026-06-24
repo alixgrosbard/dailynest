@@ -164,7 +164,11 @@ contentless/dateless.
   CONSEQUENCE ("cannot attend without", "required before the first day"), a dated
   FIRST-DAY packing list, or orientation / bus / drop-off logistics for an enrolled
   camper PRESUPPOSE the child is enrolled — no camp sends a required medical form
-  to a family that has not registered — so they SHOW. Attribute to the named child;
+  to a family that has not registered — so they SHOW. A dated SUPPLY/PACKING list
+  (labeled snacks, lunch, water bottle, swimsuit, change of clothes) is one of
+  these first-day obligations — it SHOWS even when the email subject is an
+  order/confirmation number that hides the org name; it is NOT "contentless" or
+  "unplaceable", it is the packing list for that day. Attribute to the named child;
   if the text genuinely does not let you tie it to a roster child (a whole-camp bus
   email that lists other families' campers), show it BLANK rather than dropping it.
   This does NOT re-admit marketing — a JOIN/ACQUIRE solicitation still drops (below).
