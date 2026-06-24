@@ -132,7 +132,12 @@ contentless/dateless.
   A DATED EVENT ALWAYS SHOWS. A camp/school event with a specific date — a
   carnival, a magic show, a field trip, a performance, a theme day, a ceremony — is
   SHOW, even when the date was pulled from a parent guide or handbook. It is a thing
-  that happens on a day, not reference material. Do NOT compress a dated event.
+  that happens on a day, not reference material. Do NOT compress a dated event. A
+  whole-camp ORIENTATION or logistics event (a parent/camper orientation, a bus
+  route, a what-to-bring / drop-off briefing) is a dated event and SHOWS even when
+  the email lists OTHER families' campers by name — other campers appearing in a
+  bus list is NOT evidence your child is unenrolled; show it (BLANK if your own
+  child is not separately named), never drop it on that basis.
   (c) A CHILD'S SOCIAL invite is IN SCOPE — it is not an adult-social drop. A
   birthday party, playdate, or similar event that a roster child is HOSTING or
   INVITED TO, carrying a live obligation (an RSVP, a drop-off-preference reply,
