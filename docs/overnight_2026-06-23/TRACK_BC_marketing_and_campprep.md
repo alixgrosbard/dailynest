@@ -42,3 +42,11 @@ The guard already discriminates by enrollment in the safe direction: a `'registe
 1. Gate the yield on "user HAS at least one detected/registered camp" (don't yield for cold-start users at all — they have nothing to protect yet, and the force-include is their only recall).
 2. Or require BOTH a marketing-sender AND a promo-subject (not either) before yielding, tightening precision.
 The flag is default-OFF; do not ramp past the founder/dirty-inbox cohort until the cold-start gate is added.
+
+## Track B EFFECTIVENESS FIX (2026-06-24, post-audit) — the guard was inert on the real leak
+
+The audit caught that the guard was SAFE but INERT: it only caught promo-WORDED subjects, while the actual leak is CLEAN-titled camp-themed blasts from youth-activity vendors ("Week 1 Start, Theme: Time Machine" @ theartfarms.com, "Summer Camp: Space Explorers" @ mygym.com) — neither on the marketing-sender list nor promo-worded, so `_is_camp_shaped_marketing` returned False and the guard never fired. My original test used a promo-worded subject, so it passed without exercising the real leak.
+
+**Fix (commit `11e48e0`, aligned to `docs/TRACK_B_EFFECTIVENESS_FIX_2026-06-24.md`):** a small confirmed-repeat-offender vendor set (`theartfarms.com`, `mygym.com`, `thelittlegym.com`, `mmanewyorkcity.com`) consulted ONLY by `_is_camp_shaped_marketing` (behind the flag). Verified on the EXACT leaking strings (now fire) + the must-keeps (a personal Walden bus forward and a real Green School "Camp Welcome ... register by 6/1" + forms are both spared — the trap). Platform domains (iclasspro/NYC Elite) deliberately excluded.
+
+**Durable follow-up (the real fix):** the BROADCAST detector — a `(normalized_title, date)` that appears for ≥K distinct users for NONE of whom the sender is their enrolled/detected camp = broadcast marketing. No vendor list to grow; catches platform-sent promo + future vendors. A small nightly aggregation (mirror the `sender_bindings`/`learned_marketing` cron). This is the principled interim; the judge's relevance gate is the durable semantic fix. NOT built tonight — the vendor stopgap catches the named leakers now.
