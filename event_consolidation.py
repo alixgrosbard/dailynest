@@ -32,6 +32,15 @@ def _overmerge_guard_enabled():
     return os.environ.get('CONSOLIDATION_OVERMERGE_GUARD', '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
+
+def _camp_prep_fold_enabled():
+    """Default-OFF flag (Track C, 2026-06-23). On = fold a camp's same-source,
+    same-day prep instructions into ONE checklist item (Neha's Camp Walden bus
+    email exploded into ~6 'Jun 25' Bodie rows). Read at call time so a Render flip
+    / per-render override takes effect immediately; vet before/after first."""
+    return os.environ.get('CAMP_PREP_FOLD', '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
 # High-precision date-change signal. Word-boundaried, case-insensitive. Matches a
 # genuine reschedule ("Rescheduled to...", "New date:", "Date changed", "moved to
 # Saturday", "Postponed", "Updated date", "new time") but NOT "Reminder" / "Re:".
@@ -210,6 +219,35 @@ def _camp_identity(row):
     return ('domain', _sender_domain(_get_sender(row)))
 
 
+def _same_source_email(a, b):
+    """True iff both rows were extracted from the SAME Gmail message."""
+    ga = (a.get('source_email_id') or a.get('gmail_id') or '').strip()
+    gb = (b.get('source_email_id') or b.get('gmail_id') or '').strip()
+    return bool(ga) and ga == gb
+
+
+# Imperative prep-instruction phrasing. A camp's bus/welcome/packing email turns
+# into to-do rows that LEAD with an action verb ("Hand EpiPen to...", "Send
+# nut-free snacks", "Pack the Montreal passport"). A genuine distinct event is
+# noun-led ("Visiting Day", "Talent Show", "Carnival") and is NOT matched here, so
+# it stays separate. Deterministic + structural (Track C is the fold layer, not the
+# judge) — this is the camp-prep wording the founder named, never an org keyword.
+_PREP_VERB_RE = re.compile(
+    r"^\s*(?:please\s+|remember\s+to\s+|don.?t\s+forget\s+to\s+|be\s+sure\s+to\s+|"
+    r"make\s+sure\s+to\s+)?"
+    r"(plan|pack|send|bring|check|hand|complete|fill|label|drop|submit|confirm|"
+    r"verify|arrange|remember|return|sign|wear|prepare|prep|review|watch|ensure|"
+    r"apply|register|download|print|save|add|schedule|call|email|notify|grab|buy|"
+    r"purchase|gather|organize|update|upload|attach|provide|mail|deliver|order|"
+    r"read|charge|load|bring)\b",
+    re.IGNORECASE)
+
+
+def _is_prep_instruction(title):
+    """True iff the title is an imperative prep-instruction (verb-led to-do)."""
+    return bool(_PREP_VERB_RE.match(title or ''))
+
+
 def _title_tokens(title):
     toks = re.findall(r'[a-z0-9]+', (title or '').lower())
     return {t for t in toks if len(t) > 1 and t not in _TITLE_STOPWORDS}
@@ -224,6 +262,22 @@ def _title_overlap(a, b):
 
 def _same_event(a, b):
     """Do two rows describe the SAME real-world event?"""
+    # CAMP-PREP FOLD (Track C, founder 2026-06-23). Prep instructions in a camp's
+    # bus/welcome/packing email are often extracted WITHOUT the camp sender, so
+    # _is_camp is False for them; they then neither merge with the camp's first-day
+    # row (camp-vs-non-camp gate) nor with each other (disjoint distinctive tokens)
+    # -> Neha's Camp Walden email exploded into ~6 'Jun 25' rows. When two rows
+    # share the SAME source email + SAME day, the cluster is camp-related (one side
+    # is camp), and at least one side is a prep-instruction to-do, they are the prep
+    # checklist for ONE camp event -> fold (one named item + a _folded_lines
+    # checklist). Noun-led distinct events ('Visiting Day', 'Talent Show') are not
+    # prep -> stay separate. Default-OFF; recoverable (fold only, nothing dropped).
+    if _camp_prep_fold_enabled() and _same_source_email(a, b) \
+            and _get_date(a)[:10] and _get_date(a)[:10] == _get_date(b)[:10] \
+            and (_is_camp(a) or _is_camp(b)) \
+            and (_is_prep_instruction(a.get('title'))
+                 or _is_prep_instruction(b.get('title'))):
+        return True
     a_camp, b_camp = _is_camp(a), _is_camp(b)
     if a_camp != b_camp:
         return False  # never merge a camp row with a non-camp row
