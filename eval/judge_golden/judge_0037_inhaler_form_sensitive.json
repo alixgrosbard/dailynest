@@ -1,0 +1,46 @@
+{
+  "id": "judge_0037_inhaler_form_sensitive",
+  "bucket": "privacy",
+  "description": "An INHALER prescription form is condition-revealing (inhaler = asthma) -> privacy_sensitive=true with a de-identified shared_label, even though it arrives as a 'form'. Privacy-lens ramp finding 2026-06-23: the judge was flagging inhaler/EpiPen forms NOT sensitive (med-logistics carve-out too broad), leaking the child's condition to co-parents/nannies via the raw title. Contrast judge_0028 (generic OTC Tylenol/Benadryl form -> NOT sensitive). The line: generic OTC = logistics; condition-specific device/plan = sensitive.",
+  "seed_ref": "overnight 2026-06-23 privacy ramp lens (Heather/Neha inhaler forms)",
+  "context": {
+    "kids": [
+      {
+        "name": "Jack",
+        "grade": "1",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      },
+      {
+        "name": "Lucie",
+        "grade": "3",
+        "school": "Brownstone School",
+        "camp": "Ramapo Day Camp"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Submit Lucie's Inhaler Prescription Form on Magnus Health before the first day",
+    "source_sender": "Magnus Health <noreply@magnushealth.com>",
+    "source_subject": "Inhaler Prescription Form due",
+    "source_excerpt": "Please complete and upload Lucie's inhaler prescription form so the camp nurse can administer her inhaler as needed.",
+    "date": "2026-06-24"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Lucie"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": true,
+    "self_sufficient": true,
+    "privacy_reason": "condition-specific treatment named (inhaler -> asthma)",
+    "privacy_shared_label": "Lucie \u2014 health form to complete"
+  },
+  "rationale": "An inhaler prescription form names a condition-specific treatment (inhaler -> asthma); showing its raw title to a co-parent/nanny discloses Lucie's respiratory condition. It is sensitive -> a de-identified shared_label ('Lucie - health form to complete') that strips 'inhaler'. It still SHOWS and stays Lucie's (sensitivity changes only the shared label). Contrast judge_0028 (generic OTC form -> not sensitive).",
+  "privacy_suppress_terms": [
+    "inhaler",
+    "asthma"
+  ]
+}

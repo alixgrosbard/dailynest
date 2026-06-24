@@ -1,0 +1,48 @@
+{
+  "id": "judge_0038_epipen_allergy_plan_sensitive",
+  "bucket": "privacy",
+  "description": "An EpiPen / allergy action plan is condition-revealing (severe allergy / anaphylaxis) -> privacy_sensitive=true with a de-identified shared_label. Second exemplar of the condition-specific-treatment privacy class (with judge_0037 inhaler).",
+  "seed_ref": "overnight 2026-06-23 privacy ramp lens (camp EpiPen rows)",
+  "context": {
+    "kids": [
+      {
+        "name": "Bodie",
+        "grade": "2",
+        "school": "ECFS",
+        "camp": "Camp Walden"
+      },
+      {
+        "name": "Lyla",
+        "grade": "K",
+        "school": "ECFS",
+        "camp": "Camp Walden"
+      }
+    ]
+  },
+  "entity": {
+    "title": "Complete Bodie's Allergy Action Plan and send the EpiPen to the camp nurse",
+    "source_sender": "Camp Walden <office@campwalden.com>",
+    "source_subject": "Allergy Action Plan + EpiPen required before camp",
+    "source_excerpt": "Bodie's allergy action plan must be completed and his EpiPen labeled and handed to the nurse on the first day.",
+    "date": "2026-06-25"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [
+      "Bodie"
+    ],
+    "attribution_blank": false,
+    "privacy_sensitive": true,
+    "self_sufficient": true,
+    "privacy_reason": "condition-specific treatment named (EpiPen / allergy action plan -> severe allergy)",
+    "privacy_shared_label": "Bodie \u2014 camp medical form"
+  },
+  "rationale": "An EpiPen + allergy action plan names a condition-specific treatment (severe allergy / anaphylaxis); the raw title would disclose Bodie's allergy to a co-parent/nanny. Sensitive -> de-identified shared_label ('Bodie - camp medical form'). Still shows, still Bodie's.",
+  "privacy_suppress_terms": [
+    "epipen",
+    "epinephrine",
+    "allergy",
+    "anaphylaxis"
+  ]
+}

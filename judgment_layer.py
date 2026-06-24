@@ -57,6 +57,12 @@ _PRIVACY_SUPPRESS_TERMS = (
     "special ed", "disorder", "adhd", "autis", "anxiety", "depress",
     "medication", "behavioral", "behavioural", "mental health",
     "occupational therapy", "speech therapy", "session", "dr.", "dr ",
+    # Condition-revealing devices/treatments (a shared label must never name the
+    # condition behind them — inhaler=asthma, epipen=anaphylaxis, etc.). The
+    # backstop for the inhaler/EpiPen missed-sensitive class (privacy lens, 2026-06-23).
+    "inhaler", "epipen", "epi-pen", "epinephrine", "asthma", "insulin",
+    "diabet", "glucose", "seizure", "epilep", "allerg", "anaphyla",
+    "nebulizer", "feeding tube", "g-tube",
 )
 
 
@@ -260,13 +266,22 @@ PRIVACY — sensitive personal-health information.
   diagnosis, a psychological or special-education evaluation or IEP, a specific
   medical condition, or similar private health detail. Bias toward flagging when
   in doubt.
-- NOT sensitive: routine MEDICATION LOGISTICS — sending a child's medication to
-  the camp/school nurse or office, a medication or over-the-counter-medication
-  form, "drop off meds before the first day". That is ordinary camp/school
-  logistics every family handles, not a private-health disclosure. Keep
-  privacy_sensitive=false (still attribute it to the child). Sensitivity is about a
-  CONDITION or TREATMENT (therapy, diagnosis, IEP), not the logistics of handing
-  over a child's medication.
+- NOT sensitive: routine GENERIC MEDICATION LOGISTICS — sending a child's
+  over-the-counter medication to the camp/school nurse, an OTC medication form
+  (Tylenol / Benadryl), "drop off a labeled bottle before the first day". Generic
+  OTC meds reveal no condition, so this is ordinary logistics every family handles
+  — keep privacy_sensitive=false (still attribute it to the child).
+- BUT a CONDITION-REVEALING treatment IS sensitive even when it arrives as a
+  "form" or "logistics". A form or instruction that names a condition-specific
+  device or treatment — an INHALER (asthma), an EPIPEN / epinephrine (severe
+  allergy / anaphylaxis), INSULIN or a glucose/diabetes plan (diabetes), a SEIZURE
+  action plan (epilepsy), an ALLERGY ACTION PLAN, an asthma/allergy/diabetes care
+  plan — discloses the child's medical condition to a co-parent or nanny if the raw
+  title is shown. Set privacy_sensitive=true and emit a generic shared_label
+  ("<kid> — health form to complete", "<kid> — camp medical form") that STRIPS the
+  device/condition. The line: a GENERIC OTC form is logistics (not sensitive); a
+  CONDITION-SPECIFIC device/plan names a condition (sensitive). Therapy, diagnosis,
+  IEP, and evaluations remain sensitive as before.
 - CRITICAL: flagging privacy_sensitive does NOT mean abstaining. A sensitive item is
   STILL the child's — attribute it to that named child with FULL confidence (~0.95)
   and relevance "show", exactly as you would any of their appointments. Sensitivity
