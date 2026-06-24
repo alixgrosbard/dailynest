@@ -74,6 +74,20 @@ def test_real_camp_not_on_vendor_list_still_passes():
              "First Day of Camp", "Welcome to Walden") is False
 
 
+def test_build_team_mustkeeps_real_camp_with_register_word():
+    # Build-team spec must-keeps (docs/TRACK_B_EFFECTIVENESS_FIX_2026-06-24.md):
+    # a personal Walden bus forward and a REAL camp welcome-with-forms that says
+    # "register by 6/1" must NOT be flagged marketing (the trap — they'd be
+    # yielded for a non-enrolled family otherwise).
+    f = SmartScanner._is_camp_shaped_marketing
+    assert f("heatherglassman@gmail.com",
+             "Camp Walden - Attention White Plains, NY Bus Families!",
+             "Bus drop-off begins Monday, Week 1") is False
+    assert f("info@thegreenschool.org",
+             "Camp Welcome Letter and Forms - register by 6/1",
+             "riding waiver, medical form") is False
+
+
 def test_guard_off_means_no_behavior_change_helper_pure():
     # The helper is pure and flag-independent; the FLAG only gates whether the
     # call site consults it. With the flag off, the call site never calls this,

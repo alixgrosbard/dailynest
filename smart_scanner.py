@@ -1808,12 +1808,16 @@ Return ONLY the JSON, no other text."""
     # so subdomains (mail.soccerstars.com, email.theartfarms.com) are covered.
     # The durable structural version (a broadcast / not-this-family's-enrolled-camp
     # signal) is the follow-up; this list catches the named leakers now.
-    _CAMP_MARKETING_VENDOR_DOMAINS = (
-        'theartfarms.com', 'artfarmnyc', 'mygym.com', 'nycelite',
-        'kidville.com', 'thelittlegym.com', 'littlegym.com', 'soccerstars.com',
-        'tgapremier.com', 'playtga.com', 'snapology.com', 'abrakadoodle.com',
-        'kidstrong.com', 'amazingathletes', 'goldfishswim',
-    )
+    # Aligned to the build-team spec (docs/TRACK_B_EFFECTIVENESS_FIX_2026-06-24.md):
+    # a SMALL confirmed-repeat-offender set, NOT to be grown (every domain is debt +
+    # the conditional-venue treadmill). Platform domains (e.g. iclasspro.com / NYC
+    # Elite) are DELIBERATELY excluded — they host real programs too; only the
+    # durable BROADCAST detector (the documented follow-up) catches platform-sent
+    # promo + future vendors. The judge's join-solicitation rule (Track A) already
+    # drops the rest (Soccer Stars / TGA / NYC Elite) semantically.
+    _CAMP_MARKETING_VENDOR_DOMAINS = frozenset({
+        'theartfarms.com', 'mygym.com', 'thelittlegym.com', 'mmanewyorkcity.com',
+    })
 
     @staticmethod
     def _is_camp_shaped_marketing(sender: str, subject: str, snippet: str) -> bool:
