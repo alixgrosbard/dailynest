@@ -19804,6 +19804,38 @@ def admin_camp_format_dump(email):
         gmail_id = (request.args.get('gmail_id') or '').strip()
         sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
         full = request.args.get('full', '') in ('1', 'true', 'yes', 'on')
+
+        # DISCOVERY MODE (&list=1): we don't always know a camp's sender or which
+        # email is the schedule. List the user's recent processed emails (camp-ish
+        # first), so we point the microscope at the RIGHT email instead of guessing
+        # a sender filter. &sender= narrows; &camp_only=1 keeps only camp-looking.
+        if request.args.get('list', '') in ('1', 'true', 'yes', 'on'):
+            from link_fetcher import _looks_like_camp
+            raw_sender = (request.args.get('sender') or '').strip().lower()
+            with db._connection() as conn:
+                cur = conn.cursor()
+                if raw_sender:
+                    cur.execute(
+                        """SELECT email_id, sender, subject FROM processed_emails
+                           WHERE user_id = ? AND lower(sender) LIKE ?
+                           ORDER BY processed_at DESC LIMIT 80""",
+                        (user['id'], f'%{raw_sender}%'))
+                else:
+                    cur.execute(
+                        """SELECT email_id, sender, subject FROM processed_emails
+                           WHERE user_id = ? ORDER BY processed_at DESC LIMIT 120""",
+                        (user['id'],))
+                rows = [{'email_id': r[0], 'sender': r[1] or '', 'subject': r[2] or ''}
+                        for r in cur.fetchall()]
+            for r in rows:
+                r['looks_like_camp'] = bool(_looks_like_camp(r['sender'], r['subject'], ''))
+            rows.sort(key=lambda r: (not r['looks_like_camp'],))
+            if request.args.get('camp_only', '') in ('1', 'true', 'yes', 'on'):
+                rows = [r for r in rows if r['looks_like_camp']]
+            return {'list': True, 'user': email,
+                    'sender_filter': raw_sender or None,
+                    'count': len(rows), 'emails': rows}
+
         if not gmail_id:
             with db._connection() as conn:
                 cur = conn.cursor()
