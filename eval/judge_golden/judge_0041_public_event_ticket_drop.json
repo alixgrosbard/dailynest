@@ -1,0 +1,28 @@
+{
+  "id": "judge_0041_public_event_ticket_drop",
+  "bucket": "attribution_blank",
+  "description": "A school/camp-org PUBLIC event requiring ticket purchase (open to any family) -> DROP. Founder ruling 2026-06-24 (breadth gate): 'public events should be dropped'. Distinct from an enrolled child's fulfillment obligation (judge_0034, show). Locks the transaction-direction discriminator on the public-event side.",
+  "seed_ref": "founder ruling 2026-06-24 (breadth gate: public events drop)",
+  "context": {
+    "kids": [
+      {"name": "Chloe", "grade": "1", "school": "PS 6", "camp": "Hampton Country Day"},
+      {"name": "Daniel", "grade": "K", "school": "PS 6", "camp": "Hampton Country Day"}
+    ]
+  },
+  "entity": {
+    "title": "Book tickets for The Green School Annual June Event — Come Meet and Feed the Animals",
+    "source_sender": "The Green School <events@thegreenschool.org>",
+    "source_subject": "Come Meet the Animals — June 20, tickets required",
+    "source_excerpt": "Join us for a public family farm day! Child and adult tickets required. Book before it sells out.",
+    "date": "2026-06-20"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A ticketed PUBLIC event open to any family ('book tickets', 'child and adult tickets', 'sells out') is a decide-to-attend/buy item, not a fulfillment obligation for an enrolled child -> drop (recoverable), even though it is dated and from a school-like org. Founder: public events drop. Contrast judge_0034 (a required form for an enrolled child -> show)."
+}

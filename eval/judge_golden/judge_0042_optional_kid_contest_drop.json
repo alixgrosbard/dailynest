@@ -1,0 +1,28 @@
+{
+  "id": "judge_0042_optional_kid_contest_drop",
+  "bucket": "attribution_blank",
+  "description": "An OPTIONAL public kid enrichment opportunity (a summer writing contest entry) -> DROP as a join/acquire solicitation. Founder ruling 2026-06-24 (breadth gate): drop optional kid contests.",
+  "seed_ref": "founder ruling 2026-06-24 (breadth gate: optional contests drop)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Submit your child's entry to the NYPL Kids Summer Writing Contest",
+    "source_sender": "New York Public Library <newsletter@nypl.org>",
+    "source_subject": "Enter the Summer Writing Contest!",
+    "source_excerpt": "Kids can submit a short story for a chance to win. Optional, open to all — submit by August 1.",
+    "date": "2026-08-01"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An optional public contest the family decides whether to enter is a join/acquire solicitation, not a school/camp obligation -> drop (recoverable). Founder ruling 2026-06-24."
+}
