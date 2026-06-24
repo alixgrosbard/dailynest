@@ -259,6 +259,19 @@ def _select_party_date(text: str, anchor):
     return max(pool, key=score)
 
 
+def _party_invite_reframe_enabled() -> bool:
+    """Default-OFF flag (founder ruling 2026-06-24). On = a party-platform invite
+    with NO parseable in-body date still becomes the party EVENT ("<Host>'s
+    Birthday Party", RSVP/details as context) instead of leaving the orphan
+    "RSVP to..." to-do. Paperless Post / Evite put the date behind the linked
+    card, so the date-required recovery skipped them and only the to-do survived.
+    A reminder for the same party dedupes by honoree (never a second row). Read at
+    call time. Date from the card is a follow-up (link-fetch)."""
+    import os as _os
+    return (_os.environ.get('PARTY_INVITE_REFRAME', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -271,16 +284,19 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
     # suppresses recovery for that email. An email that yielded only logistics
     # ("Decide whether to use the drop-off option at Benny's party") still gets
     # its real dated party event synthesized — the 2026-06-09 Benny gap.
+    _reframe = _party_invite_reframe_enabled()
     have_event, existing_sig = set(), []
     for e in events:
         gid = e.get('gmail_id') or e.get('source_email_id')
-        if gid and _is_clean_party_title(e.get('title') or ''):
+        clean = _is_clean_party_title(e.get('title') or '')
+        if gid and clean:
             have_event.add(gid)
         # Cross-email dedup keys off CLEAN party events only — a logistic that
         # merely names the honoree on the party date must not suppress the real
-        # party synthesis (Benny).
+        # party synthesis (Benny). When reframe is on, include UNDATED clean party
+        # events too (d='') so a later reminder dedups against the original.
         d = (e.get('date') or '')[:10]
-        if d and _is_clean_party_title(e.get('title') or ''):
+        if clean and (d or _reframe):
             existing_sig.append((_party_honoree(e.get('title') or ''), d))
     added = []
     for email in (emails or []):
@@ -292,21 +308,33 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
         subject = email.get('subject') or ''
         body = email.get('body') or email.get('snippet') or ''
         pick = _select_party_date(f"{subject}\n{body}", _party_anchor(email))
-        if not pick:
-            continue
         title = _party_title(subject, body)
-        cand_h, cand_d = _party_honoree(title), pick['date'][:10]
+        cand_h = _party_honoree(title)
+        if not pick:
+            # No parseable date. Legacy: skip (the "RSVP to..." to-do stands alone).
+            # REFRAME (flag on): emit the party as an UNDATED event so it reads as
+            # "<Host>'s Birthday Party" (an event the parent recognizes), not a
+            # nagging "RSVP to..." to-do. Require a real honoree so we never
+            # fabricate a party from a bare low-signal subject.
+            if not (_reframe and cand_h):
+                continue
+            cand_d, date_val = '', ''
+        else:
+            cand_d = pick['date'][:10]
+            date_val = f"{pick['date']} {pick['time']}" if pick.get('time') else pick['date']
         # Cross-email dedup: a party already extracted from the original invite
-        # must not be re-synthesized from a later reminder (different gmail_id).
-        # Only when we have a real honoree — a junk fallback ('' for low-signal
-        # subjects) must NOT collapse two different parties on adjacent days.
-        if cand_h and any(h == cand_h and _within_days(d, cand_d, 1) for h, d in existing_sig):
+        # must not be re-synthesized from a later REMINDER (different gmail_id) —
+        # founder #4: a reminder must never become a second row. Same honoree +
+        # (within 1 day when both dated, OR either side undated) => same party.
+        if cand_h and any(
+                h == cand_h and (not cand_d or not d or _within_days(d, cand_d, 1))
+                for h, d in existing_sig):
             continue
-        date_val = f"{pick['date']} {pick['time']}" if pick.get('time') else pick['date']
         kid = _attribute_party_kid(subject, body, known_children)
         ev = {
             'title': title,
             'date': date_val,
+            'all_day': True if not date_val else False,
             # Downstream routers/persist read 'child'; set both for safety.
             'child': kid,
             'child_name': kid,
@@ -330,7 +358,7 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                 continue
             task = (a.get('task') or '').lower()
             if re.search(r'\b(rsvp|reply|respond|invitation|register|sign[\s-]?up|confirm)\b', task):
-                if not (a.get('deadline') or ''):
+                if pick and not (a.get('deadline') or ''):
                     a['deadline'] = pick['date']
                 a['related_event_title'] = title
                 # Align the to-do's kid with the event so the render-side
