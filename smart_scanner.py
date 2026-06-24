@@ -213,6 +213,23 @@ def _camp_detection_enabled() -> bool:
         not in ('0', 'false', 'no', 'off')
 
 
+def _camp_marketing_guard_enabled() -> bool:
+    """Default-OFF flag (Track B, 2026-06-23). On = a WEAK-trigger camp
+    force-include ('sender'/'logistics') that is ALSO a known marketing sender or
+    promotional subject YIELDS to the normal drop tiers instead of bypassing them.
+
+    This closes the camp-shaped-marketing leak (Art Farm / MyGym / NYC Elite — the
+    identical 'Week 1 Start, Theme: X' promo that appeared in BOTH Heather's and
+    Allison's digests because Tier 1.5's never-drop-a-camp-email force-include also
+    force-includes camp-shaped spam). A REGISTERED/DETECTED camp ('registered'
+    trigger + Tier 1.5a) is precise and is NEVER yielded. Recoverable: a yielded
+    email still flows through normal classification (school-token/AI), so a real
+    camp mis-shaped as marketing gets a second chance, and genuine marketing lands
+    in the hidden footer. Read at call time so a Render flip is immediate."""
+    return (os.environ.get('CAMP_MARKETING_GUARD', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -1319,14 +1336,34 @@ Return ONLY the JSON, no other text."""
                     email.get('snippet', '') or '',
                     getattr(self, '_camp_compressed_forms', set()))
                 if _camp_inc:
-                    email['_appears_camp'] = True
-                    print(
-                        f"[Scanner] tier=camp_recall via={_camp_why} "
-                        f"user={(self.user_id or '')[:8]} sender={sender[:55]!r} "
-                        f"subject={(email.get('subject') or '')[:60]!r}")
-                    _record_verdict(email, 'captured', 'camp_recall', _camp_why)
-                    auto_include_ids.append(email['id'])
-                    continue
+                    # CAMP-MARKETING GUARD (Track B, default-OFF). A WEAK-trigger
+                    # camp include ('sender'/'logistics') that is ALSO known
+                    # marketing / promotional YIELDS to the drop tiers below
+                    # (recoverable) instead of bypassing them — this is the Art
+                    # Farm / MyGym leak. 'registered' (the family's actual enrolled
+                    # camp) is precise and never yields.
+                    if (_camp_marketing_guard_enabled()
+                            and _camp_why in ('sender', 'logistics')
+                            and self._is_camp_shaped_marketing(
+                                sender, email.get('subject', '') or '',
+                                email.get('snippet', '') or '')):
+                        print(
+                            f"[Scanner] tier=camp_recall_YIELD_marketing "
+                            f"via={_camp_why} user={(self.user_id or '')[:8]} "
+                            f"sender={sender[:55]!r} "
+                            f"subject={(email.get('subject') or '')[:60]!r}")
+                        _record_verdict(email, 'yielded', 'camp_marketing_guard',
+                                        f'{_camp_why}+marketing -> drop tiers')
+                        # fall through to the normal drop/keep tiers (recoverable)
+                    else:
+                        email['_appears_camp'] = True
+                        print(
+                            f"[Scanner] tier=camp_recall via={_camp_why} "
+                            f"user={(self.user_id or '')[:8]} sender={sender[:55]!r} "
+                            f"subject={(email.get('subject') or '')[:60]!r}")
+                        _record_verdict(email, 'captured', 'camp_recall', _camp_why)
+                        auto_include_ids.append(email['id'])
+                        continue
             except Exception as _camp_e:
                 print(f"[Scanner] camp-recall check failed (non-fatal): {_camp_e}")
 
@@ -1747,6 +1784,8 @@ Return ONLY the JSON, no other text."""
             pass
         if SmartScanner._is_camp_sender(sender):
             return (True, 'sender')
+        # (the marketing guard at the call site decides whether a 'sender'/
+        #  'logistics' include yields to the drop tiers — see Tier 1.5)
         if camp_compressed_forms:
             text = re.sub(r'[^a-z0-9]', '', f"{sender} {subject} {snippet}".lower())
             if any(f in text for f in camp_compressed_forms):
@@ -1754,6 +1793,32 @@ Return ONLY the JSON, no other text."""
         if _CAMP_LOGISTICS_RE.search(f"{subject}\n{snippet}"):
             return (True, 'logistics')
         return (False, '')
+
+    @staticmethod
+    def _is_camp_shaped_marketing(sender: str, subject: str, snippet: str) -> bool:
+        """True iff this camp-shaped email is actually MARKETING/promotional — a
+        known bulk-mail marketing sender, or a promotional/registration-solicitation
+        subject. Used by the camp-marketing guard so the never-drop-a-camp
+        force-include yields on camp-shaped spam (Art Farm 'Week 1 Start, Theme:
+        Time Machine'). Reuses the existing, audited marketing detectors — NO new
+        keyword list. Fail-open (returns False on any error -> include as before)."""
+        try:
+            from attribution_rules import is_marketing_sender
+            if is_marketing_sender(sender):
+                return True
+        except Exception:
+            pass
+        try:
+            from family_filters import (is_promotional_content, _PROMO_TITLE_RE,
+                                        _REGISTRATION_PROMO_RE)
+            subj = subject or ''
+            if _PROMO_TITLE_RE.search(subj) or _REGISTRATION_PROMO_RE.search(subj):
+                return True
+            if is_promotional_content(f"{subj}\n{snippet or ''}"):
+                return True
+        except Exception:
+            pass
+        return False
 
     @staticmethod
     def _normalize_email(addr: str) -> str:
