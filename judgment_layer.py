@@ -266,11 +266,14 @@ PRIVACY — sensitive personal-health information.
   diagnosis, a psychological or special-education evaluation or IEP, a specific
   medical condition, or similar private health detail. Bias toward flagging when
   in doubt.
-- NOT sensitive: routine GENERIC MEDICATION LOGISTICS — sending a child's
-  over-the-counter medication to the camp/school nurse, an OTC medication form
-  (Tylenol / Benadryl), "drop off a labeled bottle before the first day". Generic
-  OTC meds reveal no condition, so this is ordinary logistics every family handles
-  — keep privacy_sensitive=false (still attribute it to the child).
+- NOT sensitive: routine MEDICATION LOGISTICS that NAMES NO CONDITION — sending a
+  child's medication to the camp/school nurse (whether over-the-counter OR a generic
+  "prescription medication"), a medication form, "drop off a labeled bottle before
+  the first day". If no specific condition or condition-specific device is named, it
+  reveals nothing private — keep privacy_sensitive=false (still attribute it to the
+  child). The trigger for sensitivity is a NAMED condition/treatment, NOT the word
+  "prescription": "send Lucie's prescription medication to the office" names no
+  condition and is NOT sensitive.
 - BUT a CONDITION-REVEALING treatment IS sensitive even when it arrives as a
   "form" or "logistics". A form or instruction that names a condition-specific
   device or treatment — an INHALER (asthma), an EPIPEN / epinephrine (severe
