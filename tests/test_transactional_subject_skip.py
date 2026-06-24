@@ -19,6 +19,8 @@ def test_drops_retail_order_shipping_receipt():
         "Fanatics Order Estimated Arrival",
         "Your order has shipped",
         "Order Confirmation #12345",
+        "FreshDirect Delivery (Order #20444337927)",   # long order number after # (regression: #\\d+ not #\\d)
+        "Your Same Day CVS Photo Order Confirmation",
         "Out for delivery: your package",
         "Tracking number: 1Z999AA10123456784",
         "Your receipt from Theory",
