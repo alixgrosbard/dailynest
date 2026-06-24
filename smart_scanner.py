@@ -185,6 +185,26 @@ _CAMP_LOGISTICS_RE = _re_camp.compile(
     r')\b', _re_camp.I)
 
 
+# Retail ORDER / SHIPPING / RECEIPT notifications — a vendor-agnostic, high-precision
+# transactional class (closes the gap that let "Fanatics Order Estimated Arrival"
+# become a digest's first item AND subject line). Matches commerce phrasing no kid /
+# school / camp event ever uses, so it blocks EVERY retailer's order mail going
+# forward, not one domain at a time. Deliberately NARROW (transactional only) — it
+# does NOT try to catch promotional/sale newsletters; that open-ended class is the
+# judge's job (a broad promo filter drops real content like "register by 6/1" or a
+# tuition $ amount). Phrases like "on its way" / bare "order"/"order form" are
+# excluded on purpose (they appear in real school events / book-fair order forms).
+_TRANSACTIONAL_SUBJECT_RE = _re_camp.compile(
+    r'(?i)\b('
+    r'estimated\s+arrival|out\s+for\s+delivery|'
+    r'has\s+shipped|have\s+shipped|now\s+shipped|'
+    r'order\s+(?:confirmation|confirmed|shipped|received|#\s*\d|estimated)|'
+    r'tracking\s+(?:number|no\.?|#)|'
+    r'your\s+(?:order|receipt|invoice|refund)\b|'
+    r'(?:payment|shipment)\s+(?:confirmation|received)'
+    r')\b')
+
+
 # INBOX-BASED CAMP DETECTION (2026-06-13). The scanner force-include tier ALSO
 # captures mail from any of the user's DETECTED camp domains (camp_detection.py /
 # detected_camps), so once a camp is detected from the family's own inbox, every
@@ -1373,6 +1393,17 @@ Return ONLY the JSON, no other text."""
             if any(d in sender for d in self.EXCLUDE_SENDER_DOMAINS):
                 _record_verdict(email, 'dropped', 'vendor_denylist',
                                 'hardcoded vendor domain')
+                continue
+
+            # Tier 2.05: retail ORDER/SHIPPING/RECEIPT subject (vendor-agnostic).
+            # High-precision transactional phrasing no kid/school/camp event uses,
+            # so this blocks every retailer's order mail (Fanatics, Amazon, etc.)
+            # going forward — the general fix for the "Fanatics Order Estimated
+            # Arrival became the subject line" class. Narrow by design; promo/sale
+            # newsletters are NOT caught here (that's the judge's relevance call).
+            if _TRANSACTIONAL_SUBJECT_RE.search(email.get('subject', '') or ''):
+                _record_verdict(email, 'dropped', 'transactional_subject',
+                                'retail order/shipping/receipt notification')
                 continue
 
             # Tier 2.1 (B-19): marketing-subdomain prefix block.
