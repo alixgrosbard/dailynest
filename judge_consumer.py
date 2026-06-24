@@ -1,0 +1,210 @@
+"""The judge CONSUMER (build-team spec docs/JUDGE_SHIP_READINESS_2026-06-24.md).
+
+Wires the judge into the digest render path SAFELY, behind a default-OFF flag, with
+shadow-first rollout. This is the ONE place that turns a judge verdict into a render
+action — and it does so under the non-negotiable contract:
+
+  relevance == "drop"     -> db.mark_event_hidden / mark_action_hidden
+                             (reason 'judge_relevance') -> the EXISTING recoverable
+                             Hidden footer. NEVER delete, NEVER skip silently.
+  relevance == "compress" -> kept + logged (v1 shows it; the one-line compressed
+                             render is a v1.1 follow-up). Never hidden.
+  relevance == "show"     -> render normally.
+
+FAIL-OPEN (non-negotiable):
+  * any judge error / timeout / unparseable / missing verdict -> SHOW (never hide).
+  * self_sufficient is NOT a drop signal (parse-failure defaults it False) -> only
+    relevance == "drop" hides.
+  * OVER-BLANK guard: never let the judge ERASE a confident prior kid. The judge may
+    ADD/confirm kids and may blank only an item that had no prior confident kid.
+
+Gating (read at call time):
+  JUDGE_RENDER_ENABLED  (default OFF) -> the consumer runs at all.
+  JUDGE_RENDER_SHADOW   (default ON)  -> shadow (compute + log, change NOTHING).
+                                          Set to an off-value to APPLY.
+
+Rollout: shadow across the real sample -> ramp-readiness panel on the before/after
+-> flip APPLY for the founder, then fleet, one-switch rollback. Never apply until the
+recoverable-hide + fail-open + over-blank guard are all shown green on the sample.
+"""
+from __future__ import annotations
+
+import os
+
+
+def render_enabled() -> bool:
+    return (os.environ.get("JUDGE_RENDER_ENABLED", "") or "").strip().lower() \
+        in ("1", "true", "yes", "on")
+
+
+def shadow_mode() -> bool:
+    """True (default) = shadow (log only). Set JUDGE_RENDER_SHADOW to an off-value
+    to APPLY. Default-ON so a consumer that is enabled but not explicitly flipped to
+    apply can only ever log."""
+    return (os.environ.get("JUDGE_RENDER_SHADOW", "1") or "1").strip().lower() \
+        not in ("0", "false", "no", "off")
+
+
+_LISTS = (
+    ("events", "event", True),
+    ("coming_up", "event", True),
+    ("action_items", "action", False),
+    ("items_to_bring", "action", False),
+)
+
+
+def _entity_in(item: dict, is_event: bool) -> dict:
+    title = (item.get("title") or item.get("task") or "")
+    desc = (item.get("description") or item.get("task") or item.get("title") or "")
+    date = (item.get("start_time") or item.get("date") or item.get("deadline") or "")
+    return {
+        "title": title,
+        "sender": item.get("source_sender") or item.get("sender") or "",
+        "subject": item.get("source_subject") or "",
+        "excerpt": (desc or "")[:1000],
+        "date": (date or "")[:10],
+    }, desc
+
+
+def _confident_prior_kid(item: dict) -> str:
+    k = (item.get("child_name") or item.get("child") or "").strip()
+    if k and k.lower() not in ("family", "both", "unknown", ""):
+        return k
+    return ""
+
+
+def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
+    """Run the judge over the assembled parsed_data and apply the safe contract.
+    Returns a summary dict (counts + a per-item would-do list for the report).
+    Mutates parsed_data (hides drops, additive attribution) ONLY when shadow=False.
+    Fully fail-open: any per-item error keeps the item (show)."""
+    import judgment_layer as jl
+
+    summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
+               "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
+               "attr_added": 0, "errors": 0, "shadow": bool(shadow), "items": []}
+
+    for key, kind, is_event in _LISTS:
+        lst = parsed_data.get(key)
+        if not (isinstance(lst, list) and lst):
+            continue
+        kept = []
+        for item in lst:
+            if not isinstance(item, dict):
+                kept.append(item)
+                continue
+            try:
+                ent, full = _entity_in(item, is_event)
+
+                def _fetch(_e, _full=full):
+                    return _full
+                verdict = jl.judge_entity_enriched(
+                    ent, kids, client, model, source_fetcher=_fetch, user_id=user_id)
+            except Exception as e:
+                # FAIL-OPEN: any judge error -> keep (show).
+                summary["errors"] += 1
+                kept.append(item)
+                print(f"[judge-consumer] judge failed (FAIL-OPEN keep): {e}")
+                continue
+
+            rel = verdict.get("relevance", "show")
+            summary["judged"] += 1
+            summary[rel] = summary.get(rel, 0) + 1
+            pid = (item.get("event_id") or item.get("_action_id")
+                   or item.get("item_id") or "")
+            prior_kid = _confident_prior_kid(item)
+
+            would = {
+                "list": key, "title": (ent["title"] or "")[:70],
+                "relevance": rel, "prior_kid": prior_kid,
+                "judge_kids": verdict.get("attribution_kids") or [],
+                "sensitive": verdict.get("privacy_sensitive", False),
+                "action": None,
+            }
+
+            # ---- RELEVANCE: only 'drop' hides; everything else shows ----
+            if rel == "drop":
+                if not pid:
+                    would["action"] = "would_hide_but_no_id_keep"
+                    summary["kept_no_id"] += 1
+                    kept.append(item)
+                elif shadow:
+                    would["action"] = "would_hide"
+                    kept.append(item)
+                else:
+                    try:
+                        ok = (db.mark_event_hidden(user_id, pid, "judge_relevance")
+                              if is_event else
+                              db.mark_action_hidden(user_id, pid, "judge_relevance"))
+                        if ok:
+                            would["action"] = "hidden"
+                            summary["hidden"] += 1
+                            # dropped -> NOT appended to kept (recoverable in footer)
+                        else:
+                            would["action"] = "user_recovered_keep"
+                            kept.append(item)
+                    except Exception as mh:
+                        would["action"] = "hide_failed_keep"
+                        kept.append(item)
+                        print(f"[judge-consumer] mark_hidden failed {pid}: {mh}")
+            else:
+                # show or compress -> keep (compress one-line render is v1.1).
+                if rel == "compress":
+                    would["action"] = "would_compress_kept"
+                else:
+                    would["action"] = "show"
+                # ---- ATTRIBUTION: additive only, OVER-BLANK guarded ----
+                jk = verdict.get("attribution_kids") or []
+                if verdict.get("attribution_blank") and prior_kid:
+                    # OVER-BLANK guard: judge would blank a confident prior kid ->
+                    # KEEP the prior attribution, log the disagreement.
+                    summary["blank_kept_prior"] += 1
+                    would["attr"] = f"kept_prior:{prior_kid}(judge_blanked)"
+                elif jk and not prior_kid and len(jk) == 1:
+                    # Judge ADDS a confident single kid to a blank/Family item.
+                    summary["attr_added"] += 1
+                    would["attr"] = f"add:{jk[0]}"
+                    if not shadow:
+                        item["child_name"] = jk[0]
+                        item["child"] = jk[0]
+                # multi-kid or already-attributed -> leave as-is in v1 (logged).
+                kept.append(item)
+
+            summary["items"].append(would)
+        if not shadow:
+            parsed_data[key] = kept
+
+    print(f"[judge-consumer] user={(user_id or '')[:8]} shadow={shadow} "
+          f"judged={summary['judged']} show={summary['show']} "
+          f"compress={summary['compress']} drop={summary['drop']} "
+          f"hidden={summary['hidden']} blank_kept_prior={summary['blank_kept_prior']} "
+          f"attr_added={summary['attr_added']} errors={summary['errors']}")
+    return summary
+
+
+def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
+    """Entry point for main.run_digest_for_user. No-op unless JUDGE_RENDER_ENABLED.
+    Builds the kids context + Anthropic client, then runs apply_judge in shadow or
+    apply mode. Fully fail-open — never raises into the digest pipeline. In shadow
+    mode it changes nothing; in apply mode it mutates parsed_data (recoverable
+    hides + additive attribution)."""
+    if not render_enabled():
+        return None
+    try:
+        import yaml
+        import anthropic
+        import judgment_layer  # noqa: F401 (ensure importable before the LLM call)
+        model = (yaml.safe_load(open("config.yaml")).get("claude", {}).get("model")) \
+            or "claude-sonnet-4-6"
+        client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
+                                     timeout=60.0)
+        kids = []
+        for c in (db.get_user_children(user_id) or []):
+            kids.append({"name": c.get("name"),
+                         "grade": str(c.get("grade") or c.get("current_grade") or ""),
+                         "school": c.get("school") or "", "camp": c.get("camp") or ""})
+        return apply_judge(db, user_id, parsed_data, kids, client, model,
+                           shadow=shadow_mode())
+    except Exception as e:
+        print(f"[judge-consumer] skipped (non-fatal, FAIL-OPEN): {e}")
+        return None

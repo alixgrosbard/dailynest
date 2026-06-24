@@ -1,0 +1,142 @@
+"""Tests for the judge CONSUMER (judge_consumer.apply_judge) — the safe contract.
+
+drop -> recoverable hide (never delete); show/compress -> keep; FAIL-OPEN on any
+judge error; OVER-BLANK guard keeps a confident prior kid; additive attribution;
+shadow mode changes nothing.
+"""
+import json
+
+import judge_consumer as jc
+
+
+class _FakeResp:
+    def __init__(self, text):
+        self.content = [type("B", (), {"text": text})()]
+
+
+class _SeqClient:
+    """Returns canned judge JSON per call, in order (one per item judged)."""
+    def __init__(self, verdicts):
+        self._texts = [json.dumps(v) for v in verdicts]
+        self.calls = []
+
+    class _M:
+        def __init__(self, outer):
+            self.o = outer
+
+        def create(self, **kw):
+            self.o.calls.append(kw)
+            i = min(len(self.o.calls) - 1, len(self.o._texts) - 1)
+            return _FakeResp(self.o._texts[i])
+
+    @property
+    def messages(self):
+        return _SeqClient._M(self)
+
+
+class _FakeDB:
+    def __init__(self):
+        self.hidden = []
+
+    def mark_event_hidden(self, user_id, eid, reason):
+        self.hidden.append(("event", eid, reason))
+        return True
+
+    def mark_action_hidden(self, user_id, iid, reason):
+        self.hidden.append(("action", iid, reason))
+        return True
+
+
+KIDS = [{"name": "Jack", "grade": "1", "school": "B", "camp": "Ramapo"},
+        {"name": "Lucie", "grade": "3", "school": "B", "camp": "Ramapo"}]
+
+
+def _v(rel="show", kids=None, blank=None, ss=True, sens=False):
+    kids = kids or []
+    return {"relevance": rel, "audience": "kid" if kids else "parent",
+            "kids": [{"name": k, "confidence": 0.95} for k in kids],
+            "self_sufficient": ss, "privacy_sensitive": sens}
+
+
+def test_drop_hides_recoverably_apply():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Art Farm Week 1 Theme",
+                      "child_name": "Family", "description": "promo"}]}
+    client = _SeqClient([_v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["hidden"] == 1
+    assert db.hidden == [("event", "e1", "judge_relevance")]
+    assert pd["events"] == []          # dropped row removed from render list
+
+
+def test_shadow_changes_nothing():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "promo", "child_name": "Family"}]}
+    client = _SeqClient([_v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    assert s["drop"] == 1 and s["hidden"] == 0
+    assert db.hidden == []
+    assert len(pd["events"]) == 1      # nothing removed in shadow
+
+
+def test_show_keeps():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Magic Show", "child_name": "Jack"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert len(pd["events"]) == 1 and db.hidden == []
+
+
+def test_fail_open_keeps_on_error():
+    # The engine fails open INTERNALLY (judge_entity catches the API error ->
+    # safe show/blank verdict), so the consumer never hides on an API failure.
+    # What matters is the BEHAVIOR: the item is kept and never hidden.
+    class _Boom:
+        @property
+        def messages(self):
+            raise RuntimeError("api down")
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "real camp form",
+                      "child_name": "Jack"}]}
+    jc.apply_judge(db, "u1", pd, KIDS, _Boom(), "m", shadow=False)
+    assert len(pd["events"]) == 1 and db.hidden == []   # FAIL-OPEN -> kept, not hidden
+
+
+def test_not_self_sufficient_is_not_a_drop():
+    # self_sufficient=False must NEVER hide (only relevance=='drop' hides). A bare
+    # but real row (show + self_sufficient False) stays.
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Week 1 starts", "child_name": "Jack"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"], ss=False)])
+    jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert len(pd["events"]) == 1 and db.hidden == []
+
+
+def test_no_id_drop_is_kept_never_lost():
+    db = _FakeDB()
+    pd = {"events": [{"title": "promo no id", "child_name": "Family"}]}  # no event_id
+    client = _SeqClient([_v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["kept_no_id"] == 1 and db.hidden == []
+    assert len(pd["events"]) == 1
+
+
+def test_over_blank_guard_keeps_prior_kid():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Lucie's thing",
+                      "child_name": "Lucie"}]}
+    # judge would blank it (no kids, blank). Over-blank guard must keep Lucie.
+    client = _SeqClient([_v(rel="show", kids=[], blank=True)])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["blank_kept_prior"] == 1
+    assert pd["events"][0]["child_name"] == "Lucie"   # prior kid NOT erased
+
+
+def test_additive_attribution_blank_to_kid():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Jack's soccer",
+                      "child_name": "Family"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["attr_added"] == 1
+    assert pd["events"][0]["child_name"] == "Jack"    # blank -> confident kid added

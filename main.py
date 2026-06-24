@@ -3123,6 +3123,21 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] marketing-content guard skipped (non-fatal): {_e}")
 
+                # JUDGE CONSUMER (build-team spec JUDGE_SHIP_READINESS_2026-06-24).
+                # The single safe place that turns judge verdicts into render
+                # actions: relevance 'drop' -> recoverable Hidden footer (never
+                # delete); fail-open; only relevance=='drop' hides (self_sufficient
+                # is NOT a drop signal); over-blank guard keeps a confident prior
+                # kid. Gated JUDGE_RENDER_ENABLED (default OFF) + JUDGE_RENDER_SHADOW
+                # (default ON = log-only). No-op + zero cost when disabled. Fully
+                # fail-open — never raises into the pipeline.
+                try:
+                    import judge_consumer as _jc
+                    _jc.maybe_run_consumer(db, user_id, parsed_data,
+                                           user_email=user.get('email'))
+                except Exception as _jce:
+                    print(f"[judge-consumer] hook skipped (non-fatal): {_jce}")
+
                 # (B4) Membership-org content filter — SHADOW-FIRST. Affiliation
                 # orgs (JCC, synagogue, school education foundation, Girl Scouts
                 # council) mix GENERAL marketing (galas, council news, fundraisers,

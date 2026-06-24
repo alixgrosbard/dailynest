@@ -77,6 +77,22 @@ def _label_leaks(label: str) -> bool:
     return any(t in low for t in _PRIVACY_SUPPRESS_TERMS)
 
 
+# Deterministic FINANCIAL-PII leak check (Part 2 Fix B, build-team spec 2026-06-24).
+# A shared (co-parent/nanny) label must never echo a card/account number or a
+# charged dollar amount. The substring term list can't catch numeric patterns
+# ("$131.23", "Amex ending 6017"), so this regex backstops them. Wired into the
+# same shared_label scrub as _label_leaks.
+_FINANCIAL_LEAK_RE = re.compile(
+    r'(?:\b(?:amex|visa|mastercard|discover|card|acct|account)\b[^\n]{0,12}\d{3,})'
+    r'|(?:\bending\s+in?\s*\d{3,})'
+    r'|(?:\$\s?\d[\d,]*\.\d{2})',
+    re.IGNORECASE)
+
+
+def _label_leaks_financial(label: str) -> bool:
+    return bool(_FINANCIAL_LEAK_RE.search(label or ""))
+
+
 def _extract_json_object(text: str):
     """Return the first BALANCED ``{...}`` object embedded in ``text`` (string-
     aware so braces inside quoted values don't fool it), or None. The model
@@ -453,11 +469,13 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
 
     reason = str(data.get("privacy_reason", "") or "")
     shared_label = str(data.get("shared_label", "") or "").strip()
-    if sensitive and (not shared_label or _label_leaks(shared_label)):
+    if sensitive and (not shared_label or _label_leaks(shared_label)
+                      or _label_leaks_financial(shared_label)):
         # The model either forgot a shared label OR emitted one that still leaks a
-        # specific (a therapist name, "therapy", "IEP"). Never trust it through —
-        # replace with a generic synthesized label. This is the deterministic
-        # backstop the whole safety net exists for: a privacy leak is a hard fail.
+        # specific (a therapist name, "therapy", "IEP", a named condition, OR a
+        # card/account number / charged amount). Never trust it through — replace
+        # with a generic synthesized label. This is the deterministic backstop the
+        # whole safety net exists for: a privacy leak is a hard fail.
         who = kept[0] if kept else ""
         shared_label = (f"{who} — appointment" if who else "Appointment")
 
@@ -615,8 +633,42 @@ def judge_entity_enriched(entity: dict, kids: list, client, model: str,
         v1["_enriched"] = False
         return v1
     v2 = parse_judge_response(text, kids)
-    v2["_enriched"] = True
-    return v2
+    # ENRICHMENT-REGRESSION GUARD (build-team spec 2026-06-24): enrichment may only
+    # ADD information (fill a venue, raise confidence), never DOWNGRADE. Take the
+    # SAFER of the two passes per dimension so a correct pass-1 is not overwritten
+    # by a worse pass-2.
+    merged = _safer_verdict(v1, v2)
+    merged["_enriched"] = True
+    return merged
+
+
+# Relevance visibility rank for the enrichment-regression guard (show is the
+# safest / most-visible, drop the least).
+_RELEVANCE_RANK = {"show": 2, "compress": 1, "drop": 0}
+
+
+def _safer_verdict(v1: dict, v2: dict) -> dict:
+    """Per-dimension SAFER merge of pass-1 and pass-2 (enrichment may only ADD):
+    show > compress > drop; a kept kid beats a blank; sensitive beats not-sensitive.
+    Base on v2 (the fuller read) for reasoning/labels, then restore the safer call
+    on each dimension from v1 where v1 is safer."""
+    out = dict(v2)
+    # relevance: keep the MORE-VISIBLE of the two (never let pass-2 hide what
+    # pass-1 would show).
+    if _RELEVANCE_RANK.get(v1.get("relevance"), 0) > _RELEVANCE_RANK.get(v2.get("relevance"), 0):
+        out["relevance"] = v1.get("relevance")
+        out["relevance_confidence"] = v1.get("relevance_confidence")
+    # attribution: a kept kid beats a blank (never let pass-2 erase a kid pass-1 kept).
+    if v2.get("attribution_blank") and not v1.get("attribution_blank"):
+        out["attribution_kids"] = list(v1.get("attribution_kids") or [])
+        out["attribution_blank"] = False
+        out["kid_confidences"] = v1.get("kid_confidences") or out.get("kid_confidences")
+    # privacy: sensitive beats not-sensitive (never downgrade a privacy flag).
+    if v1.get("privacy_sensitive") and not v2.get("privacy_sensitive"):
+        out["privacy_sensitive"] = True
+        out["privacy_reason"] = v1.get("privacy_reason", "")
+        out["privacy_shared_label"] = v1.get("privacy_shared_label", "")
+    return out
 
 
 def judge_entities_enriched(entities: list, kids: list, client, model: str,
