@@ -48,6 +48,32 @@ def test_camp_shaped_marketing_is_flagged():
     assert promo is True
 
 
+def test_clean_titled_vendor_leak_is_flagged():
+    # The ACTUAL leak the guard was inert on (audit 2026-06-24): clean-titled
+    # camp-themed blasts from known youth-activity marketing vendors. The promo
+    # regex + general marketing-sender list both MISS these; the scoped vendor
+    # list catches them.
+    f = SmartScanner._is_camp_shaped_marketing
+    assert f("noreply@email.theartfarms.com",
+             "Week 1 Start, Theme: Time Machine", "See you at camp!") is True
+    assert f("camp@mygym.com",
+             "Summer Camp: Space Explorers", "Our summer camp themes are here") is True
+    # subdomain coverage
+    assert f("hello@mail.soccerstars.com",
+             "Week 2: Stars, Stripes & Smiles", "this week's theme") is True
+
+
+def test_real_camp_not_on_vendor_list_still_passes():
+    # MUST-KEEP: a real camp NOT on the vendor list with a clean title is NOT
+    # flagged marketing -> never yielded. The vendor list is scoped to known
+    # marketing vendors; real camps (Ramapo/Walden/SLDC) are untouched.
+    f = SmartScanner._is_camp_shaped_marketing
+    assert f("office@ramapocamp.com",
+             "Week 3: Wacky Day", "Theme day this Thursday") is False
+    assert f("info@campwalden.com",
+             "First Day of Camp", "Welcome to Walden") is False
+
+
 def test_guard_off_means_no_behavior_change_helper_pure():
     # The helper is pure and flag-independent; the FLAG only gates whether the
     # call site consults it. With the flag off, the call site never calls this,

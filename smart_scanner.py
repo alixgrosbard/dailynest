@@ -1794,14 +1794,42 @@ Return ONLY the JSON, no other text."""
             return (True, 'logistics')
         return (False, '')
 
+    # Known camp-SHAPED youth-activity MARKETING vendors. These mass-mail
+    # camp-themed promos with CLEAN titles ("Week 1 Start, Theme: Time Machine",
+    # "Summer Camp: Space Explorers") that the promo-subject regex + the general
+    # marketing-sender list both MISS — so the camp-marketing guard was inert on
+    # the real leak (audit, 2026-06-24). This is a SCOPED Track-B list consulted
+    # ONLY by _is_camp_shaped_marketing (behind CAMP_MARKETING_GUARD), deliberately
+    # NOT added to the general is_marketing_sender (that would drop them for all
+    # users un-flagged). Conditional-venue caveat: a vendor here that is ALSO a
+    # family's real camp is protected by the guard NEVER yielding a registered/
+    # detected camp ('registered' trigger + Tier 1.5a) — only a NON-enrolled
+    # family's blast is yielded, recoverably. Match on registrable-domain substring
+    # so subdomains (mail.soccerstars.com, email.theartfarms.com) are covered.
+    # The durable structural version (a broadcast / not-this-family's-enrolled-camp
+    # signal) is the follow-up; this list catches the named leakers now.
+    _CAMP_MARKETING_VENDOR_DOMAINS = (
+        'theartfarms.com', 'artfarmnyc', 'mygym.com', 'nycelite',
+        'kidville.com', 'thelittlegym.com', 'littlegym.com', 'soccerstars.com',
+        'tgapremier.com', 'playtga.com', 'snapology.com', 'abrakadoodle.com',
+        'kidstrong.com', 'amazingathletes', 'goldfishswim',
+    )
+
     @staticmethod
     def _is_camp_shaped_marketing(sender: str, subject: str, snippet: str) -> bool:
-        """True iff this camp-shaped email is actually MARKETING/promotional — a
-        known bulk-mail marketing sender, or a promotional/registration-solicitation
-        subject. Used by the camp-marketing guard so the never-drop-a-camp
-        force-include yields on camp-shaped spam (Art Farm 'Week 1 Start, Theme:
-        Time Machine'). Reuses the existing, audited marketing detectors — NO new
-        keyword list. Fail-open (returns False on any error -> include as before)."""
+        """True iff this camp-shaped email is actually MARKETING/promotional. Three
+        signals: (1) a known bulk-mail marketing sender; (2) a promotional/
+        registration-solicitation subject; (3) a known camp-shaped youth-activity
+        MARKETING VENDOR domain (the clean-titled leak the first two miss — Art
+        Farm 'Week 1 Start, Theme: Time Machine', MyGym 'Summer Camp: Space
+        Explorers'). Used by the camp-marketing guard so the never-drop-a-camp
+        force-include yields on camp-shaped spam. Fail-open (False on any error ->
+        include as before). The guard never yields a registered/detected camp, so a
+        vendor that is also a real camp stays protected for enrolled families."""
+        snd = (sender or '').lower()
+        for dom in SmartScanner._CAMP_MARKETING_VENDOR_DOMAINS:
+            if dom in snd:
+                return True
         try:
             from attribution_rules import is_marketing_sender
             if is_marketing_sender(sender):
