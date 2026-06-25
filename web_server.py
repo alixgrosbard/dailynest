@@ -8329,11 +8329,21 @@ def admin_judge_dry_run_live():
     date, or activity_type=camp). That is the one error class this whole exercise
     exists to prevent, so it is surfaced first-class.
 
-    Usage:
+    Usage (READ-ONLY, default):
       /admin/judge/dry-run-live?key=...&user=<email>[&limit=40]      -> one user
       /admin/judge/dry-run-live?key=...&users=a@x,b@y[&limit=40]     -> a set
       /admin/judge/dry-run-live?key=...&sample=30[&limit=25]         -> N busiest active users
+      /admin/judge/dry-run-live?key=...&all=1[&limit=40]             -> ALL active users w/ items
       /admin/judge/dry-run-live?key=...&job=<token>                  -> poll
+
+    RETROACTIVE CLEANUP (writes — recoverable-hide the judge's drops):
+      add &execute=1 to any target above. It HIDES (reason 'judge_relevance',
+      into the existing recoverable footer) every relevance=='drop' item EXCEPT
+      those flagged maybe_real_dropped (kept visible). Add &include_maybe_real=1
+      to also hide those (not recommended for a fleet run). Nothing is deleted;
+      every hide is one-tap recoverable. Same per-item contract as the live
+      consumer, applied to the existing backlog. Recommended order: founder
+      &user= first, eyeball, then &all=1&execute=1.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -8352,6 +8362,22 @@ def admin_judge_dry_run_live():
     except (TypeError, ValueError):
         limit = 30
 
+    # ---- EXECUTE (retroactive cleanup) flags -------------------------------
+    # Default is READ-ONLY (a pure dry-run report). `&execute=1` turns this
+    # endpoint into the one-time retroactive sweep: it recoverable-HIDES the
+    # judge's relevance=='drop' items (reason 'judge_relevance') so existing
+    # marketing/junk already sitting in stored digests gets hidden — exactly
+    # like the live consumer does going forward, but applied to the backlog.
+    # CONSERVATIVE by default: items the heuristic flags `maybe_real_dropped`
+    # (had a kid, a real date, or activity_type=camp) are SKIPPED — only the
+    # clean junk is hidden. `&include_maybe_real=1` removes that guard (not
+    # recommended for a fleet run). Every hide is recoverable via the existing
+    # "We hid the following items…" footer; nothing is deleted.
+    execute = (request.args.get('execute') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+    include_maybe_real = (request.args.get('include_maybe_real') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
     import sqlite3 as _sq
     db = Database()
 
@@ -8360,7 +8386,32 @@ def admin_judge_dry_run_live():
     single = (request.args.get('user') or request.args.get('email') or '').strip().lower()
     many = (request.args.get('users') or '').strip()
     sample = request.args.get('sample')
-    if single:
+    all_active = (request.args.get('all') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+    if all_active:
+        # FLEET scope: every active user that has at least one live item.
+        # Used for the one-time retroactive sweep. Ordered busiest-first so an
+        # interrupted/redeployed run has already cleaned the highest-volume
+        # inboxes.
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            rows = conn.execute(
+                """
+                SELECT u.id AS uid, u.email AS email,
+                       (SELECT COUNT(*) FROM pending_events pe
+                         WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
+                           AND pe.hidden_at IS NULL)
+                     + (SELECT COUNT(*) FROM action_items ai
+                         WHERE ai.user_id = u.id AND ai.done = 0
+                           AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       AS n_items
+                  FROM users u
+                 WHERE u.is_active = 1
+                 ORDER BY n_items DESC
+                """).fetchall()
+        target_uids = [(r['uid'], (r['email'] or '').lower()) for r in rows
+                       if r['n_items'] and r['n_items'] > 0]
+    elif single:
         u = db.get_user_by_email(single)
         if not u:
             return {'error': f'no user for {single}'}, 404
@@ -8404,8 +8455,12 @@ def admin_judge_dry_run_live():
 
     import uuid as _uuid
     token = _uuid.uuid4().hex[:12]
-    _JUDGE_DRYRUN_JOBS[token] = {'status': 'running', 'kind': 'dry-run-live',
-                                 'users_total': len(target_uids), 'users_done': 0}
+    _JUDGE_DRYRUN_JOBS[token] = {
+        'status': 'running',
+        'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
+        'mode': ('EXECUTE (recoverable-hide drops)' if execute else 'read-only'),
+        'include_maybe_real': include_maybe_real,
+        'users_total': len(target_uids), 'users_done': 0}
 
     def _run(app_context, targets, lim):
         with app_context:
@@ -8431,7 +8486,10 @@ def admin_judge_dry_run_live():
                 per_user = []
                 agg = {'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
                        'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
-                       'enriched': 0}
+                       'enriched': 0,
+                       # EXECUTE-mode counters (0 in read-only runs).
+                       'hidden': 0, 'skipped_maybe_real': 0, 'hide_errors': 0,
+                       'hide_noop': 0}
                 for idx, (uid, addr) in enumerate(targets):
                     kids = []
                     for c in (_db.get_user_children(uid) or []):
@@ -8483,6 +8541,41 @@ def admin_judge_dry_run_live():
                         maybe_real_dropped = (
                             v['relevance'] == 'drop'
                             and _smells_real(before, kind, row.get('activity_type')))
+
+                        # ---- EXECUTE: recoverable-hide clean junk drops ----
+                        # Mirrors the live consumer contract exactly: ONLY
+                        # relevance=='drop' hides, reason 'judge_relevance', into
+                        # the existing recoverable footer. NEVER delete. Skips
+                        # maybe_real_dropped unless the operator opts in.
+                        action_taken = None
+                        if execute and v['relevance'] == 'drop':
+                            if maybe_real_dropped and not include_maybe_real:
+                                action_taken = 'skipped_maybe_real'
+                                agg['skipped_maybe_real'] += 1
+                            elif not row.get('id'):
+                                action_taken = 'no_id_skip'
+                                agg['hide_noop'] += 1
+                            else:
+                                try:
+                                    ok = (_db.mark_event_hidden(
+                                              uid, row.get('id'), 'judge_relevance')
+                                          if kind == 'event' else
+                                          _db.mark_action_hidden(
+                                              uid, row.get('id'), 'judge_relevance'))
+                                    if ok:
+                                        action_taken = 'hidden'
+                                        agg['hidden'] += 1
+                                    else:
+                                        # row was already dismissed / user-kept /
+                                        # gone — left untouched by the WHERE clause
+                                        action_taken = 'noop_already_gone'
+                                        agg['hide_noop'] += 1
+                                except Exception as _he:  # noqa: BLE001
+                                    action_taken = 'hide_error'
+                                    agg['hide_errors'] += 1
+                                    print(f"[judge-retro] hide failed "
+                                          f"{kind}:{row.get('id')}: {_he}")
+
                         results.append({
                             'id': row.get('id'), 'before': before,
                             'after': {
@@ -8497,6 +8590,7 @@ def admin_judge_dry_run_live():
                                 'reasoning': v.get('reasoning', ''),
                             },
                             'maybe_real_dropped': maybe_real_dropped,
+                            'action_taken': action_taken,
                         })
                         agg['items'] += 1
                         agg[v['relevance']] = agg.get(v['relevance'], 0) + 1
@@ -8514,19 +8608,29 @@ def admin_judge_dry_run_live():
                         'drop': sum(1 for r in results if r['after']['relevance'] == 'drop'),
                         'maybe_real_dropped': sum(
                             1 for r in results if r['maybe_real_dropped']),
+                        'hidden': sum(
+                            1 for r in results if r.get('action_taken') == 'hidden'),
                         'results': results,
                     })
                     _JUDGE_DRYRUN_JOBS[token]['users_done'] = idx + 1
                 _JUDGE_DRYRUN_JOBS[token] = {
-                    'status': 'done', 'kind': 'dry-run-live',
-                    'note': 'read-only — nothing persisted, no render change',
+                    'status': 'done',
+                    'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
+                    'note': (
+                        'EXECUTE — drops recoverable-hidden (reason judge_relevance); '
+                        'recoverable via the digest "We hid…" footer; nothing deleted'
+                        if execute else
+                        'read-only — nothing persisted, no render change'),
+                    'include_maybe_real': include_maybe_real,
                     'users_total': len(targets),
                     'aggregate': agg, 'per_user': per_user,
                 }
             except Exception as e:  # noqa: BLE001
                 import traceback as _tb
                 _JUDGE_DRYRUN_JOBS[token] = {
-                    'status': 'error', 'kind': 'dry-run-live', 'error': str(e),
+                    'status': 'error',
+                    'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
+                    'error': str(e),
                     'traceback': _tb.format_exc()[:2000]}
 
     threading.Thread(target=_run,
