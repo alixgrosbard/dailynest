@@ -20372,7 +20372,7 @@ def admin_cleanse_transactional(email):
                                      'id': r[0], 'title': r[1],
                                      'subject': r[2], 'sender': r[3]})
                 cur.execute(
-                    """SELECT item_id, task, source_subject, source_sender
+                    """SELECT item_id, task, source_subject, NULL AS source_sender
                        FROM action_items
                        WHERE user_id = ? AND dismissed_at IS NULL
                          AND hidden_at IS NULL AND user_unhidden_at IS NULL
