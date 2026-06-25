@@ -2939,6 +2939,30 @@ class DigestSender:
         r'^\s*(?:usd\s*)?\$?\s*\d[\d,]*(?:\.\d{2})?\s*(?:usd|dollars?)?\b',
         re.IGNORECASE)
 
+    # A MONEY/PAYMENT item (tuition, bill, invoice, receipt, statement, payment,
+    # auto-debit, balance due, a $ amount anywhere) must never LEAD the subject or
+    # the body, even when the title doesn't start with "$" (founder ruling
+    # 2026-06-24: financial items SHOW in the body but are never the subject/lead).
+    # Anywhere-in-title match (not anchored). Gated on the same DOLLAR_GUARD flag.
+    _MONEY_ITEM_RE = re.compile(
+        r'\b(tuition|invoice|billing\s+statement|account\s+statement|amount\s+due|'
+        r'balance\s+due|past\s+due|auto-?debit|autopay|payment\s+(?:due|reminder|'
+        r'confirmation|received|scheduled)|pay\s+(?:the\s+|your\s+|now)|bill\b|'
+        r'\breceipt\b|charged?\b|deposit\s+due|owe[sd]?\b)'
+        r'|\$\s?\d', re.IGNORECASE)
+
+    def _is_money_item(self, raw_text, item=None) -> bool:
+        """True iff this candidate is a money/payment item (for the subject + body
+        lead deprioritization). Title + a short description, mirroring the promo
+        check. Fail-open (False on any error)."""
+        try:
+            t = (raw_text or '')
+            if isinstance(item, dict):
+                t = t + '  ' + str(item.get('description') or item.get('task') or '')[:200]
+            return bool(self._MONEY_ITEM_RE.search(t))
+        except Exception:
+            return False
+
     def _subject_lead_blocked(self, raw_text, item) -> bool:
         """True when this candidate must NOT lead the subject/headline:
           (a) MARKETING content (reuses the content promo classifier),
@@ -2962,6 +2986,18 @@ class DigestSender:
                         return True
                 except Exception:
                     pass
+            # MONEY/PAYMENT item anywhere in the title -> never lead the subject
+            # (founder 2026-06-24: financial items SHOW in the body but are never
+            # the subject/lead). Behind its own default-OFF MONEY_LEAD_GUARD flag —
+            # NON-destructive (the item still shows; only the subject PICK changes),
+            # decoupled from dollar_guard's figure-stripping. Read at call time.
+            try:
+                import os as _osm
+                if _osm.environ.get('MONEY_LEAD_GUARD', '').strip().lower() in (
+                        '1', 'true', 'yes', 'on') and self._is_money_item(t, item):
+                    return True
+            except Exception:
+                pass
             if isinstance(item, dict) and item.get('low_confidence'):
                 return True
             try:

@@ -791,3 +791,44 @@ def test_todos_still_counted_in_plus_n_even_though_they_dont_lead():
     assert 'Picture day' in subj
     n = _parse_plus_n(subj)
     assert n is None or n == body_count - 1
+
+
+# ---- MONEY-LEAD GUARD (founder 2026-06-24): money items never lead the subject ----
+import os as _os_money
+
+
+def _mk():
+    return DigestSender(None, "https://dailynest.io", None, user_id=None)
+
+
+def test_money_item_detector():
+    s = _mk()
+    for t in ["Brearley tuition invoice #18179213 for Chloe",
+              "Pay the camp balance of $1,525",
+              "Tuition auto-debit scheduled July 1",
+              "Account statement ready to review",
+              "Your receipt for the order"]:
+        assert s._is_money_item(t) is True, t
+    for t in ["Field Day Friday", "Magic Show at Ramapo",
+              "RSVP to Benny's birthday party", "Pack a bathing suit"]:
+        assert s._is_money_item(t) is False, t
+
+
+def test_money_never_leads_subject_when_flag_on():
+    s = _mk()
+    _os_money.environ["MONEY_LEAD_GUARD"] = "1"
+    try:
+        # a money item is blocked from leading the subject...
+        assert s._subject_lead_blocked("Brearley tuition invoice for Chloe", {}) is True
+        # ...a real kid event is NOT blocked.
+        assert s._subject_lead_blocked("Field Day Friday at school", {}) is False
+    finally:
+        _os_money.environ.pop("MONEY_LEAD_GUARD", None)
+
+
+def test_money_lead_guard_default_off_no_change():
+    s = _mk()
+    _os_money.environ.pop("MONEY_LEAD_GUARD", None)
+    # flag OFF -> a money item is NOT blocked by the money rule (legacy behavior;
+    # only marketing / leading-$ blocks still apply, which this title isn't).
+    assert s._subject_lead_blocked("Brearley tuition invoice for Chloe", {}) is False

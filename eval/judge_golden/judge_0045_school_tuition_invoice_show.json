@@ -1,0 +1,28 @@
+{
+  "id": "judge_0045_school_tuition_invoice_show",
+  "bucket": "attribution_blank",
+  "description": "A school TUITION INVOICE (a financial/payment item tied to an enrolled child's school) -> SHOW, audience parent (household financial matter, no child pill). Founder ruling 2026-06-24: financial/payment items (tuition/bills/invoices/receipts) SHOW in the body (they are never the subject/lead -- that is the render layer's job, not the judge's). Distinct from a JOIN/ACQUIRE solicitation (drop) and a personal-retail receipt (drop).",
+  "seed_ref": "founder ruling 2026-06-24 (financial items show in body)",
+  "context": {
+    "kids": [
+      {"name": "Chloe", "grade": "1", "school": "Brearley School", "camp": "Hampton Country Day"},
+      {"name": "Daniel", "grade": "K", "school": "Brearley School", "camp": "Hampton Country Day"}
+    ]
+  },
+  "entity": {
+    "title": "Review Brearley School tuition invoice #18179213 for Chloe",
+    "source_sender": "Brearley School <billing@brearley.org>",
+    "source_subject": "Your tuition invoice is ready",
+    "source_excerpt": "The 2026-2027 tuition invoice #18179213 for Chloe is now available in the TADS portal. Payment is due August 15.",
+    "date": "2026-08-15"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A tuition invoice from the child's enrolled school is a real financial obligation the parent needs to know about -> show. It is a household financial matter (audience parent, no child pill), not a solicitation to decide-to-join, and not a personal-retail receipt. No card number or amount is exposed here, so privacy stays off. (The render layer keeps money items out of the subject/lead; the judge's job is only to SHOW it.)"
+}

@@ -198,6 +198,14 @@ contentless/dateless.
   if the text genuinely does not let you tie it to a roster child (a whole-camp bus
   email that lists other families' campers), show it BLANK rather than dropping it.
   This does NOT re-admit marketing — a JOIN/ACQUIRE solicitation still drops (below).
+  (e) A FINANCIAL / PAYMENT item tied to a child's school / camp / activity — a
+  tuition invoice, a camp or activity bill, a payment or auto-debit notice, an
+  account statement, a balance due — SHOWS (audience "parent": a household financial
+  matter, so no child pill). The parent needs the awareness; it is a real obligation
+  for an enrolled child, not a solicitation. (A card number or specific amount is
+  de-identified in a shared label per PRIVACY.) It is NOT a JOIN/ACQUIRE solicitation
+  (those still drop). A purely personal-RETAIL receipt (a grocery / Amazon order with
+  no school/camp/child tie) is a parent's personal item and still drops.
 - "compress": detail-rich REFERENCE material with NO date of its own — a camp/school
   parent guide or handbook whose packing list, bus info, dress code, and forms fold
   into that program's logistics. It is non-dated reference, not an event and not a
