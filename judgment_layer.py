@@ -203,8 +203,12 @@ contentless/dateless.
   BOTH conditions hold: (1) it carries a DEADLINE / due date (a "due by", "pay by",
   "auto-debit on", a "past due" with a date), AND (2) it is clearly tied to a SPECIFIC
   child's SCHOOL, CAMP, or ENROLLED ACTIVITY (tuition, a program / activity fee, a
-  camp balance). Audience "parent" (a household financial matter, so no child pill);
-  the de-identified shared label strips the digits / amount per PRIVACY. The dollar
+  camp balance). Audience "parent" (a household financial matter), so attribution is
+  ALWAYS BLANK — NEVER a child pill, EVEN when the bill NAMES the child it is for: a
+  tuition invoice "for Chloe", a "camp balance for Jack" is STILL audience "parent"
+  and BLANK (the parent pays; the child is not the audience). The kid-relatedness is
+  only the SHOW gate, not an attribution — do not attach the child the bill concerns.
+  The de-identified shared label strips the digits / amount per PRIVACY. The dollar
   amount is never what makes it lead-worthy — a financial item NEVER leads the
   subject / header. It is NOT a JOIN/ACQUIRE solicitation (those still drop).
   A financial item DROPS (recoverable) when EITHER condition fails:
