@@ -2951,6 +2951,55 @@ class DigestSender:
         r'\breceipt\b|charged?\b|deposit\s+due|owe[sd]?\b)'
         r'|\$\s?\d', re.IGNORECASE)
 
+    # A FINANCIAL/BILL title — the payment-KEYWORD subset of _MONEY_ITEM_RE,
+    # WITHOUT the bare "$\d" clause, so an incidental fee in a kid-event title
+    # ("Field Day ($5 fee)") is NOT treated as a bill and keeps its figure. Used
+    # only to decide whether to amount-strip a SHOWN financial title (founder
+    # FINAL rule 2026-06-25: a shown bill's title drops the dollar amount ->
+    # "Pay Dr. X bill by [date]"; the amount stays in the email body only).
+    _FINANCIAL_TITLE_RE = re.compile(
+        r'\b(tuition|invoice|billing\s+statement|account\s+statement|amount\s+due|'
+        r'balance\s+due|balance|past\s+due|auto-?debit|autopay|payment\s+(?:due|'
+        r'reminder|confirmation|received|scheduled)|pay\s+(?:the\s+|your\s+|now|\$)|'
+        r'\bbill\b|deposit\s+due|owe[sd]?\b)', re.IGNORECASE)
+    # A $-amount token to excise from a financial title. Optionally eats a
+    # preceding connective ("of $6,060" / "for $40") so the strip doesn't leave
+    # a dangling preposition ("Tuition payment of due Aug 1").
+    _DOLLAR_AMOUNT_RE = re.compile(
+        r'(?:\b(?:of|for|is|:)\s+)?'
+        r'(?:\$\s?\d[\d,]*(?:\.\d{1,2})?|\b(?:usd|US\$)\s?\d[\d,]*(?:\.\d{1,2})?)',
+        re.IGNORECASE)
+
+    @classmethod
+    def _v2_strip_financial_amount(cls, title: str) -> str:
+        """If `title` is a BILL/payment title, remove the dollar amount from it
+        (the amount stays in the body). Tight bill-keyword gate so kid-event
+        titles with an incidental fee are untouched. Idempotent, fail-open.
+        Gated on the MONEY_LEAD_GUARD kill switch (default-ON) so one flag
+        reverts the whole render-side money rule."""
+        try:
+            t = title or ''
+            if not t.strip():
+                return t
+            import os as _osm
+            if _osm.environ.get('MONEY_LEAD_GUARD', '1').strip().lower() in (
+                    '0', 'false', 'no', 'off'):
+                return t
+            if not cls._FINANCIAL_TITLE_RE.search(t):
+                return t
+            stripped = cls._DOLLAR_AMOUNT_RE.sub('', t)
+            if stripped == t:
+                return t
+            # tidy doubled spaces + dangling connective punctuation left behind
+            stripped = re.sub(r'\(\s*\)', '', stripped)
+            stripped = re.sub(r'\s{2,}', ' ', stripped)
+            stripped = re.sub(r'\s+([,.;:)])', r'\1', stripped)
+            stripped = re.sub(r'(\bof|\bfor|\bis|:|-|–|—)\s*$', '',
+                              stripped.strip()).strip(' -–—:,')
+            return stripped.strip() or t
+        except Exception:
+            return title or ''
+
     def _is_money_item(self, raw_text, item=None) -> bool:
         """True iff this candidate is a money/payment item (for the subject + body
         lead deprioritization). Title + a short description, mirroring the promo
@@ -2987,14 +3036,20 @@ class DigestSender:
                 except Exception:
                     pass
             # MONEY/PAYMENT item anywhere in the title -> never lead the subject
-            # (founder 2026-06-24: financial items SHOW in the body but are never
-            # the subject/lead). Behind its own default-OFF MONEY_LEAD_GUARD flag —
-            # NON-destructive (the item still shows; only the subject PICK changes),
-            # decoupled from dollar_guard's figure-stripping. Read at call time.
+            # (founder FINAL rule 2026-06-25: a financial item NEVER leads the
+            # subject/header). DEFAULT-ON now — NON-destructive (the item still
+            # shows in the body; only the subject PICK changes). The MONEY_LEAD_GUARD
+            # env var is the kill switch: set it to an off-value (0/false/no/off) to
+            # restore money items as eligible subject leads. Read at call time.
             try:
                 import os as _osm
-                if _osm.environ.get('MONEY_LEAD_GUARD', '').strip().lower() in (
-                        '1', 'true', 'yes', 'on') and self._is_money_item(t, item):
+                # Use the tight BILL-keyword gate (not the broad $-anywhere
+                # _MONEY_ITEM_RE) so a kid event with an incidental fee
+                # ("Field Day ($5 fee)") still leads, but an actual bill
+                # (tuition / invoice / balance due / payment due) never does.
+                if _osm.environ.get('MONEY_LEAD_GUARD', '1').strip().lower() not in (
+                        '0', 'false', 'no', 'off') \
+                        and bool(self._FINANCIAL_TITLE_RE.search(t)):
                     return True
             except Exception:
                 pass
@@ -3411,9 +3466,17 @@ class DigestSender:
         """Delegate to title_utils.strip_trailing_time_ref — single
         source of truth for the cleaning regex. Kept as a method for
         backwards-compat with existing call sites; new code can import
-        directly from title_utils."""
+        directly from title_utils.
+
+        Also applies the financial amount-strip (founder FINAL rule
+        2026-06-25): a shown BILL title drops its dollar figure. Tight
+        bill-keyword gate + MONEY_LEAD_GUARD kill switch — a non-bill
+        title is returned untouched."""
         from title_utils import strip_trailing_time_ref
-        return strip_trailing_time_ref(title)
+        res = strip_trailing_time_ref(title)
+        if not res:
+            return res  # preserve None / '' passthrough
+        return DigestSender._v2_strip_financial_amount(res)
 
     @staticmethod
     def _v2_strip_session_qualifier(title: str) -> str:

@@ -198,14 +198,25 @@ contentless/dateless.
   if the text genuinely does not let you tie it to a roster child (a whole-camp bus
   email that lists other families' campers), show it BLANK rather than dropping it.
   This does NOT re-admit marketing — a JOIN/ACQUIRE solicitation still drops (below).
-  (e) A FINANCIAL / PAYMENT item tied to a child's school / camp / activity — a
-  tuition invoice, a camp or activity bill, a payment or auto-debit notice, an
-  account statement, a balance due — SHOWS (audience "parent": a household financial
-  matter, so no child pill). The parent needs the awareness; it is a real obligation
-  for an enrolled child, not a solicitation. (A card number or specific amount is
-  de-identified in a shared label per PRIVACY.) It is NOT a JOIN/ACQUIRE solicitation
-  (those still drop). A purely personal-RETAIL receipt (a grocery / Amazon order with
-  no school/camp/child tie) is a parent's personal item and still drops.
+  (e) A FINANCIAL / PAYMENT item — a tuition invoice, a camp or activity bill, a
+  payment or auto-debit notice, an account statement, a balance due — SHOWS only when
+  BOTH conditions hold: (1) it carries a DEADLINE / due date (a "due by", "pay by",
+  "auto-debit on", a "past due" with a date), AND (2) it is clearly tied to a SPECIFIC
+  child's SCHOOL, CAMP, or ENROLLED ACTIVITY (tuition, a program / activity fee, a
+  camp balance). Audience "parent" (a household financial matter, so no child pill);
+  the de-identified shared label strips the digits / amount per PRIVACY. The dollar
+  amount is never what makes it lead-worthy — a financial item NEVER leads the
+  subject / header. It is NOT a JOIN/ACQUIRE solicitation (those still drop).
+  A financial item DROPS (recoverable) when EITHER condition fails:
+    - NO deadline: an open-ended statement, a generic "balance" with no due date, an
+      "optional contribution", an undated payment request.
+    - NOT clearly tied to the child's school / camp / enrolled activity: a parent's
+      own or the household's MEDICAL / DENTAL bill or practice fee, a parent-to-parent
+      VENMO / Zelle / Cash App settlement (EVEN one that names a child or a kid
+      activity, e.g. "Pay $140 for Myla's art class" — a parent-to-parent
+      reimbursement is a personal errand), an optional teacher-gift collection, or a
+      personal-RETAIL receipt (a grocery / Amazon order). These are personal errands,
+      not enrolled-program obligations, and drop.
 - "compress": detail-rich REFERENCE material with NO date of its own — a camp/school
   parent guide or handbook whose packing list, bus info, dress code, and forms fold
   into that program's logistics. It is non-dated reference, not an event and not a

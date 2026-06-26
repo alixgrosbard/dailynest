@@ -1,0 +1,28 @@
+{
+  "id": "judge_0047_nonkid_medical_bill_drop",
+  "bucket": "relevance",
+  "description": "A household MEDICAL bill not tied to the child's school/camp/activity -> DROP (recoverable), even though it has a balance and a name. Founder FINAL rule 2026-06-25: a bill shows only if it has a deadline AND is clearly kid-related (school/camp/enrolled activity); a personal medical/dental bill is a personal errand and drops. Anchored on the breadth-sample 'Pay $675 balance to Dr. Robyn Spirer, MD'.",
+  "seed_ref": "founder FINAL financial rule 2026-06-25 (non-kid medical bill drops)",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Pay $675.00 balance to Dr. Robyn Spirer, MD",
+    "source_sender": "Spirer Medical <billing@spirermd.com>",
+    "source_subject": "Your statement is ready",
+    "source_excerpt": "You have an outstanding balance of $675.00 for your recent visit. View and pay your statement through the patient portal.",
+    "date": ""
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A medical practice statement is a household financial errand with no tie to a child's school, camp, or enrolled activity -> drops (recoverable), regardless of the balance. It fails the 'clearly kid-related' condition of the final financial rule. Contrast judge_0046 (camp balance with a due date -> show)."
+}

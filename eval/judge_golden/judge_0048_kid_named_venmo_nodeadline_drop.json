@@ -1,0 +1,28 @@
+{
+  "id": "judge_0048_kid_named_venmo_nodeadline_drop",
+  "bucket": "relevance",
+  "description": "A parent-to-parent VENMO settlement that NAMES a child / kid activity but has NO deadline -> DROP (recoverable). Founder FINAL rule 2026-06-25: a bill shows only if it has a deadline AND is clearly kid-related; a parent-to-parent reimbursement is a personal errand even when it names a child. Anchored on the breadth-sample 'Pay Erin Haas $140 Venmo for Myla and Emmie's art activity'.",
+  "seed_ref": "founder FINAL financial rule 2026-06-25 (parent-to-parent Venmo drops)",
+  "context": {
+    "kids": [
+      {"name": "Myla", "grade": "2", "school": "Hillside", "camp": ""},
+      {"name": "Emmie", "grade": "K", "school": "Hillside", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Pay Erin Haas $140.00 via Venmo for Myla and Emmie's art activity",
+    "source_sender": "Venmo <venmo@venmo.com>",
+    "source_subject": "Erin Haas requested $140.00",
+    "source_excerpt": "Erin Haas is requesting $140.00 for Myla and Emmie's art activity supplies. Pay or decline in the Venmo app.",
+    "date": ""
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A parent-to-parent Venmo request is a personal reimbursement errand with no deadline and no school/camp/program obligation, even though it names the children -> drops (recoverable). It fails BOTH financial-rule conditions (no deadline; a settlement, not an enrolled-program bill). Contrast judge_0046 (camp balance with a due date -> show)."
+}

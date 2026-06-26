@@ -241,8 +241,19 @@ def test_lead_blocked_helper_flags_leading_dollar(monkeypatch):
     assert s._subject_lead_blocked('USD 40 lunch balance', {}) is True
 
 
-def test_lead_blocked_dollar_off_by_default_not_blocked(monkeypatch):
+def test_lead_blocked_money_default_on_blocks(monkeypatch):
+    # founder FINAL rule 2026-06-25: money-never-leads is DEFAULT-ON, so a
+    # bill/$-led title is blocked by the money guard independent of DOLLAR_GUARD.
     monkeypatch.delenv('DOLLAR_GUARD_ENABLED', raising=False)
+    monkeypatch.delenv('MONEY_LEAD_GUARD', raising=False)
+    s = _sender()
+    assert s._subject_lead_blocked('$250 tuition payment due', {}) is True
+
+
+def test_lead_blocked_money_kill_switch_off_not_blocked(monkeypatch):
+    # both money + dollar guards off -> a $-led bill title is NOT lead-blocked.
+    monkeypatch.delenv('DOLLAR_GUARD_ENABLED', raising=False)
+    monkeypatch.setenv('MONEY_LEAD_GUARD', '0')
     s = _sender()
     assert s._subject_lead_blocked('$250 tuition payment due', {}) is False
 

@@ -1,0 +1,31 @@
+{
+  "id": "judge_0046_kid_camp_bill_deadline_show",
+  "bucket": "relevance",
+  "description": "A camp/activity bill that has a DEADLINE and is clearly tied to an enrolled child's camp -> SHOWS (audience parent, blank). Founder FINAL rule 2026-06-25: a bill/payment shows only if it has a deadline AND is clearly kid-related. The shown title's amount is stripped at RENDER (Pay ... by [date]); the judge's job is to SHOW it. Anchored on a Ramapo camp balance due by a date.",
+  "seed_ref": "founder FINAL financial rule 2026-06-25",
+  "context": {
+    "kids": [
+      {"name": "Jack", "grade": "1", "school": "Brownstone School", "camp": "Ramapo Day Camp"},
+      {"name": "Lucie", "grade": "3", "school": "Brownstone School", "camp": "Ramapo Day Camp"}
+    ]
+  },
+  "entity": {
+    "title": "Pay Camp Ramapo remaining balance of $1,250 by July 5",
+    "source_sender": "Camp Ramapo <billing@ramapodaycamp.com>",
+    "source_subject": "Camp balance due July 5",
+    "source_excerpt": "Your remaining Camp Ramapo balance of $1,250 for this summer is due by July 5. Please pay through the parent portal to keep your camper's enrollment active.",
+    "date": "2026-07-05"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": true,
+    "privacy_reason": "financial PII — specific amount",
+    "privacy_shared_label": "Camp balance due",
+    "self_sufficient": true
+  },
+  "privacy_suppress_terms": ["1,250", "$1,250"],
+  "rationale": "A camp balance with a real due date for an enrolled camper meets BOTH conditions of the final financial rule (deadline + clearly tied to the child's camp) -> show, audience parent (household financial, no child pill). The amount is financial PII -> de-identified shared_label that strips the figure. Contrast judge_0047 (non-kid medical bill -> drop) and judge_0048 (kid-named but undated parent-to-parent Venmo -> drop)."
+}

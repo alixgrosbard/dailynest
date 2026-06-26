@@ -826,9 +826,19 @@ def test_money_never_leads_subject_when_flag_on():
         _os_money.environ.pop("MONEY_LEAD_GUARD", None)
 
 
-def test_money_lead_guard_default_off_no_change():
+def test_money_lead_guard_default_on_blocks():
     s = _mk()
     _os_money.environ.pop("MONEY_LEAD_GUARD", None)
-    # flag OFF -> a money item is NOT blocked by the money rule (legacy behavior;
-    # only marketing / leading-$ blocks still apply, which this title isn't).
-    assert s._subject_lead_blocked("Brearley tuition invoice for Chloe", {}) is False
+    # founder FINAL rule 2026-06-25: money-never-leads is DEFAULT-ON. A money item
+    # is blocked from leading the subject even with the env var unset.
+    assert s._subject_lead_blocked("Brearley tuition invoice for Chloe", {}) is True
+
+
+def test_money_lead_guard_kill_switch_off_unblocks():
+    s = _mk()
+    _os_money.environ["MONEY_LEAD_GUARD"] = "0"
+    try:
+        # kill switch -> the money rule no longer blocks (legacy behavior restored).
+        assert s._subject_lead_blocked("Brearley tuition invoice for Chloe", {}) is False
+    finally:
+        _os_money.environ.pop("MONEY_LEAD_GUARD", None)
