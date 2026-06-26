@@ -18,13 +18,14 @@ def _sender(temp_db, uid):
 
 
 class TestCampBannerGating:
-    def test_shows_when_kids_exist_but_no_camp(self, temp_db):
+    def test_retired_returns_empty_even_when_kids_no_camp(self, temp_db):
+        # RETIRED 2026-06-26 (founder: remove the top tip/nudge banners). The
+        # camp top callout is now always empty, even for the kids-but-no-camp
+        # case it used to target. To restore, remove the early return in
+        # _v2_render_camp_top_callout.
         uid = temp_db.create_user("cb@x.com", "g-cb", "CB")
         temp_db.add_child(uid, "Jack")  # a kid, no camp
-        html = _sender(temp_db, uid)._v2_render_camp_top_callout()
-        assert "Add your camps" in html
-        assert "/settings/children" in html
-        assert "what your kids are doing" in html.lower()
+        assert _sender(temp_db, uid)._v2_render_camp_top_callout() == ''
 
     def test_hidden_when_no_kids(self, temp_db):
         # The zero-kids 'add your kids' nudge owns that case; camp nudge stays quiet.

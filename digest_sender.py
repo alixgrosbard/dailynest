@@ -4695,7 +4695,14 @@ class DigestSender:
           - Any kid already has a camp/program -> vanishes (covers self-serve
             AND a reply the founder enters; both write a program row).
           - camp_nudge_dismissed_at within the last 14 days -> snoozed.
+
+        RETIRED 2026-06-26 (founder: "remove the top tip banners — they've all
+        seen them long enough"). The persistent top-of-digest nudges are turned
+        off. To restore the camp nudge, delete the early return below.
+        NOTE: this nudge is what drives parents to log their camps, which feeds
+        camp recognition — restoring it is a one-line change.
         """
+        return ''
         if not self.user_id or not self.db:
             return ''
         try:
@@ -4869,8 +4876,10 @@ class DigestSender:
 
         # Top-strip partner nudge: if no co-parent recipient AND nudge wasn't
         # dismissed in the last 14 days, append a small line. Otherwise skip.
+        # RETIRED 2026-06-26 (founder: "remove the top tip banners — they've all
+        # seen them long enough"). Forced off; to restore, drop the `and False`.
         nudge_html = ''
-        if not self._v2_has_recipient_co_parent():
+        if (not self._v2_has_recipient_co_parent()) and False:
             should_nudge = True
             try:
                 u = self.db.get_user(self.user_id) or {}
