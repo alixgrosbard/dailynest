@@ -144,8 +144,9 @@ def test_additive_attribution_blank_to_kid():
 
 def test_scope_cap_bounds_judge_calls_on_heavy_backlog(monkeypatch):
     # Scope-fix (2026-06-26): a heavy backlog must NOT judge every item — only
-    # the top render-priority head per list (JUDGE_MAX_PER_LIST, default 10).
-    monkeypatch.delenv("JUDGE_MAX_PER_LIST", raising=False)  # default 10
+    # the top render-priority head per list (JUDGE_MAX_PER_LIST). Set explicitly
+    # to decouple from the default.
+    monkeypatch.setenv("JUDGE_MAX_PER_LIST", "10")
     db = _FakeDB()
     pd = {
         "events": [{"event_id": "e%d" % i, "title": "E%d" % i,
@@ -167,3 +168,15 @@ def test_scope_cap_env_override(monkeypatch):
     client = _SeqClient([_v(rel="show")])
     s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
     assert s["judged"] == 3 and s["skipped_over_cap"] == 47
+
+
+def test_scope_cap_default_is_20(monkeypatch):
+    # Default cap is 20/list — set >= the items a digest actually renders per
+    # section (heaviest real inbox renders ~10/section), so the overflow that
+    # ships unjudged stays below what renders (founder check 2026-06-26).
+    monkeypatch.delenv("JUDGE_MAX_PER_LIST", raising=False)
+    db = _FakeDB()
+    pd = {"action_items": [{"item_id": "a%d" % i, "task": "T%d" % i} for i in range(80)]}
+    client = _SeqClient([_v(rel="show")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    assert s["judged"] == 20 and s["skipped_over_cap"] == 60

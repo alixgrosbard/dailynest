@@ -113,8 +113,13 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     Fully fail-open: any per-item error keeps the item (show).
 
     SCOPED (2026-06-26): only the top render-priority items per list are judged
-    (JUDGE_MAX_PER_LIST, default 10 -> <=40 calls/send), NOT the whole backlog.
-    Everything else passes through untouched (shown)."""
+    (JUDGE_MAX_PER_LIST, default 20 -> <=~80 calls/send worst case), NOT the
+    whole backlog. The cap must stay >= the items a digest actually RENDERS per
+    section, or junk in the overflow ships unjudged. Empirically the heaviest
+    real inbox (Frances ~520 backlog) renders ~21 items total (~10/section), so
+    20/list keeps ~2x headroom over the render while still bounding a heavy send
+    far below the 300-500 backlog that pinned the worker. Everything past the cap
+    passes through untouched (shown)."""
     import judgment_layer as jl
 
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
@@ -123,9 +128,9 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                "shadow": bool(shadow), "items": []}
 
     try:
-        per_list = max(1, int(os.environ.get("JUDGE_MAX_PER_LIST", "10")))
+        per_list = max(1, int(os.environ.get("JUDGE_MAX_PER_LIST", "20")))
     except (TypeError, ValueError):
-        per_list = 10
+        per_list = 20
     judge_ids = _select_judge_ids(parsed_data, per_list)
 
     for key, kind, is_event in _LISTS:
