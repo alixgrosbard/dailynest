@@ -397,13 +397,23 @@ _CAMP_RE = re.compile(
     r'cabin\s+assignment|camper\s+guide)\b', re.I)
 
 
+_SENDER_DISPLAY_CAMP_RE = re.compile(
+    r'\b(day\s*camp|sleep-?away|camp(?!aign|us)\w*)\b', re.I)
+
+
 def _looks_like_camp(sender, subject, body_text):
-    """Camp-gate: a known camp/activity booking-platform sender, OR camp
-    language in the subject/body. Word-boundary matched so 'campaign' /
-    'campus' don't trip it."""
+    """Camp-gate: a known camp/activity booking-platform sender, a camp token
+    in the sender's DOMAIN or DISPLAY NAME, OR camp language in the
+    subject/body. Word-boundary matched so 'campaign' / 'campus' don't trip it.
+
+    The display-name match is the Spring Lake fix (2026-06-26): mail from
+    'Spring Lake Day Camp <friends@sldc.com>' has NO 'camp' token in the
+    sldc.com domain, but the display name says 'Day Camp' — so we must read the
+    whole sender string, not just the domain."""
     try:
         from attribution_rules import _CAMP_PLATFORM_ROOTS
-        m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+        sender_l = (sender or '').lower()
+        m = re.search(r'@([a-z0-9.\-]+)', sender_l)
         if m:
             domain = m.group(1).rstrip('.>')
             root = '.'.join(domain.split('.')[-2:])
@@ -415,6 +425,12 @@ def _looks_like_camp(sender, subject, body_text):
             # lookahead still excludes 'campaign'/'campus'.
             if re.search(r'camp(?!aign|us)\w*\.', domain):
                 return True
+        # Camp token in the sender DISPLAY NAME (the part before '<'), e.g.
+        # 'Spring Lake Day Camp <friends@sldc.com>'. Scope to the display name
+        # so a camp word in a random local-part doesn't over-fire.
+        display = sender_l.split('<', 1)[0]
+        if display and _SENDER_DISPLAY_CAMP_RE.search(display):
+            return True
     except Exception:
         pass
     blob = f"{subject or ''}\n{body_text or ''}"

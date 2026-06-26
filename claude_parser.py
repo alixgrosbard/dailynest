@@ -1327,12 +1327,30 @@ def recover_camp_dates(all_results, emails, known_children=None,
     actions = all_results.get('action_items', []) or []
     have_event = {(e.get('gmail_id') or e.get('source_email_id'))
                   for e in events if (e.get('gmail_id') or e.get('source_email_id'))}
+    # CAMP-BY-DOMAIN (Spring Lake fix 2026-06-26): once a family's camp domain is
+    # detected/registered, EVERY sender on that domain counts as camp — even one
+    # whose display name + subject carry no camp token (e.g. 'Brooke Mendel
+    # <brooke@sldc.com>' / 'SLDC Transportation'). So the camp-date gate opens on
+    # _looks_like_camp OR membership in detected_camp_domains.
+    _det_domains = {(d or '').lower().lstrip('@') for d in (detected_camp_domains or [])}
+
+    def _sender_in_detected(sender_str):
+        if not _det_domains:
+            return False
+        m = re.search(r'@([a-z0-9.\-]+)', (sender_str or '').lower())
+        if not m:
+            return False
+        dom = m.group(1).rstrip('.>')
+        root = '.'.join(dom.split('.')[-2:])
+        return dom in _det_domains or root in _det_domains
+
     added = []
     for email in (emails or []):
         sender = email.get('sender') or email.get('from') or ''
         subject = email.get('subject') or ''
         body = email.get('body') or email.get('snippet') or ''
-        if not _looks_like_camp(sender, subject, body):
+        if not (_looks_like_camp(sender, subject, body)
+                or _sender_in_detected(sender)):
             continue
         gid = email.get('id')
         text = f"{subject}\n{body}"

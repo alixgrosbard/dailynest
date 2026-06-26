@@ -146,6 +146,20 @@ def _domain_contains_camp(domain: str) -> bool:
     return bool(re.search(r'camp(?!aign|us)', domain or ''))
 
 
+_DISPLAY_CAMP_RE = re.compile(r'\b(day\s*camp|sleep-?away|camp(?!aign|us)\w*)\b', re.I)
+
+
+def _display_has_camp(names) -> bool:
+    """True if any sender DISPLAY NAME for the domain carries a camp token
+    ('Spring Lake Day Camp'). The Spring Lake fix (2026-06-26): a camp whose
+    DOMAIN has no 'camp' token (sldc.com) but whose display name announces it is
+    a camp must still establish camp identity. Excludes 'campaign'/'campus'."""
+    for nm in (names or []):
+        if nm and _DISPLAY_CAMP_RE.search(nm):
+            return True
+    return False
+
+
 def _clean_camp_name(display: str, domain: str) -> str:
     """Best-effort human camp name. Prefer the sender display name; else derive
     from the domain (strip the platform/TLD, title-case)."""
@@ -236,6 +250,9 @@ def detect_camps_for_user(
     for domain, d in by_domain.items():
         is_platform = _is_camp_platform(domain)
         has_camp_domain = _domain_contains_camp(domain)
+        # Spring Lake fix: a display name like 'Spring Lake Day Camp' on a
+        # camp-token-free domain (sldc.com) also establishes camp identity.
+        has_camp_display = _display_has_camp(d['names'])
 
         # ENROLLMENT-GRADE evidence gate (the false-positive guard):
         #   keep a candidate only if there's a STRONG enrollment signal OR
@@ -253,10 +270,10 @@ def detect_camps_for_user(
             continue
 
         # A candidate also needs SOME camp identity: a camp-platform sender, a
-        # 'camp' domain, or strong enrollment language. Otherwise a school /
-        # sports / generic sender with two "session/schedule/forms" mails would
-        # masquerade as a camp.
-        if not (is_platform or has_camp_domain or has_strong):
+        # 'camp' domain, a camp-token display name, or strong enrollment
+        # language. Otherwise a school / sports / generic sender with two
+        # "session/schedule/forms" mails would masquerade as a camp.
+        if not (is_platform or has_camp_domain or has_camp_display or has_strong):
             continue
 
         # --- confidence ---
@@ -264,6 +281,10 @@ def detect_camps_for_user(
             conf = 0.55
         elif has_camp_domain:
             conf = 0.50
+        elif has_camp_display:
+            # a self-declared 'Day Camp' display name is decent identity, just
+            # shy of a 'camp' domain (display names are user-spoofable).
+            conf = 0.45
         else:
             conf = 0.35
         if has_strong:
@@ -281,6 +302,8 @@ def detect_camps_for_user(
             signals.append(f'camp-platform sender ({_registration_root(domain)})')
         if has_camp_domain:
             signals.append("'camp' in sender domain")
+        if has_camp_display and not has_camp_domain:
+            signals.append("'camp' in sender display name")
         if has_strong:
             signals.append('enrollment language: ' + ', '.join(
                 sorted(d['strong_terms'])[:4]))
