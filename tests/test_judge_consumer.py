@@ -140,3 +140,30 @@ def test_additive_attribution_blank_to_kid():
     s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
     assert s["attr_added"] == 1
     assert pd["events"][0]["child_name"] == "Jack"    # blank -> confident kid added
+
+
+def test_scope_cap_bounds_judge_calls_on_heavy_backlog(monkeypatch):
+    # Scope-fix (2026-06-26): a heavy backlog must NOT judge every item — only
+    # the top render-priority head per list (JUDGE_MAX_PER_LIST, default 10).
+    monkeypatch.delenv("JUDGE_MAX_PER_LIST", raising=False)  # default 10
+    db = _FakeDB()
+    pd = {
+        "events": [{"event_id": "e%d" % i, "title": "E%d" % i,
+                    "start_time": "2026-07-%02d" % ((i % 28) + 1)} for i in range(120)],
+        "action_items": [{"item_id": "a%d" % i, "task": "Register for camp %d" % i}
+                         for i in range(260)],
+    }
+    client = _SeqClient([_v(rel="show")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    # 10 events + 10 actions judged; the other 360 skipped over the cap.
+    assert s["judged"] == 20, s["judged"]
+    assert s["skipped_over_cap"] == 360, s["skipped_over_cap"]
+
+
+def test_scope_cap_env_override(monkeypatch):
+    monkeypatch.setenv("JUDGE_MAX_PER_LIST", "3")
+    db = _FakeDB()
+    pd = {"action_items": [{"item_id": "a%d" % i, "task": "T%d" % i} for i in range(50)]}
+    client = _SeqClient([_v(rel="show")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    assert s["judged"] == 3 and s["skipped_over_cap"] == 47

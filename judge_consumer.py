@@ -73,16 +73,60 @@ def _confident_prior_kid(item: dict) -> str:
     return ""
 
 
+def _render_priority_key(item):
+    """Sort key approximating digest RENDER order: dated items first, soonest
+    date first; undated items after. Lets the consumer judge the items most
+    likely to actually render before hitting the per-list cap."""
+    import datetime
+    raw = (item.get("start_time") or item.get("date")
+           or item.get("deadline") or "")
+    s = str(raw)[:10]
+    try:
+        return (0, datetime.date.fromisoformat(s).toordinal())
+    except Exception:
+        return (1, 0)  # undated -> sorts after every dated item
+
+
+def _select_judge_ids(parsed_data, per_list):
+    """Return the set of id()s the consumer will judge: per LIST, the top
+    `per_list` items by render priority. This SCOPES the judge to roughly the
+    rendered set (~20-40 items) instead of the customer's ENTIRE merged
+    backlog (300-500+ for heavy inboxes), which made each live send minutes of
+    sequential AI calls and pinned the worker (2026-06-26 incident). Items
+    beyond the cap pass through unjudged (fail-open: shown)."""
+    chosen = set()
+    for key, _kind, _is_event in _LISTS:
+        lst = parsed_data.get(key)
+        if not (isinstance(lst, list) and lst):
+            continue
+        items = [it for it in lst if isinstance(it, dict)]
+        items.sort(key=_render_priority_key)
+        for it in items[:per_list]:
+            chosen.add(id(it))
+    return chosen
+
+
 def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     """Run the judge over the assembled parsed_data and apply the safe contract.
     Returns a summary dict (counts + a per-item would-do list for the report).
     Mutates parsed_data (hides drops, additive attribution) ONLY when shadow=False.
-    Fully fail-open: any per-item error keeps the item (show)."""
+    Fully fail-open: any per-item error keeps the item (show).
+
+    SCOPED (2026-06-26): only the top render-priority items per list are judged
+    (JUDGE_MAX_PER_LIST, default 10 -> <=40 calls/send), NOT the whole backlog.
+    Everything else passes through untouched (shown)."""
     import judgment_layer as jl
 
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
-               "attr_added": 0, "errors": 0, "shadow": bool(shadow), "items": []}
+               "attr_added": 0, "errors": 0, "skipped_over_cap": 0,
+               "shadow": bool(shadow), "items": []}
+
+    try:
+        per_list = max(1, int(os.environ.get("JUDGE_MAX_PER_LIST", "10")))
+    except (TypeError, ValueError):
+        per_list = 10
+    judge_ids = _select_judge_ids(parsed_data, per_list)
 
     for key, kind, is_event in _LISTS:
         lst = parsed_data.get(key)
@@ -91,6 +135,13 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
         kept = []
         for item in lst:
             if not isinstance(item, dict):
+                kept.append(item)
+                continue
+            # SCOPE: only judge the render-priority head of each list; the rest
+            # pass through untouched (fail-open shown). This is the hard cap that
+            # keeps a heavy-inbox send at ~20-40 judge calls, not 300+.
+            if id(item) not in judge_ids:
+                summary["skipped_over_cap"] += 1
                 kept.append(item)
                 continue
             try:
@@ -175,9 +226,11 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
             parsed_data[key] = kept
 
     print(f"[judge-consumer] user={(user_id or '')[:8]} shadow={shadow} "
-          f"judged={summary['judged']} show={summary['show']} "
-          f"compress={summary['compress']} drop={summary['drop']} "
-          f"hidden={summary['hidden']} blank_kept_prior={summary['blank_kept_prior']} "
+          f"judged={summary['judged']} (cap/list={per_list}) "
+          f"skipped_over_cap={summary['skipped_over_cap']} "
+          f"show={summary['show']} compress={summary['compress']} "
+          f"drop={summary['drop']} hidden={summary['hidden']} "
+          f"blank_kept_prior={summary['blank_kept_prior']} "
           f"attr_added={summary['attr_added']} errors={summary['errors']}")
     return summary
 

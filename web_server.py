@@ -23240,8 +23240,17 @@ def admin_health():
             if not onboarded:
                 user_issues.append('Onboarding not complete')
 
-            # Check if this user has a scheduled job
-            has_job = any(user_id in j.get('id', '') for j in scheduled_jobs)
+            # Check if this user has a scheduled job. Digest jobs are keyed by
+            # HOUSEHOLD now (`digest_household_<hh_id>`), not per-user, so also
+            # match the user's household id — otherwise this false-alarms "No
+            # scheduled job found" for every onboarded user even when their
+            # household digest job is registered and scheduled (stale-check fix
+            # 2026-06-26).
+            hh_id = user.get('household_id') or ''
+            has_job = any(
+                (user_id and user_id in j.get('id', ''))
+                or (hh_id and hh_id in j.get('id', ''))
+                for j in scheduled_jobs)
             if onboarded and not has_job:
                 user_issues.append('No scheduled job found in scheduler')
 
