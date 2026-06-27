@@ -11608,6 +11608,49 @@ def debug_scheduler():
     return info
 
 
+@app.route('/admin/digest/reschedule')
+def admin_digest_reschedule():
+    """Hold/move a user's digest by changing their household digest_time, then
+    reschedule the job. Reversible — call again with the original time to restore.
+    A FUTURE time today holds the send (catch-up skips a not-yet-due time).
+
+      /admin/digest/reschedule?key=...&user=<email>&time=HH:MM
+    """
+    if not os.environ.get('ADMIN_KEY', '') or \
+            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    new_time = (request.args.get('time') or '').strip()
+    if not email or not re.match(r'^\d{1,2}:\d{2}$', new_time):
+        return {'error': 'need &user=<email>&time=HH:MM'}, 400
+    db = Database()
+    u = db.get_user_by_email(email)
+    if not u:
+        return {'error': f'no user {email}'}, 404
+    hh_id = u.get('household_id')
+    with db._connection() as conn:
+        row = conn.execute("SELECT digest_time FROM users WHERE id=?",
+                           (u['id'],)).fetchone()
+        old = row[0] if row else None
+        conn.execute("UPDATE users SET digest_time=? WHERE id=?",
+                     (new_time, u['id']))
+        if hh_id:
+            conn.execute("UPDATE households SET digest_time=? WHERE id=?",
+                         (new_time, hh_id))
+        conn.commit()
+    rescheduled = False
+    resched_err = None
+    try:
+        if hasattr(app, '_scheduler') and app._scheduler:
+            app._scheduler.update_user_schedule(u['id'])
+            rescheduled = True
+    except Exception as e:  # noqa: BLE001
+        resched_err = str(e)
+    return {'ok': True, 'email': email, 'old_time': old, 'new_time': new_time,
+            'household_id': hh_id, 'rescheduled': rescheduled,
+            'reschedule_error': resched_err}
+
+
 @app.route('/admin/scheduler/reload')
 def admin_scheduler_reload():
     """Manually trigger _load_user_jobs() — safety valve for when the
