@@ -11631,6 +11631,48 @@ def debug_scheduler():
     return info
 
 
+@app.route('/admin/sql', methods=['GET', 'POST'])
+def admin_sql():
+    """STRICTLY READ-ONLY ad-hoc SELECT against the prod SQLite, for incident
+    triage. Three independent guards: (1) admin-key gated (fail-closed),
+    (2) the statement must be a single SELECT/WITH with no write keywords, and
+    (3) the connection is opened in SQLite read-only mode (?mode=ro) so the
+    engine physically rejects any write. Returns up to 5000 rows as JSON.
+
+      /admin/sql?key=...&q=<SELECT ...>   (or POST form field q= for long SQL)
+    """
+    if not os.environ.get('ADMIN_KEY', '') or \
+            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+        return {'error': 'not found'}, 404
+    q = (request.form.get('q') or request.args.get('q') or '').strip().rstrip(';').strip()
+    if not q:
+        return {'error': 'pass q=<SELECT ...>'}, 400
+    ql = q.lower()
+    if not (ql.startswith('select') or ql.startswith('with')):
+        return {'error': 'SELECT/WITH only'}, 400
+    if ';' in q:
+        return {'error': 'single statement only'}, 400
+    import re as _re_sql
+    for _kw in ('insert', 'update', 'delete', 'drop', 'alter', 'attach',
+                'detach', 'replace', 'pragma', 'vacuum', 'reindex', 'create'):
+        if _re_sql.search(r'\b' + _kw + r'\b', ql):
+            return {'error': f'forbidden keyword: {_kw}'}, 400
+    import sqlite3 as _sq_ro
+    try:
+        _path = str(Database().db_path.resolve())
+        conn = _sq_ro.connect(f'file:{_path}?mode=ro', uri=True, timeout=15)
+        conn.row_factory = _sq_ro.Row
+        try:
+            rows = conn.execute(q).fetchmany(5000)
+            out = [dict(r) for r in rows]
+        finally:
+            conn.close()
+        return jsonify({'count': len(out), 'truncated': len(out) >= 5000,
+                        'rows': out})
+    except Exception as e:  # noqa: BLE001
+        return {'error': str(e)[:300]}, 400
+
+
 @app.route('/admin/digest/reschedule')
 def admin_digest_reschedule():
     """Hold/move a user's digest by changing their household digest_time, then
