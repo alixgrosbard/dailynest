@@ -63,6 +63,19 @@ DailyNest, a live consumer subscription product with real paying customers.
    items**. It is NOT a generic to-do list. Calm once-daily briefing, delivered
    *inside the email* (most users never visit the dashboard).
 
+**STANDING MANDATE — challenge the plan, propose better ideas (founder's explicit
+ask).** This handoff and the playbook are the *current* thinking, NOT gospel. You
+are a senior engineer with decades of experience; act like it. Read the codebase
+and the work-in-flight with fresh eyes and **actively look for better
+approaches** — simpler architectures, higher-leverage fixes, a smarter ordering,
+something we've over-engineered, a root cause we keep treating as symptoms, an
+entirely different product move. If you see a better idea, **say so, with the
+reasoning and the trade-offs** — don't just execute what's written here. The
+founder specifically wants the team and reviewer feeding her better ideas, not
+just shipping the current list. Push back on the plan itself when it's warranted.
+(Still: validate proposals against real data, stage behind flags, and confirm
+before outward/irreversible moves — challenge freely, ship carefully.)
+
 **Voice/brand:** calm, capable friend. See `static/brand/BRAND.md`. Cream bg
 `#FDF8F3`, Fraunces headlines (coral upright + blue italic), Nunito body. No
 em-dashes in customer copy, no emojis in body, no corporate/AI buzzwords.
@@ -394,8 +407,13 @@ which is exactly why the content check comes first.
 
 ## 8) FIRST MOVES FOR THE NEXT SESSION
 
-1. Re-read `CLAUDE.md` + this doc. Confirm the live commit SHA via `/health`
-   (perf fix is `3a27f27`; verify it's actually live).
+1. Re-read `CLAUDE.md` + this doc + `DIGEST_QUALITY_PLAYBOOK_2026-06-27.md`.
+   Confirm the live commit SHA via `/health` (perf fix is `3a27f27`; verify live).
+   **Then do a fresh-eyes pass (per the Standing Mandate in §0): review the code +
+   the in-flight plan and bring Alix any better ideas you have — better
+   architecture, higher-leverage fixes, smarter ordering, root-causes we're
+   treating as symptoms.** This is expected, not optional. Do it early and keep
+   doing it.
 2. **The live blocker is the §3a content check, NOT perf** (perf is done, `3a27f27`).
    Get the team's `&all=1` read-only would-hide LIST (with `reasoning`) for the
    `drop + maybe_real` subset and eyeball it before endorsing a `SHADOW=0` flip.
