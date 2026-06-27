@@ -169,6 +169,63 @@ after the Judge perf work settles so we don't pile load on the single worker.
   as actually get rendered per list (the per-send scope cap must be ≥ the
   rendered-per-list count, or a junk item past the cap can still render).
 
+### 🔴 Founder backlog that did NOT auto-transfer (from reviewer memory — triage as of 2026-06-27)
+These are founder-directed items that lived in the reviewer's local memory (which
+does not sync across machines) and were NOT in the original board. Verify each
+against live before acting (some may have moved).
+
+**URGENT:**
+- **Camp-ingestion readiness — camp starts ~June 29 (Ramapo first day). ~2 days
+  out.** Verify the pipeline reads camp updates in ALL formats before then:
+  schedule changes, weather/holiday closures, theme days, bus/transport,
+  what-to-bring, forms-due, daily recaps. Machinery largely works (per prior camp
+  work); the live risks are: real camp actually ingested (scan-window), camp
+  updates SURVIVING the Judge (it must SHOW closures/changes/what-to-bring, only
+  compress low-value "today at camp" recaps — add camp-update golden cases), and
+  the items below. Tools: `/admin/camp-format-dump/<email>`,
+  `/admin/camp-recall-audit`, `/admin/gap-report`.
+- **Delivery P0 — some active users get NO digest at all.** The household digest
+  gate keys on the PRIMARY member's `onboarding_complete`; if falsy, the whole
+  household is skipped — and at least one is a paying customer who *was* receiving
+  digests, which smells like an onboarded-flag-flipped-off bug, not a real stall.
+  **CONFIRMED still live:** 3 accounts surfaced as "Onboarding not complete" in
+  this session's `/admin/health`. Highest urgency (paying customer, zero product).
+  Diagnose via `/admin/delivery-audit?key=…` + `/admin/health`.
+
+**Camp-quality (deterministic, ship independent of the Judge):**
+- **Camp-marketing leak via Tier 1.5 force-include** — the camp force-include also
+  force-includes camp-SHAPED marketing (e.g. "Week N Start, Theme: X" blasts) for
+  everyone. Needs a narrower include (real/registered/detected camp senders, not
+  camp-shaped subject). Ties to the §3a sender-trust-floor idea.
+- **"Always NAME the program on every item"** (founder rule) — an unnamed
+  "Week 1 Start, Theme: Time Machine" is unjudgeable and undismissable; named
+  ("Art Farm Summer Camp …") lets a parent recognize/dismiss and disambiguates
+  multi-program families. Partially shipped (`fd9c4c2`); confirm coverage.
+- **Camp-prep over-extraction** — a camp's prep email (bus/packing/meds) explodes
+  into ~6 separate dated events; want ONE named item with a to-do checklist. Known
+  class (`event_consolidation` / `classify_same_source_bucket`); fold inconsistent.
+- **Relative-date resolution** — "THIS WEEKEND" / relative-only dates return
+  nothing from `date_reader`; resolve them against the email's received date. Hits
+  many inline-body camps.
+- **`CAMP_GUIDE_V2`** — table-aware guide prompt + same-line pairing gate; DRAFTED
+  but INERT behind a default-OFF flag. Flip founder-first after a format dump
+  confirms same-line pairing per camp.
+
+**Pending / verify:**
+- **Safety-gate auto-fix ramp** — `PRESEND_ALERTS_TO_TREND=1` is on; the auto-fix
+  layer is built + deployed but the `PRESEND_AUTOFIX_ALLOWLIST` ramp was pending
+  founder return ("auto-fixed" count stays 0 until then).
+- **Subject-line "$/marketing never leads"** — a money-lead guard was worked this
+  session; confirm it actually shipped + covers marketing-as-subject, not just
+  dollar amounts.
+- **`.com` school marketing-guard gap** — `MARKETING_CONTENT_GUARD` exempts only
+  `.edu`/`.org`, so `.com` schools' pricing language gets hidden; exempt each
+  user's REGISTERED school senders instead of a TLD check.
+
+**Obsolete — do NOT carry over:** Radar A1 / cutover / LUP-in-resolver (Radar
+failed — see §5 of the playbook); the "build the judgment brain" item (became the
+Judge); attribution-labels B (shipped `fd9c4c2`).
+
 ### 🅿️ Parked but founder-eager (not dead — wants it moving)
 - **SMS capture** — current branch is `feature/sms-capture` (Twilio texting; the
   per-household Twilio number schema + dashboard/settings activation UX landed in
