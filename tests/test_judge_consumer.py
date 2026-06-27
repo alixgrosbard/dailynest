@@ -180,3 +180,47 @@ def test_scope_cap_default_is_20(monkeypatch):
     client = _SeqClient([_v(rel="show")])
     s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
     assert s["judged"] == 20 and s["skipped_over_cap"] == 60
+
+
+class _ContentClient:
+    """Routes the verdict by the ENTITY CONTENT in the prompt (not call order),
+    so a parallel/out-of-order schedule still maps each verdict to its item."""
+    def __init__(self):
+        self.calls = []
+
+    class _M:
+        def __init__(self, outer):
+            self.o = outer
+
+        def create(self, **kw):
+            self.o.calls.append(kw)
+            blob = json.dumps(kw)
+            if "JUNKMARK" in blob:
+                text = json.dumps(_v(rel="drop"))
+            else:
+                text = json.dumps(_v(rel="show", kids=["Jack"]))
+            return _FakeResp(text)
+
+    @property
+    def messages(self):
+        return _ContentClient._M(self)
+
+
+def test_parallel_verdicts_map_to_correct_items(monkeypatch):
+    # Parallelization (2026-06-27): verdicts must attach to the RIGHT item
+    # regardless of completion order. Junk items (JUNKMARK) hide; real ones keep.
+    monkeypatch.setenv("JUDGE_PARALLELISM", "6")
+    db = _FakeDB()
+    pd = {"action_items": [
+        {"item_id": "real1", "task": "Jack soccer practice form"},
+        {"item_id": "junk1", "task": "Register for JUNKMARK Summer Camp"},
+        {"item_id": "real2", "task": "Jack dentist reminder"},
+        {"item_id": "junk2", "task": "JUNKMARK promo sale 20 percent off"},
+    ]}
+    s = jc.apply_judge(db, "u1", pd, KIDS, _ContentClient(), "m", shadow=False)
+    hidden_ids = {h[1] for h in db.hidden}
+    assert hidden_ids == {"junk1", "junk2"}, hidden_ids        # only junk hidden
+    kept_ids = {a["item_id"] for a in pd["action_items"]}
+    assert kept_ids == {"real1", "real2"}, kept_ids            # real kept, in order
+    assert pd["action_items"][0]["item_id"] == "real1"         # ORDER preserved
+    assert s["hidden"] == 2 and s["judged"] == 4

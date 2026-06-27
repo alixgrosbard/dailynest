@@ -133,6 +133,50 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
         per_list = 20
     judge_ids = _select_judge_ids(parsed_data, per_list)
 
+    # ---- PHASE 1: judge the in-cap items IN PARALLEL (2026-06-27) ----
+    # The model calls are network-bound, so a bounded thread pool gives
+    # near-linear speedup despite the GIL. ONLY the scheduling of the calls is
+    # parallel — Phase 2 below applies the verdicts SEQUENTIALLY in original
+    # order, so every mutation (hide / additive attribution) stays deterministic
+    # and the summary counts are identical to the old sequential path. Each call
+    # fail-opens independently (an exception -> keep/show, never raised).
+    import concurrent.futures as _cf
+    _tasks, _seen = [], set()
+    for key, kind, is_event in _LISTS:
+        lst = parsed_data.get(key)
+        if not (isinstance(lst, list) and lst):
+            continue
+        for item in lst:
+            if isinstance(item, dict) and id(item) in judge_ids and id(item) not in _seen:
+                _seen.add(id(item))
+                ent_i, full_i = _entity_in(item, is_event)
+                _tasks.append((id(item), ent_i, full_i))
+
+    verdicts = {}  # id(item) -> (verdict | None, error | None)
+
+    def _judge_one(task):
+        iid, ent_i, full_i = task
+        try:
+            def _fetch(_e, _full=full_i):
+                return _full
+            v = jl.judge_entity_enriched(
+                ent_i, kids, client, model, source_fetcher=_fetch, user_id=user_id)
+            return iid, v, None
+        except Exception as e:  # noqa: BLE001
+            return iid, None, e
+
+    if _tasks:
+        try:
+            _workers = int(os.environ.get("JUDGE_PARALLELISM", "6"))
+        except (TypeError, ValueError):
+            _workers = 6
+        _workers = max(1, min(_workers, 12, len(_tasks)))
+        with _cf.ThreadPoolExecutor(max_workers=_workers) as _ex:
+            for _fut in _cf.as_completed([_ex.submit(_judge_one, t) for t in _tasks]):
+                _iid, _v, _err = _fut.result()
+                verdicts[_iid] = (_v, _err)
+
+    # ---- PHASE 2: apply verdicts SEQUENTIALLY in original order ----
     for key, kind, is_event in _LISTS:
         lst = parsed_data.get(key)
         if not (isinstance(lst, list) and lst):
@@ -149,18 +193,14 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                 summary["skipped_over_cap"] += 1
                 kept.append(item)
                 continue
-            try:
-                ent, full = _entity_in(item, is_event)
-
-                def _fetch(_e, _full=full):
-                    return _full
-                verdict = jl.judge_entity_enriched(
-                    ent, kids, client, model, source_fetcher=_fetch, user_id=user_id)
-            except Exception as e:
-                # FAIL-OPEN: any judge error -> keep (show).
+            ent, full = _entity_in(item, is_event)
+            verdict, _jerr = verdicts.get(id(item), (None, None))
+            if verdict is None:
+                # FAIL-OPEN: judge error / missing verdict -> keep (show).
                 summary["errors"] += 1
                 kept.append(item)
-                print(f"[judge-consumer] judge failed (FAIL-OPEN keep): {e}")
+                if _jerr is not None:
+                    print(f"[judge-consumer] judge failed (FAIL-OPEN keep): {_jerr}")
                 continue
 
             rel = verdict.get("relevance", "show")

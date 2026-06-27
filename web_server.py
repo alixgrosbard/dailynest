@@ -8517,7 +8517,42 @@ def admin_judge_dry_run_live():
                             items.append(('action', dict(r)))
 
                     results = []
-                    for kind, row in items:
+                    # PHASE 1: judge all of this user's items IN PARALLEL
+                    # (2026-06-27) so the dry-run actually completes within the
+                    # window; PHASE 2 applies execute/agg SEQUENTIALLY in order.
+                    def _judge_row(_row):
+                        _desc = (_row.get('description') or _row.get('title') or '')
+                        _date = (_row.get('start_time') or _row.get('deadline') or '')
+                        _ein = {
+                            'title': _row.get('title') or '',
+                            'sender': _row.get('source_sender') or '',
+                            'subject': _row.get('source_subject') or '',
+                            'excerpt': _desc[:1000],
+                            'date': (_date or '')[:10],
+                        }
+
+                        def _fetch(_e, _full=_desc):
+                            return _full
+                        try:
+                            return _jl.judge_entity_enriched(
+                                _ein, kids, client, model, source_fetcher=_fetch)
+                        except Exception:  # fail-open: safe show verdict
+                            return {'relevance': 'show', 'audience': 'parent',
+                                    'attribution_kids': [], 'attribution_blank': True,
+                                    'privacy_sensitive': False, 'privacy_shared_label': '',
+                                    'self_sufficient': True, '_enriched': False,
+                                    'reasoning': ''}
+                    import concurrent.futures as _cf2
+                    _verds = [None] * len(items)
+                    if items:
+                        _w = max(1, min(8, len(items)))
+                        with _cf2.ThreadPoolExecutor(max_workers=_w) as _ex2:
+                            _fmap = {_ex2.submit(_judge_row, items[_i][1]): _i
+                                     for _i in range(len(items))}
+                            for _f in _cf2.as_completed(_fmap):
+                                _verds[_fmap[_f]] = _f.result()
+                    # PHASE 2: execute + collect, sequentially in original order.
+                    for _idx, (kind, row) in enumerate(items):
                         title = row.get('title') or ''
                         desc = (row.get('description') or row.get('title') or '')
                         date = (row.get('start_time') or row.get('deadline') or '')
@@ -8525,19 +8560,7 @@ def admin_judge_dry_run_live():
                             row.get('child_name') not in ('Family', '') else []
                         before = {'title': title, 'date': (date or '')[:10],
                                   'kids': bkids, 'kind': kind}
-                        entity_in = {
-                            'title': title,
-                            'sender': row.get('source_sender') or '',
-                            'subject': row.get('source_subject') or '',
-                            'excerpt': desc[:1000],
-                            'date': (date or '')[:10],
-                        }
-                        _full = desc
-
-                        def _fetch(_e, _full=_full):
-                            return _full
-                        v = _jl.judge_entity_enriched(
-                            entity_in, kids, client, model, source_fetcher=_fetch)
+                        v = _verds[_idx]
                         maybe_real_dropped = (
                             v['relevance'] == 'drop'
                             and _smells_real(before, kind, row.get('activity_type')))
