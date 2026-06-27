@@ -59,10 +59,12 @@ by anecdote — one reported bug almost always has siblings.
 4. **Duplication** — one real event becomes many rows. This is *entity
    resolution*, which a per-email parser structurally cannot fix (it can't see
    across emails). Mitigations shipped at render (thread-fold, schedule-change
-   dedup, exact-datetime dedup, same-source collapse). The durable cure is the
-   entity store / "Radar" resolver (Phase 0 live; resolver is the next phase).
-   Re-scan drift is a known dup source: same email re-parsed + date-keyed dedup =
-   duplicate rows with drifted dates — fix at the dedup, not the renderer.
+   dedup, exact-datetime dedup, same-source collapse). Re-scan drift is a known
+   dup source: same email re-parsed + date-keyed dedup = duplicate rows with
+   drifted dates — fix at the dedup, not the renderer. **⚠️ Do NOT reach for
+   "Radar" as the cure — see §5. Radar/entity-store was a large attempt at exactly
+   this resolver and it ULTIMATELY FAILED; the repo is full of misleading Radar
+   build code + docs. Understand why it failed before reviving any of it.**
 5. **Junk leakage** — marketing/roundup/transactional noise reaches the digest.
    This is the Judge's job. Reactive learned-marketing sits BELOW the keyword
    auto-include tier, so it can't catch *new* roundups proactively — the Judge is
@@ -156,3 +158,35 @@ Eyeballing one item at a time is slow and misses the tail. Use the structure:
 
 Each step is independently shippable and independently improves the digest. Don't
 batch them into one mega-change — ship, verify on real data, ramp, repeat.
+
+---
+
+## 5) ⚠️ RADAR FAILED — do not revive it blindly (founder-reported)
+
+**"Radar" was a large attempt to build the entity-resolution / dedup resolver
+(the §1 class-4 durable cure). It was pursued ~June 10–22, 2026 and ULTIMATELY
+FAILED / was abandoned.** The founder reports this directly. Treat it as a
+cautionary precedent, NOT a path forward.
+
+**Why this is a trap for a fresh session:** the repo is full of Radar *build*
+artifacts that read as a promising, in-progress system — `radar_extract.py`,
+`radar_export.py`, `radar_parity.py`, `radar_extract_shadow.py`,
+`radar_dateless_proof.py`, `entity_store.py`, plus docs
+(`docs/superpowers/plans/2026-06-10-radar-rebuild.md`,
+`.../specs/2026-06-10-radar-architecture-design.md`,
+`INTELLIGENCE_LAYER_REVIEW_2026-06-14.md`, `RADAR_*_2026-06-14/21.md`,
+`ENTITY_DATE_RECONCILIATION_DESIGN_2026-06-22.md`). All of these are from the
+optimistic BUILD phase. There is NO post-mortem doc. A new session reading the
+repo would wrongly conclude Radar is the future.
+
+**Related — verify before trusting:** the same family includes the
+`ENTITY_STORE_SHADOW` write-hook and the semantic-reconcile / "Tier B" pass
+(`SEMANTIC_RECONCILE_ENABLED`, founder-allowlisted, and noted HARD-DISABLED after
+a 2026-06-07 incident). Their documented status may be stale too — **check the
+live env flags + git before treating any of them as working.**
+
+**Rule:** do not revive Radar, the entity store, or the semantic resolver without
+first (a) getting the founder's account of *why* it failed, and (b) reconstructing
+the failure from git history. The duplication problem is real and still wants a
+durable fix — but Radar is evidence of how NOT to do it, not the answer. (Failure
+reason: TBD — capture it here once known.)
