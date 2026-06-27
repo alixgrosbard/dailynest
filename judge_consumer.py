@@ -124,7 +124,7 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
 
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
-               "attr_added": 0, "errors": 0, "skipped_over_cap": 0,
+               "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
                "shadow": bool(shadow), "items": []}
 
     try:
@@ -249,21 +249,34 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                     would["action"] = "would_compress_kept"
                 else:
                     would["action"] = "show"
-                # ---- ATTRIBUTION: additive only, OVER-BLANK guarded ----
+                # ---- ATTRIBUTION: additive + CORRECTION, OVER-BLANK guarded ----
                 jk = verdict.get("attribution_kids") or []
                 if verdict.get("attribution_blank") and prior_kid:
-                    # OVER-BLANK guard: judge would blank a confident prior kid ->
-                    # KEEP the prior attribution, log the disagreement.
+                    # OVER-BLANK guard (kept): judge would BLANK a confident prior
+                    # kid -> KEEP the prior attribution. The judge may correct a kid
+                    # or fill a blank, but may NEVER erase a confident prior kid.
                     summary["blank_kept_prior"] += 1
                     would["attr"] = f"kept_prior:{prior_kid}(judge_blanked)"
-                elif jk and not prior_kid and len(jk) == 1:
-                    # Judge ADDS a confident single kid to a blank/Family item.
-                    summary["attr_added"] += 1
-                    would["attr"] = f"add:{jk[0]}"
-                    if not shadow:
-                        item["child_name"] = jk[0]
-                        item["child"] = jk[0]
-                # multi-kid or already-attributed -> leave as-is in v1 (logged).
+                elif jk and len(jk) == 1:
+                    if not prior_kid:
+                        # ADD a confident single kid to a blank/Family item.
+                        summary["attr_added"] += 1
+                        would["attr"] = f"add:{jk[0]}"
+                        if not shadow:
+                            item["child_name"] = jk[0]
+                            item["child"] = jk[0]
+                    elif jk[0] != prior_kid:
+                        # CORRECT a WRONG kid (pattern 4, 2026-06-27): the judge
+                        # confidently names a DIFFERENT single kid -> replace the
+                        # prior. named->named only; the over-blank guard above still
+                        # protects the blank direction (named->blank never happens).
+                        summary["attr_corrected"] += 1
+                        would["attr"] = f"correct:{prior_kid}->{jk[0]}"
+                        if not shadow:
+                            item["child_name"] = jk[0]
+                            item["child"] = jk[0]
+                    # else jk[0] == prior_kid: judge agrees -> no change.
+                # multi-kid or no single confident kid -> leave as-is (logged).
                 kept.append(item)
 
             summary["items"].append(would)
@@ -276,7 +289,8 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
           f"show={summary['show']} compress={summary['compress']} "
           f"drop={summary['drop']} hidden={summary['hidden']} "
           f"blank_kept_prior={summary['blank_kept_prior']} "
-          f"attr_added={summary['attr_added']} errors={summary['errors']}")
+          f"attr_added={summary['attr_added']} attr_corrected={summary['attr_corrected']} "
+          f"errors={summary['errors']}")
     return summary
 
 
@@ -301,6 +315,26 @@ def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
             kids.append({"name": c.get("name"),
                          "grade": str(c.get("grade") or c.get("current_grade") or ""),
                          "school": c.get("school") or "", "camp": c.get("camp") or ""})
+        # PATTERN 3 (2026-06-27): most parents never fill children.camp, so an
+        # enrolled-camp item reads as un-attributable. Feed the DETECTED camps
+        # (camp_detection) into the camp context the judge reasons over. Detected
+        # camps are household-level, so fold their names into every roster kid's
+        # camp field. Fail-open — any error just leaves the roster field as-is.
+        try:
+            _detected = []
+            if hasattr(db, "get_detected_camps"):
+                for dc in (db.get_detected_camps(user_id) or []):
+                    nm = (dc.get("camp_name") if isinstance(dc, dict)
+                          else (dc[1] if isinstance(dc, (list, tuple)) and len(dc) > 1 else "")) or ""
+                    nm = str(nm).strip()
+                    if nm:
+                        _detected.append(nm)
+            if _detected:
+                _extra = "; ".join(dict.fromkeys(_detected))
+                for k in kids:
+                    k["camp"] = (k["camp"] + "; " + _extra) if k.get("camp") else _extra
+        except Exception as _dce:  # noqa: BLE001
+            print(f"[judge-consumer] detected-camps context skipped: {_dce}")
         return apply_judge(db, user_id, parsed_data, kids, client, model,
                            shadow=shadow_mode())
     except Exception as e:

@@ -290,11 +290,16 @@ contentless/dateless.
       carries NO obligation and NO costume / packing / logistics action. (Founder
       decision 2026-06-27: the running week-counter and daily recaps are noise.)
       CONTRAST — these camp items REQUIRE A PARENT ACTION and SHOW (see show (d) +
-      the camp-wide KIDS rule): a THEME / COSTUME / SPIRIT day (the parent dresses
-      the child — "Wacky Day", "Favorite Team Day", "Pajama Day"), VISITING DAY,
-      EARLY DISMISSAL, FIRST or LAST day, "leaves for camp" / a departure the parent
-      manages, packing / forms / transportation. The split is PARENT ACTION:
-      action-required = SHOW; a bare progress-marker or recap = drop.
+      the camp-wide KIDS rule): a CAMP CLOSURE / "no camp" / "no bus" / holiday
+      closure day (the parent must arrange childcare — this is NOT a schedule
+      marker, it is a parent-action day), a THEME / COSTUME / SPIRIT day (the
+      parent dresses the child — "Wacky Day", "Favorite Team Day", "Pajama Day"),
+      VISITING DAY, EARLY DISMISSAL, FIRST or LAST day, "leaves for camp" / a
+      departure the parent manages, packing / forms / transportation. The split is
+      PARENT ACTION: action-required = SHOW; a bare progress-marker or recap = drop.
+      A closure / theme / early-dismissal day is a camp-WIDE event: attribute ALL
+      enrolled children (per the camp-wide KIDS rule) — never blank it to the family
+      when the roster ties the camp to specific kids.
 
 AUDIENCE — who is this item actually for? The test is: is it about a SPECIFIC
 child, or about the whole school / parents in general? (This drives attribution:

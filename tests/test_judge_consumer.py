@@ -224,3 +224,24 @@ def test_parallel_verdicts_map_to_correct_items(monkeypatch):
     assert kept_ids == {"real1", "real2"}, kept_ids            # real kept, in order
     assert pd["action_items"][0]["item_id"] == "real1"         # ORDER preserved
     assert s["hidden"] == 2 and s["judged"] == 4
+
+
+def test_correction_named_to_named(monkeypatch):
+    # Pattern 4a (2026-06-27): the judge may CORRECT a wrong prior kid (named->named)
+    # when it confidently names a different single kid.
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Jack's soccer", "child_name": "Lyla"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["attr_corrected"] == 1 and s["attr_added"] == 0
+    assert pd["events"][0]["child_name"] == "Jack"     # wrong kid corrected
+
+
+def test_correction_never_blanks_a_prior_kid(monkeypatch):
+    # The over-blank guard still wins: judge blank + prior kid -> KEEP prior.
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "thing", "child_name": "Lyla"}]}
+    client = _SeqClient([_v(rel="show", kids=[], blank=True)])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["blank_kept_prior"] == 1 and s["attr_corrected"] == 0
+    assert pd["events"][0]["child_name"] == "Lyla"     # never erased

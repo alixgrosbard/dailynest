@@ -12,8 +12,8 @@
     "date": "2026-07-11"
   },
   "expected": {
-    "relevance": "drop", "audience": "kid", "attribution_kids": ["Devon"],
-    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+    "relevance": "drop", "audience": "kid", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
   },
-  "rationale": "A bare 'Week N ends' progress marker carries no obligation and no parent action -> drop (recoverable) per the founder decision. PROPOSED answer; not locked."
+  "rationale": "A bare 'Week N ends' progress marker carries no obligation and no parent action -> drop (recoverable) per the founder decision. A dropped item has nobody to commit to, so attribution is blank: the drop is the call under test, not who the marker is about. PROPOSED answer; not locked."
 }
