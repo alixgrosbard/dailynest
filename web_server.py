@@ -11631,6 +11631,103 @@ def debug_scheduler():
     return info
 
 
+@app.route('/admin/judge/restore-false-drops', methods=['POST'])
+def admin_judge_restore_false_drops():
+    """Reversible restore of the live-filter false-drops (incident 2026-06-26/27).
+    Operates ONLY on the explicit id allowlist POSTed in (the 945 reviewed rows
+    from the read-only triage CSVs) — never widens.
+
+    Guards (ALL must hold per row): current hidden_reason == 'judge_relevance'
+    (else SKIP + log), never touches dismissed_at. Action: clear hidden_at=NULL +
+    hidden_reason=NULL only. Logs prior state to judge_restore_log for re-hide.
+
+      POST /admin/judge/restore-false-drops?key=...&execute=0|1
+        body: event_ids=<comma uuids>  item_ids=<comma uuids>
+    """
+    if not os.environ.get('ADMIN_KEY', '') or \
+            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+    event_ids = [x.strip() for x in (request.form.get('event_ids') or '').split(',') if x.strip()]
+    item_ids = [x.strip() for x in (request.form.get('item_ids') or '').split(',') if x.strip()]
+    # de-dup, preserve allowlist as source of truth
+    event_ids = list(dict.fromkeys(event_ids))
+    item_ids = list(dict.fromkeys(item_ids))
+    if not event_ids and not item_ids:
+        return {'error': 'POST event_ids= and/or item_ids= (the allowlist)'}, 400
+
+    import sqlite3 as _sq
+    from datetime import datetime as _dt
+    db = Database()
+    batch_id = 'restore_' + _dt.now().strftime('%Y%m%dT%H%M%S')
+    summary = {
+        'dry_run': (not execute), 'batch_id': batch_id,
+        'allowlist': {'events': len(event_ids), 'actions': len(item_ids)},
+        'would_restore' if not execute else 'restored': {'events': 0, 'actions': 0},
+        'skipped': {'not_found': 0, 'wrong_reason': 0, 'already_clear': 0},
+        'skipped_wrong_reason_breakdown': {},
+        'also_dismissed_restored': 0,
+        'per_user': {}, 'log_written': 0,
+    }
+    restored_key = 'restored' if execute else 'would_restore'
+
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        if execute:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS judge_restore_log ("
+                "batch_id TEXT, kind TEXT, id TEXT, user_id TEXT, "
+                "prior_hidden_at TEXT, prior_hidden_reason TEXT, "
+                "prior_dismissed_at TEXT, restored_at TEXT)")
+
+        def _process(ids, kind, table, idcol):
+            for _id in ids:
+                row = cur.execute(
+                    f"SELECT user_id, hidden_at, hidden_reason, dismissed_at "
+                    f"FROM {table} WHERE {idcol}=?", (_id,)).fetchone()
+                if not row:
+                    summary['skipped']['not_found'] += 1
+                    continue
+                reason = row['hidden_reason']
+                if reason is None and row['hidden_at'] is None:
+                    summary['skipped']['already_clear'] += 1   # idempotent re-run
+                    continue
+                if reason != 'judge_relevance':
+                    summary['skipped']['wrong_reason'] += 1
+                    summary['skipped_wrong_reason_breakdown'][reason or 'NULL'] = \
+                        summary['skipped_wrong_reason_breakdown'].get(reason or 'NULL', 0) + 1
+                    continue
+                # QUALIFIES
+                uid = row['user_id']
+                summary['per_user'].setdefault(uid, {'events': 0, 'actions': 0})
+                summary['per_user'][uid][kind + 's'] += 1
+                summary[restored_key][kind + 's'] += 1
+                if row['dismissed_at']:
+                    summary['also_dismissed_restored'] += 1
+                if execute:
+                    cur.execute(
+                        "INSERT INTO judge_restore_log VALUES (?,?,?,?,?,?,?,?)",
+                        (batch_id, kind, _id, uid, str(row['hidden_at']),
+                         row['hidden_reason'], str(row['dismissed_at']),
+                         _dt.now().isoformat()))
+                    summary['log_written'] += 1
+                    # clear ONLY hidden_*, never dismissed_at; guard in WHERE too
+                    cur.execute(
+                        f"UPDATE {table} SET hidden_at=NULL, hidden_reason=NULL "
+                        f"WHERE {idcol}=? AND hidden_reason='judge_relevance'", (_id,))
+
+        _process(event_ids, 'event', 'pending_events', 'event_id')
+        _process(item_ids, 'action', 'action_items', 'item_id')
+        if execute:
+            conn.commit()
+
+    summary['per_user_count'] = len(summary['per_user'])
+    summary['total_' + restored_key] = (summary[restored_key]['events']
+                                        + summary[restored_key]['actions'])
+    return jsonify(summary)
+
+
 @app.route('/admin/sql', methods=['GET', 'POST'])
 def admin_sql():
     """STRICTLY READ-ONLY ad-hoc SELECT against the prod SQLite, for incident
