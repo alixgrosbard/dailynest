@@ -106,11 +106,26 @@ after the Judge perf work settles so we don't pile load on the single worker.
   calls running sequentially, inline, on the single gunicorn worker.** See §3.
 
 ### 🔄 In progress / next up
-- **Judge performance fix** — engineering prompt written (substance in §3). **This
-  gates everything Judge-related.** Hand to the team.
+- **Judge performance fix — DONE & DEPLOYED (commit `3a27f27`).** Ask 1
+  (parallelize the per-send judge calls) is shipped + verified: ~5.7× speedup
+  (16 items 68s→12s; a real send's judge phase ~15s/20 items, ~30s/40), the
+  `?sample=6` dry-run now COMPLETES (360 items judged, was "never finished"),
+  12 consumer tests + a new parallel-correctness test pass (verdicts map to the
+  right item, order preserved, fail-open / over-blank / additive / shadow / cap
+  all intact). Parallelization changes call *scheduling only, not verdicts*.
+  Worker stays ~0.2s during waves (calls are I/O-bound in a bounded pool). **The
+  perf gate is now MET.**
+- **⚠️ OPEN go-live gate — a CONTENT check, not perf (this is the live blocker).**
+  See §3a. The live consumer hides every `relevance=='drop'` with NO `maybe_real`
+  guard (verified: that guard exists ONLY in the retro-clean dry-run). On the
+  busiest camp-heavy users the conservative retro-clean would hide ~1/360, but the
+  LIVE forward filter would hide ~174/360 of the same items. Must eyeball the
+  `drop + maybe_real` would-hide list (with judge `reasoning`) to confirm those
+  camp-shaped drops are marketing (correct) vs. real camp events (false drops)
+  BEFORE flipping `SHADOW=0`.
 - **→ THEN: flip the Judge live (`JUDGE_RENDER_SHADOW=0`) + run the one-pass
   retro-clean** (`/admin/judge/dry-run-live?...&all=1&execute=1`, conservative).
-  Held until the perf fix lands + the verification gate passes.
+  Gated ONLY on the §3a content check now (perf is done).
 
 ### 📋 To do (drafted, send when the server is calm)
 - **Recognition fixes** (§4): read the email BODY and the sender DISPLAY NAME at
@@ -143,10 +158,24 @@ after the Judge perf work settles so we don't pile load on the single worker.
 
 ---
 
-## 3) THE PERFORMANCE BLOCKER (most important technical context)
+## 3) THE PERFORMANCE BLOCKER — RESOLVED (commit `3a27f27`, 2026-06-27)
 
-**Why the Judge isn't live yet.** It is correct; it is too slow *the way it's
-currently wired*.
+**Update:** Ask 1 (parallelize) is DONE, DEPLOYED, and verified — see the §2
+checklist entry. The perf gate is met. This section is kept for the diagnosis +
+the Ask 2 outcome. **The remaining go-live blocker is now a CONTENT check, not
+perf — see §3a.**
+
+**Ask 2 outcome (resolved):** Do NOT add gunicorn workers — APScheduler runs
+in-process, so a 2nd worker = a 2nd scheduler = **double-send every digest**
+(this is the real reason it's single-worker). Option (c) is already true:
+scheduled sends run in APScheduler executor threads / daemon threads, off the
+request thread, so a long send can't freeze HTTP (pages stayed ~0.2s through the
+watched 19:00 + 7am waves). Option (a) — moving sends to a separate background
+worker/queue decoupled from the in-process scheduler — is a real scaling
+improvement for when you outgrow one box, **not a blocker now.**
+
+**Original diagnosis (for the record):**
+Why the Judge was slow: it was correct but too slow *the way it was wired*.
 
 **Verified facts (don't re-diagnose, just act):**
 - Each item costs **up to 2 model calls**: `judgment_layer.judge_entity_enriched`
@@ -196,6 +225,54 @@ stays ~0); (b) a single live send's judge phase is well under 240s with margin;
 (c) watch one real send wave in shadow mode — worker stays responsive (light pages
 still ~0.1s). Then flip `JUDGE_RENDER_SHADOW=0` + run the retro-clean. Rollback is
 one switch (set `SHADOW=1`).
+
+---
+
+## 3a) THE OPEN GO-LIVE GATE — conservative-retro vs aggressive-live asymmetry
+
+**This is the one thing between us and a safe flip. It is a CONTENT/correctness
+check, not performance.**
+
+**The finding (verified by reading the code):** there are two different drop
+behaviors with two different safety dials, and they diverge hard:
+- **Retro-clean (the dry-run `execute` path)** is *conservative*: it skips any
+  item flagged `maybe_real` by `_smells_real` (`web_server.py:8422-8429`: item
+  has kids OR `activity_type=='camp'` OR a real date). On the busiest
+  camp-marketing-heavy users, a `sample=6` run showed **174 drops, 173 of them
+  `maybe_real` (skipped), 1 clean would-hide** → conservative retro hides ~1/360.
+- **Live forward filter (`judge_consumer.apply_judge`)** has **NO `maybe_real`
+  guard whatsoever** (confirmed: `grep smells_real/maybe_real/activity_type
+  judge_consumer.py` → nothing). It hides on *every* `relevance=='drop'`
+  (`judge_consumer.py:126`, hides when `shadow=False`). So on those same 360
+  items the live path would hide ~**174**, not 1.
+
+**Why it matters:** the Judge passed Gate #2 (zero false-drops on a 564-item
+sample), but the busiest users are camp-marketing-heavy and produce a large
+`drop + maybe_real` bucket. Are those camp **marketing** (e.g. "Book next summer
+now!" — has a date but is an ad → correct to drop) or real camp **events** (→
+false drops)? **Counts cannot answer this.** The live path will act on all of
+them, so we must look at the items.
+
+**The required check before flipping `SHADOW=0`:** run the full `&all=1`
+**read-only** pass and pull the actual **would-hide list WITH each verdict's
+`reasoning`** for the `drop + maybe_real` subset (a 30-50 item sample across users
+suffices). Eyeball it. If they're marketing → flip live + run the conservative
+retro-clean, done. If any are real camp events → **tighten the judge prompt so it
+stops classifying real camp events as `drop`** (the durable fix) rather than
+leaning on the collapsed hidden-footer.
+
+**Mitigant (don't over-rely on it):** every live drop is a *recoverable hide*
+surfaced in the "we hid these" footer — never a delete. But that footer is
+collapsed to a one-line count and most users never open it (see the
+digest-behavior memory), so a wrongly-hidden real camp event is "recoverable in
+theory, missed in practice." Verify the drops are correct; don't ship on the
+footer as the safety net.
+
+**Design question to settle consciously:** should the live forward filter ALSO
+honor `maybe_real` (match the validated-safe retro behavior), at least at first?
+Trade-off: a conservative-live filter barely removes camp-heavy users' marketing
+(the whole point), so the right answer depends on what those 173 actually are —
+which is exactly why the content check comes first.
 
 ---
 
@@ -310,9 +387,19 @@ one switch (set `SHADOW=1`).
 
 ## 8) FIRST MOVES FOR THE NEXT SESSION
 
-1. Re-read `CLAUDE.md` + this doc. Confirm the live commit SHA via `/health`.
-2. Hand the team the **Judge performance prompt** (§3). That unblocks go-live.
-3. While they build, confirm the "believed shipped" items in §7 against live.
-4. Don't flip the Judge live until the §3 verification gate passes.
-5. Keep the §2 checklist current; log shipped changes to the Production Log.
-6. Remind Alix to rotate the admin + Anthropic keys if not yet done.
+1. Re-read `CLAUDE.md` + this doc. Confirm the live commit SHA via `/health`
+   (perf fix is `3a27f27`; verify it's actually live).
+2. **The live blocker is the §3a content check, NOT perf** (perf is done, `3a27f27`).
+   Get the team's `&all=1` read-only would-hide LIST (with `reasoning`) for the
+   `drop + maybe_real` subset and eyeball it before endorsing a `SHADOW=0` flip.
+3. If the §3a sample is clean → flip `JUDGE_RENDER_SHADOW=0` + run the conservative
+   retro-clean. If any real camp events appear in the drops → tighten the judge
+   prompt first.
+4. While that settles, confirm the "believed shipped" items in §7 against live.
+5. Then send the recognition / onboarding / login-wall prompts (§2 to-do).
+6. Keep the §2 checklist current; log shipped changes to the Production Log.
+7. Remind Alix to rotate the admin + Anthropic keys if not yet done.
+8. **Resume the Mac Mini transfer cleanly:** the handoff commit is on local branch
+   `docs-session-handoff` and was NOT pushed (a `git push origin
+   feature/sms-capture` accidentally pushed an unrelated parked WIP commit
+   instead). Sort the git state before relying on the doc being on the remote.
