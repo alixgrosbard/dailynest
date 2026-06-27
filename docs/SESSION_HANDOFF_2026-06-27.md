@@ -9,6 +9,13 @@
 > by design. Where a real account matters, it is described by its *bug class*
 > ("the morning-send household", "the empty-grade-roster account"). Live account
 > specifics are recoverable on demand via the admin customer-dump endpoint.
+>
+> **Companion doc — READ IT TOO:** `docs/DIGEST_QUALITY_PLAYBOOK_2026-06-27.md`.
+> This handoff is about getting the Judge live; the playbook is about the bigger
+> goal — the digest in the best possible shape. It carries the accumulated
+> digest-quality lessons (which do NOT transfer across machines), the diagnostic
+> toolkit, and how to work sophisticatedly (fan-out + adversarial verification,
+> defect-class hunting). Essential for digest-quality work beyond the Judge.
 
 ---
 
