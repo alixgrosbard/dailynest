@@ -169,6 +169,23 @@ after the Judge perf work settles so we don't pile load on the single worker.
   as actually get rendered per list (the per-send scope cap must be ≥ the
   rendered-per-list count, or a junk item past the cap can still render).
 
+### 🅿️ Parked but founder-eager (not dead — wants it moving)
+- **SMS capture** — current branch is `feature/sms-capture` (Twilio texting; the
+  per-household Twilio number schema + dashboard/settings activation UX landed in
+  commits 1/7..5/7). **Parked, but the founder is eager to resume it.** Known
+  blocker from memory: A2P 10DLC brand/campaign registration was stuck (the parent
+  Twilio account's Individual primary profile blocked switching to Business;
+  path forward was a Twilio Support ticket; needs `TWILIO_VERIFY_SERVICE_SID` in
+  Render env for commit 5). Treat as a near-term priority to unblock, not
+  background code.
+
+### ⚠️ Failed / abandoned — do NOT revive blindly
+- **Radar** (the big entity-resolution rebuild) — **ultimately FAILED**
+  (founder-reported 2026-06-27). See the playbook §5. The reviewer's memory froze
+  on 2026-06-14 in the optimistic "cutover gate" phase and never recorded the
+  failure, so the *why* must come from the founder or be reconstructed from git +
+  the Production Log. The repo is full of misleading Radar build artifacts.
+
 ### 👤 Alix's actions
 - **Rotate the `ADMIN_KEY`** (it appeared in screenshots during a prior session)
   **and the `ANTHROPIC_API_KEY`.** Admin key must be updated in **all seven**
@@ -426,7 +443,15 @@ which is exactly why the content check comes first.
 5. Then send the recognition / onboarding / login-wall prompts (§2 to-do).
 6. Keep the §2 checklist current; log shipped changes to the Production Log.
 7. Remind Alix to rotate the admin + Anthropic keys if not yet done.
-8. **Resume the Mac Mini transfer cleanly:** the handoff commit is on local branch
+8. **Trust nothing's STATUS from the docs — verify it live (the Radar lesson).**
+   The reviewer's memory is a snapshot frozen ~2026-06-14; any "shipped / gated /
+   in-progress" claim may have since changed or failed (Radar is the proof). Early
+   on, do a reconciliation pass: check each flag-gated feature's ACTUAL state
+   against the live env flags + git history + the Notion Production Log, and flag
+   divergences to Alix. Suspect-stale candidates: Radar/entity-store, semantic
+   reconcile (Tier B), date-provenance guard, camp-transport flag,
+   membership-org filter, LUP (reported 0 active patterns = no-op).
+9. **Resume the Mac Mini transfer cleanly:** the handoff commit is on local branch
    `docs-session-handoff` and was NOT pushed (a `git push origin
    feature/sms-capture` accidentally pushed an unrelated parked WIP commit
    instead). Sort the git state before relying on the doc being on the remote.

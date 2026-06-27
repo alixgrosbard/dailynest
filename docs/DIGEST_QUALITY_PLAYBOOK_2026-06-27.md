@@ -185,8 +185,70 @@ repo would wrongly conclude Radar is the future.
 a 2026-06-07 incident). Their documented status may be stale too — **check the
 live env flags + git before treating any of them as working.**
 
-**Rule:** do not revive Radar, the entity store, or the semantic resolver without
-first (a) getting the founder's account of *why* it failed, and (b) reconstructing
-the failure from git history. The duplication problem is real and still wants a
-durable fix — but Radar is evidence of how NOT to do it, not the answer. (Failure
-reason: TBD — capture it here once known.)
+### Why it failed (founder account, 2026-06-27)
+
+Radar did NOT fail at its premise — it **failed the bar on real data, then got
+overtaken by a lower-risk approach (the Judge).**
+
+What it got right (and why the ideas survive): clean-rebuild engine
+(`radar_extract → radar_resolver → radar_brief`) meant to replace the ~20k-line
+live pipeline and solve the three recurring embarrassments — multi-event walls,
+misattribution, marketing leakage — *at the source*. On paper it did: one email →
+one nested "thing" (no shredding); the model assigns kids from context and
+**abstains to "Family" when unsure** (the conservative rule we want, no regex
+tug-of-war). **Those two ideas — conservative/abstaining attribution and
+judge-by-content — are exactly what the Judge inherited.**
+
+Where it actually broke (substance, not cosmetics) — rendered against the
+founder's REAL inbox on **June 17**:
+- Live digest = ~**18 clean curated rows**. Radar = **89–108 rows** — ~100 extra
+  items AND ~**12 real ones missing**.
+- Worst: a **61-item "On your plate" pile** — undated camp boilerplate ("administer
+  medication", "label belongings", "send a change of clothes") dumped as separate
+  to-do rows instead of nested under the camp event. The exact separate-to-do pile
+  the founder had already rejected.
+- **Root cause:** `radar_extract` tagged every dateless thing as just "dateless,"
+  with NO "is this *context* or a real *to-do*" distinction, and the brief dumped
+  them all into one list. Each camp email (lunch menu, bus, packing) became its
+  own standalone row → they piled up.
+
+Why investment stopped:
+- **It was starting its OWN patch tower** — to paper over the 61-item pile it had
+  already grown a `PLATE_CAP` and a "camp-notes collapse" pass: re-accreting the
+  exact downstream band-aids the rebuild was meant to eliminate.
+- **The remaining work was bigger than billed** — making the resolver/brief match
+  the live digest's *substance* (calendar-only, nested camp, surfaced forms) was
+  real engine work, well beyond the "~1 week" estimate.
+- **It still hadn't closed the marketing gap** — it didn't reuse the proven
+  sender/promo filters.
+
+What replaced it: rather than cut over to a measurably-worse-on-real-data engine,
+the team applied the **LLM-as-judge layer to the existing, working pipeline** —
+getting relevance + attribution + marketing judgment once, upstream, with real
+semantic understanding, WITHOUT discarding a pipeline that already produced clean
+output, and with one-switch rollback. (That's the Judge — Gate #2 passed, zero
+false-drops, about to flip live.)
+
+### The transferable lessons (this is the point of §5)
+
+1. **A rebuild must BEAT the live system on REAL data before any cutover** — not on
+   synthetic/golden cases. Radar looked fine on fixtures; the June-17 real-inbox
+   render is what exposed 100-extra / 12-missing. Validate on real inboxes early.
+2. **Don't discard the moat.** The ~20k-line pipeline encodes years of accumulated
+   edge-case knowledge. A from-scratch engine re-accumulates the same knowledge
+   from zero — and will re-grow the same patches (PLATE_CAP, camp-notes collapse).
+   Prefer applying intelligence (the Judge) *to* the working pipeline over
+   replacing it.
+3. **Watch for the rebuild growing its own patch tower** — the moment it needs a
+   CAP or a collapse pass, it's re-accreting complexity, not eliminating it. That's
+   the signal the premise isn't paying off.
+4. **The hard problem is unsolved and still owns duplication:** distinguishing
+   dateless *context/logistics* (nest under the parent event) from a real dateless
+   *to-do* (surface). Any future entity-resolution work must crack this; it's why
+   camp emails explode. (Radar's `radar_extract` flattened the distinction.)
+
+**Rule:** do not revive Radar / entity-store / the semantic resolver as a
+*replacement engine*. The good ideas already live in the Judge. The duplication +
+dateless-context problem is real and still wants a durable fix — but the path is
+*more intelligence applied to the live pipeline*, validated on real data, not
+another clean-room rebuild.
