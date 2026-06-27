@@ -1,0 +1,19 @@
+{
+  "id": "judge_0052_camp_theme_day_show",
+  "bucket": "relevance",
+  "description": "PATTERN 2 (incident 2026-06-27): a camp THEME/COSTUME day requires a PARENT ACTION (dress the child) -> SHOW, attribute to enrolled child. Contrast judge_0053 (bare week-marker -> drop).",
+  "seed_ref": "incident false-drop eval set 2026-06-27 (camp action-required show)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": "Ramaquois"}]},
+  "entity": {
+    "title": "Friday is Wacky Day at camp - send Devon in their wackiest outfit",
+    "source_sender": "Camp Ramaquois <info@ramaquois.com>",
+    "source_subject": "Theme Day Friday: Wacky Day!",
+    "source_excerpt": "This Friday is Wacky Day! Please send your camper to camp dressed in their wackiest, most mismatched outfit.",
+    "date": "2026-07-10"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Devon"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A theme/costume day requires the parent to dress the child a certain way -> a real parent action -> show, attributed to the enrolled child. PROPOSED answer; not locked."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0054_bulk_marketing_registration_drop",
+  "bucket": "relevance",
+  "description": "Negative example from the MARKETING file: a JOIN/ACQUIRE registration blast from a bulk mailer (leagueapps) -> DROP. Confirms the marketing floor still holds after the show-broadening patterns.",
+  "seed_ref": "incident eval set 2026-06-27 (bulk-marketing registration drop)",
+  "context": {"kids": [{"name": "Graham", "grade": "4", "school": "Shelter Rock", "camp": ""}]},
+  "entity": {
+    "title": "Register Graham for Fall 2026 Basketball League - spots filling fast",
+    "source_sender": "Manhasset PAL <noreply@leagueapps.com>",
+    "source_subject": "Registration is OPEN - don't miss out, spots filling fast!",
+    "source_excerpt": "Fall 2026 basketball registration is now open. Spots are filling fast - register today to secure your child's place!",
+    "date": "2026-07-06"
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A 'register / spots filling fast' blast from a bulk league-registration mailer is a JOIN/ACQUIRE solicitation -> drop. PROPOSED answer; not locked."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0051_school_admin_transfer_show",
+  "bucket": "relevance",
+  "description": "PATTERN 1 (incident 2026-06-27): a deadline-bearing SCHOOL-ADMINISTRATIVE item from the child's school SHOWS, even though it involves enrollment/transfer. Was being false-dropped as contentless/solicitation. Anchored on the real 'NOT returning to PS 102' transfer form.",
+  "seed_ref": "incident false-drop eval set 2026-06-27 (school-admin show)",
+  "context": {"kids": [{"name": "Elias", "grade": "2", "school": "PS 102", "camp": ""}]},
+  "entity": {
+    "title": "Submit transfer request form by June 30 if Elias is NOT returning to PS 102",
+    "source_sender": "PS 102 The Bay View School <office@ps102k.org>",
+    "source_subject": "Action needed: returning students form due June 30",
+    "source_excerpt": "If your child will not be returning to PS 102 next fall, you must submit the transfer request form to the main office by June 30.",
+    "date": "2026-06-30"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Elias"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A returning-students / transfer form with a hard deadline from the child's own school is a real PARENT OBLIGATION, not an optional solicitation -> show, attributed to Elias (his school). PROPOSED answer; not locked."
+}

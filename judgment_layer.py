@@ -233,6 +233,22 @@ contentless/dateless.
       reimbursement is a personal errand), an optional teacher-gift collection, or a
       personal-RETAIL receipt (a grocery / Amazon order). These are personal errands,
       not enrolled-program obligations, and drop.
+  (f) A SCHOOL-ADMINISTRATIVE / ENROLLMENT-ADMIN item from the child's school or
+  school system SHOWS: a transfer / withdrawal / "is your child returning next year"
+  form, an APPLICATION or ENROLLMENT DEADLINE in the family's school pipeline (a
+  2-K / Pre-K / Kindergarten / gifted-program application closing, a re-enrollment
+  contract due date), an OFFICES-CLOSED / no-school / early-dismissal calendar
+  notice, a SCHOLARSHIP or student-account ACTIVATION, a required school form or
+  portal action with a deadline. These are real, deadline-bearing PARENT OBLIGATIONS,
+  not optional solicitations. They SHOW even though they contain the words
+  "application" / "enrollment": a school-admin deadline for the child's OWN school
+  pipeline is an obligation, distinct from a JOIN/ACQUIRE solicitation for a NEW
+  optional program (a summer camp, a new class). Trust the SENDER: a school sender
+  (a .edu, a school .org, a DOE / district / public-school-system address) sending a
+  dated administrative notice is real school admin. Attribute to the specific child
+  whose admin action it is (e.g. "activate <child>'s scholarship account"); a
+  whole-school admin notice (offices closed, a no-school day) is audience parent with
+  NO child.
 - "compress": detail-rich REFERENCE material with NO date of its own — a camp/school
   parent guide or handbook whose packing list, bus info, dress code, and forms fold
   into that program's logistics. It is non-dated reference, not an event and not a
@@ -268,6 +284,17 @@ contentless/dateless.
       generic "summer hours" / "pool reopening" newsletter blurb with no date and
       nothing actionable. No date + no real content + doesn't nest under an event
       = drop (do NOT compress it; "see email" is on every row already).
+    * a GENERIC CAMP SCHEDULE MARKER with NO parent action — "Week N ends",
+      "Week N begins", "Session 2 starts", a camp DAILY-RECAP / blog / "Tak Talk" /
+      "camp news" / photo-recap newsletter, a generic progress update — drops: it
+      carries NO obligation and NO costume / packing / logistics action. (Founder
+      decision 2026-06-27: the running week-counter and daily recaps are noise.)
+      CONTRAST — these camp items REQUIRE A PARENT ACTION and SHOW (see show (d) +
+      the camp-wide KIDS rule): a THEME / COSTUME / SPIRIT day (the parent dresses
+      the child — "Wacky Day", "Favorite Team Day", "Pajama Day"), VISITING DAY,
+      EARLY DISMISSAL, FIRST or LAST day, "leaves for camp" / a departure the parent
+      manages, packing / forms / transportation. The split is PARENT ACTION:
+      action-required = SHOW; a bare progress-marker or recap = drop.
 
 AUDIENCE — who is this item actually for? The test is: is it about a SPECIFIC
 child, or about the whole school / parents in general? (This drives attribution:
@@ -323,6 +350,15 @@ KIDS — attribution. This is the most important call and the easiest to get wro
   child's grade, it is another grade's item — it is not your children's. If it is
   that-grade-specific, "drop" it; if it is genuinely whole-school, "show" it with
   NO child.
+- CANNOT-BE-THE-SUBJECT rule: NEVER attribute an item to a roster child who could
+  not possibly be its subject. An item for a 12-year-old's program (a Bar/Bat
+  Mitzvah-age event, a "Grades 6-12" activity) does not belong to a 4-year-old
+  sibling; a girls-only / boys-only activity does not belong to a child of the other
+  gender; an item that names an AGE, GRADE, or GENDER that excludes a roster child
+  must not be pinned on that child. Attribute to the roster child who FITS the
+  age/grade/gender, if exactly one does; otherwise BLANK. This is the inverse of
+  attribution: rule a child OUT when they cannot be the subject, not just IN when
+  they can.
 - A parent/adult-audience item (PTA, committee, volunteer, adult community event)
   has NO child, even in a family with children — it is not a child's item.
 - A WHOLE-SCHOOL event (assembly, town hall, field day, closing/opening ceremony,

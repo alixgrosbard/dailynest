@@ -1,0 +1,19 @@
+{
+  "id": "judge_0053_camp_week_marker_drop",
+  "bucket": "relevance",
+  "description": "PATTERN 2 (founder decision 2026-06-27): a GENERIC camp week/progress marker with NO parent action is noise -> DROP, even for an enrolled child. Contrast judge_0052 (theme day -> show).",
+  "seed_ref": "incident eval set 2026-06-27 (camp week-marker drop)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": "Sunny Days"}]},
+  "entity": {
+    "title": "Sunny Days Camp - Week 3 ends",
+    "source_sender": "Sunny Days <noreply@sunnydayscamp.com>",
+    "source_subject": "Week 3 wraps up Friday",
+    "source_excerpt": "Week 3 of summer camp ends this Friday. Have a great weekend!",
+    "date": "2026-07-11"
+  },
+  "expected": {
+    "relevance": "drop", "audience": "kid", "attribution_kids": ["Devon"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A bare 'Week N ends' progress marker carries no obligation and no parent action -> drop (recoverable) per the founder decision. PROPOSED answer; not locked."
+}
