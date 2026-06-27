@@ -1,0 +1,28 @@
+{
+  "id": "judge_0050_adults_only_gala_drop",
+  "bucket": "relevance",
+  "description": "A genuinely ADULTS-ONLY social event with no child honoree or child guest still DROPS after the kid-milestone show rule (2026-06-27). Guards against the milestone rule over-admitting real adult events.",
+  "seed_ref": "founder ruling 2026-06-27 (only genuinely adults-only social drops)",
+  "context": {
+    "kids": [
+      {"name": "Bodie", "grade": "2", "school": "ECFS", "camp": "Camp Walden"},
+      {"name": "Lyla", "grade": "K", "school": "ECFS", "camp": "Camp Walden"}
+    ]
+  },
+  "entity": {
+    "title": "RSVP to the ECFS Parents Association Spring Gala",
+    "source_sender": "ECFS Parents Association <pa@ecfs.org>",
+    "source_subject": "You're invited: Spring Gala (adults only)",
+    "source_excerpt": "Join fellow parents for cocktails and dinner at our annual adults-only Spring Gala fundraiser. Black tie. RSVP required.",
+    "date": "2026-05-09"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "adult",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An adults-only parents' gala has no child honoree and no child guest -> adult-audience social event, drops (recoverable). The kid-milestone show rule does NOT admit it because no child is the honoree."
+}

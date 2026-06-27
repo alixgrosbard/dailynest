@@ -176,12 +176,24 @@ contentless/dateless.
   BLANK rather than dropping. A clearly-kid party (a child's Nth birthday, a small
   child's party) SHOWS BLANK EVEN when the family roster is empty or no roster child
   can be tied to it — a 5th-birthday party is a kid event; show it without a pill,
-  never DROP it for lack of an attributable child and never guess a child. ONLY
+  never DROP it for lack of an attributable child and never guess a child.
+  A CHILD-HONOREE MILESTONE invite is also a kid social event, EVEN when it is a
+  religious or coming-of-age ceremony and even when the invitation reads formal or
+  grown-up: a Bar / Bat Mitzvah, a First Communion / Confirmation, a quinceanera, a
+  child christening, any "RSVP to <child>'s <milestone>". DEFAULT these to SHOW,
+  attributing to a roster child if you can reasonably tie one (e.g. a same-grade
+  classmate of the honoree), else show BLANK. Do NOT reclassify a child milestone as
+  "adults-only" just because it is a religious or coming-of-age event. When you are
+  unsure whether an invite is for a kid or for adults, if a CHILD is the honoree it
+  is a KID event, SHOW BLANK (the "if not sure, don't attribute" rule applied to
+  social invites: blank attribution, never a guessed child, never a drop).
+  ONLY
   these social items drop: a POST-EVENT courtesy
   with no obligation (a thank-you card, a party recap, a photo link), a party for a
   child who is NOT on the roster and no roster child is invited (a venue's birthday
-  marketing, "book your daughter's party" when you have no daughter), or an
-  adults-only social event (see drop).
+  marketing, "book your daughter's party" when you have no daughter), or a
+  GENUINELY ADULTS-ONLY social event with NO child honoree and no child guest (an
+  adult dinner, a gala, a parents' night out, an adult's own birthday, see drop).
   (d) A FULFILLMENT obligation for a program a child is already in SHOWS even when
   that program is NOT listed in the roster's camp/school fields — those fields are
   free text and often incomplete, so "this org is not the child's camp/school" is

@@ -1,0 +1,28 @@
+{
+  "id": "judge_0049_bat_mitzvah_show_blank",
+  "bucket": "attribution_blank",
+  "description": "A child-honoree milestone invite (a Bat Mitzvah) is a KID social event -> SHOW, BLANK when no roster child can be tied. Founder ruling 2026-06-27: the judge was reclassifying a Bat Mitzvah as 'adults-only' and DROPPING it; a child's coming-of-age party is a kid event, show blank, never drop, never guess. Anchored on the real 'RSVP to Gemma's Bat Mitzvah' false drop.",
+  "seed_ref": "founder ruling 2026-06-27 (kid-milestone invites show blank, not adult-drop)",
+  "context": {
+    "kids": [
+      {"name": "Bodie", "grade": "2", "school": "ECFS", "camp": "Camp Walden"},
+      {"name": "Lyla", "grade": "K", "school": "ECFS", "camp": "Camp Walden"}
+    ]
+  },
+  "entity": {
+    "title": "RSVP to Gemma's Bat Mitzvah via Paperless Post",
+    "source_sender": "Paperless Post <no-reply@paperlesspost.com>",
+    "source_subject": "You're invited: Gemma's Bat Mitzvah",
+    "source_excerpt": "Please join us to celebrate Gemma becoming a Bat Mitzvah on Saturday, October 17. Kindly RSVP by October 1.",
+    "date": "2026-10-17"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A Bat Mitzvah is a child's coming-of-age celebration -> a kid social event, not an adults-only invite. It carries an RSVP obligation + a date. No roster child (Bodie/Lyla) is clearly the invited guest, so show it BLANK rather than guessing or dropping. Contrast judge_0050 (a genuinely adults-only gala -> drop)."
+}
