@@ -1288,6 +1288,143 @@ _CAMP_DAY_MILESTONES = [
 ]
 
 
+# ===================== shared-camp fan-out (default-OFF) ===============
+# Caller owns the SHARED_CAMP_FANOUT flag; these functions read NO env and are a
+# SIBLING of _match_camp/apply_camp_routing (the unflagged path is untouched).
+#
+# Why a separate matcher (Part A): _match_camp compresses the registered name
+# ('Camp Ramapo' -> 'campramapo') and substring-searches the email blob, but the
+# camp's REAL name/domain is word-reversed ('Ramapo Country Day Camp' /
+# 'ramapocamp' -> 'ramapocamp'), so 'campramapo' is not a substring of
+# 'ramapocamp' and the match FAILS. Here we match on DISTINCTIVE tokens,
+# order-independent: tokenize the registered name, drop the generic camp-type /
+# qualifier words via the shared _ORG_GENERIC_TOKENS stoplist, and require that a
+# remaining distinctive token (len >= 4, e.g. 'ramapo') appears as a SUBSTRING of
+# the compressed blob. Substring (not token-equality) is deliberate — it is what
+# lets the single token 'ramapo' match the concatenated 'ramapocamp'. A camp
+# whose registered name is ALL generic words ('Summer Camp') yields no
+# distinctive token -> never matches (safe, no over-fire).
+
+def _shared_camp_attending_kids(children, blob_tokens):
+    """Part A. The ORDERED, de-duped list of registered kids whose camp matches
+    this email. `blob_tokens` is the SET of word-boundary tokens from the email
+    (sender display name + subject + body). A kid's camp matches only when ALL of
+    its distinctive tokens (len >= 4, after the generic stoplist) are present as
+    whole tokens — mirroring _match_school, NOT a single compressed substring.
+
+    Hardened 2026-06-28 after an adversarial review found the one-token-substring
+    version put a sibling on a camp they don't attend: 'Ramapo Country Day' and
+    'Ramapo Ridge' both single-matched 'ramapo', and 'pine' substring-matched
+    'pinewood'. Requiring ALL tokens + word-boundary kills both. The founder's
+    real case still works: 'Camp Ramapo' -> {'ramapo'}, and 'ramapo' is a whole
+    token in the sender 'Ramapo Country Day Camp'."""
+    if not blob_tokens:
+        return []
+    attending = []  # display names, roster order, de-duped
+    for c in (children or []):
+        name = (c.get('name') if isinstance(c, dict) else c)
+        name = str(name or '').strip()
+        if not name:
+            continue
+        matched = False
+        for camp in str((c.get('camp') if isinstance(c, dict) else '') or '').split(','):
+            dts = [t for t in distinctive_tokens(camp) if len(t) >= 4]
+            # need at least one distinctive token AND every one of them present
+            if dts and all(t in blob_tokens for t in dts):
+                matched = True
+                break
+        if matched and name not in attending:
+            attending.append(name)
+    return attending
+
+
+def apply_shared_camp_fanout(parsed_data, known_children):
+    """SHARED-CAMP FAN-OUT (default-OFF; the caller owns the SHARED_CAMP_FANOUT
+    flag). Fixes the real founder-account bug where Lucie and Jack both attend
+    'Camp Ramapo' but the camp's camp-WIDE rows ('Water Day', 'Camp Closed',
+    'Favorite Team Day') were each tagged to ONE kid at random instead of BOTH.
+
+    For each item, Part A finds the SET of registered kids whose camp this email
+    matches (distinctive-token, order-independent — so 'Camp Ramapo' matches the
+    word-reversed 'Ramapo Country Day Camp'/'ramapocamp'). Then:
+
+      * Fewer than 2 attending kids        -> leave the item ALONE. Single-kid
+        camps and non-camp emails never fan out (the existing camp router already
+        handles the single-kid case).
+      * 2+ attending kids AND the item's OWN text names ANY registered kid
+        ('Lucie's group leader', 'Jack and Lucie's bus') -> leave it ALONE. A
+        kid-named item is authoritative; we never override it.
+      * 2+ attending kids AND the item is CAMP-WIDE (its own text names NONE of
+        the registered kids) -> set child/child_name to the comma-joined set of
+        ALL attending kids (the render turns the comma list into side-by-side
+        pills).
+
+    False-positive guards: only fires when 2+ kids DEMONSTRABLY share the camp;
+    only on items that name no specific kid; distinctive tokens must be >= 4 chars
+    and non-generic, so an all-generic camp name ('Summer Camp') and a camp token
+    that two unrelated camps merely share ('camp', 'day') can't drive a match.
+    Reuses _registered_names_in_text, so common-word kid names (Will/Grace/...)
+    still need possessive / 'for <name>' context to count as 'names a kid'.
+
+    Pure/deterministic — reads NO env. Fail-open: any exception leaves
+    parsed_data untouched. Returns the count of items changed."""
+    try:
+        first_names = _registered_first_names(known_children)
+        changed = 0
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                # WORD-BOUNDARY tokens of the email (sender display + subject +
+                # body), not a compressed substring blob — so 'pine' can't match
+                # 'pinewood' and 'ramapo' must appear as a whole token.
+                _raw = (f"{it.get('source_sender', '')} {it.get('source_subject', '')} "
+                        f"{it.get('title', '')} {it.get('task', '')} "
+                        f"{it.get('change', '')} {it.get('description', '')}").lower()
+                blob_tokens = set(re.findall(r'[a-z0-9]+', _raw))
+                attending = _shared_camp_attending_kids(known_children, blob_tokens)
+                if len(attending) < 2:
+                    continue  # not a shared camp from this email -> leave alone
+                # CAMP-WIDE vs KID-NAMED: if the item's OWN text names ANY
+                # registered kid, it is authoritative -> leave untouched.
+                own_text = ' '.join(
+                    str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
+                if _registered_names_in_text(own_text, first_names):
+                    continue
+                value = ','.join(attending)
+                # Mirror apply_camp_routing's field selection so the fanned value
+                # lands where the proven camp path writes (events: child_name;
+                # schedule_changes: child).
+                field = ('child' if ('child' in it and 'child_name' not in it)
+                         else 'child_name')
+                cur = (it.get(field) or '').strip()
+                if cur == value:
+                    continue  # already correct -> no-op
+                # GENERIC-ATTRIBUTION GUARD (cardinal-sin protection, mirrors
+                # apply_camp_routing): only fan out a generic tag, or one whose
+                # kid(s) already attend this camp. NEVER clobber a confident
+                # specific kid who is NOT in the attending set (e.g. a Tennis
+                # Academy item tagged 'Maya' must not become 'Ari,Noa').
+                _generic = {'', 'family', 'unknown', 'both', 'none'}
+                _att_l = {a.lower() for a in attending}
+                _cur_kids = [k.strip().lower() for k in cur.split(',') if k.strip()]
+                if cur.lower() not in _generic and not all(
+                        k in _att_l or k in _generic for k in _cur_kids):
+                    continue
+                it[field] = value
+                it['_routing_source'] = 'shared_camp_fanout'
+                changed += 1
+        return changed
+    except Exception as _e:
+        # Fail-open: attribution must never raise into the pipeline.
+        print(f"[attribution] shared-camp fan-out skipped (non-fatal): {_e}")
+        return 0
+
+
 # ===================== school -> kid attribution =======================
 # Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
 # tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the

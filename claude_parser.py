@@ -284,6 +284,18 @@ def _explicit_name_attribution_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _shared_camp_fanout_enabled() -> bool:
+    """Default-OFF flag. On = a post-extraction pass attributes a camp-WIDE item
+    ('Water Day', 'Camp Closed') from a camp that 2+ registered kids attend to
+    ALL of them, instead of one kid at random (the Lucie/Jack roulette). Items
+    that name a specific kid are left alone. Wrong-kid is the cardinal sin, so
+    this ships dark. Read at call time so a Render env flip takes effect on the
+    next parse with no redeploy. OFF = byte-identical to today."""
+    import os as _os
+    return (_os.environ.get('SHARED_CAMP_FANOUT', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -3003,6 +3015,23 @@ class ClaudeParser:
                     print(f"[parser] school routing: {school_routed} item(s) routed to a kid by school name")
             except Exception as _school_e:
                 print(f"[parser] school routing skipped (non-fatal): {_school_e}")
+
+            # Shared-camp fan-out (default-OFF, SHARED_CAMP_FANOUT). After camp +
+            # school routing: a camp-WIDE item ('Water Day', 'Camp Closed') from a
+            # camp that 2+ registered kids attend is attributed to ALL of them,
+            # not one at random (the Lucie/Jack roulette). Distinctive-token camp
+            # match is order-independent so 'Camp Ramapo' matches the word-reversed
+            # 'Ramapo Country Day Camp'. Items whose own text names a kid are left
+            # alone (kid-named is authoritative). Fail-open inside the function.
+            try:
+                if _shared_camp_fanout_enabled():
+                    from attribution_rules import apply_shared_camp_fanout
+                    fanned = apply_shared_camp_fanout(
+                        all_results, self.known_children or [])
+                    if fanned:
+                        print(f"[parser] shared-camp fan-out: {fanned} camp-wide item(s) attributed to all attending siblings")
+            except Exception as _fan_e:
+                print(f"[parser] shared-camp fan-out skipped (non-fatal): {_fan_e}")
 
             # Explicit-name attribution (default-OFF, EXPLICIT_NAME_ATTRIBUTION).
             # The strongest signal: a registered kid NAMED in the item's own text
