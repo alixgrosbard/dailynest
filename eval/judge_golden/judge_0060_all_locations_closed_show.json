@@ -1,0 +1,19 @@
+{
+  "id": "judge_0060_all_locations_closed_show",
+  "bucket": "attribution_show",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): an enrolled activity's 'all locations closed' notice (with a date range) was wrongly dropped. EXACT real title (NYC Elite). A camp/activity closure is camp-WIDE -> show, attribute the enrolled child (parent must arrange childcare).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 93893368)",
+  "context": {"kids": [{"name": "Noa", "grade": "1", "school": "PS 199", "camp": "NYC Elite gymnastics"}]},
+  "entity": {
+    "title": "NYC Elite all locations closed June 27 – July 5, 2026. Current session ends Friday, June 26.",
+    "source_sender": "NYC Elite - UWS <nyceliteuws-notifications@ses.iclasspro.com>",
+    "source_subject": "Closure: all locations closed June 27 – July 5",
+    "source_excerpt": "All NYC Elite locations will be closed June 27 through July 5, 2026. The current session ends Friday, June 26.",
+    "date": "2026-06-27"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Noa"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A closure of the child's enrolled activity for a date range is a camp-wide parent-action day -> show, attributed to the enrolled child per the camp-wide KIDS rule. PROPOSED answer; not locked."
+}

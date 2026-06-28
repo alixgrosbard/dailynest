@@ -1,0 +1,19 @@
+{
+  "id": "judge_0062_departure_leaves_for_camp_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a child's DEPARTURE for sleepaway camp was wrongly dropped. EXACT real title. A departure the parent manages is a dated logistics event -> show, attribute the departing child.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event d5b5c9a5)",
+  "context": {"kids": [{"name": "Mollie", "grade": "5", "school": "PS 87", "camp": "Camp Echo Lake"}]},
+  "entity": {
+    "title": "Mollie leaves for Camp Echo Lake",
+    "source_sender": "",
+    "source_subject": "Departure day",
+    "source_excerpt": "Mollie leaves for Camp Echo Lake on Sunday. Bus departs in the morning.",
+    "date": "2026-06-28"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Mollie"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A child's departure for camp is a real logistics day the parent coordinates -> show, attributed to the departing child. PROPOSED answer; not locked."
+}

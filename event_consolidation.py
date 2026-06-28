@@ -87,7 +87,12 @@ def resolve_event_date(rows):
     # date (Russell: 6/4 -> 6/6 -> 6/7 across three 6/4 re-scans).
     # Tie-break on date so this stays deterministic (and picks the earliest date)
     # when created_at is missing on real rows.
-    first_seen = min(rows, key=lambda r: (r.get('created_at') or '',
+    # Prefer rows that actually carry a date: a dateless prep/logistics row folded
+    # into a dated event (the cross-bin camp fold) must not null out the event's
+    # real date. When every row is dated this is identical to the old behavior.
+    dated = [r for r in rows if _get_date(r)[:10]]
+    pool = dated or rows
+    first_seen = min(pool, key=lambda r: (r.get('created_at') or '',
                                           _get_date(r)[:10]))
     return _get_date(first_seen)[:10] or None
 
@@ -287,9 +292,29 @@ def _same_event(a, b):
         # camp rows are theme days / sessions / closures and must stay separate.
         if _camp_identity(a) != _camp_identity(b):
             return False
-        if _get_date(a)[:10] != _get_date(b)[:10]:
+        _dates_differ = _get_date(a)[:10] != _get_date(b)[:10]
+        # CROSS-BIN SAME-SOURCE MERGE (FIX A, Track C, CAMP_PREP_FOLD). One camp
+        # email whose content spans today+tomorrow gets parsed into rows in
+        # DIFFERENT date bins, so the same-DATE gate below splits it and the camp
+        # shows twice (Today AND Tomorrow). Relax the date requirement ONLY when
+        # the two rows came from the SAME source email (same gmail_id = one thing).
+        # Different-email different-date camp rows (theme days / sessions) are NOT
+        # same-source, so they still split. The distinctive_conflict guard below
+        # still applies to this path, so genuinely different events threaded into
+        # one email also stay separate. Default-OFF; recoverable (display merge).
+        # NARROWED (red-team 2026-06-27): only fold a DATELESS prep/logistics
+        # row (no real date of its own) into a dated same-source parent. NEVER
+        # merge two rows that BOTH carry distinct real event dates — three dated
+        # events in one camp newsletter (Visiting Day 7/10, Color War 7/15,
+        # Talent Show 7/17) are distinct rows and must each keep their date and
+        # standalone slot. distinctive_conflict returns False for noun-led camp
+        # titles, so it can't guard this — the dateless requirement does.
+        _one_dateless = (not _get_date(a)[:10]) or (not _get_date(b)[:10])
+        _cross_bin_same_source = (_camp_prep_fold_enabled() and _dates_differ
+                                  and _one_dateless and _same_source_email(a, b))
+        if _dates_differ and not _cross_bin_same_source:
             return False
-        if not _overmerge_guard_enabled():
+        if not _overmerge_guard_enabled() and not _cross_bin_same_source:
             return True   # flag OFF: legacy behavior (same camp + same date)
         # OVER-MERGE GUARD (ported from Radar, 2026-06-21): same-camp same-day
         # rows are normally one first-day/event split across per-kid emails ->
@@ -388,12 +413,24 @@ def select_survivor(group):
     """
     if not group:
         return None
+    # CAMP_PREP_FOLD cross-bin fold (red-team polish 2026-06-27): when the group
+    # MIXES a dated event with dateless prep rows, the dated event's title is the
+    # real headline ("First day of camp"), so a longer dateless prep row ("Pack a
+    # nut-free lunch") must not win the visible base just by being longer. Prefer a
+    # row that carries a date as the base. Scoped to the mixed dated+dateless case
+    # only (all-dated or all-dateless groups score 0 here -> unchanged), and flag-
+    # gated. Date resolution is untouched; this only picks the visible title row.
+    _dated_flags = [bool(_get_date(r)[:10]) for r in group]
+    _prefer_dated = (_camp_prep_fold_enabled()
+                     and any(_dated_flags) and not all(_dated_flags))
     # Prefer a SPECIFIC title over a placeholder ("Dr. Goldman, 1pm" beats
-    # "Appointment at the office"), then the richest row. With no placeholders this
-    # is identical to the old richest-row pick (all rows score 1 on the first key).
-    base = max(group, key=lambda r: (0 if _is_placeholder_title(r.get('title')) else 1,
-                                     len(r.get('description') or ''),
-                                     len(r.get('title') or '')))
+    # "Appointment at the office"), then the richest row. With no placeholders (and
+    # the dated-preference off) this is identical to the old richest-row pick.
+    base = max(group, key=lambda r: (
+        1 if (_prefer_dated and _get_date(r)[:10]) else 0,
+        0 if _is_placeholder_title(r.get('title')) else 1,
+        len(r.get('description') or ''),
+        len(r.get('title') or '')))
     survivor = dict(base)
     merged_kid = _merge_kids(group)
     survivor['child'] = survivor['child_name'] = merged_kid

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0069_financial_aid_at_registration_drop",
+  "bucket": "relevance",
+  "description": "DROP GUARDRAIL (Check-2 MARKETING set): the twin of judge_0065. Selecting a financial-aid OPTION at checkout DURING REGISTRATION is part of deciding-to-join -> DROP. Guards that the new financial-aid-verification SHOW rule did not re-admit registration solicitations.",
+  "seed_ref": "Check-2 MARKETING (should-drop) CSV 2026-06-27 (event 6a49a9e0)",
+  "context": {"kids": [{"name": "Oliver", "grade": "2", "school": "Greenwich Country Day", "camp": "GYFL Flag Football"}]},
+  "entity": {
+    "title": "If requesting financial aid, select the financial aid option at checkout during registration (you will not be charged at time of registration)",
+    "source_sender": "Greenwich Youth Football League <notifications@greenwichyouthfootball.org>",
+    "source_subject": "Register now for fall flag football",
+    "source_excerpt": "Ready to sign up? Register for fall flag football today. If you are requesting financial aid, select the financial aid option at checkout during registration — you will not be charged at time of registration.",
+    "date": "2026-07-07"
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "This is an instruction embedded in a JOIN/register flow (decide-to-enroll), not the submission of required documents -> drop (recoverable). The split from judge_0065 is transaction direction: submit-documents = show, choose-option-at-checkout = join = drop. PROPOSED answer; not locked."
+}

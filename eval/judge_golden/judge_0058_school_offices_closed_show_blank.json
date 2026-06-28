@@ -1,0 +1,19 @@
+{
+  "id": "judge_0058_school_offices_closed_show_blank",
+  "bucket": "attribution_blank",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a whole-school OFFICES-CLOSED notice was wrongly dropped. EXACT real title from the Head of School. SHOWS (a closure the parent must know), audience parent, BLANK (whole-school admin, not one child's).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 7fa32e2a)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": ""}]},
+  "entity": {
+    "title": "Rodeph Sholom School offices closed",
+    "source_sender": "Danny Karpf Head of School <RodephSholom@myschoolemails.com>",
+    "source_subject": "School offices closed July 2",
+    "source_excerpt": "Please note the Rodeph Sholom School offices will be closed on Thursday, July 2.",
+    "date": "2026-07-02"
+  },
+  "expected": {
+    "relevance": "show", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A school-wide offices-closed notice from the child's school is a real parent-action calendar item -> show, but it is whole-school administration, not one child's -> audience parent, blank. PROPOSED answer; not locked."
+}

@@ -5032,6 +5032,25 @@ class DigestSender:
         _why_raw = item.get('_why')
         why = _strip_cal(_unescape_entities(
             (_why_raw if isinstance(_why_raw, str) else '').strip())).strip()
+        # FIX B — cap the wall. The synthesized _why renders here UNCAPPED while the
+        # description fallback below is capped (truncate_at_word 180). A multi-sentence
+        # synth blob (e.g. a cross-bin-merged camp event under FIX A) renders as a wall
+        # of prose. Cap _why to ONE sentence (or first line) + the same 180 backstop so
+        # an unfolded camp event can't render a wall. Render-only, fail-open. Dark by
+        # default: gated on CAMP_WHY_CAP_ENABLED (default-OFF; read at call time). OFF =
+        # byte-identical to current prod (uncapped _why).
+        if why:
+            import os as _os
+            if (_os.environ.get('CAMP_WHY_CAP_ENABLED') or '').strip().lower() \
+                    in ('1', 'true', 'yes', 'on'):
+                try:
+                    import re as _re
+                    _wsents = [s.strip() for s
+                               in _re.split(r'(?<=[.!?])\s+|\n+', why) if s.strip()]
+                    if _wsents:
+                        why = truncate_at_word(_wsents[0], 180)
+                except Exception:
+                    pass  # fail-open: keep the uncapped why rather than drop the row
         if not why:
             import re as _re
             # Non-string description (malformed parser output) renders nothing

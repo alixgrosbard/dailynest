@@ -1,0 +1,19 @@
+{
+  "id": "judge_0066_camp_app_setup_campanion_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a pre-camp app SETUP (Campanion Face Finder) for an enrolled camp was wrongly dropped. EXACT real title (Pierce Country Day Camp). Setting up the camp's app is fulfillment before camp -> show.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 0133e796)",
+  "context": {"kids": [{"name": "Ruby", "grade": "2", "school": "PS 6", "camp": "Pierce Country Day Camp"}]},
+  "entity": {
+    "title": "Set up Campanion app Face Finder with a current photo of your camper for Pierce Country Day Camp photos",
+    "source_sender": "Pierce Country Day Camp <info@piercecamps.com>",
+    "source_subject": "Before camp: set up Campanion Face Finder",
+    "source_excerpt": "Download the Campanion app and set up Face Finder with a current photo of your camper so you can find Pierce Country Day Camp photos of them all summer.",
+    "date": "2026-06-28"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Ruby"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "Setting up the enrolled camp's app/photo feature before camp is a fulfillment setup action -> show, attributed to the camper. It is not a join/register solicitation. PROPOSED answer; not locked."
+}

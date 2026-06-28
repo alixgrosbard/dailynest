@@ -1,0 +1,19 @@
+{
+  "id": "judge_0064_medical_form_deadline_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a 'Medical Form Submission Deadline' was wrongly dropped as contentless. EXACT real title. A required-form deadline for an enrolled camp SHOWS (fulfillment with an attendance consequence).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 9d7a0c6c)",
+  "context": {"kids": [{"name": "Gabe", "grade": "1", "school": "PS 41", "camp": "Saltaire Day Camp"}]},
+  "entity": {
+    "title": "Medical Form Submission Deadline",
+    "source_sender": "Francesca Albertelli, RN <healthdirector=saltaire.org@campbrain.com>",
+    "source_subject": "Medical form deadline for camp",
+    "source_excerpt": "Reminder: your camper's medical form must be submitted to the CampBrain account at least 14 days before the first session of Saltaire Day Camp.",
+    "date": "2026-07-01"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Gabe"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A required medical-form deadline for the enrolled camp presupposes enrollment and carries an attendance consequence -> show, attributed to the camper. A generic OTC medical form names no condition -> not privacy-sensitive. PROPOSED answer; not locked."
+}

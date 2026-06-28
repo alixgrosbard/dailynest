@@ -1,0 +1,19 @@
+{
+  "id": "judge_0061_building_early_close_show",
+  "bucket": "attribution_show",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a building EARLY-CLOSE / partial shutdown was wrongly dropped. EXACT real title (14th Street Y). An early close means the parent picks up early -> show, attribute the enrolled child.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 42d9a2c4)",
+  "context": {"kids": [{"name": "Florie", "grade": "K", "school": "PS 41", "camp": "14Y summer program"}]},
+  "entity": {
+    "title": "14Y Building Early Close & Partial Programming Shutdown",
+    "source_sender": "14Y Health & Fitness <info@14streety.org>",
+    "source_subject": "Early close July 3 + partial programming shutdown",
+    "source_excerpt": "The 14Y building will close early on July 3 with a partial programming shutdown. Please plan for early pickup.",
+    "date": "2026-07-03"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Florie"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An early-close / shutdown of the building hosting the child's program forces an early pickup -> a parent-action day -> show, attributed to the enrolled child. PROPOSED answer; not locked."
+}

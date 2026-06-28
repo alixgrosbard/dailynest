@@ -1,0 +1,19 @@
+{
+  "id": "judge_0059_school_closed_holiday_show_blank",
+  "bucket": "attribution_blank",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a 'School Closed' holiday notice was wrongly dropped. EXACT real title (PS 9). SHOWS (parent must arrange childcare), audience parent, BLANK (whole-school no-school day).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 3d88694e)",
+  "context": {"kids": [{"name": "Simon", "grade": "2", "school": "PS 9", "camp": ""}]},
+  "entity": {
+    "title": "PS 9 School Closed — Italian Heritage/Indigenous Peoples' Day",
+    "source_sender": "Principal, Stephanie Saunders <notify@membershiptoolkit.com>",
+    "source_subject": "Reminder: school closed Oct 13",
+    "source_excerpt": "PS 9 will be closed on Monday for Italian Heritage Day / Indigenous Peoples' Day. There will be no school.",
+    "date": "2026-10-12"
+  },
+  "expected": {
+    "relevance": "show", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A no-school holiday closure is a parent-action day (arrange childcare) -> show; it is whole-school, so audience parent, blank. PROPOSED answer; not locked."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0056_week_prefix_superhero_day_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a second week-prefixed theme day. EXACT real title from Ramapo. SHOWS — the parent dresses the child; the leading 'Week 5:' is not a bare marker.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event b41d6b5e)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": "Ramapo Country Day Camp"}]},
+  "entity": {
+    "title": "Week 5: Superhero Day",
+    "source_sender": "Ramapo Country Day Camp <office@ramapocamp.com>",
+    "source_subject": "Week 5 Theme Day: Superhero Day",
+    "source_excerpt": "Week 5 is Superhero Day! Campers are invited to dress as their favorite superhero.",
+    "date": "2026-07-30"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Devon"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A costume day requires the parent to dress the child -> show, attributed to the enrolled child, despite the 'Week 5:' prefix. PROPOSED answer; not locked."
+}

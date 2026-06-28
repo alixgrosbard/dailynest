@@ -1,0 +1,19 @@
+{
+  "id": "judge_0065_financial_aid_verification_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): submitting required financial-aid VERIFICATION documents by a deadline was wrongly dropped. EXACT real title (GYFL). Submitting required documents = fulfillment -> show. (Contrast judge_0069: selecting an aid option during registration = join -> drop.)",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 1a19c14f)",
+  "context": {"kids": [{"name": "Oliver", "grade": "2", "school": "Greenwich Country Day", "camp": "GYFL Flag Football"}]},
+  "entity": {
+    "title": "Submit financial aid verification documents (prior year 1040 tax form first two pages, government-issued public assistance letter, or proof of free/reduced lunch status) to GYFL",
+    "source_sender": "Greenwich Youth Football League <notifications@greenwichyouthfootball.org>",
+    "source_subject": "Action needed: financial aid verification due July 7",
+    "source_excerpt": "To finalize Oliver's financial aid, submit your verification documents (prior year 1040 first two pages, a public assistance letter, or proof of free/reduced lunch status) to GYFL by July 7.",
+    "date": "2026-07-07"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Oliver"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "Submitting required verification documents by a deadline to keep the enrolled child's aid is a fulfillment obligation -> show, attributed to the enrolled child. It is NOT a payment/bill and NOT a join solicitation. PROPOSED answer; not locked."
+}

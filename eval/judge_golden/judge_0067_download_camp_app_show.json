@@ -1,0 +1,19 @@
+{
+  "id": "judge_0067_download_camp_app_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): 'Download the Campium app' for an enrolled camp was wrongly dropped. EXACT real title (Camp Ramaquois). Downloading the camp's app for announcements/photos/bus tracking is fulfillment -> show.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event ba2dcfe4)",
+  "context": {"kids": [{"name": "Lily", "grade": "3", "school": "Rodeph Sholom", "camp": "Camp Ramaquois"}]},
+  "entity": {
+    "title": "Download the Campium app (Android or iPhone) to access Camp Ramaquois announcements, photos, and bus tracking",
+    "source_sender": "Camp Ramaquois <info@campramaquois.com>",
+    "source_subject": "Download the Campium app before camp starts",
+    "source_excerpt": "Download the Campium app (Android or iPhone) to access Camp Ramaquois announcements, daily photos, and live bus tracking.",
+    "date": "2026-06-28"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Lily"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "Downloading the enrolled camp's app for announcements/photos/bus tracking is a pre-camp fulfillment setup -> show, attributed to the camper. Not a join solicitation. PROPOSED answer; not locked."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0070_camp_tour_solicitation_drop",
+  "bucket": "relevance",
+  "description": "DROP GUARDRAIL (Check-2 MARKETING set): a 'Schedule Your Tour' camp solicitation -> DROP. Guards that the broadened closure/visiting-day SHOW rules did not re-admit prospecting-tour marketing for a camp the family is not enrolled in.",
+  "seed_ref": "Check-2 MARKETING (should-drop) CSV 2026-06-27 (event 99cf53ca)",
+  "context": {"kids": [{"name": "Meyer", "grade": "1", "school": "PS 6", "camp": "Oh My Goodness camp"}]},
+  "entity": {
+    "title": "Don't Miss Out! Schedule Your Tour of Camp Mah-Kee-Nac Before the Summer Ends",
+    "source_sender": "Camp Mah-Kee-Nac <rachel@campmkn.com>",
+    "source_subject": "Don't miss out — schedule your tour!",
+    "source_excerpt": "Thinking about next summer? Don't miss out — schedule your tour of Camp Mah-Kee-Nac before the summer ends and see what makes us special.",
+    "date": "2026-07-26 14:30"
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A prospecting-tour solicitation for a camp the family is not enrolled in is a decide-to-join marketing email -> drop. A tour is not a closure, visiting day, or fulfillment action. PROPOSED answer; not locked."
+}

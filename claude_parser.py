@@ -817,6 +817,18 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                 e for e in events
                 if not ((e.get('source_email_id') or e.get('gmail_id')) == gid
                         and _fl_side(e.get('title')) in present)]
+            # FIX 3 (CAMP_SESSION_SAFE_DATE): wrong-session SUPPRESS for the
+            # Family-by-domain first/last-day mints. Scoped to the EMAIL BODY (not
+            # the fetched guide content): a multi-session BLAST lists its sessions
+            # in the body, whereas a single-camp guide's many dates live in
+            # `content` — so this never gusts a rich single-camp guide. Only fires
+            # when no kid resolved (child=='Family').
+            _fl_suppress = (_camp_session_safe_date_enabled() and child == 'Family')
+            if _fl_suppress:
+                import date_reader as _dr
+                _btext = f"{subject}\n{body}"
+                _banchor = _party_anchor(email)
+                _bhits = _dr.find_dates(_btext, anchor=_banchor)
             for sp in fl:
                 ev = {
                     'title': sp['title'], 'date': sp['date'],
@@ -826,6 +838,9 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                     'all_day': True, 'activity_type': 'camp',
                     'memory_type': 'durable', '_recovered_from': 'camp_guide',
                 }
+                if _fl_suppress and _camp_session_ambiguous(
+                        _btext, _bhits, known_children, sp['date'], _banchor):
+                    _mark_event_date_to_confirm(ev)
                 events.append(ev)
                 added.append(ev)
 
@@ -1149,10 +1164,7 @@ def _strip_fabricated_transport_dates(events, gid, body):
             continue  # already undated / already handled
         if _date_corroborated_in_body(d, body):
             continue  # legit dated line — keep it
-        e['date'] = ''
-        e['start_time'] = ''
-        e['all_day'] = True
-        e['_date_stripped'] = True
+        _mark_event_date_to_confirm(e)  # shared undated mechanism (_date_stripped)
         n += 1
     return n
 
@@ -1281,9 +1293,277 @@ _CAMP_DEADLINE_CUE_RE = re.compile(
     r'complete[d]?\s+by|due\s+(?:by|on|date|:|\b)|deadline|no\s+later\s+than|'
     r'submit\s+by|return\s+by|register\s+by|enroll\s+by|rsvp\s+by|completed?\s+by)', re.I)
 # Commerce context near a date means it's a sale/promo date, not a camp event.
+# BUG B: also veto merch-shipping language ('order departs our warehouse',
+# 'ships', 'tracking') so a fulfillment date never becomes a phantom camp event.
 _CAMP_COMMERCE_NEG_RE = re.compile(
     r'(sale|%\s*off|\bdiscount|\bdeal\b|\bsave\b|enroll\s+now|register\s+now|'
-    r'spots?\s+(?:left|filling)|\bshop\b|order\s+now|early\s+bird)', re.I)
+    r'spots?\s+(?:left|filling)|\bshop\b|order\s+now|early\s+bird|'
+    r'\bships?\b|shipping|warehouse|tracking|order\b[^.]{0,40}\bdeparts?\b)', re.I)
+# FIX 2 (CAMP_CUE_EXTEND_ENABLED, default OFF): high-value departure/arrival cues
+# missing from the base set. Extended set = base alternatives + these. Still mints
+# ONLY via find_dates (ABSOLUTE-only — never relative tokens) sitting within the
+# existing ±70-char cue proximity in a camp-sender email; no relative-date
+# resolution is added. Rides the same safety stack (sender trust, commerce veto,
+# deadline exclusion, one-event-per-source). Read the flag at call time.
+# BUG B: require SPECIFIC phrasings, never bare 'arrival'/'departs' (which fire on
+# 'returning campers arrival', 'order departs our warehouse'). Plural 'buses'
+# supported.
+_CAMP_EVENT_CUE_RE_EXT = re.compile(
+    r'\b(first\s+day|last\s+day|opening\s+day|arrival\s+day|visiting\s+day|theme\s+day|'
+    r'color\s+war|orientation|drop[\s-]?off|pick[\s-]?up|'
+    r'camp\s+(?:begins?|starts?|opens?|runs?)|session\b|week\s*\d|'
+    r'begins?|starts?|kicks?\s+off|opens?|runs?\b|'
+    r'leaves?\s+for\s+camp|bus(?:es)?\s+(?:departs?|leaves?)|departure\s+from|'
+    r'session\s+start|day\s+of\s+arrival|arrival\s+(?:day|time)|'
+    r'phone\s+call\s+day)\b', re.I)
+# BUG C: dates carrying a SPECIFIC milestone label (first/visiting/last/pickup day,
+# etc.) are KNOWABLE single-camp events, not ambiguous sessions. Only session-start
+# candidates with NO distinguishing label (several 'Session N' starts, a
+# registration / multi-session blast) count toward multi-session ambiguity.
+_CAMP_MILESTONE_LABEL_RE = re.compile(
+    r'\b(first\s+day|last\s+day|visiting\s+day|parents?\s+day|family\s+day|'
+    r'grandparents?\s+day|color\s+war|theme\s+day|carnival|'
+    r'closing\s+(?:day|ceremon)|opening\s+day|orientation|'
+    r'drop[\s-]?off|pick[\s-]?up|arrival\s+(?:day|time)|day\s+of\s+arrival)\b', re.I)
+# RESIDUAL A: a logistics/admin cue near a date means it is NOT a session start
+# (a mailed packet, a payment/RSVP/invoice date, a shipping/tracking date). Used
+# to reject a bare-comma "range" and to lose the tie when such a cue sits closer
+# to a date than the event cue does.
+_CAMP_NONSESSION_CUE_RE = re.compile(
+    r'\b(mailed|mailing|packet|payment|due|deadline|ship(?:s|ped|ping)?|'
+    r'order|tracking|sent|rsvp|invoice|balance)\b', re.I)
+# RESIDUAL C: an explicit multi-session ENUMERATION ('Session 1', 'Session B',
+# 'Week 2'). >=2 distinct markers = a multi-session blast regardless of how each
+# session's dates are labeled.
+_CAMP_SESSION_ENUM_RE = re.compile(
+    r'\b(?:session\s*\d+|session\s+[a-z]\b|week\s*\d+)\b', re.I)
+_CAMP_FIRST_DAY_RE = re.compile(r'\bfirst\s+day\b', re.I)
+
+
+def _camp_range_firstday_enabled():
+    """FIX 1 flag (default OFF). On = when a camp email's source text yields a
+    date_reader.parse_range (a literal start-end range, both dates present), the
+    camp event's date is normalized to the FIRST day (rng[0]) and end_date to
+    rng[1] — fixing the bug where end_date only attached when the AI/cue date
+    already equaled the start. Deterministic: both dates are literally in the
+    body, nothing is guessed. Read at call time. Rollback: unset the env var."""
+    import os as _os
+    return (_os.environ.get('CAMP_RANGE_FIRSTDAY_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _camp_cue_extend_enabled():
+    """FIX 2 flag (default OFF). On = the extended camp-event cue vocabulary
+    (_CAMP_EVENT_CUE_RE_EXT) is used instead of the base set, so departure/
+    arrival cues ('buses depart', 'leaves for camp', 'visiting day', ...) can
+    mint a dated event when an ABSOLUTE date sits in cue proximity. Read at call
+    time. Rollback: unset the env var."""
+    import os as _os
+    return (_os.environ.get('CAMP_CUE_EXTEND_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _camp_parse_range(text, anchor=None):
+    """Camp-LOCAL range parser used ONLY inside the flagged first-day path
+    (CAMP_RANGE_FIRSTDAY_ENABLED). Deliberately NOT folded into the shared
+    date_reader.parse_range, which has fleet-wide callers (radar_*).
+
+    Tries date_reader.parse_range first (the conservative shared parser); only
+    when that finds nothing does it fall back to pairing the first two ABSOLUTE
+    date hits (date_reader.find_dates is absolute-only — never relative tokens).
+    A real RANGE requires an ACTUAL range separator (-, –, —, 'to', 'through').
+    A bare comma is only a range when the WHOLE text is exactly two dates (the
+    Heather 'MM/DD/YYYY, MM/DD/YYYY' session form) — a comma list of 3+ dates is
+    a milestone list, never a range (BUG A: 'key dates: 6/29, 7/24, 8/14' must
+    NOT pair 6/29-7/24). start<=end is enforced everywhere: a reversed pair is
+    rejected, never used (BUG A cardinal: never move a correct first day to a
+    later date). Returns (start_iso, end_iso) date-only, or None. Both dates are
+    literally present; nothing is invented."""
+    import date_reader
+    rng = date_reader.parse_range(text, anchor=anchor)
+    if rng:
+        s, e = (rng[0] or '')[:10], (rng[1] or '')[:10]
+        return (s, e) if (s and e and s < e) else None
+    hits = date_reader.find_dates(text, anchor=anchor)
+    if len(hits) < 2:
+        return None
+    h0, h1 = hits[0], hits[1]
+    between = text[h0['start'] + len(h0['raw']):h1['start']]
+    core = re.sub(r'[\s,]+', ' ', between).strip().lower()
+    has_sep = core in ('-', '–', '—', 'to', 'through')
+    bare_comma_pair = (core == '' and len(hits) == 2)
+    if not (has_sep or bare_comma_pair):
+        return None
+    # RESIDUAL A: a bare-comma pair is only a real session range when NEITHER date
+    # sits near a non-session (packet/payment/shipping/...) cue. 'We mailed your
+    # packet 6/15/2026, 6/29/2026 is the first day' must NOT pair 6/15-6/29 -> we
+    # reject so the cue-anchored mint lands on the real first day (6/29). A dash/
+    # 'to' range is an explicit author signal, so it is not subject to this check.
+    if bare_comma_pair and (
+            _camp_cue_near(text, h0, _CAMP_NONSESSION_CUE_RE)
+            or _camp_cue_near(text, h1, _CAMP_NONSESSION_CUE_RE)):
+        return None
+    s, e = (h0['date'] or '')[:10], (h1['date'] or '')[:10]
+    if not s or not e or s >= e:        # reversed/equal pair -> not a range
+        return None
+    return (s, e)
+
+
+def _camp_min_cue_dist(text, hit, cue_re, window=70):
+    """Smallest char gap between the date `hit` span and any `cue_re` match within
+    ±window chars, or None when no cue is in range."""
+    lo = max(0, hit['start'] - window)
+    ds = hit['start']
+    de = hit['start'] + len(hit['raw'])
+    hi = de + window
+    best = None
+    for m in cue_re.finditer(text):
+        ms, me = m.start(), m.end()
+        if me <= lo or ms >= hi:
+            continue
+        if me <= ds:
+            d = ds - me
+        elif ms >= de:
+            d = ms - de
+        else:
+            d = 0
+        if best is None or d < best:
+            best = d
+    return best
+
+
+def _camp_event_cue_wins(text, hit, event_cue_re, window=70):
+    """True iff an EVENT cue sits within ±window of the date AND no NON-session
+    cue (packet/mailed/payment/...) sits strictly closer. Stops a logistics date
+    ('we mailed your packet 6/15/2026, 6/29/2026 is the first day') from being
+    minted just because a 'first day' cue happens to fall in the same short
+    sentence — the packet date loses the tie, the real first day wins it."""
+    ev = _camp_min_cue_dist(text, hit, event_cue_re, window)
+    if ev is None:
+        return False
+    ns = _camp_min_cue_dist(text, hit, _CAMP_NONSESSION_CUE_RE, window)
+    return ns is None or ev <= ns
+
+
+def _camp_apply_range_firstday(ev, rng):
+    """If `rng`=(start_iso, end_iso) is a real range AND the event's current
+    date is one of the two literally-present endpoints, normalize the event to
+    first-day start + end_date. Guarding on endpoint-match keeps an unrelated
+    same-source event (a different date) untouched. Returns True if changed."""
+    if not rng:
+        return False
+    start, end = rng[0][:10], rng[1][:10]
+    if not start or not end or start == end:
+        return False
+    cur = (ev.get('date') or '')[:10]
+    if cur not in (start, end):
+        return False
+    changed = False
+    if cur != start:                      # event sat on the END date -> move to start
+        ev['date'] = start
+        changed = True
+    if (ev.get('end_date') or '')[:10] != end:
+        ev['end_date'] = end
+        changed = True
+    return changed
+
+
+def _camp_session_safe_date_enabled():
+    """FIX 3 flag (default OFF). On = the wrong-session SUPPRESS guard. A
+    multi-session camp blast / registration / pricing email lists EVERY
+    session's dates; with only a camp-domain (Family) match we cannot tell WHICH
+    session a child is in, so stamping the first cue-near date risks the WRONG
+    session (Heather's August kids shown June 29). There is a camp->kid resolver
+    but NO camp->session resolver, and building one is out of scope. So when this
+    guard fires we DEGRADE the would-be event to 'date to confirm' (never select
+    a session, never mint a wrong date). Read at call time. Rollback: unset the
+    env var."""
+    import os as _os
+    return (_os.environ.get('CAMP_SESSION_SAFE_DATE', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _mark_event_date_to_confirm(e):
+    """Clear a would-be-guessed date off an event and mark it `_date_stripped`
+    so the digest renders it under 'Date to confirm' (digest_sender's
+    _v2_render_undated_block) instead of on a guessed day. The ONE undated
+    mechanism — shared by _strip_fabricated_transport_dates and the wrong-session
+    guard; never forked. Recoverable: the row still surfaces with its 'See email'
+    link, nothing is dropped."""
+    e['date'] = ''
+    e['start_time'] = ''
+    e.pop('end_date', None)
+    e['all_day'] = True
+    e['_date_stripped'] = True
+
+
+def _camp_dates_near_name(text, hits, name, anchor=None, window=120):
+    """Distinct ISO dates within ±window chars of a registered child's name,
+    EXCLUDING deadline-cued dates and collapsing a single parsed range to its
+    start. Absolute-only (hits come from date_reader.find_dates). Returns a set."""
+    nm = (name or '').strip().lower()
+    if not nm:
+        return set()
+    low = text.lower()
+    near = set()
+    for m in re.finditer(r'\b' + re.escape(nm) + r'\b', low):
+        for h in hits:
+            if abs(h['start'] - m.start()) <= window and not _camp_cue_near(
+                    text, h, _CAMP_DEADLINE_CUE_RE):
+                near.add(h['date'][:10])
+    rng = _camp_parse_range(text, anchor=anchor)
+    if rng and rng[0][:10] in near and rng[1][:10] in near:
+        near = (near - {rng[0][:10], rng[1][:10]}) | {rng[0][:10]}
+    return near
+
+
+def _camp_session_ambiguous(text, hits, children, minted_date, anchor=None):
+    """Wrong-session SUPPRESS decision. True iff the body describes MORE THAN ONE
+    session/date AND no registered child name is co-located with EXACTLY the
+    `minted_date` we are about to stamp. (The 'camp/detected sender' half of the
+    confirmation signal is the caller's enclosing gate.)
+
+    Session count collapses a single parsed range (6/29-7/3 = one session) to ONE
+    and excludes deadline-cued dates, so a clean single-session email is never
+    flagged. The confirmation deliberately requires the child to confirm the
+    SAME date being minted — never a different one — because re-pointing to a
+    child's date would be a session-PICKER (out of scope, and the path that mints
+    wrong dates). Suppress-only: False = current behavior, True = degrade to
+    'date to confirm'. Pure / absolute-only."""
+    if not hits:
+        return False
+    # BUG C: a date distinguished by a SPECIFIC milestone label (first/visiting/
+    # last/pickup day...) is a knowable single-camp event, NOT an ambiguous
+    # session. Exclude deadline-cued dates AND labeled milestones; ambiguity
+    # requires >1 session-start candidate not distinguishable by label.
+    session_dates = {
+        h['date'][:10] for h in hits
+        if not _camp_cue_near(text, h, _CAMP_DEADLINE_CUE_RE)
+        and not _camp_cue_near(text, h, _CAMP_MILESTONE_LABEL_RE)}
+    session_count = len(session_dates)
+    rng = _camp_parse_range(text, anchor=anchor)
+    if rng and rng[0][:10] in session_dates and rng[1][:10] in session_dates:
+        session_count -= 1                      # one range = one session
+    # RESIDUAL C: a blast that labels EACH session ('Session 1 first day 6/29,
+    # Session 2 first day 7/24, ...') hides multi-session behind milestone labels,
+    # so session_count collapses to 0. An explicit enumeration override catches
+    # it: >=2 distinct 'Session N'/'Session X'/'Week N' markers, or >=2 distinct
+    # 'first day' dates, is ambiguous regardless of labels. A single camp's
+    # one-each first/visiting/last day has no repeated enumeration -> stays clean.
+    enum_markers = len({m.lower() for m in _CAMP_SESSION_ENUM_RE.findall(text)})
+    # Count distinct 'first day' OCCURRENCES that each sit next to a date (a
+    # per-session blast says 'first day' repeatedly); a single camp says it once.
+    first_day_labels = sum(
+        1 for m in _CAMP_FIRST_DAY_RE.finditer(text)
+        if any(abs(h['start'] - m.start()) <= 70 for h in hits))
+    multi = (session_count > 1) or (enum_markers >= 2) or (first_day_labels >= 2)
+    if not multi:
+        return False                            # 0/1 ambiguous session -> keep
+    md = (minted_date or '')[:10]
+    for ch in (children or []):
+        if _camp_dates_near_name(text, hits, ch.get('name'), anchor) == {md}:
+            return False                        # a child confirms exactly this date
+    return True
 
 
 def _camp_cue_near(text, hit, cue_re, neg_re=None, window=70):
@@ -1368,12 +1648,26 @@ def recover_camp_dates(all_results, emails, known_children=None,
                         and not (a.get('deadline') or '')):
                     a['deadline'] = deadline_hit['date']
 
+        # --- FIX 1: range-start = first day. Run BEFORE the have_event skip so an
+        # AI-emitted (or pre-existing) camp event for this source that sits on the
+        # END of a session range (e.g. 7/3) is corrected to start on the FIRST day
+        # (6/29) with end_date set. Both dates are literally present in the body.
+        if _camp_range_firstday_enabled():
+            rng_fix = _camp_parse_range(text, anchor=anchor)
+            if rng_fix:
+                for e in events:
+                    if (e.get('gmail_id') or e.get('source_email_id')) == gid:
+                        _camp_apply_range_firstday(e, rng_fix)
+
         # --- EVENT: synthesize from an event-cued date (skip if already have one)
         if gid in have_event:
             continue
+        _event_cue_re = (_CAMP_EVENT_CUE_RE_EXT if _camp_cue_extend_enabled()
+                         else _CAMP_EVENT_CUE_RE)
         event_hit = next(
             (h for h in hits
-             if _camp_cue_near(text, h, _CAMP_EVENT_CUE_RE, _CAMP_COMMERCE_NEG_RE)
+             if _camp_event_cue_wins(text, h, _event_cue_re)
+             and not _camp_cue_near(text, h, _CAMP_COMMERCE_NEG_RE)
              and not _camp_cue_near(text, h, _CAMP_DEADLINE_CUE_RE)), None)
         if not event_hit:
             continue
@@ -1390,10 +1684,25 @@ def recover_camp_dates(all_results, emails, known_children=None,
             'activity_type': 'camp', 'memory_type': 'durable',
             '_recovered_from': 'camp_date',
         }
-        # Session range -> carry an end_date (start must match the event date).
-        rng = date_reader.parse_range(text, anchor=anchor)
-        if rng and rng[0][:10] == event_hit['date'][:10] and rng[1][:10] != rng[0][:10]:
-            ev['end_date'] = rng[1][:10]
+        # Session range -> carry an end_date. FIX 1 (flag on): normalize to the
+        # FIRST day + end_date when the minted date is either range endpoint,
+        # using the camp-local range parser (handles MM/DD/YYYY comma/dash forms).
+        # Flag off: legacy behavior (shared parse_range, end_date only when start
+        # already matches) — byte-identical to pre-fix.
+        if _camp_range_firstday_enabled():
+            _camp_apply_range_firstday(ev, _camp_parse_range(text, anchor=anchor))
+        else:
+            rng = date_reader.parse_range(text, anchor=anchor)
+            if rng and rng[0][:10] == event_hit['date'][:10] and rng[1][:10] != rng[0][:10]:
+                ev['end_date'] = rng[1][:10]
+        # --- FIX 3 (CAMP_SESSION_SAFE_DATE): wrong-session SUPPRESS. A multi-
+        # session blast lists every session's dates; with no child confirming
+        # exactly the date we'd stamp, degrade to 'date to confirm' rather than
+        # guess the wrong session. Suppress-only; recoverable.
+        if (_camp_session_safe_date_enabled()
+                and _camp_session_ambiguous(text, hits, known_children,
+                                            (ev.get('date') or ''), anchor)):
+            _mark_event_date_to_confirm(ev)
         events.append(ev)
         have_event.add(gid)
         added.append(ev)

@@ -152,8 +152,15 @@ contentless/dateless.
 - "show": (a) a real obligation or event tied to a child, the child's school, or a
   program the family is in, WITH usable detail (a date, a what/where, or an
   action) — a camp/school THEME or SPIRIT day (Water Day, Pajama Day, Color War,
-  Tie-Dye, Favorite Team Day) is always SHOW, it carries a same-day "wear/bring X"
-  action; OR (b) a PARENT obligation tied to the child's SCHOOL or program — a PTA
+  Tie-Dye, Favorite Team Day, Wacky Day, Superhero Day) and a named all-camp
+  ACTIVITY (a Magic Show, a Carnival, Visiting Day) is always SHOW, it carries a
+  same-day "wear/bring/show up for X" action. This holds EVEN when the title is
+  PREFIXED or SUFFIXED with a week/session number — "Week 3: Wacky Day",
+  "Week 5: Superhero Day", "Magic Show (Week 5)", "Week 4: Ramapo Spirit Day",
+  "Theme Day: Favorite Team Day (Week 2)". The "Week N" only says WHICH week the
+  themed day falls in; it is NOT a bare week-marker. NEVER let a leading/trailing
+  "Week N" make you drop the theme/activity named after the colon or in the
+  parentheses — judge the NAMED day, which shows; OR (b) a PARENT obligation tied to the child's SCHOOL or program — a PTA
   or committee meeting, a volunteer sign-up, a parent-teacher night, a school town
   hall. These SHOW (with no kid pill). A parent obligation FOR THE SCHOOL is not a
   drop; only a parent's PERSONAL item (an errand, a purchase) drops.
@@ -209,6 +216,22 @@ contentless/dateless.
   "unplaceable", it is the packing list for that day. Attribute to the named child;
   if the text genuinely does not let you tie it to a roster child (a whole-camp bus
   email that lists other families' campers), show it BLANK rather than dropping it.
+  A FORM-SUBMISSION DEADLINE for an enrolled program SHOWS — a "Medical Form
+  Submission Deadline", a health/immunization form due date, a financial-aid
+  VERIFICATION (submitting the required documents — a tax form, an aid letter — by
+  a deadline to keep an enrolled child's spot/aid). Submitting required documents
+  by a deadline is FULFILLMENT (show); it is NOT the same as SELECTING an aid
+  option at checkout DURING REGISTRATION, which is part of deciding-to-join (drop).
+  A pre-camp APP / PORTAL SETUP for an ALREADY-enrolled camp SHOWS — "Download the
+  Campium app", "Set up the Campanion Face Finder", activate the camp portal,
+  register for the camp's BUS-TRACKING / photo feed. This is a setup the parent
+  must do before camp, a fulfillment of an existing enrollment — distinct from
+  "register / enroll" to JOIN (which drops). Downloading the app for a camp you are
+  ALREADY in is fulfillment, not a solicitation.
+  A DEPARTURE / TRANSPORT the parent manages SHOWS — "<child> leaves for camp" /
+  "leaves for Camp Echo Lake", a car / bus / shuttle service taking the child (and
+  their bags) to a camp or a house ("Skyline to take <child> and bags to <address>").
+  It is a dated logistics event the parent coordinates; attribute the named child.
   This does NOT re-admit marketing — a JOIN/ACQUIRE solicitation still drops (below).
   (e) A FINANCIAL / PAYMENT item — a tuition invoice, a camp or activity bill, a
   payment or auto-debit notice, an account statement, a balance due — SHOWS only when
@@ -237,8 +260,12 @@ contentless/dateless.
   school system SHOWS: a transfer / withdrawal / "is your child returning next year"
   form, an APPLICATION or ENROLLMENT DEADLINE in the family's school pipeline (a
   2-K / Pre-K / Kindergarten / gifted-program application closing, a re-enrollment
-  contract due date), an OFFICES-CLOSED / no-school / early-dismissal calendar
-  notice, a SCHOLARSHIP or student-account ACTIVATION, a required school form or
+  contract due date), a CLOSURE / no-school / early-dismissal notice in ANY of its
+  real phrasings — "offices closed", "School Closed", "all locations closed",
+  a building "Early Close" / "partial programming shutdown", "no school", "no camp",
+  a stated closure DATE RANGE ("closed June 27 – July 5"), or an office/building
+  MOVE / relocation that changes where to go ("Admin Office Moves to <building>") —
+  a SCHOLARSHIP or student-account ACTIVATION, a required school form or
   portal action with a deadline. These are real, deadline-bearing PARENT OBLIGATIONS,
   not optional solicitations. They SHOW even though they contain the words
   "application" / "enrollment": a school-admin deadline for the child's OWN school
@@ -284,18 +311,32 @@ contentless/dateless.
       generic "summer hours" / "pool reopening" newsletter blurb with no date and
       nothing actionable. No date + no real content + doesn't nest under an event
       = drop (do NOT compress it; "see email" is on every row already).
-    * a GENERIC CAMP SCHEDULE MARKER with NO parent action — "Week N ends",
-      "Week N begins", "Session 2 starts", a camp DAILY-RECAP / blog / "Tak Talk" /
+    * a GENERIC CAMP SCHEDULE MARKER with NO parent action — but ONLY when the
+      week/session reference IS the entire content with nothing actionable after
+      it: a bare "Week N ends", "Week N begins", "Session 2 starts / ends",
+      "Week N wraps up Friday", a camp DAILY-RECAP / blog / "Tak Talk" /
       "camp news" / photo-recap newsletter, a generic progress update — drops: it
       carries NO obligation and NO costume / packing / logistics action. (Founder
       decision 2026-06-27: the running week-counter and daily recaps are noise.)
+      CRITICAL: a "Week N" that PREFIXES or is appended to a NAMED theme/activity
+      ("Week 3: Wacky Day", "Magic Show (Week 5)", "Week 4: Ramapo Spirit Day") is
+      NOT a bare marker — the named day after the colon / in the parens is the
+      event, which SHOWS (see show (a)). Drop only the contentless marker, never
+      the theme it is attached to.
       CONTRAST — these camp items REQUIRE A PARENT ACTION and SHOW (see show (d) +
-      the camp-wide KIDS rule): a CAMP CLOSURE / "no camp" / "no bus" / holiday
-      closure day (the parent must arrange childcare — this is NOT a schedule
-      marker, it is a parent-action day), a THEME / COSTUME / SPIRIT day (the
-      parent dresses the child — "Wacky Day", "Favorite Team Day", "Pajama Day"),
-      VISITING DAY, EARLY DISMISSAL, FIRST or LAST day, "leaves for camp" / a
-      departure the parent manages, packing / forms / transportation. The split is
+      the camp-wide KIDS rule): a CAMP / SCHOOL CLOSURE — "offices closed",
+      "School Closed", "all locations closed", a building "Early Close" / early
+      dismissal / "partial shutdown", a building MOVE/relocation that changes where
+      to go, "no camp", "no school", "no bus", a holiday closure day, or a stated
+      closure DATE RANGE ("closed June 27 – July 5") — the parent must arrange
+      childcare or know where to go, so this is NOT a schedule marker, it is a
+      parent-action day; a THEME / COSTUME / SPIRIT day (the parent dresses the
+      child — "Wacky Day", "Superhero Day", "Favorite Team Day", "Pajama Day"),
+      a named all-camp ACTIVITY (a Magic Show, a Carnival), VISITING DAY, EARLY
+      DISMISSAL, FIRST or LAST day, a DEPARTURE / TRANSPORT the parent manages
+      ("<child> leaves for camp", a car/bus/shuttle service taking the child and
+      bags to a house or camp), a pre-camp APP / PORTAL SETUP for an enrolled camp,
+      packing / forms / transportation. The split is
       PARENT ACTION: action-required = SHOW; a bare progress-marker or recap = drop.
       A closure / theme / early-dismissal day is a camp-WIDE event: attribute ALL
       enrolled children (per the camp-wide KIDS rule) — never blank it to the family

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0055_week_prefix_wacky_day_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a THEME day PREFIXED with a week number was wrongly swallowed by the bare-week-marker DROP rule. EXACT real title from Ramapo Country Day Camp. The week number only says WHICH week; the named theme day SHOWS (parent dresses the child).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event c1e22b2f)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": "Ramapo Country Day Camp"}]},
+  "entity": {
+    "title": "Week 3: Wacky Day",
+    "source_sender": "Ramapo Country Day Camp <office@ramapocamp.com>",
+    "source_subject": "Week 3 Theme Day: Wacky Day",
+    "source_excerpt": "Week 3 at Ramapo is Wacky Day! Send your camper in their wackiest, most mismatched outfit on Thursday.",
+    "date": "2026-07-16"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Devon"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A camp theme/costume day is a real parent action (dress the child), so it SHOWS even though the title leads with 'Week 3:'. The week token must not be read as a bare 'Week N' marker and dropped. Attributed to the enrolled child. PROPOSED answer; not locked."
+}

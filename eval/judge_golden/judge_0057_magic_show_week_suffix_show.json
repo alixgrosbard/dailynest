@@ -1,0 +1,19 @@
+{
+  "id": "judge_0057_magic_show_week_suffix_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a named all-camp ACTIVITY with the week number in TRAILING parentheses. EXACT real title from Ramapo. SHOWS — a dated all-camp event; the '(Week 5)' is not a bare marker.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event de7d9a83)",
+  "context": {"kids": [{"name": "Devon", "grade": "3", "school": "Rodeph Sholom", "camp": "Ramapo Country Day Camp"}]},
+  "entity": {
+    "title": "Magic Show (Week 5)",
+    "source_sender": "Ramapo Country Day Camp <office@ramapocamp.com>",
+    "source_subject": "Week 5: All-Camp Magic Show",
+    "source_excerpt": "During Week 5 the whole camp will gather for a special magic show.",
+    "date": "2026-07-29"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Devon"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A named all-camp activity on a date is a dated event -> show, attributed to the enrolled child. The trailing '(Week 5)' must not trigger the bare-marker drop. PROPOSED answer; not locked."
+}

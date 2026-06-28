@@ -1,0 +1,19 @@
+{
+  "id": "judge_0068_wellness_halfday_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a dated 'Wellness Half-Day' for an enrolled child was wrongly dropped. EXACT real title. A dated half-day program event SHOWS (the parent plans the schedule).",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event 98b92223)",
+  "context": {"kids": [{"name": "Meyer", "grade": "1", "school": "PS 6", "camp": "Oh My Goodness camp"}]},
+  "entity": {
+    "title": "Wellness Half-Day (AM) — Erica Cohn",
+    "source_sender": "Oh My Goodness <info@ohmygoodnesskids.com>",
+    "source_subject": "Wellness Half-Day schedule",
+    "source_excerpt": "Wednesday is a Wellness Half-Day (AM only) led by Erica Cohn. Plan for a midday pickup.",
+    "date": "2026-07-15"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Meyer"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A dated half-day program event affects the day's schedule (midday pickup) -> show, attributed to the enrolled child. PROPOSED answer; not locked."
+}

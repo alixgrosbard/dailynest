@@ -1,0 +1,19 @@
+{
+  "id": "judge_0063_transport_to_house_show",
+  "bucket": "relevance",
+  "description": "INCIDENT 2026-06-27 false-drop (Check 2): a car/shuttle service taking the child + bags to a house was wrongly dropped. EXACT real title. Dated transport logistics the parent manages -> show, attribute the child being transported.",
+  "seed_ref": "Check-2 REAL false-drop CSV 2026-06-27 (event ca9e6802)",
+  "context": {"kids": [{"name": "Eliana", "grade": "4", "school": "Heschel", "camp": ""}]},
+  "entity": {
+    "title": "Skyline to Take Eliana and Bags to 556 Riversville Road",
+    "source_sender": "David Himmel <himmel.david@gmail.com>",
+    "source_subject": "Transport Monday morning",
+    "source_excerpt": "Skyline will take Eliana and her bags to 556 Riversville Road on Monday at 8:45am.",
+    "date": "2026-06-29 08:45"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Eliana"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A scheduled car/shuttle service moving the child and her bags to an address is dated transport logistics -> show, attributed to the child being transported. PROPOSED answer; not locked."
+}
