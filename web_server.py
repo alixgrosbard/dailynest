@@ -11813,6 +11813,31 @@ def admin_digest_reschedule():
             'reschedule_error': resched_err}
 
 
+@app.route('/admin/judge/flags')
+def admin_judge_flags():
+    """Read-only echo of the LIVE judge flag state as the running instance sees it.
+    Diagnostic for 'is the Judge actually applying?' (added 2026-06-28)."""
+    if not os.environ.get('ADMIN_KEY', '') or \
+            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+        return {'error': 'not found'}, 404
+    try:
+        import judge_consumer as _jc
+        return {
+            'render_enabled': _jc.render_enabled(),
+            'shadow_mode': _jc.shadow_mode(),
+            'live_applies': _jc.render_enabled() and not _jc.shadow_mode(),
+            'raw_JUDGE_RENDER_ENABLED': os.environ.get('JUDGE_RENDER_ENABLED'),
+            'raw_JUDGE_RENDER_SHADOW': os.environ.get('JUDGE_RENDER_SHADOW'),
+            'raw_JUDGE_MAX_PER_LIST': os.environ.get('JUDGE_MAX_PER_LIST'),
+            'raw_CAMP_CUE_EXTEND_ENABLED': os.environ.get('CAMP_CUE_EXTEND_ENABLED'),
+            'raw_CAMP_PREP_FOLD': os.environ.get('CAMP_PREP_FOLD'),
+            'raw_CAMP_WHY_CAP_ENABLED': os.environ.get('CAMP_WHY_CAP_ENABLED'),
+            'raw_GRADE_AGE_VETO_ENABLED': os.environ.get('GRADE_AGE_VETO_ENABLED'),
+        }
+    except Exception as e:  # noqa: BLE001
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/scheduler/reload')
 def admin_scheduler_reload():
     """Manually trigger _load_user_jobs() — safety valve for when the
