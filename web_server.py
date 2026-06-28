@@ -20884,6 +20884,93 @@ def admin_cleanse_marketing(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/cleanse-sender/<email>')
+def admin_cleanse_sender(email):
+    """Recoverable-hide a single user's stored events/actions whose SOURCE SENDER
+    contains a substring. For surgically clearing a noise sender's already-stored
+    items (e.g. the 2026-06-28 'Canceled event: SH LIRR' calendar blasts from
+    a@validuscap.com that the parser hallucinated into 'tutoring'). DRY-RUN by
+    default; &execute=1 to act. &sender=<substr> REQUIRED. &days=N (default 120).
+    Recoverable (mark_event_hidden/mark_action_hidden, reason='sender_cleanup' ->
+    'We hid…' footer), never deleted. Mirrors /admin/cleanse-marketing.
+
+      ?key=...&sender=validuscap                 -> dry-run
+      ?key=...&sender=validuscap&execute=1       -> recoverable-hide
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    sender_sub = (request.args.get('sender', '') or '').strip().lower()
+    if not sender_sub:
+        return {'error': 'pass &sender=<substring>'}, 400
+    try:
+        execute_it = request.args.get('execute', '') in ('1', 'true', 'yes', 'on')
+        try:
+            days = max(1, min(365, int(request.args.get('days', '120'))))
+        except (TypeError, ValueError):
+            days = 120
+        db = Database()
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'User {email} not found'}, 404
+        uid = u['id']
+        hits, hidden, actions_no_sender = [], 0, 0
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id, title, source_sender
+                   FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NULL
+                     AND hidden_at IS NULL AND user_unhidden_at IS NULL
+                     AND created_at >= datetime('now', ?)
+                     AND lower(coalesce(source_sender, '')) LIKE ?""",
+                (uid, f'-{days} days', f'%{sender_sub}%'))
+            for r in cur.fetchall():
+                hits.append({'kind': 'event', 'id': r[0], 'title': r[1],
+                             'sender': r[2]})
+            cur.execute(
+                """SELECT ai.item_id, ai.task, pe.sender
+                   FROM action_items ai
+                   LEFT JOIN processed_emails pe
+                     ON pe.email_id = ai.source_email_id AND pe.user_id = ai.user_id
+                   WHERE ai.user_id = ? AND ai.dismissed_at IS NULL
+                     AND ai.hidden_at IS NULL AND ai.user_unhidden_at IS NULL
+                     AND ai.created_at >= datetime('now', ?)""",
+                (uid, f'-{days} days'))
+            for r in cur.fetchall():
+                snd = (r[2] or '')
+                if not snd:
+                    actions_no_sender += 1
+                    continue
+                if sender_sub in snd.lower():
+                    hits.append({'kind': 'action', 'id': r[0], 'title': r[1],
+                                 'sender': snd})
+        if execute_it:
+            for h in hits:
+                try:
+                    done = (db.mark_event_hidden(uid, h['id'], 'sender_cleanup')
+                            if h['kind'] == 'event'
+                            else db.mark_action_hidden(uid, h['id'], 'sender_cleanup'))
+                    if done:
+                        hidden += 1
+                except Exception:
+                    continue
+        return {
+            'mode': 'execute' if execute_it else 'dry-run',
+            'user': email, 'sender_substring': sender_sub, 'window_days': days,
+            'matches_found': len(hits),
+            'hidden': hidden if execute_it else 0,
+            'actions_skipped_no_sender': actions_no_sender,
+            'note': 'Recoverable-hide (footer, reversible). Dry-run lists matches.',
+            'items': hits[:200], 'items_truncated': len(hits) > 200,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-transport-debug/<email>')
 def admin_camp_transport_debug(email):
     """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
