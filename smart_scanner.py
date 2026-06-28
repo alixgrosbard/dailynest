@@ -219,6 +219,19 @@ _TRANSACTIONAL_SUBJECT_RE = _re_camp.compile(
     r'(?:payment|shipment)\s+(?:confirmation|received)'
     r')\b')
 
+# GOOGLE CALENDAR CANCELLATION notice (2026-06-28). Google Calendar sends event
+# cancellations with the exact subject prefix "Canceled event: <title> @ <when>".
+# These are calendar-SYSTEM notifications: the parent's own calendar already
+# reflects the removal, so re-surfacing them in the digest is pure noise — and
+# they are exactly the opaque item the parser hallucinates on (Frances: a dad's
+# personal "Canceled event: SH LIRR" from a work domain became a fabricated
+# "Tutoring session with Anthony Chedid," mis-tagged to a kid). High-precision:
+# only Google Calendar uses this subject form. Email-based cancellations (a
+# school emailing "practice cancelled") are NOT this pattern and still flow
+# through rule 2g. Matches American + British spelling.
+_CALENDAR_CANCEL_SUBJECT_RE = _re_camp.compile(
+    r'(?i)^\s*cancell?ed\s+event:\s')
+
 
 # INBOX-BASED CAMP DETECTION (2026-06-13). The scanner force-include tier ALSO
 # captures mail from any of the user's DETECTED camp domains (camp_detection.py /
@@ -1419,6 +1432,19 @@ Return ONLY the JSON, no other text."""
             if _TRANSACTIONAL_SUBJECT_RE.search(email.get('subject', '') or ''):
                 _record_verdict(email, 'dropped', 'transactional_subject',
                                 'retail order/shipping/receipt notification')
+                continue
+
+            # Tier 2.06: Google Calendar CANCELLATION notice ("Canceled event:
+            # <title> @ <when>"). Calendar-system noise — the parent's calendar
+            # already reflects the removal — and the prime source of parser
+            # hallucination (Frances: a personal 'Canceled event: SH LIRR' became
+            # a fabricated 'Tutoring session'). Default ON; set CALENDAR_CANCEL_SKIP
+            # to an off-value to disable (read at call time, no redeploy).
+            if (os.environ.get('CALENDAR_CANCEL_SKIP', '') or '').strip().lower() \
+                    not in ('0', 'false', 'no', 'off') \
+                    and _CALENDAR_CANCEL_SUBJECT_RE.search(email.get('subject', '') or ''):
+                _record_verdict(email, 'dropped', 'calendar_cancellation',
+                                'Google Calendar event-cancellation notice')
                 continue
 
             # Tier 2.1 (B-19): marketing-subdomain prefix block.
