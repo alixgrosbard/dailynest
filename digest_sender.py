@@ -6352,6 +6352,7 @@ class DigestSender:
             return ''
         bullet_list = []
         _subline_seen = set()  # exact-twin belt (2026-06-12 spot-check)
+        _subline_seen_texts = []  # near-identical belt (2026-06-28 spot-check)
         for s in sublines:
             if isinstance(s, dict):
                 text = (s.get('text') or '').strip()
@@ -6384,13 +6385,20 @@ class DigestSender:
                 _sub_date = (action_dict.get('deadline')
                              or action_dict.get('date') or '')
             text = self._v2_resolve_relative_daywords(text, _sub_date)
-            # Exact-twin sub-lines (reminder-spam rows folded under one
-            # parent) render ONCE — the later twin adds nothing but noise.
+            # Twin sub-lines (reminder-spam rows folded under one parent)
+            # render ONCE. Exact-normalized match catches verbatim twins;
+            # near-identical match catches restatements (2026-06-28 jen.k.himmel:
+            # "download the Mohawk360 app" printed twice in one item with
+            # slightly different wording). Display-only: only collapses a
+            # repeated bullet, never drops a row.
             _sub_key = self._v2_normalize_text(text)
-            if _sub_key and _sub_key in _subline_seen:
+            if _sub_key and (_sub_key in _subline_seen
+                             or any(_near_identical_text(text, prev)
+                                    for prev in _subline_seen_texts)):
                 continue
             if _sub_key:
                 _subline_seen.add(_sub_key)
+                _subline_seen_texts.append(text)
             links = self._v2_subline_affordances(member, kind) if member else ''
             bullet_list.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'

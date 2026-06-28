@@ -3721,6 +3721,17 @@ STRICT RULES:
      just "postponed").
      -> Same as Case A: emit schedule_changes, do not create event.
 
+   NO REDUNDANT ACTION FOR A CANCELLATION. A pure cancellation/closure
+   already surfaces as the schedule_changes heads-up — do NOT ALSO emit an
+   action_item that merely restates it ("RSVP to the cancelled class",
+   "confirm the cancellation", "note that X is cancelled"). The parent has
+   nothing to DO about a cancellation. The schedule_changes entry is the
+   ONLY surface. Emit an action ONLY when the email asks for a genuinely
+   new, separate task (e.g. "the class is cancelled; REGISTER for the makeup
+   session by Friday" -> emit that registration action). Asking a parent to
+   RSVP to a cancelled event is contradictory (2026-06-28 saathiandsaath:
+   one cancellation rendered as a banner + a schedule_change + an RSVP task).
+
    COMMON MISTAKES TO AVOID:
      - Reading "Tomorrow's field trip is CANCELLED" and emitting an
        event called "Field trip" at tomorrow's date. This is a GHOST

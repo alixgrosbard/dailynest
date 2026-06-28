@@ -16,6 +16,25 @@ from pathlib import Path
 from typing import List, Dict, Optional
 
 
+def _extract_payment_amount(task: str):
+    """Return the normalized dollar amount in a payment task as a float
+    (e.g. "Pay $35.00 (Extended Day)" -> 35.0, "$1,200 tuition" -> 1200.0), or
+    None if the task names no dollar amount. Used by the add_action_item
+    amount-signature dedup so the same bill stored with different wording
+    collapses. Takes the FIRST amount; a task with no '$' returns None so only
+    genuine payment items participate."""
+    import re as _re_amt
+    if not task:
+        return None
+    m = _re_amt.search(r'\$\s?(\d[\d,]*(?:\.\d{1,2})?)', task)
+    if not m:
+        return None
+    try:
+        return round(float(m.group(1).replace(',', '')), 2)
+    except Exception:
+        return None
+
+
 def _normalize_event_title(title: str) -> str:
     """
     Normalize an event title for deduplication.
@@ -5642,6 +5661,39 @@ class Database:
                                 f"existing to prevent reminder-spam dups"
                             )
                             return row['item_id']
+
+            # Stage 2c — AMOUNT-SIGNATURE dedup (2026-06-28 Frances spot-check:
+            # the same $35 Extended Day charge stored 4x with totally different
+            # phrasings — "Pay $35.00 (Extended Day...)" vs "Pay upcoming amount
+            # of $35.00..." — so the exact-twin (2b) and word-overlap fuzzy (2)
+            # keys both miss them: no shared vocabulary). A single dollar amount
+            # due on a single date for a single kid is one bill. Key on
+            # (user, normalized-amount, deadline-date, kid) — ignores phrasing
+            # entirely. Kid stays IN the key so two kids' identical-amount bills
+            # on the same day are never wrongly merged. The first row wins.
+            if user_id and task and deadline:
+                _amt = _extract_payment_amount(task)
+                if _amt is not None:
+                    date_part = (deadline or '')[:10]
+                    kid_part = (child_name or '').strip().lower()
+                    if date_part:
+                        cursor.execute(
+                            """SELECT item_id, task FROM action_items
+                               WHERE user_id = ?
+                                 AND lower(trim(coalesce(child_name, ''))) = ?
+                                 AND substr(coalesce(deadline, ''), 1, 10) = ?""",
+                            (user_id, kid_part, date_part),
+                        )
+                        for row in cursor.fetchall():
+                            if _extract_payment_amount(row['task'] or '') == _amt:
+                                print(
+                                    f"[add_action_item] amount-signature dedup: "
+                                    f"new task={task!r} (amount={_amt}, kid="
+                                    f"{kid_part!r}, deadline={date_part!r}) -> "
+                                    f"existing item_id={row['item_id']} "
+                                    f"(task={row['task']!r}) - returning existing"
+                                )
+                                return row['item_id']
 
             # Stage 2
             if user_id and task and deadline:
