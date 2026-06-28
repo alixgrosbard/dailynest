@@ -9038,6 +9038,33 @@ class DigestSender:
             print(f"[v3 state detection] failed: {e}")
             self._v2_digest_state = DIGEST_STATE_LEGACY
 
+        # NEAR-TERM SCHEDULE-CHANGE GATE (2026-06-28). Only IMMINENT changes
+        # should drive ANY 'schedule change' surface — the red-flag box, the hero
+        # subtitle ('Schedule change to flag at the top'), and the subject count.
+        # A cancellation weeks out is noise, not an alert: Frances's tutor
+        # pre-cancelled Jul/Aug sessions, producing far-future schedule_changes
+        # that boxed at the top AND made the hero promise an alert that wasn't
+        # imminent. Keep undated changes or those within the next 2 days; the
+        # far-future ones still render as ordinary rows via their dated event
+        # copy. Filtering HERE (the single shared source) keeps box, subtitle,
+        # and subject consistent. Fail-open.
+        try:
+            _sc_today = self._v2_now_local().date()
+
+            def _sc_near_term(sc):
+                _d = (sc.get('date') or '')[:10]
+                if not _d:
+                    return True
+                try:
+                    return (datetime.strptime(_d, '%Y-%m-%d').date()
+                            - _sc_today).days <= 2
+                except Exception:
+                    return True
+            schedule_changes = [s for s in (schedule_changes or [])
+                                if _sc_near_term(s)]
+        except Exception as _scg_e:
+            print(f"[v2 SC near-term gate] skipped (non-fatal): {_scg_e}")
+
         return schedule_changes, actions, this_week_events, coming_up_events
 
     @staticmethod
