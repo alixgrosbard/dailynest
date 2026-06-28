@@ -20904,6 +20904,10 @@ def admin_cleanse_sender(email):
     sender_sub = (request.args.get('sender', '') or '').strip().lower()
     if not sender_sub:
         return {'error': 'pass &sender=<substring>'}, 400
+    # Optional AND filter on the item TITLE — narrow a noisy sender to just the
+    # bad items (e.g. sender=validuscap&title=tutoring hides only the
+    # hallucinated tutoring rows, not the dad's legit Camp Fernwood pickups).
+    title_sub = (request.args.get('title', '') or '').strip().lower()
     try:
         execute_it = request.args.get('execute', '') in ('1', 'true', 'yes', 'on')
         try:
@@ -20924,8 +20928,9 @@ def admin_cleanse_sender(email):
                    WHERE user_id = ? AND dismissed_at IS NULL
                      AND hidden_at IS NULL AND user_unhidden_at IS NULL
                      AND created_at >= datetime('now', ?)
-                     AND lower(coalesce(source_sender, '')) LIKE ?""",
-                (uid, f'-{days} days', f'%{sender_sub}%'))
+                     AND lower(coalesce(source_sender, '')) LIKE ?
+                     AND lower(coalesce(title, '')) LIKE ?""",
+                (uid, f'-{days} days', f'%{sender_sub}%', f'%{title_sub}%'))
             for r in cur.fetchall():
                 hits.append({'kind': 'event', 'id': r[0], 'title': r[1],
                              'sender': r[2]})
@@ -20943,7 +20948,7 @@ def admin_cleanse_sender(email):
                 if not snd:
                     actions_no_sender += 1
                     continue
-                if sender_sub in snd.lower():
+                if sender_sub in snd.lower() and title_sub in (r[1] or '').lower():
                     hits.append({'kind': 'action', 'id': r[0], 'title': r[1],
                                  'sender': snd})
         if execute_it:
@@ -20958,7 +20963,8 @@ def admin_cleanse_sender(email):
                     continue
         return {
             'mode': 'execute' if execute_it else 'dry-run',
-            'user': email, 'sender_substring': sender_sub, 'window_days': days,
+            'user': email, 'sender_substring': sender_sub,
+            'title_substring': title_sub, 'window_days': days,
             'matches_found': len(hits),
             'hidden': hidden if execute_it else 0,
             'actions_skipped_no_sender': actions_no_sender,
