@@ -41,6 +41,33 @@ def _camp_prep_fold_enabled():
     return os.environ.get('CAMP_PREP_FOLD', '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
+
+def _camp_theme_day_collapse_enabled():
+    """Default-OFF flag (2026-06-28). On = collapse a whole-camp theme day that
+    got parsed into TWO rows on ADJACENT dates (per-kid drifted relative dates:
+    'Water Day (Week 3)' -> Lucie 7/15 AND Jack 7/16) into ONE row. Render-time
+    (consolidation runs after persistence), so no guessed date is written to
+    pending_events. Read at call time. Validate before/after on a real 2-kid camp
+    inbox, ideally with SHARED_CAMP_FANOUT on, before flipping."""
+    return os.environ.get('CAMP_THEME_DAY_COLLAPSE', '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _norm_ws(s):
+    """Whitespace + case normalized text for byte-identity comparison."""
+    return ' '.join((s or '').split()).lower()
+
+
+def _camp_dates_within(a, b, n):
+    """True iff both rows carry a parseable date and they are <= n days apart."""
+    from datetime import datetime as _dtm
+    try:
+        da = _dtm.strptime(_get_date(a)[:10], '%Y-%m-%d').date()
+        db = _dtm.strptime(_get_date(b)[:10], '%Y-%m-%d').date()
+        return abs((da - db).days) <= n
+    except Exception:
+        return False
+
 # High-precision date-change signal. Word-boundaried, case-insensitive. Matches a
 # genuine reschedule ("Rescheduled to...", "New date:", "Date changed", "moved to
 # Saturday", "Postponed", "Updated date", "new time") but NOT "Reminder" / "Re:".
@@ -312,7 +339,23 @@ def _same_event(a, b):
         _one_dateless = (not _get_date(a)[:10]) or (not _get_date(b)[:10])
         _cross_bin_same_source = (_camp_prep_fold_enabled() and _dates_differ
                                   and _one_dateless and _same_source_email(a, b))
-        if _dates_differ and not _cross_bin_same_source:
+        # THEME-DAY COLLAPSE (CAMP_THEME_DAY_COLLAPSE, default-OFF). A whole-camp
+        # theme day parsed into TWO rows on ADJACENT dates (per-kid drifted
+        # relative dates) is one event: when two SAME-CAMP rows have BYTE-IDENTICAL
+        # kid-stripped titles and dates within 1 day, allow the merge. The kid-union
+        # (_merge_kids) and date-resolver (resolve_event_date, earliest survivor)
+        # below finish it; the distinctive_conflict guard still blocks 'Water Day
+        # (Week 3)' vs '(Week 4)' (different titles). Identical-title requirement +
+        # 1-day window keep genuinely distinct theme days apart.
+        _kid_names = [_get_child(a), _get_child(b)]
+        _sa_td = _norm_ws(_strip_kids_for_conflict(a.get('title'), _kid_names))
+        _theme_day_split = (
+            _camp_theme_day_collapse_enabled() and _dates_differ
+            and _camp_dates_within(a, b, 1)
+            and bool(_sa_td)
+            and _sa_td == _norm_ws(_strip_kids_for_conflict(b.get('title'), _kid_names)))
+        if (_dates_differ and not _cross_bin_same_source
+                and not _theme_day_split):
             return False
         if not _overmerge_guard_enabled() and not _cross_bin_same_source:
             return True   # flag OFF: legacy behavior (same camp + same date)
