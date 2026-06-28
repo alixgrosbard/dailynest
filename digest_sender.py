@@ -1248,6 +1248,21 @@ def _program_prefix_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _program_prefix_domain_guess_enabled() -> bool:
+    """Approach 3 of the program-prefix domain derivation — the HEURISTIC
+    single-clean-token fallback (e.g. 'ramaquois.com' -> 'Ramaquois'). DEFAULT
+    OFF and gated behind CHANGE 1. This is the only tier that can theoretically
+    mangle a run-together multiword domain it fails to recognize, so it ships
+    dark: registered-name match (Approach 1) + the curated map (Approach 2) are
+    the only domain sources that derive a prefix LIVE. Flip
+    PROGRAM_PREFIX_DOMAIN_GUESS_ENABLED on only after reviewing telemetry. Read
+    at call time. ON only when BOTH flags are truthy."""
+    if not _program_prefix_enabled():
+        return False
+    v = (os.environ.get('PROGRAM_PREFIX_DOMAIN_GUESS_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _blank_attribution_enabled() -> bool:
     """CHANGE 2 — blank attribution when the kid is unclear. DEFAULT OFF, and
     GATED BEHIND CHANGE 1: the pill-less path needs the program name to be in
@@ -4988,14 +5003,214 @@ class DigestSender:
                 return True
         return False
 
+    # Subdomain labels that are bulk-mail/transactional noise, stripped before
+    # reading the registrable domain so a school on news.ecfs.org reads as
+    # 'ecfs'. Mirrors attribution_rules._MARKETING_SUBDOMAIN_PREFIXES plus the
+    # common ESP relay labels.
+    _DOMAIN_NOISE_LABELS = frozenset({
+        'mg', 'marketing', 'promo', 'promotion', 'promotions', 'newsletter',
+        'news', 'mail', 'email', 'plans', 'updates', 'offers', 'deals', 'shop',
+        'store', 'transactional', 'campaigns', 'campaign', 'offer', 'specials',
+        'sale', 'rewards', 'loyalty', 'members', 'discount', 'mailer',
+        'broadcast', 'www', 'em', 'e', 'send', 'sends', 'go', 'links', 'link',
+        'click', 'track', 'smtp', 'comms', 'cmail', 'list', 'lists', 'reply',
+        'in', 'out', 'noreply', 't', 'm', 'web',
+    })
+
+    # Approach 2: curated, hand-verified domain -> clean org name. SMALL and
+    # high-confidence by policy — only national orgs/platforms with a stable
+    # registrable domain and an unambiguous name. A wrong KEY just fails to
+    # match (safe); only wrong VALUES are dangerous, so values are verified.
+    # Extend from telemetry, not from guesses. Keyed on the registrable domain
+    # (last two labels), lowercased.
+    _CURATED_DOMAIN_ORG = {
+        'girlscouts.org': 'Girl Scouts',
+        'littleleague.org': 'Little League',
+        'ayso.org': 'AYSO',
+    }
+
+    # Tokens whose mere presence as a SUBSTRING of a run-together domain label
+    # is evidence the label is multiword (so Approach 3 must NOT title-case it
+    # whole). Org-type words + a few very common place/qualifier words. Hitting
+    # any of these biases the heuristic tier hard toward '' (no mangled prefix).
+    _DERIV_MULTIWORD_MARKERS = frozenset({
+        'temple', 'synagogue', 'church', 'chapel', 'parish', 'school',
+        'schools', 'academy', 'preschool', 'nursery', 'daycare', 'camp',
+        'center', 'centre', 'club', 'gym', 'gymnastics', 'dance', 'music',
+        'arts', 'sports', 'soccer', 'baseball', 'basketball', 'swim',
+        'league', 'scouts', 'troop', 'jcc', 'ymca', 'ywca', 'learning',
+        'education', 'tutoring', 'enrichment', 'montessori', 'kids', 'kid',
+        'children', 'youth', 'family', 'community', 'green', 'blue', 'north',
+        'south', 'east', 'west', 'valley', 'hill', 'hills', 'lake', 'park',
+        'parks', 'day', 'the', 'and', 'for', 'university', 'college', 'fitness',
+        'studio', 'studios', 'foundation', 'association', 'recreation', 'town',
+        'city', 'county', 'district', 'hebrew', 'jewish', 'catholic',
+        'christian',
+    })
+
+    @staticmethod
+    def _v2_squash(s: str) -> str:
+        """Lowercase alnum-only squash for fuzzy org<->domain matching."""
+        import re as _re_sq
+        return _re_sq.sub(r'[^a-z0-9]', '', (s or '').lower())
+
+    def _v2_sender_domain(self, source_sender: str) -> str:
+        """The email domain from a sender string, lowercased; '' if none."""
+        import re as _re_d
+        m = _re_d.search(r'@([a-z0-9.\-]+)', (source_sender or '').lower())
+        return m.group(1).strip('.') if m else ''
+
+    def _v2_registered_org_names(self) -> list:
+        """Cached list of the org/program names this family ACTUALLY entered:
+        each kid's school, camp, and typed program names. These are clean,
+        human-typed strings — the high-precision source for deriving a real
+        program name from a person-signed sender's domain (Approach 1)."""
+        if getattr(self, '_registered_orgs_cache', None) is None:
+            names = []
+            seen = set()
+            try:
+                for c in (self.db.get_user_children(self.user_id) or []):
+                    cands = []
+                    for f in ('school', 'camp'):
+                        v = c.get(f)
+                        if isinstance(v, str):
+                            # camp may be a comma-joined multi-camp string.
+                            cands.extend(p.strip() for p in v.split(','))
+                    for prog in (c.get('programs') or []):
+                        if isinstance(prog, dict):
+                            cands.append((prog.get('name') or '').strip())
+                    for nm in cands:
+                        # Need >= 4 squashed chars to match a domain meaningfully
+                        # without spurious short-token collisions.
+                        if nm and len(self._v2_squash(nm)) >= 4:
+                            key = nm.lower()
+                            if key not in seen:
+                                seen.add(key)
+                                names.append(nm)
+            except Exception:
+                pass
+            self._registered_orgs_cache = names
+        return self._registered_orgs_cache
+
+    def _v2_domain_tokens(self, domain: str):
+        """(registrable_domain, [signal tokens]) from a domain. Drops the final
+        TLD label + bulk-mail noise labels; returns the squashed non-noise
+        labels plus their concatenation as candidate match tokens."""
+        labels = [l for l in (domain or '').split('.') if l]
+        if len(labels) < 2:
+            return '', []
+        registrable = '.'.join(labels[-2:])
+        body = labels[:-1]   # drop TLD label
+        body = [l for l in body if l not in self._DOMAIN_NOISE_LABELS]
+        sq = [self._v2_squash(l) for l in body]
+        sq = [s for s in sq if s]
+        tokens = set(sq)
+        if sq:
+            tokens.add(''.join(sq))
+        return registrable, [t for t in tokens if len(t) >= 3]
+
+    def _v2_match_registered_org(self, domain: str) -> str:
+        """Approach 1: return the family's REGISTERED org name whose squashed
+        form matches the sender domain (exact, length-guarded containment, or
+        a >=3-char acronym of a multi-word registered name equal to a domain
+        label). Empty when nothing matches. High precision: it only ever emits
+        a name the family typed, keyed on their own org's domain."""
+        registrable, tokens = self._v2_domain_tokens(domain)
+        if not tokens:
+            return ''
+        token_set = set(tokens)
+        for name in self._v2_registered_org_names():
+            nsq = self._v2_squash(name)
+            if not nsq:
+                continue
+            for tok in token_set:
+                if tok == nsq:
+                    return name
+                if len(nsq) >= 6 and nsq in tok:
+                    return name
+                if len(tok) >= 6 and tok in nsq:
+                    return name
+            # Acronym: "Greenwich Country Day School" -> "gcds" vs a domain
+            # label. >= 3 letters, exact label match only.
+            words = [w for w in re.split(r'[^a-z0-9]+', name.lower()) if w]
+            if len(words) >= 3:
+                acro = ''.join(w[0] for w in words)
+                if len(acro) >= 3 and acro in token_set:
+                    return name
+        return ''
+
+    def _v2_derive_single_token(self, domain: str) -> str:
+        """Approach 3 (HEURISTIC, gated dark by default): title-case a domain
+        whose registrable form is a SINGLE opaque, pronounceable proper-noun
+        word ('ramaquois.com' -> 'Ramaquois'). Returns '' for anything that
+        smells multiword/acronym/ambiguous — biased hard toward '' so it never
+        mangles ('templesholom', 'greenwichschools', 'cshnyc' all -> '')."""
+        labels = [l for l in (domain or '').split('.') if l]
+        if len(labels) != 2:
+            return ''                       # only simple name.tld
+        sld, tld = labels
+        if tld not in ('com', 'org', 'net', 'io', 'co', 'edu'):
+            return ''
+        if not sld.isalpha():               # no digits/hyphens
+            return ''
+        if not (5 <= len(sld) <= 14):
+            return ''
+        vowels = sum(1 for ch in sld if ch in 'aeiou')
+        if vowels / len(sld) < 0.30:        # acronym guard ('cshnyc' -> 0.0)
+            return ''
+        # Multiword evidence: any marker word appears but isn't the whole
+        # label -> treat as run-together and bail rather than mangle.
+        for mk in self._DERIV_MULTIWORD_MARKERS:
+            if mk in sld and mk != sld:
+                return ''
+        return sld.capitalize()
+
+    def _v2_org_from_domain(self, source_sender: str) -> str:
+        """Domain-derived program name for person-signed / bare-address mail
+        that carries no org-token display name. Priority: (1) the family's
+        REGISTERED org names, (2) a curated high-confidence domain map, (3) the
+        gated heuristic single-token fallback. Returns '' (today's behavior)
+        unless one of these yields a clean, confident org name. Pure +
+        fail-open: any error -> ''.
+
+        Gated on _program_prefix_enabled() so the whole feature reverts with the
+        one PROGRAM_PREFIX_ENABLED switch and the flag-OFF legacy path stays
+        byte-identical (person/bare senders -> '', exactly as before)."""
+        try:
+            if not _program_prefix_enabled():
+                return ''
+            domain = self._v2_sender_domain(source_sender)
+            if not domain:
+                return ''
+            # Approach 1 — registered match (LIVE, high precision).
+            name = self._v2_match_registered_org(domain)
+            if name:
+                return name
+            # Approach 2 — curated map (LIVE, hand-verified values).
+            labels = [l for l in domain.split('.') if l]
+            if len(labels) >= 2:
+                registrable = '.'.join(labels[-2:])
+                curated = self._CURATED_DOMAIN_ORG.get(registrable)
+                if curated:
+                    return curated
+            # Approach 3 — heuristic single token (DARK unless opted in).
+            if _program_prefix_domain_guess_enabled():
+                return self._v2_derive_single_token(domain)
+            return ''
+        except Exception as e:
+            print(f"[v2 org-from-domain] skipped (non-fatal): {e}")
+            return ''
+
     def _v2_extract_org_name(self, source_sender: str) -> str:
         """Clean org/camp name from a sender, for labeling a standalone bring
         item or prefixing a title. Returns the DISPLAY name
-        ("Packer Summer Camp <camp@...>" -> "Packer Summer Camp") ONLY when it
-        looks like an organization; empty for generic/automated senders, a bare
-        email address, OR a personal name ("David Cohen <...>") / lone brand
-        ("Tordre <...>"). We never surface a raw email or a human's name as a
-        program label."""
+        ("Packer Summer Camp <camp@...>" -> "Packer Summer Camp") when it
+        looks like an organization. For a personal-name display
+        ("David Cohen <...>"), a lone brand ("Tordre <...>"), OR a bare email
+        address it then tries to derive the program from the DOMAIN
+        (registered-org match / curated map / gated heuristic) — returning that
+        clean name, or '' if none is confident. Empty for generic/automated
+        senders. We never surface a raw email or a human's name as a label."""
         s = (source_sender or '').strip()
         if not s:
             return ''
@@ -5009,12 +5224,12 @@ class DigestSender:
         m = _re_org.match(r'^"?([^"<]+?)"?\s*<', s)
         if m:
             name = m.group(1).strip()
-            if not name or '@' in name:
-                return ''
-            # Require positive org evidence: a person's name or a lone brand
-            # (no org token) returns '' so we never prefix a human's name.
-            return name if self._v2_display_name_is_org(name) else ''
-        return ''   # bare email, no display name -> no label
+            if name and '@' not in name and self._v2_display_name_is_org(name):
+                # Org-token display name wins first (unchanged behavior).
+                return name
+            # Personal name / lone brand: derive from the domain instead.
+            return self._v2_org_from_domain(s)
+        return self._v2_org_from_domain(s)   # bare email -> try the domain
 
     # Org-name tokens too generic to prove the org already appears in a title.
     _ORG_PREFIX_STOPWORDS = frozenset({
