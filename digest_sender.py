@@ -12036,6 +12036,30 @@ class DigestSender:
         """
         if not schedule_changes:
             return ''
+        # NEAR-TERM GATE (2026-06-28): the red-flag box is a "skim this before
+        # your day" alert, so it must carry only IMMINENT changes. A cancellation
+        # weeks out (e.g. a tutor pre-cancelling Jul/Aug sessions) is noise here,
+        # not an alert — it turned Frances's digest into a top-of-page eyesore
+        # (her changes were all 11+ days out). Keep only undated changes or those
+        # within the next 2 days; far-future ones drop OUT of the box (they still
+        # render as ordinary rows if a dated event version exists). Fail-open.
+        try:
+            _today = self._v2_now_local().date()
+
+            def _near_term(sc):
+                d = (sc.get('date') or '')[:10]
+                if not d:
+                    return True
+                try:
+                    return (datetime.strptime(d, '%Y-%m-%d').date()
+                            - _today).days <= 2
+                except Exception:
+                    return True
+            schedule_changes = [s for s in schedule_changes if _near_term(s)]
+            if not schedule_changes:
+                return ''
+        except Exception as _ng_e:
+            print(f"[v2 SC] near-term gate skipped (non-fatal): {_ng_e}")
         rows = []
         for sc in schedule_changes:
             change = (sc.get('change') or '').strip()
