@@ -272,6 +272,18 @@ def _party_invite_reframe_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _explicit_name_attribution_enabled() -> bool:
+    """Default-OFF flag. On = a post-extraction pass lets an explicit REGISTERED
+    kid name written in an item's OWN text win over guesses derived from the
+    sender/camp/school priors (fixes "Eliana's bus tagged Ari" and
+    "Ari and Isabelle invited" rendering only Ari). Wrong-kid attribution is the
+    cardinal sin, so this ships dark. Read at call time so a Render env flip takes
+    effect on the next parse with no redeploy. OFF = byte-identical to today."""
+    import os as _os
+    return (_os.environ.get('EXPLICIT_NAME_ATTRIBUTION', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -2991,6 +3003,21 @@ class ClaudeParser:
                     print(f"[parser] school routing: {school_routed} item(s) routed to a kid by school name")
             except Exception as _school_e:
                 print(f"[parser] school routing skipped (non-fatal): {_school_e}")
+
+            # Explicit-name attribution (default-OFF, EXPLICIT_NAME_ATTRIBUTION).
+            # The strongest signal: a registered kid NAMED in the item's own text
+            # wins over the sender/camp/school priors above. Runs LAST so it
+            # overrides every prior guess. 1 named kid -> that kid; 2+ -> comma-
+            # joined (multi-pill); 0 -> untouched. Fail-open inside the function.
+            try:
+                if _explicit_name_attribution_enabled():
+                    from attribution_rules import apply_explicit_name_attribution
+                    name_routed = apply_explicit_name_attribution(
+                        all_results, self.known_children or [])
+                    if name_routed:
+                        print(f"[parser] explicit-name attribution: {name_routed} item(s) routed by name in text")
+            except Exception as _name_e:
+                print(f"[parser] explicit-name attribution skipped (non-fatal): {_name_e}")
 
             # S4b: surface important dated to-dos AS events. The v2 digest shows
             # events, not to-dos, so a dated, non-trivial action ("Return the

@@ -41,27 +41,33 @@ def test_tordre_brand_domain_drops():
     assert marketing_leak_drop('Tordre <hi@tordre.com>', 'New for you') is True
 
 
-# ----- promo SUBJECT from an unknown non-school sender (must DROP) --
+# ----- promo SUBJECT alone no longer drops (Signal 2 REMOVED 2026-06-28) -----
+# The subject-tell path was removed after an adversarial review: those phrasings
+# ("last day to order", "early bird discount ends", "$50 off ends tonight")
+# overlap real kid mail (troop fundraisers, first-contact camps) far more than
+# they catch real retail leaks (which the domain signal already gets). A promo
+# subject from a NON-retail-domain sender is now KEPT for the AI to judge.
 
-def test_expires_tonight_subject_drops():
-    assert marketing_leak_drop('sales@randomboutique.com',
-                               'Final hours: everything expires tonight 11:59PM PT') is True
+def test_promo_subject_without_retail_domain_is_kept():
+    for sender, subj in (
+        ('sales@randomboutique.com', 'Final hours: everything expires tonight 11:59PM PT'),
+        ('promo@someshop.com', 'Buy 2 for $100 this weekend'),
+        ('deals@unknownstore.com', '$10 off sitewide today'),
+        ('mail@coolbrand.com', '25% off everything, coupon inside'),
+        ('shop@boutique.com', 'BOGO deal ends midnight'),
+        # the real-mail cases the red-team flagged — must be KEPT:
+        ('troopmom@gmail.com', 'Last day to order popcorn!'),
+        ('info@joyofdancenyc.com', 'Early bird discount ends Friday'),
+        ('hello@galileo-learning.com', 'Early bird: $50 off ends tonight'),
+    ):
+        assert marketing_leak_drop(sender, subj) is False, (sender, subj)
 
 
-def test_buy_n_for_subject_drops():
-    assert marketing_leak_drop('promo@someshop.com', 'Buy 2 for $100 this weekend') is True
-
-
-def test_dollar_off_subject_drops():
-    assert marketing_leak_drop('deals@unknownstore.com', '$10 off sitewide today') is True
-
-
-def test_percent_off_subject_drops():
-    assert marketing_leak_drop('mail@coolbrand.com', '25% off everything, coupon inside') is True
-
-
-def test_bogo_subject_drops():
-    assert marketing_leak_drop('shop@boutique.com', 'BOGO deal ends midnight') is True
+def test_retail_domain_still_drops_regardless_of_subject():
+    # Signal 1 (the only signal) — the three founder specimens, any subject.
+    assert marketing_leak_drop('promo@e.dickssportinggoods.com', 'anything') is True
+    assert marketing_leak_drop('news@instacart.com', '') is True
+    assert marketing_leak_drop('hello@tordre.com', 'New arrivals') is True
 
 
 # ----- FALSE-POSITIVE GUARDS (must KEEP) ---------------------------

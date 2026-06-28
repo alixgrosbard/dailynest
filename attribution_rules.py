@@ -489,8 +489,13 @@ _RETAIL_BRAND_ROOTS = frozenset({
 # near-certain marketing signal. Superset-of-intent vs the scanner's
 # existing _SUBJECT_PROMO_REGEX: adds the phrasings the founder specimens
 # used that the old regex missed ("expires tonight", "Buy 2 for $100",
-# bare "coupon"). Only consulted for NON-school senders (the caller and
-# marketing_leak_drop both guard .edu/.org).
+# bare "coupon").
+# PARKED — NOT USED. The subject-tell path was removed from marketing_leak_drop
+# after the 2026-06-28 adversarial review found it dropped real kid mail
+# (fundraisers, first-contact camps) while catching none of the founder
+# specimens. Kept for reference only; if ever revived it must FIRST exempt
+# personal-domain senders (gmail/yahoo/icloud) and drop the high-FP
+# alternatives (free shipping / bare coupon / the 'order' verb), per that review.
 _LEAK_SUBJECT_PROMO_RE = re.compile(
     r'\b\d{1,3}\s*%\s*off\b'                              # 20% off
     r'|\b(?:up\s+to|extra)\s+\d{1,3}\s*%\b'              # up to 50% / extra 25%
@@ -512,23 +517,30 @@ _LEAK_SUBJECT_PROMO_RE = re.compile(
 
 def marketing_leak_drop(sender: Optional[str], subject: str = '') -> bool:
     """HIGH-CONFIDENCE retail/promo leak detector. True = drop the email
-    pre-extraction. Two independent signals, each sufficient on its own:
+    pre-extraction.
 
-      (1) the sender's registrable root is a known national RETAIL brand
-          (subdomain-tolerant), OR
-      (2) the SUBJECT carries an unambiguous promo tell AND the sender is
-          NOT a school/non-profit (.edu / .org).
+    ONE signal: the sender's registrable root is a known national RETAIL brand
+    (`_RETAIL_BRAND_ROOTS`, subdomain-tolerant). That alone catches all three
+    founder specimens (Dick's, Instacart, Tordre).
 
-    Conservative guards (always return False — never drop):
-      - school / non-profit sender (.edu / .org) — never touch school mail,
-        even with a promo-looking subject (book fairs, spirit-wear sales);
-      - camp / activity booking-platform root — real camp logistics ride
-        those mail./email. subdomains.
+    The earlier promo-SUBJECT path (Signal 2) was REMOVED after an adversarial
+    review (2026-06-28): it caught ZERO of the real specimens and silently
+    dropped genuine kid mail that reaches this tier un-rescued — a troop popcorn
+    "last day to order", a dance studio "early bird discount ends Friday", a
+    first-contact summer camp's "$50 off ends tonight". Dropping those
+    pre-extraction is the 945-incident class (they can't even reach the hidden-
+    items footer). A retail-domain match has no such false-positive surface. New
+    leaking brands are added to `_RETAIL_BRAND_ROOTS` from telemetry, not guessed
+    from subjects. `subject` is accepted but unused (kept for call-site compat).
 
-    Pure + deterministic; reads NO env var. The caller (smart_scanner) owns
-    the MARKETING_LEAK_FIX_ENABLED flag and only consults this on the residue
-    that no positive auto-include tier wanted, so a real kid/school email has
-    already been rescued before this is ever asked.
+    Guards (always return False — never drop):
+      - camp / activity booking-platform root — real camp logistics ride those
+        mail./email. subdomains.
+
+    Pure + deterministic; reads NO env var. The caller (smart_scanner) owns the
+    MARKETING_LEAK_FIX_ENABLED flag and only consults this on the residue that no
+    positive auto-include tier wanted, so a real kid/school email has already
+    been rescued before this is ever asked.
     """
     domain = _domain_of(sender)
     if not domain:
@@ -537,16 +549,9 @@ def marketing_leak_drop(sender: Optional[str], subject: str = '') -> bool:
     # Never drop a camp/activity platform's mail (real logistics ride these).
     if root in _CAMP_PLATFORM_ROOTS:
         return False
-    # Signal 1: known retail brand by registrable root (subdomain-tolerant).
+    # Known retail brand by registrable root (subdomain-tolerant).
     if root in _RETAIL_BRAND_ROOTS or any(
             domain == b or domain.endswith('.' + b) for b in _RETAIL_BRAND_ROOTS):
-        return True
-    # School / non-profit senders are exempt from the subject-tell path —
-    # a legit "Spirit Wear sale ends Friday" from a school must never drop.
-    if domain.endswith('.edu') or domain.endswith('.org'):
-        return False
-    # Signal 2: high-precision promo subject from a non-school sender.
-    if subject and _LEAK_SUBJECT_PROMO_RE.search(str(subject)):
         return True
     return False
 
@@ -1049,6 +1054,140 @@ def _names_one_kid(text, kid_names):
             if n not in named:
                 named.append(n)
     return named[0] if len(named) == 1 else None
+
+
+def _registered_first_names(known_children):
+    """Distinct REGISTERED first names from the family roster.
+
+    Returns an ordered dict-style list of (lower_first, display_first) tuples so
+    matching is case-insensitive but the value we write back is the roster's
+    casing. Only names actually on the roster — never invents."""
+    seen = set()
+    out = []  # (lower_first, display_first)
+    for c in (known_children or []):
+        full = str((c.get('name') if isinstance(c, dict) else c) or '').strip()
+        if not full:
+            continue
+        first = full.split()[0]
+        low = first.lower()
+        if first and low not in seen:
+            seen.add(low)
+            out.append((low, first))
+    return out
+
+
+# First names that are ALSO ordinary English words. For these, a bare
+# word-boundary match is a false-positive minefield ("we WILL send the form" ->
+# kid Will; "class trip is in JUNE" -> kid June; "MARK your calendar" -> kid
+# Mark; "GRACE period" -> kid Grace). Found by the 2026-06-28 adversarial review.
+# For a kid whose name is in this set we require POSSESSIVE context ("Grace's")
+# or "for <name>" before attributing — a bare token never routes.
+_COMMON_WORD_NAMES = frozenset({
+    'will', 'grace', 'mark', 'hope', 'joy', 'june', 'may', 'rose', 'sunny',
+    'sonny', 'art', 'drew', 'chase', 'faith', 'sky', 'summer', 'ivy', 'dawn',
+    'holly', 'autumn', 'robin', 'mason', 'clay', 'reed', 'brook', 'brooke',
+    'river', 'sage', 'jade', 'ruby', 'pearl', 'daisy', 'lane', 'page', 'paige',
+    'victor', 'bill', 'frank', 'rich', 'hart', 'wren', 'gene', 'miles', 'glen',
+    'heath', 'dale', 'lake', 'star', 'angel', 'crystal', 'destiny', 'precious',
+})
+
+
+def _registered_names_in_text(text, first_names):
+    """The DISTINCT registered first names that literally appear in `text`,
+    word-boundary + case-insensitive. `first_names` is the (lower, display)
+    list from _registered_first_names. Returns display names in roster order.
+    Mirrors _names_one_kid's `\\b...\\b` match so 'Ari' never matches 'Maria'
+    or 'Aria'. A name in _COMMON_WORD_NAMES only counts in POSSESSIVE form
+    ("Grace's") or after "for " ("for Grace") so an ordinary-word usage of the
+    name does not route the item to that kid."""
+    low = (text or '').lower()
+    if not low:
+        return []
+    found = []
+    for low_first, disp in first_names:
+        esc = re.escape(low_first)
+        if low_first in _COMMON_WORD_NAMES:
+            # possessive ("grace's" / "grace’s") OR "for grace"
+            pat = r"\b" + esc + r"(?:'s|’s)\b|\bfor\s+" + esc + r"\b"
+        else:
+            pat = r'\b' + esc + r'\b'
+        if re.search(pat, low):
+            if disp not in found:
+                found.append(disp)
+    return found
+
+
+# Text fields that can carry a kid's name, across every item type. We scan
+# whichever are present on a given item (events: title/description; actions:
+# task/description; schedule_changes: change/description; party-style items may
+# carry 'honoree'). Reused, not per-type, so the rule stays one code path.
+_NAME_BEARING_FIELDS = ('title', 'task', 'change', 'description', 'honoree')
+
+
+def apply_explicit_name_attribution(parsed_data, known_children):
+    """Post-extraction validator: an explicit REGISTERED kid name written in an
+    item's OWN text is the strongest attribution signal and WINS over guesses
+    derived from sender/camp/school priors.
+
+    For each item in events / action_items / schedule_changes (+ coming_up when
+    present), scan the item's own name-bearing text fields for registered first
+    names, and ONLY when the item's current attribution is GENERIC
+    (blank / Family / Unknown / Both):
+      * exactly 1 registered name  -> set child/child_name to that name
+        (fills in a Family/Unknown item that names one kid — e.g. anne's camps).
+      * 2+ registered names        -> set the comma-joined set (the render turns
+        comma-joined names into multiple pills — fixes "Ari and Isabelle are
+        invited" when the item was Family/Unknown).
+      * 0 registered names         -> leave untouched (no guessing).
+
+    HARD SAFETY (2026-06-28 adversarial review):
+      - NEVER override a CONFIDENT specific prior. If the item already carries a
+        specific kid, it is left ALONE — even if the text names a different kid.
+        This kills the cardinal-sin cases ("Per my note to Jack's coach" flipping
+        a Lucie item to Jack) and the passing-mention pollution ("Bring Jack's
+        cleats to Lucie's tryout" adding Jack). Cost: the wrong-specific case
+        (Eliana mis-tagged Ari) is NOT corrected here — that needs a stronger
+        signal than a name match and is deliberately deferred.
+      - COMMON-WORD names (Will/Grace/June/Mark/...) require possessive or
+        "for <name>" context (see _COMMON_WORD_NAMES) so ordinary words don't
+        route.
+      - Only ever routes to a name that is BOTH on the roster AND literally
+        present in the item's own text. Never invents a kid.
+
+    Pure/deterministic — reads NO env (the caller owns the flag). Fail-open: any
+    exception leaves parsed_data untouched. Returns the count of items changed."""
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return 0
+        changed = 0
+        for key in ('events', 'action_items', 'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                # GUARD: only fill a GENERIC attribution. A confident specific
+                # prior is never overridden (cardinal-sin protection).
+                cur = (it.get('child') or it.get('child_name') or '').strip().lower()
+                if cur and cur not in ('family', 'unknown', 'both'):
+                    continue
+                blob = ' '.join(str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
+                names = _registered_names_in_text(blob, first_names)
+                if not names:
+                    continue  # 0 registered names -> leave untouched, no guessing
+                value = names[0] if len(names) == 1 else ','.join(names)
+                it['child'] = value
+                it['child_name'] = value
+                it['_routing_source'] = (
+                    'explicit_name' if len(names) == 1 else 'explicit_name_multi')
+                changed += 1
+        return changed
+    except Exception as _e:
+        # Fail-open: attribution must never raise into the pipeline.
+        print(f"[attribution] explicit-name pass skipped (non-fatal): {_e}")
+        return 0
 
 
 def apply_camp_routing(items, children):
