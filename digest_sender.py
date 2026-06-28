@@ -13016,6 +13016,16 @@ class DigestSender:
         (founder 2026-06-05: Dalton vs Fieldston as TWO sections). Read-only."""
         if not items:
             return ''
+        # Final belt-and-suspenders: never render a hidden or retail/promo-leak
+        # item here even if it reached this list by a path the upstream strip
+        # didn't cover (2026-06-28: a hidden Dick's golf-ball clearance blast was
+        # still surfacing in this section). Exclude-only, fail-open.
+        try:
+            items = [it for it in items if not self._v2_is_hidden_or_marketing(it)]
+        except Exception:
+            pass
+        if not items:
+            return ''
         from collections import OrderedDict as _OD
         # Dedupe by normalized title BEFORE grouping. All-school items are often
         # dual-attributed (a 'Family' copy AND a kid copy), which otherwise renders
