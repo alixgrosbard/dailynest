@@ -198,3 +198,15 @@ def test_provenance_enabled_founder_default_on(monkeypatch):
 def test_provenance_env_kill_switch(monkeypatch):
     monkeypatch.setenv('DATE_PROVENANCE_ENABLED', 'off')
     assert provenance_enabled('alixgrosbard@gmail.com') is False
+
+
+def test_provenance_env_fleet_ramp(monkeypatch):
+    """A truthy env value enables the guard for EVERY user, not just the
+    allowlist — the one-flip fleet ramp. The kill switch still wins."""
+    for truthy in ('1', 'true', 'yes', 'on', 'ON', 'True'):
+        monkeypatch.setenv('DATE_PROVENANCE_ENABLED', truthy)
+        assert provenance_enabled('someone.else@gmail.com') is True
+        assert provenance_enabled('alixgrosbard@gmail.com') is True
+    # off still beats on-by-allowlist and is the unambiguous kill switch
+    monkeypatch.setenv('DATE_PROVENANCE_ENABLED', 'off')
+    assert provenance_enabled('someone.else@gmail.com') is False

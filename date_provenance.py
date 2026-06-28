@@ -103,10 +103,20 @@ def provenance_enabled(user_email):
     Re-enabled 2026-06-07 (S5) now that the prerequisite is built: a date-stripped
     event no longer vanishes — the digest renders it in a visible "Date to confirm"
     section (_v2_render_undated_block). Set DATE_PROVENANCE_ENABLED=off in Render to
-    kill it instantly without a deploy."""
+    kill it instantly without a deploy.
+
+    FLEET RAMP (env, no deploy): set DATE_PROVENANCE_ENABLED to a truthy value
+    ('1'/'true'/'yes'/'on') to enable for EVERY user, not just the allowlist. This
+    turns the fleet ramp into a single Render env flip. Unset (the default) keeps
+    the established friendly-cohort behavior; 'off' is the kill switch. Read at call
+    time. Only flip to fleet after the "[Digest] date-provenance stripped …" log
+    shows the cohort lost no REAL dates — a wrong strip is bounded (event becomes
+    undated/recoverable, never wrong-dated), but validate before widening."""
     v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
     if v in ('0', 'false', 'no', 'off'):
         return False                            # explicit kill switch
+    if v in ('1', 'true', 'yes', 'on'):
+        return True                             # fleet ramp (all users)
     return (user_email or '').lower().strip() in DATE_PROVENANCE_ALLOWLIST
 
 
