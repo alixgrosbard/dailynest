@@ -200,6 +200,8 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                 summary["errors"] += 1
                 kept.append(item)
                 if _jerr is not None:
+                    if "sample_error" not in summary:
+                        summary["sample_error"] = repr(_jerr)[:300]
                     print(f"[judge-consumer] judge failed (FAIL-OPEN keep): {_jerr}")
                 continue
 
@@ -335,8 +337,22 @@ def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
                     k["camp"] = (k["camp"] + "; " + _extra) if k.get("camp") else _extra
         except Exception as _dce:  # noqa: BLE001
             print(f"[judge-consumer] detected-camps context skipped: {_dce}")
-        return apply_judge(db, user_id, parsed_data, kids, client, model,
-                           shadow=shadow_mode())
+        _summary = apply_judge(db, user_id, parsed_data, kids, client, model,
+                               shadow=shadow_mode())
+        globals()["LAST_CONSUMER_RUN"] = {
+            "ok": True, "user": (user_email or str(user_id))[:40],
+            "shadow": _summary.get("shadow"), "judged": _summary.get("judged"),
+            "drop": _summary.get("drop"), "hidden": _summary.get("hidden"),
+            "errors": _summary.get("errors"),
+            "kept_no_id": _summary.get("kept_no_id"),
+            "skipped_over_cap": _summary.get("skipped_over_cap"),
+            "sample_error": _summary.get("sample_error"),
+        }
+        return _summary
     except Exception as e:
+        import traceback as _tb
+        globals()["LAST_CONSUMER_RUN"] = {
+            "ok": False, "user": (user_email or str(user_id))[:40],
+            "error": repr(e)[:300], "tb": _tb.format_exc()[-700:]}
         print(f"[judge-consumer] skipped (non-fatal, FAIL-OPEN): {e}")
         return None

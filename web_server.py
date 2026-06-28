@@ -11833,6 +11833,7 @@ def admin_judge_flags():
             'raw_CAMP_PREP_FOLD': os.environ.get('CAMP_PREP_FOLD'),
             'raw_CAMP_WHY_CAP_ENABLED': os.environ.get('CAMP_WHY_CAP_ENABLED'),
             'raw_GRADE_AGE_VETO_ENABLED': os.environ.get('GRADE_AGE_VETO_ENABLED'),
+            'last_consumer_run': getattr(_jc, 'LAST_CONSUMER_RUN', None),
         }
     except Exception as e:  # noqa: BLE001
         return {'error': str(e)}, 500
